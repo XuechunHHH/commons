@@ -10,12 +10,17 @@ import {
   type EventKind,
   type EventOf,
   eventId,
+  GRAPH_LABELS,
   type GraphStore,
   HybridClock,
-  LABELS,
   type Projector,
   parseEvent,
 } from "@commons/core";
+
+/** Thrown when the Projector does not record an event, with core's reason. */
+export class EventRejectedError extends Error {
+  override readonly name = "EventRejectedError";
+}
 
 /** One event this device wrote, with its ID. */
 export type WrittenEvent = { event: Event; id: string };
@@ -57,7 +62,9 @@ export class EventWriter {
       options.author,
       options.wallClock === undefined ? {} : { wallClock: options.wallClock },
     );
-    const rows = await options.store.run(`MATCH (e:${LABELS.event}) RETURN max(e.hlc) AS hlc`);
+    const rows = await options.store.run(
+      `MATCH (e:${GRAPH_LABELS.event}) RETURN max(e.hlc) AS hlc`,
+    );
     const latest = rows[0]?.hlc;
     if (typeof latest === "string") {
       clock.observe(latest);
@@ -90,8 +97,17 @@ export class EventWriter {
       hlc: this.#clock.tick(),
       body,
     }) as EventOf<K>;
-    await this.#projector.apply(event);
+    const id = await eventId(event);
+    const [outcome] = (await this.#projector.apply(event)).outcomes;
+    // A new event is applied. Core may still refuse it, for example by its author rules.
+    if (outcome === undefined || outcome.status === "rejected" || outcome.status === "skipped") {
+      throw new EventRejectedError(
+        outcome !== undefined && "reason" in outcome
+          ? outcome.reason
+          : "the store did not apply it",
+      );
+    }
     this.#afterWrite();
-    return { event, id: await eventId(event) };
+    return { event, id };
   }
 }

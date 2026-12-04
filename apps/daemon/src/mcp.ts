@@ -2,7 +2,7 @@
 // tools (MCP)". One server serves one agent connection. Results are JSON
 // with row limits, and errors say how to fix the call.
 
-import { SOURCE_KINDS, TASK_STATUSES } from "@commons/core";
+import { DEFAULT_FACT_SCOPE, FACT_SCOPES, SOURCE_KINDS, TASK_STATUSES } from "@commons/core";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
@@ -106,9 +106,11 @@ export function createMcpServer(
           })
           .describe("Where the fact came from"),
         scope: z
-          .string()
+          .enum(FACT_SCOPES)
           .optional()
-          .describe("Reserved. Facts are stored without a scope until core supports it."),
+          .describe(
+            `Who the fact is for: "${DEFAULT_FACT_SCOPE}" (the default) keeps it to you, "project" is for the whole project`,
+          ),
         task: id.optional().describe("The task you learned it while doing"),
       },
     },
@@ -119,11 +121,12 @@ export function createMcpServer(
           source: args.source,
           ...(args.about === undefined ? {} : { about: args.about }),
           ...(args.task === undefined ? {} : { task: args.task }),
+          ...(args.scope === undefined ? {} : { scope: args.scope }),
         });
         return {
           id: written.id,
           recorded: await memory.describe(written),
-          ...(args.scope === undefined ? {} : { note: "scope is not stored yet" }),
+          scope: args.scope ?? DEFAULT_FACT_SCOPE,
         };
       }),
   );
@@ -136,7 +139,10 @@ export function createMcpServer(
       inputSchema: {
         choice: z.string().describe("What was decided"),
         reason: z.string().describe("Why"),
-        supersedes: id.optional().describe("The decision this one replaces"),
+        supersedes: z
+          .union([id, z.array(id).min(1)])
+          .optional()
+          .describe("The decision this one replaces, or a list of decisions"),
         based_on: z.array(id).optional().describe("Facts the decision rests on"),
       },
     },
@@ -145,7 +151,11 @@ export function createMcpServer(
         const written = await memory.decide(agent, {
           choice: args.choice,
           reason: args.reason,
-          ...(args.supersedes === undefined ? {} : { supersedes: args.supersedes }),
+          ...(args.supersedes === undefined
+            ? {}
+            : {
+                supersedes: Array.isArray(args.supersedes) ? args.supersedes : [args.supersedes],
+              }),
           ...(args.based_on === undefined ? {} : { basedOn: args.based_on }),
         });
         return { id: written.id, recorded: await memory.describe(written) };

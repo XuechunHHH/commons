@@ -1,22 +1,31 @@
 // A project's memory as the tools see it. Each write is one event through
-// core's Projector. Each read is a Cypher query on the project's store.
+// core's Projector. Each read uses core's read methods, or a Cypher query on
+// the project's store with core's visibility predicates.
 // Errors are ToolError, whose message says how to fix the call.
 
 import {
+  compareCodeUnits,
+  DEFAULT_FACT_SCOPE,
   EVENT_ID_PATTERN,
   type Event,
   type EventBody,
   type EventKind,
   EventValidationError,
+  type FactScope,
+  formatHlc,
+  GRAPH_LABELS,
   type GraphStore,
-  LABELS,
+  type LiveClaim,
+  liveClaim,
   MAX_LIST_LENGTH,
   type Projector,
   parseHlc,
+  RELATIONSHIPS,
   type SOURCE_KINDS,
   type TASK_STATUSES,
+  visibleNode,
 } from "@commons/core";
-import type { EventWriter, WrittenEvent } from "./event-writer.js";
+import { EventRejectedError, type EventWriter, type WrittenEvent } from "./event-writer.js";
 import type { ProjectSettings } from "./project.js";
 import { findSecret } from "./secrets.js";
 import { parseTime, parseUntil, showDate, showTime, TimeArgumentError } from "./time.js";
@@ -48,13 +57,10 @@ export type SourceInput = { kind: (typeof SOURCE_KINDS)[number]; ref: string };
 
 export type TaskStatusFilter = (typeof TASK_STATUSES)[number] | "open" | "all";
 
-// A node a Retraction names is left out of every read.
-const NOT_RETRACTED = (alias: string, asOf = false) =>
-  `NOT EXISTS { MATCH (retraction:${LABELS.retraction}) WHERE retraction.target = ${alias}.id` +
-  `${asOf ? " AND retraction.at <= $asOf" : ""} }`;
+const L = GRAPH_LABELS;
 
-const NOT_RELEASED = (alias: string) =>
-  `NOT EXISTS { MATCH (release:${LABELS.release}) WHERE release.claim = ${alias}.id }`;
+// The member id that sorts first, for the smallest clock value at a millisecond.
+const LOWEST_MEMBER_ID = "-";
 
 export class ProjectMemory {
   readonly #store: GraphStore;
@@ -106,7 +112,13 @@ export class ProjectMemory {
   /** Records a fact. */
   async remember(
     agent: string | undefined,
-    input: { text: string; about?: string[]; source: SourceInput; task?: string },
+    input: {
+      text: string;
+      about?: string[];
+      source: SourceInput;
+      task?: string;
+      scope?: FactScope;
+    },
   ): Promise<WrittenEvent> {
     rejectSecrets({ text: input.text, source: input.source.ref });
     if (input.task !== undefined) {
@@ -119,26 +131,29 @@ export class ProjectMemory {
         sources: [input.source],
         ...(input.about === undefined || input.about.length === 0 ? {} : { about: input.about }),
         ...(input.task === undefined ? {} : { task: input.task }),
+        // Facts are private to this member unless the agent says they are for the project.
+        scope: input.scope ?? DEFAULT_FACT_SCOPE,
       },
       agent,
     );
   }
 
-  /** Records a decision, optionally replacing one. */
+  /** Records a decision, optionally replacing one or more. */
   async decide(
     agent: string | undefined,
-    input: { choice: string; reason: string; supersedes?: string; basedOn?: string[] },
+    input: { choice: string; reason: string; supersedes?: string[]; basedOn?: string[] },
   ): Promise<WrittenEvent> {
     rejectSecrets({ choice: input.choice, reason: input.reason });
-    if (input.supersedes !== undefined) {
-      requireId(input.supersedes, "supersedes", "recall");
-      const rows = await this.#store.run(
-        `MATCH (d:${LABELS.decision} {id: $id}) WHERE d.choice IS NOT NULL AND ${NOT_RETRACTED("d")} RETURN d.id AS id`,
-        { id: input.supersedes },
-      );
-      if (rows.length === 0) {
+    const supersedes = [...new Set(input.supersedes ?? [])];
+    if (supersedes.length > 0) {
+      for (const id of supersedes) {
+        requireId(id, "supersedes", "recall");
+      }
+      const known = new Set((await this.#projector.decisions()).map((decision) => decision.id));
+      const missing = supersedes.find((id) => !known.has(id));
+      if (missing !== undefined) {
         throw new ToolError(
-          `No decision has id "${input.supersedes}". Call recall with words from that decision to find its id.`,
+          `No decision has id "${missing}". Call recall with words from that decision to find its id.`,
         );
       }
     }
@@ -150,7 +165,7 @@ export class ProjectMemory {
       {
         choice: input.choice,
         reason: input.reason,
-        ...(input.supersedes === undefined ? {} : { supersedes: input.supersedes }),
+        ...(supersedes.length === 0 ? {} : { supersedes }),
         ...(input.basedOn === undefined || input.basedOn.length === 0
           ? {}
           : { basedOn: input.basedOn }),
@@ -203,7 +218,11 @@ export class ProjectMemory {
   ): Promise<WrittenEvent> {
     rejectSecrets({ done: input.done, remaining: input.remaining });
     await this.#requireTask(input.task);
-    return this.#write("HandedOff", handoffBody(input.task, input.done, input.remaining), agent);
+    return this.#write(
+      "HandedOff",
+      { task: input.task, done: input.done, remaining: input.remaining },
+      agent,
+    );
   }
 
   /** Opens a work item. Used by tests and by `commons connect`; no MCP tool writes it yet. */
@@ -225,12 +244,13 @@ export class ProjectMemory {
   }
 
   // ---- Reads ----
+  // Visibility (retractions, releases, references to events not yet arrived)
+  // comes from core: its read methods and its visibleNode and liveClaim
+  // predicates, so core's author and creator rules apply here too.
 
   /** Member names by member id. */
   async memberNames(): Promise<Map<string, string>> {
-    const rows = await this.#store.run(
-      `MATCH (m:${LABELS.member}) RETURN m.key AS key, m.name AS name`,
-    );
+    const rows = await this.#store.run(`MATCH (m:${L.member}) RETURN m.key AS key, m.name AS name`);
     return new Map(rows.map((row) => [String(row.key), String(row.name ?? row.key)]));
   }
 
@@ -240,12 +260,12 @@ export class ProjectMemory {
     const events = await this.#eventsAfter(since);
     const latest = events.at(-1)?.event.hlc ?? since;
     const names = await this.memberNames();
-    const retracted = await this.#retractedTargets();
+    const hidden = await this.#hidden(events.map((item) => item.id));
     const dates = await this.#decisionDates();
     const changes = events
-      .filter(({ id, event }) => !retracted.has(id) && event.kind !== "Retracted")
+      .filter(({ id, event }) => !hidden.has(id) && event.kind !== "Retracted")
       .map((item) => this.#summary(item, names, dates));
-    const flags = await this.#projector.flags(this.#now());
+    const disagreements = await this.#projector.disagreements(this.#now());
     if (latest !== undefined) {
       await this.#cursors.set(agent, latest);
     }
@@ -257,11 +277,15 @@ export class ProjectMemory {
       since: since === undefined ? null : showTime(parseHlc(since).ms),
       counts,
       changes: limitRows(changes.reverse(), limit),
-      disagreements: flags,
+      disagreements,
     };
   }
 
-  /** Facts and decisions whose text matches the query's words, optionally as of a time. */
+  /**
+   * Facts and decisions whose text matches the query's words, optionally as
+   * of a time: only items recorded by then, and a decision is current as of
+   * then if no decision recorded by then supersedes it.
+   */
   async recall(query: string, asOf?: string | number, limit = DEFAULT_ROW_LIMIT) {
     const words = queryWords(query);
     if (words.length === 0) {
@@ -273,116 +297,104 @@ export class ProjectMemory {
     } catch (error) {
       throw asToolError(error);
     }
-    const params = { words, asOf: at, limit: limit + 1 };
-    const facts = await this.#store.run(
-      `MATCH (f:${LABELS.fact}) WHERE f.text IS NOT NULL AND f.at <= $asOf AND ${NOT_RETRACTED("f", true)} ` +
-        `OPTIONAL MATCH (f)-[:ABOUT]->(e:${LABELS.entity}) ` +
-        "WITH f, collect(e.name) AS about " +
-        "WITH f, about, size([w IN $words WHERE toLower(f.text) CONTAINS w OR " +
-        "any(n IN about WHERE toLower(n) CONTAINS w)]) AS score WHERE score > 0 " +
-        `OPTIONAL MATCH (f)-[:SOURCED_FROM]->(s:${LABELS.source}) ` +
-        `OPTIONAL MATCH (f)-[:BY]->(m:${LABELS.member}) ` +
-        "RETURN f.id AS id, f.text AS text, f.at AS at, about, m.key AS author, " +
-        "collect(DISTINCT s.kind + ': ' + s.ref) AS sources, score " +
-        "ORDER BY score DESC, at DESC, id LIMIT $limit",
-      params,
-    );
-    const decisions = await this.#store.run(
-      `MATCH (d:${LABELS.decision}) WHERE d.choice IS NOT NULL AND d.at <= $asOf AND ${NOT_RETRACTED("d", true)} ` +
-        "WITH d, size([w IN $words WHERE toLower(d.choice) CONTAINS w OR toLower(d.reason) CONTAINS w]) AS score " +
-        "WHERE score > 0 " +
-        `OPTIONAL MATCH (d)-[:SUPERSEDES]->(old:${LABELS.decision}) ` +
-        `OPTIONAL MATCH (newer:${LABELS.decision})-[:SUPERSEDES]->(d) WHERE newer.at <= $asOf AND ${NOT_RETRACTED("newer", true)} ` +
-        `OPTIONAL MATCH (d)-[:BY]->(m:${LABELS.member}) ` +
-        "RETURN d.id AS id, d.choice AS choice, d.reason AS reason, d.at AS at, m.key AS author, " +
-        "collect(DISTINCT old.id) AS supersedes, collect(DISTINCT newer.id) AS supersededBy, score " +
-        "ORDER BY score DESC, at DESC, id LIMIT $limit",
-      params,
-    );
     const names = await this.memberNames();
+    const facts = (await this.#projector.facts())
+      .filter((fact) => fact.at <= at)
+      .map((fact) => ({ fact, score: score(words, [fact.text, ...fact.about]) }))
+      .filter((item) => item.score > 0)
+      .sort(
+        (a, b) =>
+          b.score - a.score || b.fact.at - a.fact.at || compareCodeUnits(a.fact.id, b.fact.id),
+      )
+      .map(({ fact }) => ({
+        id: fact.id,
+        text: fact.text,
+        about: fact.about,
+        sources: fact.sources.map((source) => `${source.kind}: ${source.ref}`),
+        scope: fact.scope,
+        by: nameOf(names, fact.author),
+        date: showDate(fact.at),
+      }));
+    const known = (await this.#projector.decisions()).filter((decision) => decision.at <= at);
+    const supersededBy = new Map<string, string[]>();
+    for (const decision of known) {
+      for (const old of decision.supersedes) {
+        supersededBy.set(old, [...(supersededBy.get(old) ?? []), decision.id]);
+      }
+    }
+    const decisions = known
+      .map((decision) => ({ decision, score: score(words, [decision.choice, decision.reason]) }))
+      .filter((item) => item.score > 0)
+      .sort(
+        (a, b) =>
+          b.score - a.score ||
+          b.decision.at - a.decision.at ||
+          compareCodeUnits(a.decision.id, b.decision.id),
+      )
+      .map(({ decision }) => {
+        const newer = (supersededBy.get(decision.id) ?? []).sort(compareCodeUnits);
+        return {
+          id: decision.id,
+          choice: decision.choice,
+          reason: decision.reason,
+          by: nameOf(names, decision.author),
+          date: showDate(decision.at),
+          current: newer.length === 0,
+          supersedes: decision.supersedes,
+          superseded_by: newer,
+        };
+      });
     return {
       as_of: showTime(at),
-      facts: limitRows(
-        facts.map((row) => ({
-          id: String(row.id),
-          text: String(row.text),
-          about: (row.about as unknown[]).map(String),
-          sources: (row.sources as unknown[]).map(String),
-          by: nameOf(names, row.author),
-          date: showDate(Number(row.at)),
-        })),
-        limit,
-      ),
-      decisions: limitRows(
-        decisions.map((row) => {
-          const supersededBy = (row.supersededBy as unknown[]).map(String);
-          return {
-            id: String(row.id),
-            choice: String(row.choice),
-            reason: String(row.reason),
-            by: nameOf(names, row.author),
-            date: showDate(Number(row.at)),
-            current: supersededBy.length === 0,
-            supersedes: (row.supersedes as unknown[]).map(String),
-            superseded_by: supersededBy,
-          };
-        }),
-        limit,
-      ),
+      facts: limitRows(facts, limit),
+      decisions: limitRows(decisions, limit),
     };
   }
 
   /** Current decisions, newest first. */
   async currentDecisions(limit = DEFAULT_ROW_LIMIT) {
-    const rows = await this.#store.run(
-      `MATCH (d:${LABELS.decision}) WHERE d.choice IS NOT NULL AND ${NOT_RETRACTED("d")} ` +
-        `AND NOT EXISTS { MATCH (d)<-[:SUPERSEDES]-(newer:${LABELS.decision}) WHERE ${NOT_RETRACTED("newer")} } ` +
-        `OPTIONAL MATCH (d)-[:BY]->(m:${LABELS.member}) ` +
-        "RETURN d.id AS id, d.choice AS choice, d.reason AS reason, d.at AS at, m.key AS author " +
-        "ORDER BY at DESC, id LIMIT $limit",
-      { limit: limit + 1 },
-    );
     const names = await this.memberNames();
-    return limitRows(
-      rows.map((row) => ({
-        id: String(row.id),
-        choice: String(row.choice),
-        reason: String(row.reason),
-        by: nameOf(names, row.author),
-        date: showDate(Number(row.at)),
-      })),
-      limit,
-    );
+    const rows = (await this.#projector.decisions())
+      .filter((decision) => decision.current)
+      .sort((a, b) => b.at - a.at || compareCodeUnits(a.id, b.id))
+      .map((decision) => ({
+        id: decision.id,
+        choice: decision.choice,
+        reason: decision.reason,
+        by: nameOf(names, decision.author),
+        date: showDate(decision.at),
+      }));
+    return limitRows(rows, limit);
   }
 
   /** Work items, open ones by default. */
   async work(filter: { status?: "open" | "closed" | "all"; text?: string; limit?: number } = {}) {
     const status = filter.status ?? "open";
-    const limit = filter.limit ?? DEFAULT_ROW_LIMIT;
-    const rows = await this.#store.run(
-      `MATCH (w:${LABELS.workItem}) WHERE w.title IS NOT NULL AND ${NOT_RETRACTED("w")} ` +
-        "AND ($status = 'all' OR w.status = $status) " +
-        "AND ($text IS NULL OR toLower(w.title) CONTAINS $text OR toLower(coalesce(w.goal, '')) CONTAINS $text) " +
-        `OPTIONAL MATCH (w)-[:HAS]->(t:${LABELS.task}) WHERE t.title IS NOT NULL ` +
-        "WITH w, collect(t.status) AS statuses " +
-        "RETURN w.id AS id, w.title AS title, w.goal AS goal, w.status AS status, w.opened AS opened, " +
-        "w.closed AS closed, size([s IN statuses WHERE s <> 'done']) AS openTasks, " +
-        "size([s IN statuses WHERE s = 'done']) AS doneTasks ORDER BY opened DESC, id LIMIT $limit",
-      { status, text: lowerOrNull(filter.text), limit: limit + 1 },
-    );
-    return limitRows(
-      rows.map((row) => ({
-        id: String(row.id),
-        title: String(row.title),
-        goal: row.goal === null ? null : String(row.goal),
-        status: String(row.status),
-        opened: row.opened === null ? null : showDate(Number(row.opened)),
-        closed: row.closed === null ? null : showDate(Number(row.closed)),
-        open_tasks: Number(row.openTasks),
-        done_tasks: Number(row.doneTasks),
-      })),
-      limit,
-    );
+    const text = lowerOrNull(filter.text);
+    const tasks = await this.#projector.tasks();
+    const rows = (await this.#projector.workItems())
+      .filter((item) => status === "all" || item.status === status)
+      .filter(
+        (item) =>
+          text === null ||
+          item.title.toLowerCase().includes(text) ||
+          (item.goal ?? "").toLowerCase().includes(text),
+      )
+      .sort((a, b) => b.opened - a.opened || compareCodeUnits(a.id, b.id))
+      .map((item) => {
+        const held = tasks.filter((task) => task.workItem === item.id);
+        return {
+          id: item.id,
+          title: item.title,
+          goal: item.goal,
+          status: item.status,
+          opened: showDate(item.opened),
+          closed: item.closed === null ? null : showDate(item.closed),
+          open_tasks: held.filter((task) => task.status !== "done").length,
+          done_tasks: held.filter((task) => task.status === "done").length,
+        };
+      });
+    return limitRows(rows, filter.limit ?? DEFAULT_ROW_LIMIT);
   }
 
   /** Tasks, open ones (not done) by default, with their live claims. */
@@ -390,63 +402,44 @@ export class ProjectMemory {
     filter: { status?: TaskStatusFilter; workItem?: string; text?: string; limit?: number } = {},
   ) {
     const status = filter.status ?? "open";
-    const limit = filter.limit ?? DEFAULT_ROW_LIMIT;
+    const text = lowerOrNull(filter.text);
     if (filter.workItem !== undefined) {
       requireId(filter.workItem, "work_item", "work");
     }
-    const rows = await this.#store.run(
-      `MATCH (t:${LABELS.task}) WHERE t.title IS NOT NULL AND ${NOT_RETRACTED("t")} ` +
-        "AND ($status = 'all' OR ($status = 'open' AND t.status <> 'done') OR t.status = $status) " +
-        "AND ($text IS NULL OR toLower(t.title) CONTAINS $text) " +
-        `AND ($workItem IS NULL OR EXISTS { MATCH (:${LABELS.workItem} {id: $workItem})-[:HAS]->(t) }) ` +
-        `OPTIONAL MATCH (w:${LABELS.workItem})-[:HAS]->(t) ` +
-        "WITH t, collect(w.id) AS workItems " +
-        `OPTIONAL MATCH (t)-[c:CLAIMED_BY]->(m:${LABELS.member}) WHERE c.until > $now AND ${NOT_RETRACTED("c")} AND ${NOT_RELEASED("c")} ` +
-        "RETURN t.id AS id, t.title AS title, t.status AS status, t.statusNote AS note, t.at AS at, workItems, " +
-        "collect(CASE WHEN c IS NULL THEN NULL ELSE {claim: c.id, member: m.key, until: c.until} END) AS claims " +
-        "ORDER BY at, id LIMIT $limit",
-      {
-        status,
-        text: lowerOrNull(filter.text),
-        workItem: filter.workItem ?? null,
-        now: this.#now(),
-        limit: limit + 1,
-      },
-    );
     const names = await this.memberNames();
-    return limitRows(
-      rows.map((row) => ({
-        id: String(row.id),
-        title: String(row.title),
-        status: String(row.status),
-        note: row.note === null || row.note === undefined ? null : String(row.note),
-        work_items: (row.workItems as unknown[]).map(String),
-        claims: (row.claims as (Record<string, unknown> | null)[])
-          .filter((claim): claim is Record<string, unknown> => claim !== null)
-          .map((claim) => ({
-            claim: String(claim.claim),
-            by: nameOf(names, claim.member),
-            mine: claim.member === this.me,
-            until: showTime(Number(claim.until)),
-          })),
-      })),
-      limit,
-    );
+    const claims = await this.#liveClaimsByTask();
+    const order = await this.#createdOrder();
+    const rows = (await this.#projector.tasks())
+      .filter(
+        (task) =>
+          status === "all" || (status === "open" ? task.status !== "done" : task.status === status),
+      )
+      .filter((task) => text === null || task.title.toLowerCase().includes(text))
+      .filter((task) => filter.workItem === undefined || task.workItem === filter.workItem)
+      .sort(
+        (a, b) =>
+          compareCodeUnits(order.get(a.id) ?? "", order.get(b.id) ?? "") ||
+          compareCodeUnits(a.id, b.id),
+      )
+      .map((task) => ({
+        id: task.id,
+        title: task.title,
+        status: task.status,
+        note: task.statusNote,
+        work_items: task.workItem === null ? [] : [task.workItem],
+        claims: (claims.get(task.id) ?? []).map((claim) => ({
+          claim: claim.claim,
+          by: nameOf(names, claim.member),
+          mine: claim.member === this.me,
+          until: showTime(claim.until),
+        })),
+      }));
+    return limitRows(rows, filter.limit ?? DEFAULT_ROW_LIMIT);
   }
 
   /** Live claims on one task. */
-  async liveClaims(task: string): Promise<{ claim: string; member: string; until: number }[]> {
-    const rows = await this.#store.run(
-      `MATCH (t:${LABELS.task} {id: $task})-[c:CLAIMED_BY]->(m:${LABELS.member}) ` +
-        `WHERE c.until > $now AND ${NOT_RETRACTED("c")} AND ${NOT_RELEASED("c")} ` +
-        "RETURN c.id AS claim, m.key AS member, c.until AS until ORDER BY claim",
-      { task, now: this.#now() },
-    );
-    return rows.map((row) => ({
-      claim: String(row.claim),
-      member: String(row.member),
-      until: Number(row.until),
-    }));
+  async liveClaims(task: string): Promise<LiveClaim[]> {
+    return (await this.#liveClaimsByTask()).get(task) ?? [];
   }
 
   /**
@@ -470,24 +463,29 @@ export class ProjectMemory {
     }
     const byId = entity !== undefined && EVENT_ID_PATTERN.test(entity);
     const rows = await this.#store.run(
-      `MATCH (e:${LABELS.event}) WHERE e.hlc >= $since ` +
+      `MATCH (e:${L.event}) WHERE e.hlc >= $since ` +
         "AND ($entity IS NULL OR " +
         (byId ? "e.id = $entity OR e.json CONTAINS $entity" : "toLower(e.json) CONTAINS $entity") +
         ") RETURN e.id AS id, e.json AS json ORDER BY e.hlc, e.id LIMIT $limit",
       {
-        since: String(sinceMs).padStart(15, "0"),
+        // The smallest clock value at that millisecond.
+        since: formatHlc({ ms: sinceMs, counter: 0, member: LOWEST_MEMBER_ID }),
         entity: entity === undefined ? null : byId ? entity : entity.toLowerCase(),
         limit: limit + 1,
       },
     );
+    const items = rows.map((row) => ({
+      id: String(row.id),
+      event: JSON.parse(String(row.json)) as Event,
+    }));
     const names = await this.memberNames();
-    const retracted = await this.#retractedTargets();
+    const hidden = await this.#hidden(items.map((item) => item.id));
     const dates = await this.#decisionDates();
     return limitRows(
-      rows.map((row) => {
-        const item = { id: String(row.id), event: JSON.parse(String(row.json)) as Event };
-        return { ...this.#summary(item, names, dates), retracted: retracted.has(item.id) };
-      }),
+      items.map((item) => ({
+        ...this.#summary(item, names, dates),
+        retracted: hidden.has(item.id),
+      })),
       limit,
     );
   }
@@ -508,6 +506,9 @@ export class ProjectMemory {
     try {
       written = await this.#writer.write(kind, body, agent);
     } catch (error) {
+      if (error instanceof EventRejectedError) {
+        throw new ToolError(`Commons did not record this: ${error.message}.`);
+      }
       if (error instanceof EventValidationError) {
         throw new ToolError(
           `The event was rejected: ${error.issues
@@ -529,7 +530,7 @@ export class ProjectMemory {
   async #requireTask(task: string): Promise<void> {
     requireId(task, "task", "tasks");
     const rows = await this.#store.run(
-      `MATCH (t:${LABELS.task} {id: $id}) WHERE t.title IS NOT NULL AND ${NOT_RETRACTED("t")} RETURN t.id AS id`,
+      `MATCH (t:${L.task} {id: $id}) WHERE ${visibleNode("t")} RETURN t.id AS id`,
       { id: task },
     );
     if (rows.length === 0) {
@@ -537,9 +538,39 @@ export class ProjectMemory {
     }
   }
 
+  // Live claims on every visible task, by task.
+  async #liveClaimsByTask(): Promise<Map<string, LiveClaim[]>> {
+    const rows = await this.#store.run(
+      `MATCH (t:${L.task})-[c:${RELATIONSHIPS.claimedBy}]->(m:${L.member}) ` +
+        `WHERE ${visibleNode("t")} AND ${liveClaim("c")} ` +
+        "RETURN t.id AS task, c.id AS claim, m.key AS member, c.until AS until",
+      { now: this.#now() },
+    );
+    const byTask = new Map<string, LiveClaim[]>();
+    for (const row of rows) {
+      const task = String(row.task);
+      byTask.set(task, [
+        ...(byTask.get(task) ?? []),
+        { claim: String(row.claim), member: String(row.member), until: Number(row.until) },
+      ]);
+    }
+    for (const list of byTask.values()) {
+      list.sort((a, b) => compareCodeUnits(a.claim, b.claim));
+    }
+    return byTask;
+  }
+
+  // The clock of each task's creating event, so tasks list in creation order.
+  async #createdOrder(): Promise<Map<string, string>> {
+    const rows = await this.#store.run(
+      `MATCH (e:${L.event}) WHERE e.kind = 'TaskCreated' RETURN e.id AS id, e.hlc AS hlc`,
+    );
+    return new Map(rows.map((row) => [String(row.id), String(row.hlc)]));
+  }
+
   async #eventsAfter(since: string | undefined): Promise<{ id: string; event: Event }[]> {
     const rows = await this.#store.run(
-      `MATCH (e:${LABELS.event}) WHERE $since IS NULL OR e.hlc > $since ` +
+      `MATCH (e:${L.event}) WHERE $since IS NULL OR e.hlc > $since ` +
         "RETURN e.id AS id, e.json AS json ORDER BY e.hlc, e.id",
       { since: since ?? null },
     );
@@ -549,14 +580,25 @@ export class ProjectMemory {
     }));
   }
 
-  async #retractedTargets(): Promise<Set<string>> {
-    const rows = await this.#store.run(`MATCH (r:${LABELS.retraction}) RETURN r.target AS target`);
-    return new Set(rows.map((row) => String(row.target)));
+  // The IDs among `ids` whose node or claim is not visible (retracted).
+  async #hidden(ids: readonly string[]): Promise<Set<string>> {
+    if (ids.length === 0) {
+      return new Set();
+    }
+    const nodes = await this.#store.run(
+      `MATCH (n) WHERE n.id IN $ids AND n.author IS NOT NULL AND NOT ${visibleNode("n")} RETURN n.id AS id`,
+      { ids: [...ids] },
+    );
+    const claims = await this.#store.run(
+      `MATCH ()-[c:${RELATIONSHIPS.claimedBy}]->() WHERE c.id IN $ids AND c.retracted IS NOT NULL RETURN c.id AS id`,
+      { ids: [...ids] },
+    );
+    return new Set([...nodes, ...claims].map((row) => String(row.id)));
   }
 
   async #decisionDates(): Promise<Map<string, number>> {
     const rows = await this.#store.run(
-      `MATCH (d:${LABELS.decision}) WHERE d.at IS NOT NULL RETURN d.id AS id, d.at AS at`,
+      `MATCH (d:${L.decision}) WHERE d.at IS NOT NULL RETURN d.id AS id, d.at AS at`,
     );
     return new Map(rows.map((row) => [String(row.id), Number(row.at)]));
   }
@@ -590,12 +632,11 @@ export function describeEvent(
     case "FactAdded":
       return `Recorded a fact: ${event.body.text}`;
     case "DecisionMade": {
-      const replaced = event.body.supersedes;
-      const date = replaced === undefined ? undefined : decisionDates.get(replaced);
-      const suffix =
-        replaced === undefined
-          ? ""
-          : ` (replaces ${date === undefined ? replaced.slice(0, 8) : showDate(date)})`;
+      const replaced = (event.body.supersedes ?? []).map((id) => {
+        const date = decisionDates.get(id);
+        return date === undefined ? id.slice(0, 8) : showDate(date);
+      });
+      const suffix = replaced.length === 0 ? "" : ` (replaces ${replaced.join(", ")})`;
       return `Recorded a decision: ${event.body.choice}${suffix}`;
     }
     case "WorkItemOpened":
@@ -614,15 +655,10 @@ export function describeEvent(
       return `Handed off: done ${event.body.done}`;
     case "Retracted":
       return `${nameOf(names, event.author)} retracted an item`;
+    default:
+      // A kind from a newer version of Commons, stored but not projected.
+      return `Recorded a ${(event as { kind: string }).kind} event`;
   }
-}
-
-/**
- * The body of a HandedOff event. Core's follow-up renames `left` to
- * `remaining`, so the field name lives only here.
- */
-function handoffBody(task: string, done: string, remaining: string) {
-  return { task, done, left: remaining };
 }
 
 // Core's event fields by the tool argument that carries them.
@@ -636,7 +672,8 @@ const ARGUMENT_NAMES: Record<string, string> = {
   "body.basedOn": "based_on",
   "body.until": "until",
   "body.done": "done",
-  "body.left": "remaining",
+  "body.remaining": "remaining",
+  "body.scope": "scope",
   "body.task": "task",
   agent: "agent",
 };
@@ -679,6 +716,12 @@ function queryWords(query: string): string[] {
     .split(/[^\p{L}\p{N}]+/u)
     .filter((word) => word.length >= 2);
   return [...new Set(words)].slice(0, MAX_LIST_LENGTH);
+}
+
+// How many of the query's words appear in any of the texts.
+function score(words: readonly string[], texts: readonly string[]): number {
+  const lower = texts.map((text) => text.toLowerCase());
+  return words.filter((word) => lower.some((text) => text.includes(word))).length;
 }
 
 function lowerOrNull(text: string | undefined): string | null {

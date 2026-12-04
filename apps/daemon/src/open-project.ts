@@ -42,7 +42,10 @@ export async function openProject(options: {
     );
   }
   const store = relateNodeStore(database.connect());
-  const projector = await Projector.open(store, options.settings.id);
+  const projector = await Projector.open(store, {
+    project: options.settings.id,
+    creator: options.settings.creator,
+  });
   const checkpoint = () => {
     if (file !== ":memory:") {
       database.checkpoint();

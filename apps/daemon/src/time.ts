@@ -1,7 +1,6 @@
 // Parsing and showing times in tool arguments and results.
 
-/** The longest claim Commons makes, matching the limit LLD-02's follow-up adds to core. */
-export const MAX_CLAIM_MS = 7 * 24 * 60 * 60 * 1000;
+import { MAX_CLAIM_MS } from "@commons/core";
 
 const DURATION_PATTERN = /^(\d+)\s*(m|min|minutes?|h|hours?|d|days?)$/i;
 const UNIT_MS: Record<string, number> = { m: 60_000, h: 3_600_000, d: 86_400_000 };

@@ -7,7 +7,9 @@ import { parseArgs } from "node:util";
 import { connectCommand, type Io, mcpCommand, runCommand, UsageError } from "./commands.js";
 import { CommonsHome } from "./home.js";
 
-export const USAGE = `Usage:
+export const USAGE = `commons, from the npm package @commons-memory/cli
+
+Usage:
   commons connect [<invite link>] [--new <name> --goal <text>] [--as <your name>]
   commons run <claude|codex> [--project <id>] [--prompt <text>] [--cwd <dir>]
                              [--adapter <command>] [--show-thinking]

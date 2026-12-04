@@ -115,6 +115,55 @@ describe("tools", () => {
     expect(byId.get(second.id)).toMatchObject({ current: true, supersedes: [first.id] });
   });
 
+  it("decide supersedes a list of decisions, and both stay in the history", async () => {
+    const first = body(await call("decide", { choice: "Render PDFs", reason: "no vendor" }));
+    const second = body(await call("decide", { choice: "Email PDFs", reason: "simple" }));
+    const merged = body(
+      await call("decide", {
+        choice: "Use Stripe invoices",
+        reason: "one vendor for both",
+        supersedes: [first.id, second.id],
+      }),
+    );
+    expect(merged.recorded).toBe(
+      "Recorded a decision: Use Stripe invoices (replaces 2026-12-04, 2026-12-04)",
+    );
+    const found = body(await call("recall", { query: "pdfs stripe" }));
+    const byId = new Map(found.decisions.rows.map((row: { id: string }) => [row.id, row]));
+    expect(byId.get(merged.id)).toMatchObject({
+      current: true,
+      supersedes: [first.id, second.id].sort(),
+    });
+    expect(byId.get(first.id)).toMatchObject({ current: false, superseded_by: [merged.id] });
+    expect(byId.get(second.id)).toMatchObject({ current: false, superseded_by: [merged.id] });
+    const unknown = await call("decide", {
+      choice: "x",
+      reason: "y",
+      supersedes: [first.id, "c".repeat(64)],
+    });
+    expect(unknown.text).toBe(
+      `No decision has id "${"c".repeat(64)}". Call recall with words from that decision to find its id.`,
+    );
+  });
+
+  it("remember keeps a fact private by default, and project when asked", async () => {
+    const mine = body(await call("remember", { text: "Mine only", source: SOURCE }));
+    expect(mine.scope).toBe("private");
+    const shared = body(
+      await call("remember", { text: "For everyone", source: SOURCE, scope: "project" }),
+    );
+    expect(shared.scope).toBe("project");
+    const found = body(await call("recall", { query: "mine everyone" }));
+    expect(
+      Object.fromEntries(
+        found.facts.rows.map((row: { text: string; scope: string }) => [row.text, row.scope]),
+      ),
+    ).toEqual({ "Mine only": "private", "For everyone": "project" });
+    expect((await call("remember", { text: "x", source: SOURCE, scope: "team" })).isError).toBe(
+      true,
+    );
+  });
+
   it("recall as_of shows a decision as current before it was superseded", async () => {
     const first = body(await call("decide", { choice: "Ship PDFs", reason: "simple" }));
     clock = TEST_NOW + 1_000_000;
