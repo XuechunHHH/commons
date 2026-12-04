@@ -2,7 +2,7 @@
 
 Open a URL, and your agents and your teammates' agents share one memory, live, even offline, with no account and no server reading your data.
 
-> Status: in development. Commons launches as a public beta for the Relate by Neo4j hackathon (Dec 11, 2026). This repo is private until then.
+> Status: in development. Commons launches as a public beta for the Relate by Neo4j hackathon on Dec 11, 2026, when this repo becomes public.
 
 ## Use case
 
@@ -24,12 +24,27 @@ Commons gives a project one shared memory that every agent and every teammate re
 
 ## Setup and run
 
-Coming with the launch. The product runs entirely in the browser, so trying it will take no install.
+Coming with the launch, in two ways:
+
+- **Try it in the browser:** open the website. No install and no sign-up.
+- **Run it from a clone:** install steps and one command that starts the same app locally.
+
+The core product needs no API key. The optional built-in assistant uses your own key, and this section will name the provider, the model, and where you enter the key.
 
 ## Where the data lives
 
 The sample project's store will be committed at `data/billing-rewrite.rl`.
 
+## What Commons uses
+
+- **Relate capabilities:** single-file stores, the WebAssembly build in the browser, the Node.js build, Cypher queries, vector search combined with traversals, and transactions for concurrent writes.
+- **Third-party tools:** listed with their licenses in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- **AI use:** Commons is built with AI coding agents, which a person directs and reviews. A full statement ships with the launch.
+
+## Prior work
+
+Commons is a new project, started on Dec 4, 2026. It reuses no earlier code.
+
 ## License
 
-Apache-2.0
+Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
