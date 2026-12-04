@@ -3,7 +3,7 @@
 // `IndexedDbSecretStore`; the daemon's file store (`~/.commons/keys.json`,
 // mode 0600) belongs in the Node app (LLD-03) and implements this interface.
 
-import { fromUtf8, utf8 } from "./bytes.js";
+import { HASH_BYTES, parseDecryptedJson, utf8 } from "./bytes.js";
 import { canonicalBytes } from "./canonical.js";
 import {
   type DeviceKeys,
@@ -12,7 +12,7 @@ import {
   SYMMETRIC_KEY_BYTES,
 } from "./keys.js";
 import { getSodium } from "./sodium.js";
-import { checkBase64UrlId, checkEpoch, checkLength } from "./validate.js";
+import { checkBase64Url, checkEpoch, checkLength, checkProjectId } from "./validate.js";
 
 /** A store of named secret byte strings. */
 export interface SecretStore {
@@ -24,16 +24,21 @@ export interface SecretStore {
 /** The name device keys are stored under. */
 export const DEVICE_KEYS_SECRET = "device-keys";
 
-/** The name the project key of one epoch is stored under. */
-export function projectKeySecretName(project: string, epoch: number): string {
-  checkBase64UrlId(project, "project");
+/** The name one project key is stored under. */
+export async function projectKeySecretName(
+  project: string,
+  epoch: number,
+  keyId: string,
+): Promise<string> {
+  checkProjectId(project);
   checkEpoch(epoch);
-  return `project-key/${project}/${epoch}`;
+  await checkBase64Url(keyId, "keyId", HASH_BYTES);
+  return `project-key/${project}/${epoch}/${keyId}`;
 }
 
 export async function saveDeviceKeys(store: SecretStore, keys: DeviceKeys): Promise<void> {
   const sodium = await getSodium();
-  const bytes = canonicalBytes({ ...(await exportDeviceKeys(keys)) });
+  const bytes = canonicalBytes(await exportDeviceKeys(keys));
   try {
     await store.put(DEVICE_KEYS_SECRET, bytes);
   } finally {
@@ -49,7 +54,7 @@ export async function loadDeviceKeys(store: SecretStore): Promise<DeviceKeys | u
     return undefined;
   }
   try {
-    return await importDeviceKeys(JSON.parse(fromUtf8(bytes)));
+    return await importDeviceKeys(parseDecryptedJson(bytes, "stored device keys"));
   } finally {
     sodium.memzero(bytes);
   }
@@ -59,18 +64,20 @@ export async function saveProjectKey(
   store: SecretStore,
   project: string,
   epoch: number,
+  keyId: string,
   key: Uint8Array,
 ): Promise<void> {
   checkLength(key, SYMMETRIC_KEY_BYTES, "project key");
-  await store.put(projectKeySecretName(project, epoch), key);
+  await store.put(await projectKeySecretName(project, epoch, keyId), key);
 }
 
 export async function loadProjectKey(
   store: SecretStore,
   project: string,
   epoch: number,
+  keyId: string,
 ): Promise<Uint8Array | undefined> {
-  const key = await store.get(projectKeySecretName(project, epoch));
+  const key = await store.get(await projectKeySecretName(project, epoch, keyId));
   if (key !== undefined) {
     checkLength(key, SYMMETRIC_KEY_BYTES, "project key");
   }

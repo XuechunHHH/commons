@@ -13,28 +13,29 @@ import {
 import {
   type Envelope,
   envelopeDigest,
+  envelopeHash,
   type KeyRecord,
+  keyRecordDigest,
   MAX_EVENT_BYTES,
-  openEnvelope,
   sealEnvelope,
+  sealEnvelopeWith,
   verifyEnvelopeSignature,
+  verifyKeyRecord,
 } from "./envelope.js";
-import { generateProjectKey } from "./keys.js";
+import { deviceIdOf, generateProjectKey, type SigningKeyPair } from "./keys.js";
 import { getSodium } from "./sodium.js";
 
 const BODY = { type: "FactAdded", text: "The relay stores ciphertext only", source: "test" };
 
 let project: TestProject;
 let ana: TestMember;
-let devices: Map<string, string[]>;
 let envelope: Envelope;
 let keyRecord: KeyRecord;
 let eventBytes: Uint8Array;
 
 beforeAll(async () => {
-  project = await newProject();
   ana = await newMember();
-  devices = new Map([[ana.memberId, [ana.deviceId]]]);
+  project = await newProject(ana);
   ({ envelope, keyRecord, eventBytes } = await sealTestEvent(
     project,
     0,
@@ -45,7 +46,7 @@ beforeAll(async () => {
 });
 
 function open(env: unknown, record: unknown = keyRecord) {
-  return openTestEvent(project.project, project.keys, devices, env, record);
+  return openTestEvent(project, env, record);
 }
 
 /** Flips one bit of byte `index` of a base64url field. */
@@ -55,26 +56,50 @@ async function flipByte(text: string, index: number): Promise<string> {
   return toBase64Url(bytes);
 }
 
-/** Signs a changed envelope with Ana's real key, so only the AEAD can catch the change. */
-async function resign(changed: Envelope): Promise<Envelope> {
+/** Signs a changed envelope with a real key, so only a later check can catch the change. */
+async function resign(changed: Envelope, signer: SigningKeyPair = ana.keys.sign) {
   const sodium = await getSodium();
   const digest = await envelopeDigest(
     changed,
     await fromBase64Url(changed.nonce, "nonce"),
     await fromBase64Url(changed.ciphertext, "ciphertext"),
   );
-  const sig = sodium.crypto_sign_detached(digest, ana.keys.sign.secretKey);
-  return { ...changed, sig: await toBase64Url(sig) };
+  return {
+    ...changed,
+    sig: await toBase64Url(sodium.crypto_sign_detached(digest, signer.secretKey)),
+  };
+}
+
+/** Signs a changed key record with a real key. */
+async function resignRecord(
+  changed: KeyRecord,
+  projectId: string,
+  signer: SigningKeyPair = ana.keys.sign,
+): Promise<KeyRecord> {
+  const sodium = await getSodium();
+  const digest = await keyRecordDigest(
+    projectId,
+    changed.epoch,
+    changed.keyId,
+    changed.eventId,
+    changed.device,
+    await fromBase64Url(changed.wrappedKey, "wrappedKey"),
+  );
+  return {
+    ...changed,
+    sig: await toBase64Url(sodium.crypto_sign_detached(digest, signer.secretKey)),
+  };
 }
 
 describe("round trip", () => {
-  it("opens to the same event bytes, author, and device", async () => {
+  it("opens to the same event bytes, author, device, and key ID", async () => {
     const opened = await open(envelope);
     expect(opened.eventBytes).toEqual(eventBytes);
     expect(opened.eventBytes).toEqual(canonicalBytes(BODY));
     expect(opened.author).toBe(ana.memberId);
     expect(opened.device).toBe(ana.deviceId);
-    expect(opened.eventId).toBe(envelope.eventId);
+    expect(opened.keyId).toBe(envelope.keyId);
+    expect(opened.via).toBe("device");
   });
 
   it("uses a fresh nonce and event key for every seal", async () => {
@@ -84,13 +109,17 @@ describe("round trip", () => {
     expect(again.keyRecord.wrappedKey).not.toBe(keyRecord.wrappedKey);
   });
 
-  it("verifies the signature with no secrets, as a relay does", async () => {
+  it("verifies both signatures with no secrets, as a relay does", async () => {
     expect(await verifyEnvelopeSignature(envelope)).toBe(true);
+    expect(await verifyKeyRecord(keyRecord, project.project)).toBe(true);
+    expect(await verifyKeyRecord(keyRecord, (await newProject()).project)).toBe(false);
   });
 
-  it("ignores unknown fields on the wire", async () => {
-    const opened = await open({ ...envelope, extra: "ignored" });
+  it("ignores unknown fields when opening and hashing", async () => {
+    const extra = { ...envelope, extra: "ignored" };
+    const opened = await open(extra, { ...keyRecord, extra: 1 });
     expect(opened.eventBytes).toEqual(eventBytes);
+    expect(await envelopeHash(extra)).toBe(await envelopeHash(envelope));
   });
 });
 
@@ -99,7 +128,7 @@ describe("tampering", () => {
     for (let i = 0; i < 24; i++) {
       const changed = { ...envelope, nonce: await flipByte(envelope.nonce, i) };
       expect(await verifyEnvelopeSignature(changed)).toBe(false);
-      await expect(open(changed)).rejects.toBeInstanceOf(CryptoVerifyError);
+      await expect(open(changed)).rejects.toThrow("envelope signature does not verify");
       await expect(open(await resign(changed))).rejects.toThrow("event does not decrypt");
     }
   });
@@ -109,7 +138,7 @@ describe("tampering", () => {
     for (let i = 0; i < length; i++) {
       const changed = { ...envelope, ciphertext: await flipByte(envelope.ciphertext, i) };
       expect(await verifyEnvelopeSignature(changed)).toBe(false);
-      await expect(open(changed)).rejects.toBeInstanceOf(CryptoVerifyError);
+      await expect(open(changed)).rejects.toThrow("envelope signature does not verify");
       await expect(open(await resign(changed))).rejects.toThrow("event does not decrypt");
     }
   });
@@ -118,67 +147,146 @@ describe("tampering", () => {
     for (let i = 0; i < 64; i++) {
       const changed = { ...envelope, sig: await flipByte(envelope.sig, i) };
       expect(await verifyEnvelopeSignature(changed)).toBe(false);
-      await expect(open(changed)).rejects.toThrow("signature does not verify");
+      await expect(open(changed)).rejects.toThrow("envelope signature does not verify");
     }
   });
 
-  it("fails when the associated data changes: project, epoch, or event ID", async () => {
-    const other = (await newProject()).project;
-    const changes: Envelope[] = [
-      { ...envelope, epoch: 1 },
-      { ...envelope, eventId: `${envelope.eventId}x` },
-    ];
-    for (const changed of changes) {
-      expect(await verifyEnvelopeSignature(changed)).toBe(false);
-      await expect(open(changed)).rejects.toBeInstanceOf(CryptoVerifyError);
-      // Re-signed and with a key record to match, the AEAD still rejects it.
-      const record = { ...keyRecord, epoch: changed.epoch, eventId: changed.eventId };
-      const keys = new Map([[changed.epoch, project.keys.get(0) as Uint8Array]]);
-      await expect(
-        openTestEvent(project.project, keys, devices, await resign(changed), record),
-      ).rejects.toBeInstanceOf(CryptoVerifyError);
+  it("fails when any byte of the wrapped key is flipped: nonce, key, or tag", async () => {
+    const length = (await fromBase64Url(keyRecord.wrappedKey, "wrappedKey")).length;
+    expect(length).toBe(24 + 32 + 16);
+    for (let i = 0; i < length; i++) {
+      const changed = { ...keyRecord, wrappedKey: await flipByte(keyRecord.wrappedKey, i) };
+      expect(await verifyKeyRecord(changed, project.project)).toBe(false);
+      await expect(open(envelope, changed)).rejects.toThrow("key record signature does not verify");
+      await expect(open(envelope, await resignRecord(changed, project.project))).rejects.toThrow(
+        "event key does not decrypt",
+      );
     }
-    const moved = { ...envelope, project: other };
-    expect(await verifyEnvelopeSignature(moved)).toBe(false);
-    await expect(
-      openTestEvent(other, project.keys, devices, await resign(moved), keyRecord),
-    ).rejects.toThrow("does not decrypt");
+  });
+
+  it("binds project, epoch, key ID, and event ID in the event's associated data", async () => {
+    // For each change, wrap the same event key under the changed context, so
+    // the key record opens, then reuse the original ciphertext and nonce. Only
+    // the event AEAD's associated data can catch it.
+    const sodium = await getSodium();
+    const eventKey = sodium.randombytes_buf(32);
+    const nonce = sodium.randombytes_buf(24);
+    const keyNonce = sodium.randombytes_buf(24);
+    const base = {
+      eventBytes,
+      eventId: await testEventId(eventBytes),
+      project: project.project,
+      epoch: 0,
+      author: ana.memberId,
+      signer: ana.keys.sign,
+      projectKey: project.keys.get(0) as Uint8Array,
+    };
+    const original = await sealEnvelopeWith(base, { eventKey, nonce, keyNonce });
+    await expect(open(original.envelope, original.keyRecord)).resolves.toBeDefined();
+
+    const otherProject = await newProject(ana);
+    const epochOneKey = await generateProjectKey();
+    const otherKey = await generateProjectKey();
+    const cases = [
+      {
+        name: "epoch",
+        target: project,
+        keys: new Map([[1, epochOneKey]]),
+        change: { epoch: 1, projectKey: epochOneKey },
+      },
+      {
+        name: "key ID",
+        target: project,
+        keys: new Map([[0, otherKey]]),
+        change: { projectKey: otherKey },
+      },
+      {
+        name: "event ID",
+        target: project,
+        keys: project.keys,
+        change: { eventId: "0".repeat(64) },
+      },
+      {
+        name: "project",
+        target: otherProject,
+        keys: otherProject.keys,
+        change: {
+          project: otherProject.project,
+          projectKey: otherProject.keys.get(0) as Uint8Array,
+        },
+      },
+    ];
+    for (const { name, target, keys, change } of cases) {
+      const reframed = await sealEnvelopeWith(
+        { ...base, ...change },
+        { eventKey, nonce, keyNonce },
+      );
+      const forged = await resign({
+        ...reframed.envelope,
+        ciphertext: original.envelope.ciphertext,
+      });
+      const registry = target.registry;
+      registry.addDevice(ana.memberId, ana.deviceId, 0);
+      await expect(
+        openTestEvent({ ...target, keys }, forged, reframed.keyRecord),
+        name,
+      ).rejects.toThrow("event does not decrypt");
+    }
   });
 
   it("fails when the author or device field changes", async () => {
     const bob = await newMember();
-    const asBob = { ...envelope, author: bob.memberId };
-    expect(await verifyEnvelopeSignature(asBob)).toBe(false);
+    expect(await verifyEnvelopeSignature({ ...envelope, author: bob.memberId })).toBe(false);
     const byBobsDevice = { ...envelope, device: bob.deviceId };
     expect(await verifyEnvelopeSignature(byBobsDevice)).toBe(false);
-    await expect(open(byBobsDevice)).rejects.toThrow("signature does not verify");
+    await expect(open(byBobsDevice)).rejects.toThrow("envelope signature does not verify");
+  });
+
+  it("does not verify a field whose type changed, such as a string epoch", async () => {
+    // The field encoding is typed, and the envelope is parsed before verifying.
+    expect(await verifyEnvelopeSignature({ ...envelope, epoch: "\u0000".repeat(8) })).toBe(false);
   });
 
   it("fails when the device does not belong to the author", async () => {
     const mallory = await newMember();
     const forged = await sealTestEvent(project, 0, ana.memberId, mallory.keys.sign, BODY);
     await expect(open(forged.envelope, forged.keyRecord)).rejects.toThrow(
-      "does not belong to its author",
+      "may not sign for its author",
     );
   });
 
-  it("fails when the key record belongs to another event", async () => {
+  it("fails when the key record belongs to another event or another device", async () => {
     const other = await sealTestEvent(project, 0, ana.memberId, ana.keys.sign, { n: 2 });
     await expect(open(envelope, other.keyRecord)).rejects.toThrow("key record does not match");
     const relabelled = { ...other.keyRecord, eventId: envelope.eventId };
-    await expect(open(envelope, relabelled)).rejects.toThrow("event key does not decrypt");
+    await expect(open(envelope, relabelled)).rejects.toThrow(
+      "key record signature does not verify",
+    );
+    await expect(open(envelope, await resignRecord(relabelled, project.project))).rejects.toThrow(
+      "event key does not decrypt",
+    );
+    // A record signed by another device, for this event, is refused.
+    const mallory = await newMember();
+    const byMallory = await resignRecord(
+      { ...keyRecord, device: mallory.deviceId },
+      project.project,
+      mallory.keys.sign,
+    );
+    expect(await verifyKeyRecord(byMallory, project.project)).toBe(true);
+    await expect(open(envelope, byMallory)).rejects.toThrow("key record does not match");
+    const claimsAna = await resignRecord(keyRecord, project.project, mallory.keys.sign);
+    await expect(open(envelope, claimsAna)).rejects.toThrow("key record signature does not verify");
   });
 
   it("fails when the event ID does not match the plaintext", async () => {
-    const projectKey = project.keys.get(0) as Uint8Array;
     const sealed = await sealEnvelope({
       eventBytes: canonicalBytes(BODY),
-      eventId: "ev-not-the-hash",
+      eventId: "f".repeat(64),
       project: project.project,
       epoch: 0,
       author: ana.memberId,
       signer: ana.keys.sign,
-      projectKey,
+      projectKey: project.keys.get(0) as Uint8Array,
     });
     await expect(open(sealed.envelope, sealed.keyRecord)).rejects.toThrow(
       "event ID does not match",
@@ -186,20 +294,28 @@ describe("tampering", () => {
   });
 
   it("rejects malformed envelopes with a format error", async () => {
-    await expect(open({ ...envelope, v: 2 })).rejects.toBeInstanceOf(CryptoFormatError);
-    await expect(open({ ...envelope, epoch: -1 })).rejects.toBeInstanceOf(CryptoFormatError);
-    await expect(open({ ...envelope, nonce: "AAAA" })).rejects.toBeInstanceOf(CryptoFormatError);
-    await expect(open({ ...envelope, sig: "not base64!" })).rejects.toBeInstanceOf(
+    for (const bad of [
+      { ...envelope, v: 2 },
+      { ...envelope, epoch: -1 },
+      { ...envelope, nonce: "AAAA" },
+      { ...envelope, sig: "not base64!" },
+      { ...envelope, eventId: "ev-1" },
+      { ...envelope, keyId: "AAAA" },
+      { ...envelope, ciphertext: "AAAA" },
+      null,
+    ]) {
+      await expect(open(bad)).rejects.toBeInstanceOf(CryptoFormatError);
+    }
+    await expect(open(envelope, { ...keyRecord, wrappedKey: "AAAA" })).rejects.toBeInstanceOf(
       CryptoFormatError,
     );
-    await expect(open(null)).rejects.toBeInstanceOf(CryptoFormatError);
   });
 
   it("refuses to seal an event larger than the limit", async () => {
     await expect(
       sealEnvelope({
         eventBytes: new Uint8Array(MAX_EVENT_BYTES + 1),
-        eventId: "ev-big",
+        eventId: "a".repeat(64),
         project: project.project,
         epoch: 0,
         author: ana.memberId,
@@ -212,22 +328,93 @@ describe("tampering", () => {
 
 describe("wrong key", () => {
   it("a non-member with another project key cannot decrypt", async () => {
-    const strangerKeys = new Map([[0, await generateProjectKey()]]);
+    const strangerKey = await generateProjectKey();
     await expect(
-      openTestEvent(project.project, strangerKeys, devices, envelope, keyRecord),
-    ).rejects.toThrow("event key does not decrypt");
+      openTestEvent(project, envelope, keyRecord, { projectKeyFor: () => strangerKey }),
+    ).rejects.toThrow("does not have the envelope's key ID");
   });
 
-  it("a device with no key for the epoch cannot decrypt", async () => {
+  it("a device with no key for the epoch and key ID cannot decrypt", async () => {
     await expect(
-      openEnvelope({
-        envelope,
-        keyRecord,
-        project: project.project,
-        projectKeyForEpoch: () => undefined,
-        isAuthorDevice: () => true,
-        eventIdOf: testEventId,
-      }),
-    ).rejects.toThrow("no project key for this epoch");
+      openTestEvent(project, envelope, keyRecord, { projectKeyFor: () => undefined }),
+    ).rejects.toThrow("no project key for this epoch and key ID");
+  });
+});
+
+describe("writes are bound to the epoch", () => {
+  it("rejects a removed device for epochs from its removal on, not before", async () => {
+    const bob = await newMember();
+    const p = await newProject(ana, [bob]);
+    p.keys.set(1, await generateProjectKey());
+    p.registry.removeDevice(bob.deviceId, 1);
+    const old = await sealTestEvent(p, 0, bob.memberId, bob.keys.sign, { n: "old" });
+    await expect(openTestEvent(p, old.envelope, old.keyRecord)).resolves.toBeDefined();
+    const late = await sealTestEvent(p, 1, bob.memberId, bob.keys.sign, { n: "late" });
+    await expect(openTestEvent(p, late.envelope, late.keyRecord)).rejects.toThrow(
+      "may not sign for its author in this epoch",
+    );
+  });
+
+  it("lets an invite key sign only one MemberAdded, in its epoch", async () => {
+    const p = await newProject(ana);
+    const invite = await newMember();
+    const joiner = await newMember();
+    p.registry.addInvite(invite.deviceId, 0);
+    const fact = await sealTestEvent(p, 0, joiner.memberId, invite.keys.sign, BODY);
+    await expect(openTestEvent(p, fact.envelope, fact.keyRecord)).rejects.toThrow(
+      "an invite key may sign only a MemberAdded for its author",
+    );
+    // A MemberAdded that adds someone other than its author is refused too.
+    const other = await sealTestEvent(p, 0, joiner.memberId, invite.keys.sign, {
+      type: "MemberAdded",
+      member: (await newMember()).memberId,
+    });
+    await expect(openTestEvent(p, other.envelope, other.keyRecord)).rejects.toThrow(
+      "an invite key may sign only a MemberAdded for its author",
+    );
+    // An invite key cannot speak for an existing member.
+    const asAna = await sealTestEvent(p, 0, ana.memberId, invite.keys.sign, {
+      type: "MemberAdded",
+      member: ana.memberId,
+    });
+    await expect(openTestEvent(p, asAna.envelope, asAna.keyRecord)).rejects.toThrow(
+      "may not sign for its author",
+    );
+    const join = await sealTestEvent(p, 0, joiner.memberId, invite.keys.sign, {
+      type: "MemberAdded",
+      member: joiner.memberId,
+    });
+    const opened = await openTestEvent(p, join.envelope, join.keyRecord);
+    expect(opened.via).toBe("invite");
+    p.registry.spendInvite(invite.deviceId);
+    const again = await sealTestEvent(p, 0, joiner.memberId, invite.keys.sign, {
+      type: "MemberAdded",
+      member: "someone-else",
+    });
+    await expect(openTestEvent(p, again.envelope, again.keyRecord)).rejects.toThrow(
+      "may not sign for its author",
+    );
+    p.keys.set(1, await generateProjectKey());
+    p.registry.addInvite((await newMember()).deviceId, 0);
+    expect(p.registry.authorize(joiner.memberId, invite.deviceId, 1)).toBe(false);
+  });
+
+  it("refuses a device registered to another member", async () => {
+    const bob = await newMember();
+    expect(() => project.registry.addDevice(bob.memberId, ana.deviceId, 0)).toThrow(
+      CryptoFormatError,
+    );
+    expect(await deviceIdOf(ana.keys.sign.publicKey)).toBe(ana.deviceId);
+  });
+});
+
+describe("retracted events", () => {
+  it("are never opened, even with a valid key record", async () => {
+    await expect(
+      openTestEvent(project, envelope, keyRecord, { isRetracted: () => true }),
+    ).rejects.toBeInstanceOf(CryptoVerifyError);
+    await expect(
+      openTestEvent(project, envelope, keyRecord, { isRetracted: () => true }),
+    ).rejects.toThrow("event was retracted");
   });
 });
