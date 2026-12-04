@@ -375,7 +375,7 @@ describe("resources", () => {
       expect.objectContaining({ choice: "Use Stripe", reason: "fast", by: "Ana" }),
     ]);
     expect(await read(RESOURCE_URIS.rules)).toContain(
-      "Agents may not edit, move, or delete credentials",
+      "An agent stops before changing credential files",
     );
   });
 });

@@ -16,10 +16,11 @@ import {
   type RequestPermissionResponse,
   type Stream,
 } from "@agentclientprotocol/sdk";
+import { decidePermission, rulesText } from "@commons/core/work";
 import type { WrittenEvent } from "../event-writer.js";
 import { MCP_SERVER_VERSION } from "../mcp.js";
 import { MAX_ROW_LIMIT, type ProjectMemory, withOrigin } from "../memory.js";
-import { commandOf, matchPermissionRule, pathsOf, rulesText } from "../template.js";
+import { commandOf, pathsOf, ruleCoversTool } from "../template.js";
 import { showTime } from "../time.js";
 import { bestTaskMatch, draftHandoff } from "./plan.js";
 import { type QuestionBroker, YES_NO } from "./questions.js";
@@ -265,16 +266,17 @@ export class AgentSession {
       ...pathsOf(input),
     ];
     const command = commandOf(input);
-    const match = matchPermissionRule(this.#options.memory.settings.template.rules, {
-      kind: toolCall.kind ?? row?.kind,
-      title,
-      paths,
-      input,
-    });
-    // A card a rule matched never offers "allow always", so one click cannot
-    // stop the agent from asking about credentials again.
+    const tool = toolCall.kind ?? row?.kind;
+    const rules = this.#options.memory.settings.template.rules;
+    const decision = decidePermission(rules, { tool, title, paths, input });
+    // "Allow always" is never offered when a rule matched, or when any rule
+    // covers this tool: the agent would remember it and stop asking, so a
+    // later request that an ask-before or always-reject rule would catch
+    // would never reach Commons. A rule's answer always wins that way.
     const offered =
-      match === undefined ? options : options.filter((option) => option.kind !== "allow_always");
+      decision.rule !== null || ruleCoversTool(rules, tool)
+        ? options.filter((option) => option.kind !== "allow_always")
+        : options;
     const card = {
       id: toolCall.toolCallId,
       title,
@@ -286,7 +288,7 @@ export class AgentSession {
         kind: option.kind,
       })),
     };
-    if (match?.answer === "reject") {
+    if (decision.answer === "reject") {
       // Prefer reject_once, so a rule never makes the agent refuse a tool for good.
       const option =
         options.find((candidate) => candidate.kind === "reject_once") ??
@@ -294,10 +296,16 @@ export class AgentSession {
       if (option !== undefined) {
         this.view.permission({
           ...card,
-          answer: { optionId: option.optionId, by: "rule", rule: match.rule.id },
+          answer: { optionId: option.optionId, by: "rule", rule: decision.rule.id },
         });
+        const why =
+          decision.failedClosed === "input-cut"
+            ? " The request was too long to check whole, so the rule applied."
+            : decision.failedClosed === "time-budget"
+              ? " Checking the request took too long, so the rule applied."
+              : "";
         this.view.notice(
-          `The "${match.rule.id}" rule rejected: ${title}. ${match.rule.text} If you want it done, make the change yourself.`,
+          `The "${decision.rule.id}" rule rejected: ${title}. ${decision.rule.reason}${why} If you want it done, make the change yourself.`,
         );
         return { outcome: { outcome: "selected", optionId: option.optionId } };
       }
@@ -308,7 +316,7 @@ export class AgentSession {
     const details = [
       ...(command === undefined ? [] : [`\n  Command: ${command}`]),
       ...(card.paths === undefined ? [] : [`\n  Files: ${card.paths.join(", ")}`]),
-      ...(match === undefined ? [] : [`\n  Rule: ${match.rule.text}`]),
+      ...(decision.rule === null ? [] : [`\n  Rule: ${decision.rule.reason}`]),
     ].join("");
     const choice = await this.#options.questions.ask(
       {

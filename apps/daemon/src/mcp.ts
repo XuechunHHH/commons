@@ -3,6 +3,7 @@
 // with row limits, and errors say how to fix the call.
 
 import { DEFAULT_FACT_SCOPE, FACT_SCOPES, SOURCE_KINDS, TASK_STATUSES } from "@commons/core";
+import { rulesText } from "@commons/core/work";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
@@ -13,7 +14,6 @@ import {
   ToolError,
   withOrigin,
 } from "./memory.js";
-import { rulesText } from "./template.js";
 
 /** The MCP server name agents see, so Claude Code names tools `mcp__commons__<tool>`. */
 export const MCP_SERVER_NAME = "commons";

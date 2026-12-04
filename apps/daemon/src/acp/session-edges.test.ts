@@ -12,12 +12,13 @@ import {
   type RequestPermissionResponse,
   type SessionUpdate,
 } from "@agentclientprotocol/sdk";
+import { MAX_REQUEST_TEXT_LENGTH, SIMPLE_TEMPLATE } from "@commons/core/work";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createMcpServer } from "../mcp.js";
 import type { ProjectMemory } from "../memory.js";
-import { DEFAULT_TEMPLATE, type Template } from "../template.js";
+import type { Template } from "../template.js";
 import { openTestProject, TEST_SETTINGS } from "../test-support.js";
 import { type Answerer, type Question, QuestionBroker } from "./questions.js";
 import { AgentSession } from "./session.js";
@@ -35,7 +36,12 @@ type Turn = (context: {
   sessionId: string;
   send: (update: SessionUpdate) => Promise<void>;
   ask: (
-    toolCall: { toolCallId: string; title?: string; kind?: "edit" | "execute" },
+    toolCall: {
+      toolCallId: string;
+      title?: string;
+      kind?: "edit" | "execute" | "read";
+      locations?: { path: string }[];
+    },
     signal?: AbortSignal,
   ) => Promise<RequestPermissionResponse>;
   cancelled: Promise<void>;
@@ -131,7 +137,11 @@ describe("permission requests", () => {
   it("meet the rules even with no tool call before them and no kind", async () => {
     let response: RequestPermissionResponse | undefined;
     const session = await start(async ({ ask }) => {
-      response = await ask({ toolCallId: "x", title: "Edit .env" });
+      response = await ask({
+        toolCallId: "x",
+        title: "Edit .env",
+        locations: [{ path: "/repo/.env" }],
+      });
       return "end_turn";
     });
     await session.prompt("go");
@@ -178,16 +188,17 @@ describe("permission requests", () => {
     expect(session.view.state.permissions[0]?.answer).toEqual({ optionId: null, by: "cancelled" });
   });
 
-  it("never offer allow always on a card a rule matched, and show the raw command", async () => {
+  it("never offer allow always for a tool a rule covers, and show the raw command", async () => {
     answerer.answers.set("permission", "allow");
     const template: Template = {
-      ...DEFAULT_TEMPLATE,
+      ...SIMPLE_TEMPLATE,
       rules: [
-        ...DEFAULT_TEMPLATE.rules,
+        ...SIMPLE_TEMPLATE.rules,
         {
           id: "deploys",
-          text: "Ask before deploying.",
-          permission: { kinds: ["execute"], matches: ["deploy"], answer: "ask" },
+          kind: "ask-before",
+          match: { tools: ["execute"], text: ["deploy"] },
+          reason: "An agent asks before deploying.",
         },
       ],
     };
@@ -201,19 +212,47 @@ describe("permission requests", () => {
           rawInput: { command: "./deploy.sh --prod" },
         });
         await ask({ toolCallId: "d" });
+        // Another command: no rule matched, but the deploy rule covers execute.
         await ask({ toolCallId: "t", title: "npm test", kind: "execute" });
+        // A read: no rule covers it, so "allow always" is offered.
+        await ask({ toolCallId: "r", title: "Read notes.md", kind: "read" });
         return "end_turn";
       },
       { template },
     );
     await session.prompt("go");
-    const [deploy, test] = answerer.asked;
+    const [deploy, test, read] = answerer.asked;
     expect(deploy?.choices.map((choice) => choice.id)).toEqual(["allow", "reject"]);
     expect(deploy?.text).toBe(
-      "claude asks to run: Run a script\n  Command: ./deploy.sh --prod\n  Rule: Ask before deploying.",
+      "claude asks to run: Run a script\n  Command: ./deploy.sh --prod\n  Rule: An agent asks before deploying.",
     );
-    expect(test?.choices.map((choice) => choice.id)).toEqual(["allow", "always", "reject"]);
+    expect(test?.choices.map((choice) => choice.id)).toEqual(["allow", "reject"]);
+    expect(read?.choices.map((choice) => choice.id)).toEqual(["allow", "always", "reject"]);
     expect(session.view.state.permissions[0]?.command).toBe("./deploy.sh --prod");
+  });
+
+  it("reject a padded command the template rejects, and say why", async () => {
+    const notices: string[] = [];
+    let response: RequestPermissionResponse | undefined;
+    const session = await start(async ({ send, ask }) => {
+      await send({
+        sessionUpdate: "tool_call",
+        toolCallId: "p",
+        title: "Run",
+        kind: "execute",
+        rawInput: { command: `${" ".repeat(MAX_REQUEST_TEXT_LENGTH)}cat .env` },
+      });
+      response = await ask({ toolCallId: "p" });
+      return "end_turn";
+    });
+    session.view.subscribe((event) => {
+      if (event.type === "notice") {
+        notices.push(event.text);
+      }
+    });
+    await session.prompt("go");
+    expect(response).toEqual({ outcome: { outcome: "selected", optionId: "reject" } });
+    expect(notices[0]).toContain("The request was too long to check whole, so the rule applied.");
   });
 });
 

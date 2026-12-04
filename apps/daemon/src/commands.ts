@@ -48,6 +48,7 @@ import {
   randomProjectId,
   resolveProject,
 } from "./project.js";
+import { builtInTemplate, DEFAULT_TEMPLATE, TEMPLATE_IDS } from "./template.js";
 import { randomToken } from "./tokens.js";
 
 /** Thrown for a mistake in how a command was called. The CLI prints it and exits with code 2. */
@@ -141,11 +142,21 @@ function checkProjectText(value: string, flag: string, max: number, required: bo
  */
 export async function connectCommand(
   home: CommonsHome,
-  options: { invite?: string; newName?: string; goal?: string; as?: string },
+  options: { invite?: string; newName?: string; goal?: string; as?: string; template?: string },
   io: Io,
 ): Promise<number> {
-  if (options.goal !== undefined && options.newName === undefined) {
-    throw new UsageError("--goal goes with --new, which names the project to create.");
+  for (const [flag, value] of [
+    ["--goal", options.goal],
+    ["--template", options.template],
+  ] as const) {
+    if (value !== undefined && options.newName === undefined) {
+      throw new UsageError(`${flag} goes with --new, which names the project to create.`);
+    }
+  }
+  const template =
+    options.template === undefined ? DEFAULT_TEMPLATE : builtInTemplate(options.template);
+  if (template === undefined) {
+    throw new UsageError(`--template must be one of: ${TEMPLATE_IDS.join(", ")}.`);
   }
   const name =
     options.newName === undefined
@@ -200,11 +211,12 @@ export async function connectCommand(
     name,
     goal,
     creator: identity.memberId,
+    template,
   });
   const project = await openProject({ home, settings, identity });
   await project.memory.addMember(identity.name);
   project.checkpoint();
-  out(`Created project "${settings.name}" (${settings.id}).`);
+  out(`Created project "${settings.name}" (${settings.id}) from the "${template.name}" template.`);
   out("Next: commons run claude   (or: commons run codex)");
   out(`Other MCP agents: commons mcp --project ${settings.id}`);
   return 0;

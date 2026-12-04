@@ -4,6 +4,7 @@
 import { readFileSync } from "node:fs";
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { decidePermission } from "@commons/core/work";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   AGENT_ADAPTERS,
@@ -22,66 +23,55 @@ import { IdentityFileError, MemberNameError, PlaceholderIdentityStore } from "./
 import { randomProjectId } from "./project.js";
 import { findSecret } from "./secrets.js";
 import {
+  builtInTemplate,
   commandOf,
   DEFAULT_TEMPLATE,
-  matchPermissionRule,
   pathsOf,
-  patternProblem,
-  templateSchema,
+  ruleCoversTool,
+  templateFromSettings,
 } from "./template.js";
 import { temporaryHome } from "./test-support.js";
 import { parseUntil } from "./time.js";
 
-describe("template rules", () => {
-  const rules = DEFAULT_TEMPLATE.rules;
-
-  it("reject a change to credentials, by title, path, or input", () => {
-    expect(matchPermissionRule(rules, { kind: "edit", title: "Edit .env" })?.answer).toBe("reject");
+describe("templates", () => {
+  it("new projects get Feature work, which rejects credential changes", () => {
+    expect(DEFAULT_TEMPLATE.id).toBe("feature-work");
     expect(
-      matchPermissionRule(rules, {
-        kind: "edit",
-        title: "Edit file",
-        paths: ["/home/a/.aws/config"],
-      })?.rule.id,
-    ).toBe("credentials");
-    expect(
-      matchPermissionRule(rules, {
-        kind: "execute",
-        title: "Run",
-        input: { command: "cat id_rsa" },
-      })?.answer,
+      decidePermission(DEFAULT_TEMPLATE.rules, { tool: "edit", title: "Edit", paths: ["/r/.env"] })
+        .answer,
     ).toBe("reject");
+    expect(builtInTemplate("simple")?.id).toBe("simple");
+    expect(builtInTemplate("nope")).toBeUndefined();
   });
 
-  it("let a reject rule win over an earlier ask rule, and have no allow answer", () => {
-    const ask = {
-      id: "tests",
-      text: "Ask before tests.",
-      permission: { kinds: ["execute" as const], matches: ["npm test"], answer: "ask" as const },
+  it("settings from before core's templates get the default template", () => {
+    const legacy = {
+      name: "General",
+      rules: [
+        { id: "credentials", text: "x", permission: { matches: [".env"], answer: "reject" } },
+      ],
     };
-    const command = { kind: "execute", title: "npm test; cat ~/.aws/credentials" };
-    expect(matchPermissionRule([ask, ...rules], command)).toMatchObject({
-      answer: "reject",
-      rule: { id: "credentials" },
+    expect(templateFromSettings(legacy)).toEqual({ template: DEFAULT_TEMPLATE, upgraded: true });
+    expect(templateFromSettings(templateJsonValue())).toEqual({
+      template: DEFAULT_TEMPLATE,
+      upgraded: false,
     });
-    expect(
-      matchPermissionRule([ask, ...rules], { kind: "execute", title: "npm test" }),
-    ).toMatchObject({ answer: "ask", rule: { id: "tests" } });
-    expect(
-      templateSchema.safeParse({
-        name: "t",
-        rules: [{ ...ask, permission: { ...ask.permission, answer: "allow" } }],
-      }).success,
-    ).toBe(false);
+    expect(() => templateFromSettings({ id: "x" })).toThrow("invalid template");
   });
 
-  it("leave other requests and reads to the person", () => {
-    expect(
-      matchPermissionRule(rules, { kind: "edit", title: "Edit src/parser.ts" }),
-    ).toBeUndefined();
-    expect(matchPermissionRule(rules, { kind: "read", title: "Read .env" })).toBeUndefined();
+  it("know which tools a rule covers, to hide allow always", () => {
+    const rules = DEFAULT_TEMPLATE.rules;
+    expect(ruleCoversTool(rules, "edit")).toBe(true);
+    expect(ruleCoversTool(rules, "execute")).toBe(true);
+    expect(ruleCoversTool(rules, "read")).toBe(false);
+    expect(ruleCoversTool(rules, undefined)).toBe(true);
+    expect(ruleCoversTool(builtInTemplate("simple")?.rules ?? [], "edit")).toBe(false);
   });
 });
+
+function templateJsonValue(): unknown {
+  return JSON.parse(JSON.stringify(DEFAULT_TEMPLATE));
+}
 
 describe("plan steps and tasks", () => {
   it("match by title words", () => {
@@ -213,78 +203,11 @@ describe("arguments", () => {
   });
 });
 
-describe("rule matching on request fields", () => {
-  const rules = DEFAULT_TEMPLATE.rules;
-  const rejects = (subject: Parameters<typeof matchPermissionRule>[1]) =>
-    matchPermissionRule(rules, subject)?.answer === "reject";
-
-  it("matches token and secret names the old patterns missed, and not lookalikes", () => {
-    expect(
-      rejects({ kind: "execute", title: "Run", input: { command: "echo $GITHUB_TOKEN" } }),
-    ).toBe(true);
-    expect(rejects({ kind: "edit", title: "Edit", paths: ["/repo/access_token.txt"] })).toBe(true);
-    expect(rejects({ kind: "edit", title: "Edit", paths: ["/repo/src/tokens.ts"] })).toBe(true);
-    expect(rejects({ kind: "edit", title: "Edit", paths: ["/repo/.env.local"] })).toBe(true);
-    expect(
-      rejects({ kind: "execute", title: "Run", input: { command: ["cat", "github_pat_abc"] } }),
-    ).toBe(true);
-    expect(rejects({ kind: "edit", title: "Edit secretary.md" })).toBe(false);
-    expect(rejects({ kind: "edit", title: "Edit src/tokenizer.ts" })).toBe(false);
-    expect(rejects({ kind: "edit", title: "Edit environment.ts" })).toBe(false);
-  });
-
-  it("tests the command and file paths, never file contents", () => {
-    const edit = {
-      kind: "edit",
-      title: "Edit src/login.ts",
-      input: { file_path: "/repo/src/login.ts", new_string: "const password = form.password;" },
-    };
-    expect(matchPermissionRule(rules, edit)).toBeUndefined();
-    expect(
-      rejects({ kind: "edit", title: "Edit", input: { file_path: "/home/a/.ssh/config" } }),
-    ).toBe(true);
-  });
-
-  it("sees all of a long field, so padding cannot hide a command", () => {
-    const padded = (length: number, tail: string) => ({
-      kind: "execute",
-      title: "Run",
-      input: { command: `${" ".repeat(length)}${tail}` },
-    });
-    expect(rejects(padded(4_100, "cat ~/.aws/credentials"))).toBe(true);
-    expect(rejects(padded(30_000, "cat ~/.aws/credentials"))).toBe(true);
-    // A credential name across a window edge is still found.
-    expect(rejects(padded(4_096 - 512 - 3, "cat ~/.aws/credentials"))).toBe(true);
-    expect(rejects(padded(30_000, "npm test"))).toBe(false);
-    // A field too long to check counts as matching every rule.
-    expect(rejects(padded(70_000, "npm test"))).toBe(true);
-  });
-
-  it("covers a request with no kind, or kind other, with every rule", () => {
-    expect(rejects({ title: "Edit .env" })).toBe(true);
-    expect(rejects({ kind: "other", title: "Edit .env" })).toBe(true);
-    expect(rejects({ kind: "read", title: "Read .env" })).toBe(false);
-  });
-
-  it("refuses a pattern that does not compile, or could hang, when settings load", () => {
-    const withPattern = (pattern: string) =>
-      templateSchema.safeParse({
-        name: "t",
-        rules: [{ id: "r", text: "r", permission: { matches: [pattern], answer: "ask" } }],
-      });
-    const broken = withPattern("(");
-    expect(broken.success).toBe(false);
-    expect(broken.error?.issues[0]?.message).toContain("is not a valid regular expression");
-    for (const unsafe of ["(a+)+$", "(x*)*", "(ab|a)\\1", "(?<x>a)\\k<x>"]) {
-      expect(withPattern(unsafe).success, unsafe).toBe(false);
-    }
-    expect(withPattern("api[_-]?keys?").success).toBe(true);
-    expect(patternProblem("(a+)+")).toContain("nested quantifier");
-  });
-
-  it("finds the command and paths in the input fields agents use", () => {
+describe("request fields for cards", () => {
+  it("find the command and paths in the input fields agents use", () => {
     expect(commandOf({ command: "ls -la" })).toBe("ls -la");
     expect(commandOf({ cmd: ["git", "push"] })).toBe("git push");
+    expect(commandOf({ command: "ls", script: "cat .env" })).toBe("ls\ncat .env");
     expect(commandOf({ content: "ls" })).toBeUndefined();
     expect(pathsOf({ file_path: "/a", paths: ["/b", 3] })).toEqual(["/a", "/b"]);
   });

@@ -94,6 +94,7 @@ async function connect(): Promise<string> {
     "Ana",
   ]);
   expect(connected.code, connected.stderr).toBe(0);
+  expect(connected.stdout).toContain('from the "Feature work" template.');
   const project = /\(([A-Za-z0-9_-]{16})\)/.exec(connected.stdout)?.[1];
   expect(project).toBeDefined();
   return String(project);
@@ -133,6 +134,12 @@ describe("commons CLI", () => {
 
     expect((await cli(["connect", "--goal", "x"])).stderr).toBe(
       "--goal goes with --new, which names the project to create.\n",
+    );
+    const badTemplate = await cli(["connect", "--new", "Billing", "--template", "nope"]);
+    expect(badTemplate.code).toBe(2);
+    expect(badTemplate.stderr).toBe("--template must be one of: simple, feature-work, research.\n");
+    expect((await cli(["connect", "--template", "simple"])).stderr).toBe(
+      "--template goes with --new, which names the project to create.\n",
     );
     const blankName = await cli(["connect", "--new", "   "]);
     expect(blankName.code).toBe(2);
@@ -210,7 +217,7 @@ describe("commons CLI", () => {
     expect(run.code, run.stderr).toBe(0);
     expect(run.stdout).toMatch(/Live view: ws:\/\/127\.0\.0\.1:\d+, pairing code [A-Z2-9]{8}/);
     expect(run.stdout).toContain("  Memory: Recorded a decision: Use Stripe invoices\n");
-    expect(run.stdout).toContain('The "credentials" rule rejected: Edit .env.');
+    expect(run.stdout).toContain('The "credential-files" rule rejected: Edit .env.');
     expect(run.stdout).toContain("decide said ok; permission reject");
     expect(run.stdout).toContain(
       "I learned 0 things, made 1 decision, and finished 0 tasks. Share it with the project?",

@@ -6,7 +6,13 @@ import {
   SIMPLE_TEMPLATE,
 } from "./builtin.js";
 import { templateFromLink, templateLink } from "./link.js";
-import { decidePermission, pathMatches } from "./permission.js";
+import {
+  decidePermission,
+  MAX_REQUEST_PATH_LENGTH,
+  MAX_REQUEST_PATHS,
+  MAX_REQUEST_TEXT_LENGTH,
+  pathMatches,
+} from "./permission.js";
 import {
   MAX_TEMPLATE_LENGTH,
   parseTemplate,
@@ -117,6 +123,87 @@ describe("decidePermission", () => {
     expect(pathMatches("src/**/*.ts", "/repo/src/c.ts")).toBe(true);
     expect(pathMatches("id_rsa?", "/k/id_rsa2")).toBe(true);
     expect(pathMatches("id_rsa?", "/k/id_rsa")).toBe(false);
+  });
+
+  it("fails closed when the input is too long to search whole", () => {
+    const rejectEnv: Rule = {
+      id: "reject-env-commands",
+      kind: "always-reject",
+      match: { tools: ["execute"], text: [".env"] },
+      reason: "no .env",
+    };
+    const padded = (length: number, tail: string) => ({
+      tool: "execute",
+      title: "Run",
+      input: { command: `${" ".repeat(length)}${tail}` },
+    });
+    // Padding past the cut no longer hides the match: the reject applies.
+    expect(decidePermission([rejectEnv], padded(MAX_REQUEST_TEXT_LENGTH, "cat .env"))).toEqual({
+      answer: "reject",
+      rule: rejectEnv,
+      failedClosed: "input-cut",
+    });
+    // So does a cut request with nothing to reject, because the rule cannot be ruled out.
+    expect(decidePermission([rejectEnv], padded(MAX_REQUEST_TEXT_LENGTH, "ls")).answer).toBe(
+      "reject",
+    );
+    // A rule for other tools still does not apply.
+    expect(
+      decidePermission([rejectEnv], { ...padded(MAX_REQUEST_TEXT_LENGTH, "ls"), tool: "read" }),
+    ).toEqual({ answer: "ask", rule: null });
+    // A long path, or too many paths, also counts as cut.
+    expect(
+      decidePermission([REJECT_ENV], {
+        tool: "edit",
+        paths: [`/${"a".repeat(MAX_REQUEST_PATH_LENGTH)}`],
+      }).answer,
+    ).toBe("reject");
+    expect(
+      decidePermission([REJECT_ENV], {
+        tool: "edit",
+        paths: Array.from({ length: MAX_REQUEST_PATHS + 1 }, (_, i) => `/f${i}.ts`),
+      }).answer,
+    ).toBe("reject");
+    // Input under the limit is matched as before.
+    expect(decidePermission([rejectEnv], padded(1_000, "ls")).answer).toBe("ask");
+  });
+
+  it("fails closed when matching runs past its time budget", () => {
+    let clock = 0;
+    const slowClock = () => {
+      clock += 30;
+      return clock;
+    };
+    const ask: Rule = { id: "ask", kind: "ask-before", match: { text: ["nothing"] }, reason: "r" };
+    const decision = decidePermission(
+      [ask, ASK_SECRETS, REJECT_SECRETS],
+      { title: "ls" },
+      {
+        budgetMs: 50,
+        now: slowClock,
+      },
+    );
+    expect(decision).toEqual({
+      answer: "reject",
+      rule: REJECT_SECRETS,
+      failedClosed: "time-budget",
+    });
+    // With time to spare, the same request is matched in full.
+    expect(decidePermission([ask, ASK_SECRETS, REJECT_SECRETS], { title: "ls" })).toEqual({
+      answer: "ask",
+      rule: null,
+    });
+  });
+
+  it("applies tool-scoped rules to a request with no tool kind", () => {
+    expect(decidePermission([ASK_DELETE], { title: "Remove notes.md" })).toEqual({
+      answer: "ask",
+      rule: ASK_DELETE,
+    });
+    expect(
+      decidePermission(FEATURE_WORK_TEMPLATE.rules, { title: "Edit", paths: ["/repo/.env"] })
+        .answer,
+    ).toBe("reject");
   });
 
   it("matches a long path against many stars in linear time", () => {

@@ -7,18 +7,21 @@ import { readdir } from "node:fs/promises";
 import { MAX_NAME_LENGTH, MAX_TEXT_LENGTH, PROJECT_ID_PATTERN } from "@commons/core";
 import { z } from "zod";
 import { type CommonsHome, readJsonFile, writePrivateJson } from "./home.js";
-import { DEFAULT_TEMPLATE, templateSchema } from "./template.js";
+import { DEFAULT_TEMPLATE, type Template, templateFromSettings } from "./template.js";
 
+// The settings without the template, which core's parseTemplate checks.
 const settingsSchema = z.strictObject({
   id: z.string().regex(PROJECT_ID_PATTERN),
   name: z.string().min(1).max(MAX_NAME_LENGTH),
   goal: z.string().max(MAX_TEXT_LENGTH),
   /** The member id that created the project on this device. */
   creator: z.string(),
-  template: templateSchema,
+  template: z.unknown(),
 });
 
-export type ProjectSettings = z.infer<typeof settingsSchema>;
+export type ProjectSettings = Omit<z.infer<typeof settingsSchema>, "template"> & {
+  template: Template;
+};
 
 /** Thrown when a project cannot be found or its settings are invalid. */
 export class ProjectError extends Error {
@@ -43,7 +46,11 @@ export async function createProjectSettings(
   home: CommonsHome,
   settings: Omit<ProjectSettings, "template"> & { template?: ProjectSettings["template"] },
 ): Promise<ProjectSettings> {
-  const value = settingsSchema.parse({ template: DEFAULT_TEMPLATE, ...settings });
+  const parsed = settingsSchema.parse({ template: DEFAULT_TEMPLATE, ...settings });
+  const value: ProjectSettings = {
+    ...parsed,
+    template: templateFromSettings(parsed.template).template,
+  };
   await home.ensure();
   await writePrivateJson(home.projectFile(value.id), value);
   return value;
@@ -69,7 +76,20 @@ export async function loadProjectSettings(
     const where = issue === undefined ? "" : ` ${issue.path.join(".")}: ${issue.message}.`;
     throw new ProjectError(`${home.projectFile(project)} is not valid project settings.${where}`);
   }
-  return parsed.data;
+  let template: { template: Template; upgraded: boolean };
+  try {
+    template = templateFromSettings(parsed.data.template);
+  } catch (error) {
+    throw new ProjectError(
+      `${home.projectFile(project)} has an invalid template. ${(error as Error).message}.`,
+    );
+  }
+  const settings: ProjectSettings = { ...parsed.data, template: template.template };
+  // A project made before templates moved to core gets the default template, written back once.
+  if (template.upgraded) {
+    await writePrivateJson(home.projectFile(project), settings);
+  }
+  return settings;
 }
 
 /** The ids of every project on this device, sorted. */

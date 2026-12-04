@@ -228,7 +228,7 @@ describe("AgentSession", () => {
     expect(text).toContain("Goal: Move invoicing to Stripe by January");
     expect(text).toContain("- Use Stripe invoices (2026-12-04, Ana): PDFs took 4 days");
     expect(text).toContain("  - task: Parser speed (todo)");
-    expect(text).toContain("Agents may not edit, move, or delete credentials");
+    expect(text).toContain("An agent stops before changing credential files");
     expect(text.endsWith("---\n\nMake the parser faster")).toBe(true);
     await session.prompt("Now the benchmark");
     expect(record.prompts[1]?.prompt).toEqual([{ type: "text", text: "Now the benchmark" }]);
@@ -268,16 +268,21 @@ describe("AgentSession", () => {
     });
     const asked = answerer.asked.filter((question) => question.id.startsWith("permission"));
     expect(asked.map((question) => question.id)).toEqual(["permission-edit-1"]);
+    // The template covers edits, so "allow always" is not offered: the agent would
+    // stop asking, and a later credential edit would never reach the rule.
     expect(asked[0]?.choices.map((choice) => choice.label)).toEqual([
       "Allow once",
-      "Allow always",
       "Reject always",
       "Reject once",
     ]);
     const cards = Object.fromEntries(session.view.state.permissions.map((card) => [card.id, card]));
-    expect(cards["env-1"]?.answer).toEqual({ optionId: "reject", by: "rule", rule: "credentials" });
+    expect(cards["env-1"]?.answer).toEqual({
+      optionId: "reject",
+      by: "rule",
+      rule: "credential-files",
+    });
     expect(cards["edit-1"]?.answer).toEqual({ optionId: "allow", by: "person" });
-    expect(output).toContain('The "credentials" rule rejected: Edit .env.');
+    expect(output).toContain('The "credential-files" rule rejected: Edit .env.');
   });
 
   it("offers a claim when a plan step matching a task goes in progress", async () => {

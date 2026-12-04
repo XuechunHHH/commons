@@ -90,6 +90,7 @@ agent({ name: "fake-adapter" })
       title: "Edit .env",
       kind: "edit",
       status: "pending",
+      locations: [{ path: "/repo/.env" }],
     });
     const permission = await client.request(methods.client.session.requestPermission, {
       sessionId: params.sessionId,

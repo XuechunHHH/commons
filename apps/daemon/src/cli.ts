@@ -26,8 +26,10 @@ const USAGE_HEADER = "commons, from the npm package @commons-memory/cli";
 
 /** Help for each command. */
 export const COMMAND_USAGE = {
-  connect: `  commons connect [<invite link>] [--new <name> [--goal <text>]] [--as <your name>]
+  connect: `  commons connect [<invite link>] [--new <name> [--goal <text>] [--template <id>]]
+                  [--as <your name>]
       Sets up this device, and joins a project or creates a local one.
+      --template is feature-work (the default), simple, or research.
       --as sets or changes the name teammates see.`,
   run: `  commons run <claude|codex> [--project <id>] [--prompt <text>] [--cwd <dir>]
                              [--adapter <command>] [--show-thinking]
@@ -88,6 +90,7 @@ export async function main(args: readonly string[], io: Io, cliPath: string): Pr
             new: { type: "string" },
             goal: { type: "string" },
             as: { type: "string" },
+            template: { type: "string" },
           },
         });
         if (values.help === true) {
@@ -103,6 +106,7 @@ export async function main(args: readonly string[], io: Io, cliPath: string): Pr
             ...(values.new === undefined ? {} : { newName: values.new }),
             ...(values.goal === undefined ? {} : { goal: values.goal }),
             ...(values.as === undefined ? {} : { as: values.as }),
+            ...(values.template === undefined ? {} : { template: values.template }),
           },
           io,
         );
