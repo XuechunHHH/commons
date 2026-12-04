@@ -2,8 +2,10 @@
 // manifest of the event IDs it knows, linked to its previous manifest by
 // hash. Rewriting any manifest, or the ID list it covers, breaks the chain.
 //
-// The hour and the event count are sealed with the project key, and so is
-// each ID list, padded to a bucket of ID_LIST_BUCKET IDs. Storage sees the
+// The hour and the event count are sealed with a subkey of the project key
+// (LLD-05 `projectSubkey`, purpose `snapshotFields`), and so is each ID list,
+// with its own subkey (`snapshotIdList`), padded to a bucket of
+// ID_LIST_BUCKET IDs. Storage sees the
 // hash chain, the Merkle root, the device, the key epoch and key ID, the
 // signature, and each ID list's size, which gives the count only to within
 // a bucket. It still sees when objects were written and how many envelopes
@@ -12,7 +14,7 @@
 
 import { z } from "zod";
 import { canonicalJson } from "../canonical.js";
-import { projectKeyId } from "../crypto/index.js";
+import { cryptoPrimitives, projectKeyId, projectSubkey } from "../crypto/index.js";
 import { MEMBER_ID_PATTERN, PROJECT_ID_PATTERN } from "../ids.js";
 import {
   headKey,
@@ -23,12 +25,16 @@ import {
   STORAGE_NAME_PATTERN,
 } from "../storage/storage.js";
 import { SnapshotIntegrityError, SnapshotKeyError, SnapshotWriteError } from "./errors.js";
-import { toHex } from "./hash.js";
+import { HASH_NAMES, type HashFunction, snapshotHash, toHex } from "./hash.js";
 import { merkleRoot, sortEventIds } from "./merkle.js";
-import { HASH_NAMES, type SnapshotCrypto, snapshotCrypto } from "./primitives.js";
 
-/** The manifest schema version. Version 1 kept the hour and count in plain text. */
-export const MANIFEST_VERSION = 2;
+/**
+ * The manifest schema version. Version 1 kept the hour and count in plain
+ * text; version 2 sealed them with the project key itself; version 3 seals
+ * them with the project key's `snapshotFields` subkey. Older versions are not
+ * read: no real data exists in them.
+ */
+export const MANIFEST_VERSION = 3;
 
 /** The longest signature string a manifest may carry. */
 export const MAX_MANIFEST_SIG_LENGTH = 1_024;
@@ -50,14 +56,14 @@ export const HOUR_MS = 3_600_000;
  * manifest signature can never be replayed as a signature on anything else
  * the device signs.
  */
-export const MANIFEST_SIGNING_CONTEXT = "commons/manifest/v2\n";
+export const MANIFEST_SIGNING_CONTEXT = "commons/manifest/v3\n";
 
 /**
- * Put before the associated data of the sealed field. The associated data is
- * every other unsigned field, so a sealed field cannot be moved to another
+ * The domain tag of the sealed field's associated data. The associated data
+ * is every other unsigned field, so a sealed field cannot be moved to another
  * manifest.
  */
-export const MANIFEST_SEALING_CONTEXT = "commons/manifest-sealed/v2\n";
+export const MANIFEST_SEALING_TAG = "commons/manifest-sealed/v3";
 
 /** A device's signing key, as LLD-05 provides it. */
 export type ManifestSigner = {
@@ -181,12 +187,12 @@ export function manifestSigningBytes(manifest: UnsignedManifest): Uint8Array {
   );
 }
 
-function sealingData(manifest: Omit<UnsignedManifest, "sealed">): Uint8Array {
+function sealingData(manifest: Omit<UnsignedManifest, "sealed">) {
   const { v, project, hash, root, prev, device, epoch, keyId } = manifest;
-  return UTF8.encode(
-    MANIFEST_SEALING_CONTEXT +
-      canonicalJson({ v, project, hash, root, prev, device, epoch, keyId }),
-  );
+  return {
+    tag: MANIFEST_SEALING_TAG,
+    fields: [UTF8.encode(canonicalJson({ v, project, hash, root, prev, device, epoch, keyId }))],
+  };
 }
 
 /** The stored form of a manifest: its canonical JSON. */
@@ -196,7 +202,7 @@ export function encodeManifest(manifest: Manifest): Uint8Array {
 
 /** The hash a manifest is stored under. */
 export async function manifestHash(manifest: Manifest): Promise<string> {
-  return toHex((await snapshotCrypto()).hash.digest(encodeManifest(manifest)));
+  return toHex((await snapshotHash()).digest(encodeManifest(manifest)));
 }
 
 function decodeJson(bytes: Uint8Array, what: string): unknown {
@@ -224,13 +230,18 @@ export async function openSealedFields(
   manifest: Manifest,
   projectKeyFor: ProjectKeyFor,
 ): Promise<SealedFields> {
-  const crypto = await snapshotCrypto();
-  const key = keyFor(projectKeyFor, manifest.epoch, manifest.keyId);
+  const crypto = await cryptoPrimitives();
+  const key = await projectSubkey(
+    keyFor(projectKeyFor, manifest.epoch, manifest.keyId),
+    "snapshotFields",
+  );
   let plain: Uint8Array;
   try {
     plain = crypto.open(crypto.fromBase64Url(manifest.sealed), sealingData(manifest), key);
   } catch {
     throw new SnapshotIntegrityError("a manifest's sealed hour and count do not open");
+  } finally {
+    key.fill(0);
   }
   const parsed = sealedFieldsSchema.safeParse(decodeJson(plain, "a manifest's sealed field"));
   if (!parsed.success) {
@@ -253,12 +264,12 @@ export async function loadManifest(
   if (!HASH_PATTERN.test(manifestHashHex)) {
     throw new SnapshotIntegrityError(`not a manifest hash: ${JSON.stringify(manifestHashHex)}`);
   }
-  const crypto = await snapshotCrypto();
+  const hash = await snapshotHash();
   const bytes = await storage.get(manifestKey(manifestHashHex));
   if (bytes === undefined) {
     throw new SnapshotIntegrityError(`manifest ${manifestHashHex} is missing`);
   }
-  if (toHex(crypto.hash.digest(bytes)) !== manifestHashHex) {
+  if (toHex(hash.digest(bytes)) !== manifestHashHex) {
     throw new SnapshotIntegrityError(`manifest ${manifestHashHex} does not match its hash`);
   }
   const parsed = manifestSchema.safeParse(decodeJson(bytes, `manifest ${manifestHashHex}`));
@@ -284,8 +295,14 @@ export function idListLength(count: number): number {
  */
 export const ID_LIST_BUCKET = 64;
 
-/** Put before the associated data of a sealed ID list. */
-export const ID_LIST_SEALING_CONTEXT = "commons/id-list/v1\n";
+/**
+ * The stored ID list's version. Version 1 sealed the list with the project
+ * key itself; version 2 uses the project key's `snapshotIdList` subkey.
+ */
+export const ID_LIST_VERSION = 2;
+
+/** The domain tag of a sealed ID list's associated data. */
+export const ID_LIST_SEALING_TAG = "commons/id-list/v2";
 
 // The length of the padded plaintext for `count` IDs.
 const paddedLength = (count: number) =>
@@ -298,6 +315,7 @@ const sealedIdListMaxBytes = (count: number) =>
 
 const sealedIdListSchema = z
   .object({
+    v: z.literal(ID_LIST_VERSION),
     epoch: z.number().int().nonnegative(),
     keyId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
     sealed: z.string().regex(/^[A-Za-z0-9_-]+$/),
@@ -305,28 +323,39 @@ const sealedIdListSchema = z
   .strict();
 
 function idListSealingData(project: string, root: string, epoch: number, keyId: string) {
-  return UTF8.encode(ID_LIST_SEALING_CONTEXT + canonicalJson({ project, root, epoch, keyId }));
+  return {
+    tag: ID_LIST_SEALING_TAG,
+    fields: [UTF8.encode(canonicalJson({ v: ID_LIST_VERSION, project, root, epoch, keyId }))],
+  };
 }
 
 /**
  * The stored form of an ID list: the sorted IDs as canonical JSON, padded with
- * spaces to a whole bucket and sealed with the project key, bound to the
- * project and the root. Storage learns the count only to within ID_LIST_BUCKET.
+ * spaces to a whole bucket and sealed with the project key's `snapshotIdList`
+ * subkey, bound to the project and the root. Storage learns the count only to
+ * within ID_LIST_BUCKET. `sealing.key` is the project key itself.
  */
-export function sealIdList(
-  crypto: SnapshotCrypto,
+export async function sealIdList(
   ids: readonly string[],
   sealing: { project: string; root: string; epoch: number; keyId: string; key: Uint8Array },
-): Uint8Array {
+): Promise<Uint8Array> {
+  const crypto = await cryptoPrimitives();
   const text = canonicalJson([...ids]);
   const padded = text + " ".repeat(paddedLength(ids.length) - text.length);
-  const sealed = crypto.seal(
-    UTF8.encode(padded),
-    idListSealingData(sealing.project, sealing.root, sealing.epoch, sealing.keyId),
-    sealing.key,
-  );
+  const key = await projectSubkey(sealing.key, "snapshotIdList");
+  let sealed: Uint8Array;
+  try {
+    sealed = crypto.seal(
+      UTF8.encode(padded),
+      idListSealingData(sealing.project, sealing.root, sealing.epoch, sealing.keyId),
+      key,
+    );
+  } finally {
+    key.fill(0);
+  }
   return UTF8.encode(
     canonicalJson({
+      v: ID_LIST_VERSION,
       epoch: sealing.epoch,
       keyId: sealing.keyId,
       sealed: crypto.toBase64Url(sealed),
@@ -383,7 +412,8 @@ export async function loadEventIds(
     }
     return cached;
   }
-  const crypto = await snapshotCrypto();
+  const crypto = await cryptoPrimitives();
+  const hash = await snapshotHash();
   const bytes = await storage.get(idsKey(root), { maxBytes: sealedIdListMaxBytes(count) });
   if (bytes === undefined) {
     throw new SnapshotIntegrityError(`the ID list for root ${root} is missing`);
@@ -393,7 +423,7 @@ export async function loadEventIds(
     throw new SnapshotIntegrityError(`the ID list for root ${root} is not a sealed list`);
   }
   const { epoch, keyId, sealed } = wrapper.data;
-  const key = keyFor(projectKeyFor, epoch, keyId);
+  const key = await projectSubkey(keyFor(projectKeyFor, epoch, keyId), "snapshotIdList");
   let text: string;
   try {
     text = UTF8_STRICT.decode(
@@ -405,6 +435,8 @@ export async function loadEventIds(
     );
   } catch {
     throw new SnapshotIntegrityError(`the ID list for root ${root} does not open`);
+  } finally {
+    key.fill(0);
   }
   let value: unknown;
   try {
@@ -432,7 +464,7 @@ export async function loadEventIds(
   ) {
     throw new SnapshotIntegrityError(`the ID list for root ${root} is not sorted and padded`);
   }
-  if (merkleRoot(sorted, crypto.hash) !== root) {
+  if (merkleRoot(sorted, hash) !== root) {
     throw new SnapshotIntegrityError(`the ID list for root ${root} does not match the root`);
   }
   remember(storage, root, sorted);
@@ -550,8 +582,8 @@ export async function writeSnapshot(options: WriteSnapshotOptions): Promise<Writ
   } catch {
     throw new SnapshotWriteError("the project key is not a valid key for this epoch");
   }
-  const crypto = await snapshotCrypto();
-  const root = merkleRoot(ids, crypto.hash);
+  const hash = await snapshotHash();
+  const root = merkleRoot(ids, hash);
 
   const headHash = await readHead(storage, signer.device);
   if (headHash !== (options.lastHead ?? undefined)) {
@@ -576,7 +608,7 @@ export async function writeSnapshot(options: WriteSnapshotOptions): Promise<Writ
     }
   }
 
-  const manifest = await buildManifest(crypto, {
+  const manifest = await buildManifest({
     project,
     root,
     prev: previous?.snapshot.hash ?? null,
@@ -588,12 +620,8 @@ export async function writeSnapshot(options: WriteSnapshotOptions): Promise<Writ
     signer,
   });
   const bytes = encodeManifest(manifest);
-  const manifestHashHex = toHex(crypto.hash.digest(bytes));
-  await putOnce(
-    storage,
-    idsKey(root),
-    sealIdList(crypto, ids, { project, root, epoch, keyId, key }),
-  );
+  const manifestHashHex = toHex(hash.digest(bytes));
+  await putOnce(storage, idsKey(root), await sealIdList(ids, { project, root, epoch, keyId, key }));
   await putOnce(storage, manifestKey(manifestHashHex), bytes);
   await storage.put(headKey(signer.device), UTF8.encode(manifestHashHex));
   remember(storage, root, ids);
@@ -621,20 +649,28 @@ export type BuildInput = {
  * Exported for tests that need a validly signed manifest with chosen
  * fields; not part of the package's entry point.
  */
-export async function buildManifest(crypto: SnapshotCrypto, input: BuildInput): Promise<Manifest> {
+export async function buildManifest(input: BuildInput): Promise<Manifest> {
+  const crypto = await cryptoPrimitives();
+  const hash: HashFunction = await snapshotHash();
   const header = {
     v: MANIFEST_VERSION,
     project: input.project,
-    hash: crypto.hash.name,
+    hash: hash.name,
     root: input.root,
     prev: input.prev,
     device: input.device,
     epoch: input.epoch,
     keyId: input.keyId,
   } as const;
-  const sealed = crypto.toBase64Url(
-    crypto.seal(UTF8.encode(canonicalJson(input.fields)), sealingData(header), input.key),
-  );
+  const key = await projectSubkey(input.key, "snapshotFields");
+  let sealed: string;
+  try {
+    sealed = crypto.toBase64Url(
+      crypto.seal(UTF8.encode(canonicalJson(input.fields)), sealingData(header), key),
+    );
+  } finally {
+    key.fill(0);
+  }
   const unsigned: UnsignedManifest = { ...header, sealed };
   const manifest = { ...unsigned, sig: await input.signer.sign(manifestSigningBytes(unsigned)) };
   if (!manifestSchema.safeParse(manifest).success) {

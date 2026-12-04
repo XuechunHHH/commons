@@ -563,16 +563,19 @@ export class RelayGate {
       ) {
         return false;
       }
-      if (!this.#devices.has(envelope.device)) {
-        const spent = this.#spent.get(envelope.device);
-        if (spent === undefined || spent.envelope !== (await envelopeHash(envelope))) {
-          return false;
-        }
-      }
-      return (
+      const hash = await envelopeHash(envelope);
+      const signed =
         (await signatureVerifiesFor(decoded)) &&
-        (await verifyKeyRecord(record, this.#manifest.project))
-      );
+        (await verifyKeyRecord(record, this.#manifest.project));
+      // Checked after the awaits, against the current lists, so an update that
+      // removed the device during them is honoured.
+      if (!signed || envelope.project !== this.#manifest.project) {
+        return false;
+      }
+      if (this.#devices.has(envelope.device)) {
+        return true;
+      }
+      return this.#spent.get(envelope.device)?.envelope === hash;
     } catch {
       return false;
     }

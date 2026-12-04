@@ -1,11 +1,10 @@
 // Helpers for the snapshot tests. Excluded from the build.
 //
-// Devices sign with real Ed25519 keys from LLD-05's `generateDeviceKeys`.
-// crypto does not export a detached sign or verify, so the signer and
-// verifier here call libsodium directly, as LLD-05's own signer will.
+// Devices sign with real Ed25519 keys from LLD-05's `generateDeviceKeys`,
+// through crypto's exported detached sign and verify.
 
-import sodium from "libsodium-wrappers-sumo";
 import {
+  cryptoPrimitives,
   type DeviceKeys,
   deviceIdOf,
   generateDeviceKeys,
@@ -31,14 +30,12 @@ import {
 import { storeSealed } from "./records.js";
 import { sealedEventLoader } from "./slider.js";
 
-const VARIANT = () => sodium.base64_variants.URLSAFE_NO_PADDING;
-
 /** A device with Ed25519 keys and a manifest signer. */
 export type TestDevice = { keys: DeviceKeys; device: string; signer: ManifestSigner };
 
 /** A new device. */
 export async function newDevice(): Promise<TestDevice> {
-  await sodium.ready;
+  const crypto = await cryptoPrimitives();
   const keys = await generateDeviceKeys();
   const device = await deviceIdOf(keys.sign.publicKey);
   return {
@@ -47,10 +44,7 @@ export async function newDevice(): Promise<TestDevice> {
     signer: {
       device,
       async sign(message) {
-        return sodium.to_base64(
-          sodium.crypto_sign_detached(message, keys.sign.secretKey),
-          VARIANT(),
-        );
+        return crypto.toBase64Url(crypto.signDetached(message, keys.sign.secretKey));
       },
     },
   };
@@ -65,12 +59,9 @@ export function verifierFor(...devices: TestDevice[]): ManifestVerifier {
       if (publicKey === undefined) {
         return false;
       }
+      const crypto = await cryptoPrimitives();
       try {
-        return sodium.crypto_sign_verify_detached(
-          sodium.from_base64(sig, VARIANT()),
-          message,
-          publicKey,
-        );
+        return crypto.verifyDetached(crypto.fromBase64Url(sig), message, publicKey);
       } catch {
         return false;
       }

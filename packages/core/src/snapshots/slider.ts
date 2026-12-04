@@ -2,7 +2,7 @@
 // between two snapshots. Both take only VerifiedSnapshot values, which come
 // from `verifyChain` or `writeSnapshot`.
 
-import { type OpenEnvelopeInput, openEnvelope } from "../crypto/index.js";
+import { type OpenEnvelopeInput, openEnvelope, parseDecryptedJson } from "../crypto/index.js";
 import { type Event, type EventKind, eventId, readEvent, type UnknownEvent } from "../events.js";
 import { Projector } from "../projector.js";
 import type { SnapshotStorage } from "../storage/storage.js";
@@ -10,7 +10,7 @@ import type { GraphStore } from "../store.js";
 import { SnapshotIntegrityError } from "./errors.js";
 import { applyInBatches } from "./export.js";
 import { hourOf, loadEventIds, type ProjectKeyFor, type VerifiedSnapshot } from "./manifest.js";
-import { readSealed } from "./records.js";
+import { isTombstoned, readSealed } from "./records.js";
 import { effectiveRetractionTargets } from "./retractions.js";
 
 /**
@@ -73,9 +73,9 @@ export type SealedEventLoaderOptions = {
   isAuthorDevice: OpenEnvelopeInput["isAuthorDevice"];
 };
 
-const DECODER = new TextDecoder("utf-8", { fatal: true });
-
-const parseEventBytes = (bytes: Uint8Array) => readEvent(JSON.parse(DECODER.decode(bytes))).event;
+// Decrypted bytes are parsed with crypto's depth limit, so a deeply nested
+// event body is refused before the event schema walks it.
+const parseEventBytes = (bytes: Uint8Array) => readEvent(parseDecryptedJson(bytes, "event")).event;
 
 // An invite key may sign only the MemberAdded that adds its own member.
 function isOwnMemberAdded(bytes: Uint8Array, signer: { readonly author: string }): boolean {
@@ -114,13 +114,15 @@ export function sealedEventLoader(options: SealedEventLoaderOptions): EventLoade
         isAuthorDevice,
         isMemberAdded: isOwnMemberAdded,
         eventIdOf: (bytes) => eventId(parseEventBytes(bytes)),
+        // A tombstoned event never opens, even if a key record came back.
+        isRetracted: (eventId) => isTombstoned(storage, eventId),
       });
     } catch (error) {
       throw new SnapshotIntegrityError(
         `the envelope of ${id} does not open: ${error instanceof Error ? error.message : "error"}`,
       );
     }
-    return JSON.parse(DECODER.decode(opened.eventBytes));
+    return parseDecryptedJson(opened.eventBytes, "event");
   };
 }
 

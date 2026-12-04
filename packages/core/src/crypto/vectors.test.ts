@@ -19,6 +19,7 @@ import {
 } from "./recovery.js";
 import { sealedKeyPayload } from "./rotation.js";
 import { getSodium } from "./sodium.js";
+import { projectSubkey } from "./subkeys.js";
 
 /** A byte string of `length` copies of `byte`. */
 function fill(length: number, byte: number): Uint8Array {
@@ -93,14 +94,14 @@ const ENVELOPE = {
 } as const;
 
 const KEY_RECORD = {
-  v: 1,
+  v: 2,
   eventId: EVENT_ID,
   epoch: EPOCH,
   keyId: KEY_ID,
   device: SIGN_PUBLIC_KEY,
   wrappedKey:
-    "CAgICAgICAgICAgICAgICAgICAgICAgI_nQoGM-CyURknJZ1ENvASngqY1u92oh9RtWDivy0UUKnWPU_GQ0REPWVVPhtpEUY",
-  sig: "umZF5qFaxOtRvpgitDdSLv8EfIaWlrT1yT3If-TPVUkmWdMCp9g0wfi0efRGIwQ_9wfty1qATo-HgRvfB4v_DQ",
+    "CAgICAgICAgICAgICAgICAgICAgICAgIozl4BVq069YO3aOKPe81u2C_PNo3xCgkyBur4LIIUYaarOIoETqikgvwJfs0bAza",
+  sig: "yLo39r2N7Hfaz0p8XdV5YWjdqL9CNzuvCGMNMiouP1qPCi38tbzecJyqgNBljxo7mYiTyU9O_8ON4HTHa2qADQ",
 } as const;
 
 const INVITE_BUNDLE = {
@@ -132,7 +133,23 @@ function fixedKeys() {
   return deviceKeysFromSeeds(SIGN_SEED, BOX_SEED);
 }
 
+// crypto_kdf subkeys of PROJECT_KEY, one per purpose.
+const SUBKEYS = {
+  eventKeyWrap: "PetNoqr-kY69hHk2FHy_7iwALK9HV-moaNTtaEsl1Zs",
+  snapshotFields: "725RLALtaTrTbfrHK-jKAQk8eyFrtxqEGJOHoPo6NfA",
+  snapshotIdList: "uNud-8Dev1_q6yK7ChYwQkTze544EJBf1hs995Uh-Vk",
+} as const;
+
 describe("known-answer vectors", () => {
+  it("the project key's subkeys, one per purpose", async () => {
+    for (const [purpose, expected] of Object.entries(SUBKEYS)) {
+      expect(
+        await toBase64Url(await projectSubkey(PROJECT_KEY, purpose as keyof typeof SUBKEYS)),
+        purpose,
+      ).toBe(expected);
+    }
+  });
+
   it("libsodium's Ed25519 matches RFC 8032", async () => {
     const sodium = await getSodium();
     const pair = sodium.crypto_sign_seed_keypair(sodium.from_hex(RFC8032_SECRET));

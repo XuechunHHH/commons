@@ -1,8 +1,7 @@
 import { readFileSync } from "node:fs";
-import sodium from "libsodium-wrappers-sumo";
 import { describe, expect, it } from "vitest";
 import { canonicalJson } from "../canonical.js";
-import { sealEnvelope } from "../crypto/index.js";
+import { cryptoPrimitives, sealEnvelope } from "../crypto/index.js";
 import { eventIdText } from "../events.js";
 import { memoryStorage } from "../storage/memory.js";
 import { keyRecordKey } from "../storage/storage.js";
@@ -91,25 +90,21 @@ describe("the .commons format", () => {
     expect(text).not.toContain("Stripe");
     expect(text).not.toContain("Adyen");
     expect(lines(UTF8.encode(text))[0]).toBe(
-      canonicalJson({ format: "commons-event-log", project: TEST_PROJECT, v: 1 }),
+      canonicalJson({ format: "commons-event-log", project: TEST_PROJECT, v: EVENT_LOG_VERSION }),
     );
   });
 
-  it("still imports the committed version 1 file", async () => {
+  it("still imports the committed version 2 file", async () => {
     // Stored as hex, so random base64url in the ciphertext never looks like a secret to a scanner.
     const hex = readFileSync(
-      new URL("./fixtures/event-log-v1.commons.hex", import.meta.url),
+      new URL("./fixtures/event-log-v2.commons.hex", import.meta.url),
       "utf8",
     );
     const bytes = fromHex(hex.trim());
     const fixture = JSON.parse(
-      readFileSync(new URL("./fixtures/event-log-v1.keys.json", import.meta.url), "utf8"),
+      readFileSync(new URL("./fixtures/event-log-v2.keys.json", import.meta.url), "utf8"),
     ) as { projectKey: string; device: string; eventIds: string[]; retracted: string[] };
-    await sodium.ready;
-    const projectKey = sodium.from_base64(
-      fixture.projectKey,
-      sodium.base64_variants.URLSAFE_NO_PADDING,
-    );
+    const projectKey = (await cryptoPrimitives()).fromBase64Url(fixture.projectKey);
     const target = await openTestProjector();
     const result = await importEventLog({
       bytes,
@@ -135,11 +130,24 @@ describe("the .commons format", () => {
       ...rows.slice(1),
     ]);
     await expect(readEventLog(newer)).rejects.toThrow(EventLogVersionError);
+    // Version 1 files hold key records wrapped with the project key itself.
+    const older = file([
+      header({ format: "commons-event-log", project: TEST_PROJECT, v: 1 }),
+      ...rows.slice(1),
+    ]);
+    await expect(readEventLog(older)).rejects.toThrow(/older Commons/);
     for (const bad of [
       new Uint8Array(),
       UTF8.encode("hello\n"),
-      file([header({ format: "something-else", project: TEST_PROJECT, v: 1 })]),
-      file([header({ format: "commons-event-log", project: TEST_PROJECT, v: 1, extra: 1 })]),
+      file([header({ format: "something-else", project: TEST_PROJECT, v: EVENT_LOG_VERSION })]),
+      file([
+        header({
+          format: "commons-event-log",
+          project: TEST_PROJECT,
+          v: EVENT_LOG_VERSION,
+          extra: 1,
+        }),
+      ]),
       Uint8Array.of(0xff, 0x0a),
       UTF8.encode(rows.join("\n")),
     ]) {
@@ -154,7 +162,11 @@ describe("the .commons format", () => {
     const { storage } = await sealedProject();
     const rows = lines(await exportEventLog(storage, TEST_PROJECT));
     const [header, first = "", second = ""] = rows;
-    const otherHeader = canonicalJson({ format: "commons-event-log", project: "other", v: 1 });
+    const otherHeader = canonicalJson({
+      format: "commons-event-log",
+      project: "other",
+      v: EVENT_LOG_VERSION,
+    });
     await expect(readEventLog(file([otherHeader, ...rows.slice(1)]))).rejects.toThrow(
       /another project/,
     );
@@ -221,7 +233,7 @@ describe("the .commons format", () => {
       projectKey: keys.current.key,
     });
     const bytes = file([
-      canonicalJson({ format: "commons-event-log", project: TEST_PROJECT, v: 1 }),
+      canonicalJson({ format: "commons-event-log", project: TEST_PROJECT, v: EVENT_LOG_VERSION }),
       canonicalJson({ envelope: junk.envelope, keyRecord: junk.keyRecord }),
     ]);
     const victim = memoryStorage();

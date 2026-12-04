@@ -1,0 +1,125 @@
+import { describe, expect, it } from "vitest";
+import {
+  CryptoFormatError,
+  CryptoVerifyError,
+  encodeFields,
+  fromBase64Url,
+  jsonDepth,
+  MAX_JSON_DEPTH,
+  parseDecryptedJson,
+  utf8,
+} from "./bytes.js";
+import { newMember, newProject, sealTestEvent } from "./crypto.test-support.js";
+import { AEAD_NONCE_BYTES } from "./envelope.js";
+import { generateProjectKey } from "./keys.js";
+import { CRYPTO_SIZES, cryptoPrimitives } from "./primitives.js";
+import { getSodium } from "./sodium.js";
+import { PROJECT_SUBKEY, projectSubkey } from "./subkeys.js";
+
+const CONTEXT = { tag: "commons/test/v1", fields: ["a", 1] } as const;
+
+describe("cryptoPrimitives", () => {
+  it("seals and opens, bound to the tag, the fields, and the key", async () => {
+    const crypto = await cryptoPrimitives();
+    const key = await generateProjectKey();
+    const sealed = crypto.seal(utf8("hello"), CONTEXT, key);
+    expect(sealed.length).toBe(CRYPTO_SIZES.nonce + 5 + CRYPTO_SIZES.tag);
+    expect(crypto.open(sealed, CONTEXT, key)).toEqual(utf8("hello"));
+    // A fresh nonce every time.
+    expect(crypto.seal(utf8("hello"), CONTEXT, key)).not.toEqual(sealed);
+    for (const context of [
+      { ...CONTEXT, tag: "commons/test/v2" },
+      { ...CONTEXT, fields: ["a", 2] },
+      // A number and a string with the same text encode differently.
+      { ...CONTEXT, fields: ["a", "1"] },
+    ]) {
+      expect(() => crypto.open(sealed, context, key)).toThrow(CryptoVerifyError);
+    }
+    expect(() => crypto.open(sealed, CONTEXT, new Uint8Array(32))).toThrow(CryptoVerifyError);
+    expect(() => crypto.open(sealed.subarray(0, 20), CONTEXT, key)).toThrow("too short");
+    expect(() => crypto.seal(utf8("x"), CONTEXT, new Uint8Array(16))).toThrow(CryptoFormatError);
+  });
+
+  it("signs and verifies detached Ed25519, and refuses bad lengths without throwing", async () => {
+    const crypto = await cryptoPrimitives();
+    const ana = await newMember();
+    const signature = crypto.signDetached(utf8("m"), ana.keys.sign.secretKey);
+    expect(signature.length).toBe(CRYPTO_SIZES.signature);
+    expect(crypto.verifyDetached(signature, utf8("m"), ana.keys.sign.publicKey)).toBe(true);
+    expect(crypto.verifyDetached(signature, utf8("n"), ana.keys.sign.publicKey)).toBe(false);
+    expect(crypto.verifyDetached(signature.subarray(1), utf8("m"), ana.keys.sign.publicKey)).toBe(
+      false,
+    );
+    expect(crypto.verifyDetached(signature, utf8("m"), new Uint8Array(3))).toBe(false);
+    expect(() => crypto.signDetached(utf8("m"), new Uint8Array(32))).toThrow(CryptoFormatError);
+  });
+
+  it("encodes base64url and refuses anything else", async () => {
+    const crypto = await cryptoPrimitives();
+    expect(crypto.fromBase64Url(crypto.toBase64Url(Uint8Array.of(1, 2, 255)))).toEqual(
+      Uint8Array.of(1, 2, 255),
+    );
+    expect(() => crypto.fromBase64Url("not base64!")).toThrow(CryptoFormatError);
+    expect(crypto.blake2b256(utf8("")).length).toBe(CRYPTO_SIZES.hash);
+  });
+});
+
+describe("projectSubkey", () => {
+  it("gives a different key for each purpose, never the project key itself", async () => {
+    const key = await generateProjectKey();
+    const subkeys = await Promise.all(
+      (Object.keys(PROJECT_SUBKEY) as (keyof typeof PROJECT_SUBKEY)[]).map((purpose) =>
+        projectSubkey(key, purpose),
+      ),
+    );
+    const all = [key, ...subkeys].map((bytes) => bytes.join(","));
+    expect(new Set(all).size).toBe(all.length);
+    expect(await projectSubkey(key, "eventKeyWrap")).toEqual(subkeys[0]);
+    await expect(projectSubkey(new Uint8Array(16), "eventKeyWrap")).rejects.toThrow(
+      CryptoFormatError,
+    );
+  });
+
+  it("is what wraps an event key: the project key itself does not unwrap it", async () => {
+    const sodium = await getSodium();
+    const p = await newProject();
+    const { envelope, keyRecord } = await sealTestEvent(p, 0, p.admin.memberId, p.admin.keys.sign, {
+      n: 1,
+    });
+    const wrapped = await fromBase64Url(keyRecord.wrappedKey, "wrappedKey");
+    const projectKey = p.keys.get(0) as Uint8Array;
+    const unwrap = (key: Uint8Array) =>
+      sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
+        null,
+        wrapped.subarray(AEAD_NONCE_BYTES),
+        // The record's associated data, rebuilt from the envelope.
+        keyRecordAd(envelope),
+        wrapped.subarray(0, AEAD_NONCE_BYTES),
+        key,
+      );
+    expect(() => unwrap(projectKey)).toThrow();
+    expect(unwrap(await projectSubkey(projectKey, "eventKeyWrap")).length).toBe(32);
+  });
+});
+
+describe("parseDecryptedJson", () => {
+  it("refuses JSON nested deeper than the limit, without recursing", () => {
+    const at = (depth: number) => utf8(`${"[".repeat(depth)}${"]".repeat(depth)}`);
+    expect(parseDecryptedJson(at(MAX_JSON_DEPTH), "x")).toBeDefined();
+    expect(() => parseDecryptedJson(at(MAX_JSON_DEPTH + 1), "x")).toThrow("nests deeper");
+    // Deep enough to overflow a recursive parser: refused as a verify error.
+    expect(() => parseDecryptedJson(at(200_000), "x")).toThrow(CryptoVerifyError);
+    // Brackets inside strings, and escaped quotes, do not count.
+    expect(jsonDepth('{"a":"[[[[\\"]]]"}')).toBe(1);
+  });
+});
+
+/** The key record's associated data, as envelope.ts builds it, for the unwrap check. */
+function keyRecordAd(envelope: { project: string; epoch: number; keyId: string; eventId: string }) {
+  return encodeFields("commons/key-record-ad/v2", [
+    envelope.project,
+    envelope.epoch,
+    envelope.keyId,
+    envelope.eventId,
+  ]);
+}

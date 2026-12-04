@@ -140,9 +140,54 @@ export class CryptoVerifyError extends Error {
  * or not JSON is a failed check, not a crash.
  */
 export function parseDecryptedJson(bytes: Uint8Array, what: string): unknown {
+  let text: string;
   try {
-    return JSON.parse(fromUtf8(bytes));
+    text = fromUtf8(bytes);
   } catch {
     throw new CryptoVerifyError(`${what} is not valid JSON`);
   }
+  if (jsonDepth(text) > MAX_JSON_DEPTH) {
+    throw new CryptoVerifyError(`${what} nests deeper than ${MAX_JSON_DEPTH} levels`);
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new CryptoVerifyError(`${what} is not valid JSON`);
+  }
+}
+
+/**
+ * The deepest nesting decrypted JSON may have. Every record this module
+ * reads, and every event (a KeyRotated nests a manifest's invite list, three
+ * levels down), is far shallower. Deeper JSON would overflow the stack of a
+ * recursive parser or canonicalizer further on, such as LLD-02's event
+ * schema, so it is refused before it is parsed.
+ */
+export const MAX_JSON_DEPTH = 32;
+
+/** The deepest bracket nesting in JSON text, ignoring brackets inside strings. One pass, no recursion. */
+export function jsonDepth(text: string): number {
+  let depth = 0;
+  let deepest = 0;
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (inString) {
+      if (char === "\\") {
+        i++;
+      } else if (char === '"') {
+        inString = false;
+      }
+    } else if (char === '"') {
+      inString = true;
+    } else if (char === "{" || char === "[") {
+      depth++;
+      if (depth > deepest) {
+        deepest = depth;
+      }
+    } else if (char === "}" || char === "]") {
+      depth--;
+    }
+  }
+  return deepest;
 }
