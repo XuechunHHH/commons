@@ -6,6 +6,7 @@
 
 import { canonicalJson, compareCodeUnits } from "./canonical.js";
 import { parseHlc } from "./clock.js";
+import { verifyDeviceProof } from "./crypto/device-proof.js";
 import {
   compareEventOrder,
   DEFAULT_FACT_SCOPE,
@@ -25,6 +26,9 @@ import type { GraphRun, GraphStore } from "./store.js";
 export const GRAPH_LABELS = {
   event: "Event",
   member: "Member",
+  device: "Device",
+  deviceRemoval: "DeviceRemoval",
+  keyEpoch: "KeyEpoch",
   fact: "Fact",
   entity: "Entity",
   source: "Source",
@@ -82,6 +86,7 @@ const PURGED_PROPERTIES: Partial<Record<string, readonly string[]>> = {
 // listed is identified by `id`.
 const IDENTITY_PROPERTIES: Partial<Record<string, readonly string[]>> = {
   [L.member]: ["key"],
+  [L.device]: ["key"],
   [L.entity]: ["name"],
 };
 const DEFAULT_IDENTITY = ["id"] as const;
@@ -101,6 +106,9 @@ const INDEXES = [
   [L.move, "id"],
   [L.move, "task"],
   [L.member, "key"],
+  [L.device, "key"],
+  [L.deviceRemoval, "id"],
+  [L.keyEpoch, "id"],
   [L.entity, "name"],
   [L.source, "id"],
 ] as const;
@@ -713,6 +721,12 @@ async function project(run: GraphRun, event: Event, base: Base): Promise<void> {
   switch (event.kind) {
     case "MemberAdded":
       return memberAdded(run, event, base);
+    case "DeviceAdded":
+      return deviceAdded(run, event.project, event.body.member, event.body.device, base);
+    case "DeviceRemoved":
+      return deviceRemoved(run, event, base);
+    case "KeyRotated":
+      return keyRotated(run, event, base);
     case "FactAdded":
       return factAdded(run, event, base);
     case "DecisionMade":
@@ -774,6 +788,79 @@ async function memberAdded(run: GraphRun, event: EventOf<"MemberAdded">, base: B
       `WHERE ($author = $member OR $author = $creator) AND (${LATEST_WINS("m", "name")}) ` +
       "SET m.name = $name, m.nameHlc = $hlc, m.nameEvent = $id",
     { ...base, member: event.body.member, name: event.body.name },
+  );
+  if (event.body.device !== undefined) {
+    await deviceAdded(run, event.project, event.body.member, event.body.device, base);
+  }
+}
+
+// Keeps the value written by the earliest clock, with ties broken by event ID.
+const EARLIEST_WINS = (alias: string, prefix: string) =>
+  `${alias}.${prefix}Hlc IS NULL OR $hlc < ${alias}.${prefix}Hlc OR ` +
+  `($hlc = ${alias}.${prefix}Hlc AND $id < ${alias}.${prefix}Event)`;
+
+// Records which member a device belongs to. Only the member's own event
+// counts, and only with the device's proof that it holds the signing key, so
+// no one can claim another member's device. If one key is claimed twice
+// (only its holder can), the earliest claim wins, so the result does not
+// depend on event order. `Device.member` and `Device.box` come from that
+// claim. Which device may sign is still decided by crypto's MembershipLog.
+async function deviceAdded(
+  run: GraphRun,
+  project: string,
+  member: string,
+  device: { sign: string; box: string; proof: string },
+  base: Base,
+) {
+  if (base.author !== member || !(await verifyDeviceProof(project, member, device))) {
+    return;
+  }
+  await run(
+    `MERGE (d:${L.device} {key: $sign}) WITH d WHERE ${EARLIEST_WINS("d", "claim")} ` +
+      "SET d.member = $member, d.box = $box, d.claimHlc = $hlc, d.claimEvent = $id",
+    { ...base, member, sign: device.sign, box: device.box },
+  );
+}
+
+// Records a removal claim for one (member, device) pair, by the member or the
+// project creator, keeping the earliest epoch. A removal counts only where
+// its member is the device's member, so naming another member's device has
+// no effect: read it as `MATCH (d:Device), (r:DeviceRemoval) WHERE
+// r.device = d.key AND r.member = d.member`. LLD-05's MembershipLog applies
+// its own, stricter rules (an admin of the epoch, sealed in that epoch).
+async function deviceRemoved(run: GraphRun, event: EventOf<"DeviceRemoved">, base: Base) {
+  await run(
+    `MERGE (r:${L.deviceRemoval} {id: $member + ':' + $device}) WITH r ` +
+      "WHERE ($author = $member OR $author = $creator) " +
+      "AND (r.fromEpoch IS NULL OR $fromEpoch < r.fromEpoch) " +
+      "SET r.member = $member, r.device = $device, r.fromEpoch = $fromEpoch",
+    {
+      ...base,
+      member: event.body.member,
+      device: event.body.device,
+      fromEpoch: event.body.fromEpoch,
+    },
+  );
+}
+
+// One node per (key ID, epoch) a KeyRotated claims, with the rotation's
+// signer. The Projector does not verify rotations; crypto's MembershipLog
+// decides which one counts. The earliest claim sets the author, time, and
+// signer, so the result does not depend on event order.
+async function keyRotated(run: GraphRun, event: EventOf<"KeyRotated">, base: Base) {
+  const signer = event.body.rotation.signer;
+  await run(
+    `MERGE (k:${L.keyEpoch} {id: $keyEpochId}) WITH k ` +
+      `WHERE ${EARLIEST_WINS("k", "claim")} ` +
+      "SET k.keyId = $keyId, k.epoch = $epoch, k.at = $at, k.author = $author, " +
+      "k.signer = $signer, k.claimHlc = $hlc, k.claimEvent = $id",
+    {
+      ...base,
+      keyEpochId: `${event.body.keyId}/${event.body.epoch}`,
+      keyId: event.body.keyId,
+      epoch: event.body.epoch,
+      signer: typeof signer === "string" ? signer : null,
+    },
   );
 }
 
