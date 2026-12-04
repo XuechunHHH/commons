@@ -381,8 +381,34 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
   };
   const onTerminate = () => onSignal("SIGTERM");
   const onHangup = () => onSignal("SIGHUP");
+  // Ctrl-C during a turn cancels it through session/cancel. A second Ctrl-C
+  // while it is cancelling, one at the prompt, or one before the session has
+  // started ends the session, with the same cleanup. It is handled from the
+  // moment the adapter exists, because the adapter has its own process group
+  // and never sees the terminal's Ctrl-C.
+  let turnRunning = false;
+  let cancelling = false;
+  const onInterrupt = () => {
+    if (session !== undefined && turnRunning && !cancelling) {
+      cancelling = true;
+      out("\n  Stopping the turn. Press Ctrl-C again to end the session.");
+      void session.cancel();
+      return;
+    }
+    onSignal("SIGINT");
+  };
+  // If Commons ends any other way, such as a crash, the adapter's processes still go.
+  const onExit = () => adapter.kill();
   process.on("SIGTERM", onTerminate);
   process.on("SIGHUP", onHangup);
+  process.on("SIGINT", onInterrupt);
+  process.on("exit", onExit);
+  const removeHandlers = () => {
+    process.off("SIGINT", onInterrupt);
+    process.off("SIGTERM", onTerminate);
+    process.off("SIGHUP", onHangup);
+    process.off("exit", onExit);
+  };
   // Each session's MCP writes carry this tag, so the session counts only its own.
   const origin = randomToken().replace(/^-+/, "x").slice(0, 22);
   try {
@@ -419,8 +445,7 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
     // Give the adapter a moment to exit, so its stderr and exit code explain the failure.
     const ended = await Promise.race([adapter.ended, sleep(ADAPTER_EXIT_WAIT_MS, undefined)]);
     await cleanup();
-    process.off("SIGTERM", onTerminate);
-    process.off("SIGHUP", onHangup);
+    removeHandlers();
     throw new AgentStartError(startFailure(options.agent, command, ended, adapter.stderr(), error));
   }
   const renderer = new TerminalRenderer((text) => io.stdout.write(text), {
@@ -434,20 +459,6 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
   if (running.modeWarning !== undefined) {
     out(`  ${running.modeWarning}`);
   }
-  // Ctrl-C during a turn cancels it through session/cancel. A second Ctrl-C
-  // while it is cancelling, or one at the prompt, ends the session.
-  let turnRunning = false;
-  let cancelling = false;
-  const onInterrupt = () => {
-    if (turnRunning && !cancelling) {
-      cancelling = true;
-      out("\n  Stopping the turn. Press Ctrl-C again to end the session.");
-      void running.cancel();
-      return;
-    }
-    onSignal("SIGINT");
-  };
-  process.on("SIGINT", onInterrupt);
   const turn = async (text: string) => {
     turnRunning = true;
     cancelling = false;
@@ -476,10 +487,8 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
       }
     }
   } finally {
-    process.off("SIGINT", onInterrupt);
-    process.off("SIGTERM", onTerminate);
-    process.off("SIGHUP", onHangup);
     await cleanup();
+    removeHandlers();
   }
   return 0;
 }

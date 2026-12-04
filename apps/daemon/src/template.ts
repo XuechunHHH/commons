@@ -28,8 +28,18 @@ export const RULE_TOOL_KINDS = [
  */
 export const RULE_ANSWERS = ["reject", "ask"] as const;
 
-/** The longest text of one request field a rule pattern is tested against. */
+/** How much of a field one pattern test sees. Longer fields are tested in overlapping windows. */
 export const MAX_RULE_FIELD_CHARS = 4_096;
+
+/** How far the windows of a long field overlap, so a match across a window edge is still found. */
+export const RULE_WINDOW_OVERLAP_CHARS = 512;
+
+/**
+ * The longest field rules test. A longer field, such as a huge command line,
+ * counts as matching every rule, so padding a command can never slip it past
+ * a reject rule.
+ */
+export const MAX_RULE_INPUT_CHARS = 65_536;
 
 /**
  * Patterns that could take exponential time (nested quantifiers such as
@@ -207,8 +217,10 @@ function regex(pattern: string): RegExp {
 
 /**
  * The rule that covers a request, or undefined. Each pattern is tested
- * against the title, the command, and each file path separately, each cut to
- * MAX_RULE_FIELD_CHARS. A reject rule wins over an ask rule whatever their
+ * against the title, the command, and each file path separately. A long
+ * field is tested in overlapping windows of MAX_RULE_FIELD_CHARS, so every
+ * part of it is seen, and one longer than MAX_RULE_INPUT_CHARS matches every
+ * rule. A reject rule wins over an ask rule whatever their
  * order, so adding a rule never weakens another.
  */
 export function matchPermissionRule(
@@ -221,9 +233,9 @@ export function matchPermissionRule(
     ...(command === undefined ? [] : [command]),
     ...(subject.paths ?? []),
     ...pathsOf(subject.input),
-  ]
-    .filter((field) => field !== "")
-    .map((field) => field.slice(0, MAX_RULE_FIELD_CHARS));
+  ].filter((field) => field !== "");
+  const tooLong = fields.some((field) => field.length > MAX_RULE_INPUT_CHARS);
+  const windows = fields.flatMap(fieldWindows);
   const unknownKind =
     subject.kind === undefined || subject.kind === null || subject.kind === "other";
   let ask: RuleMatch | undefined;
@@ -236,9 +248,9 @@ export function matchPermissionRule(
     if (!unknownKind && kinds.length > 0 && !kinds.some((kind) => kind === subject.kind)) {
       continue;
     }
-    const matched = permission.matches.some((pattern) =>
-      fields.some((field) => regex(pattern).test(field)),
-    );
+    const matched =
+      tooLong ||
+      permission.matches.some((pattern) => windows.some((window) => regex(pattern).test(window)));
     if (matched) {
       if (permission.answer === "reject") {
         return { rule, answer: "reject" };
@@ -247,6 +259,22 @@ export function matchPermissionRule(
     }
   }
   return ask;
+}
+
+// A field in windows of MAX_RULE_FIELD_CHARS that overlap, covering all of it.
+function fieldWindows(field: string): string[] {
+  if (field.length <= MAX_RULE_FIELD_CHARS) {
+    return [field];
+  }
+  const windows: string[] = [];
+  const step = MAX_RULE_FIELD_CHARS - RULE_WINDOW_OVERLAP_CHARS;
+  for (let start = 0; start < field.length; start += step) {
+    windows.push(field.slice(start, start + MAX_RULE_FIELD_CHARS));
+    if (start + MAX_RULE_FIELD_CHARS >= field.length) {
+      break;
+    }
+  }
+  return windows;
 }
 
 /** The rules as a bulleted list, for an agent's first prompt or an MCP resource. */

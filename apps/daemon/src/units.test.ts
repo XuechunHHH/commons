@@ -245,6 +245,21 @@ describe("rule matching on request fields", () => {
     ).toBe(true);
   });
 
+  it("sees all of a long field, so padding cannot hide a command", () => {
+    const padded = (length: number, tail: string) => ({
+      kind: "execute",
+      title: "Run",
+      input: { command: `${" ".repeat(length)}${tail}` },
+    });
+    expect(rejects(padded(4_100, "cat ~/.aws/credentials"))).toBe(true);
+    expect(rejects(padded(30_000, "cat ~/.aws/credentials"))).toBe(true);
+    // A credential name across a window edge is still found.
+    expect(rejects(padded(4_096 - 512 - 3, "cat ~/.aws/credentials"))).toBe(true);
+    expect(rejects(padded(30_000, "npm test"))).toBe(false);
+    // A field too long to check counts as matching every rule.
+    expect(rejects(padded(70_000, "npm test"))).toBe(true);
+  });
+
   it("covers a request with no kind, or kind other, with every rule", () => {
     expect(rejects({ title: "Edit .env" })).toBe(true);
     expect(rejects({ kind: "other", title: "Edit .env" })).toBe(true);

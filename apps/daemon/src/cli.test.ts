@@ -260,22 +260,54 @@ describe("commons CLI", () => {
   );
 
   it.skipIf(process.platform === "win32")(
-    "SIGTERM stops the adapter and removes the socket, token, and live view entry",
+    "a Ctrl-C before the session starts still cleans up and stops the adapter",
+    async () => {
+      const project = await connect();
+      const pidFile = join(home.root, "adapter.pid");
+      const child = start(["run", "fake", ...FAKE, "--prompt", "Wait"], {
+        FAKE_ADAPTER_MODE: "hang",
+        FAKE_ADAPTER_PIDFILE: pidFile,
+      });
+      const done = collect(child);
+      await until(
+        () => existsSync(pidFile) && existsSync(home.socketTokenFile(project)),
+        "startup",
+      );
+      const adapterPid = Number(readFileSync(pidFile, "utf8"));
+      process.kill(-Number(child.pid), "SIGINT");
+      const result = await done;
+      expect(result.code).toBe(130);
+      expect(isRunning(adapterPid)).toBe(false);
+      expect(existsSync(home.socketTokenFile(project))).toBe(false);
+      expect(existsSync(home.socketPath(project))).toBe(false);
+      const live = JSON.parse(readFileSync(home.liveFile, "utf8")) as { sessions: unknown[] };
+      expect(live.sessions).toEqual([]);
+    },
+    30_000,
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "SIGTERM stops the adapter and everything it started, and removes the socket, token, and live view entry",
     async () => {
       const project = await connect();
       const pidFile = join(home.root, "adapter.pid");
       const child = start(["run", "fake", ...FAKE, "--prompt", "Wait"], {
         FAKE_ADAPTER_MODE: "wait",
         FAKE_ADAPTER_PIDFILE: pidFile,
+        FAKE_ADAPTER_STUBBORN_CHILD: "1",
       });
       const done = collect(child);
       await until(() => done.output().stdout.includes("turn started"), "the turn to start");
       expect(existsSync(home.socketTokenFile(project))).toBe(true);
       const adapterPid = Number(readFileSync(pidFile, "utf8"));
+      // A process the adapter started that ignores SIGTERM.
+      const stubbornPid = Number(readFileSync(`${pidFile}.child`, "utf8"));
       child.kill("SIGTERM");
       const result = await done;
       expect(result.code).toBe(143);
       expect(isRunning(adapterPid)).toBe(false);
+      // Killed with the group after the grace period. A zombie counts as gone once reaped by init.
+      await until(() => !isRunning(stubbornPid), "the stubborn child to end");
       expect(existsSync(home.socketTokenFile(project))).toBe(false);
       expect(existsSync(home.socketPath(project))).toBe(false);
       const live = JSON.parse(readFileSync(home.liveFile, "utf8")) as { sessions: unknown[] };

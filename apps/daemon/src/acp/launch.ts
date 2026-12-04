@@ -57,6 +57,9 @@ export const INSTALLED_MARKER = ".commons-installed";
 /** How long a stopped adapter has to exit before it is killed. */
 export const ADAPTER_STOP_GRACE_MS = 2_000;
 
+/** How often `stop` checks whether the adapter's processes are gone. */
+const STOP_POLL_MS = 50;
+
 /** The last part of an adapter's stderr kept to explain a failed start. */
 const MAX_STDERR_CHARS = 4_000;
 
@@ -201,6 +204,8 @@ export type AdapterProcess = {
   ended: Promise<{ code: number | null; spawnError?: NodeJS.ErrnoException }>;
   /** Stops the adapter and every process it started, waiting for them to exit. */
   stop: () => Promise<void>;
+  /** Kills the adapter's processes at once, without waiting. For process exit. */
+  kill: () => void;
 };
 
 /**
@@ -260,18 +265,34 @@ export function spawnAdapter(command: readonly string[], cwd: string): AdapterPr
       // Already gone.
     }
   };
+  // Whether any process in the adapter's group is still running.
+  const groupAlive = () => {
+    if (child.pid === undefined) {
+      return false;
+    }
+    try {
+      process.kill(windows ? child.pid : -child.pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  // SIGTERM to the group, then SIGKILL to whatever is left after the grace
+  // period, the adapter itself or anything it started that ignores SIGTERM.
   const stop = async () => {
     child.stdin?.end();
-    if (exited) {
-      signal("SIGTERM");
-      return;
-    }
     signal("SIGTERM");
-    const outcome = await Promise.race([ended, sleep(ADAPTER_STOP_GRACE_MS, "timeout" as const)]);
-    if (outcome === "timeout") {
+    for (let waited = 0; waited < ADAPTER_STOP_GRACE_MS && groupAlive(); waited += STOP_POLL_MS) {
+      await sleep(STOP_POLL_MS);
+    }
+    if (groupAlive()) {
       signal("SIGKILL");
+    }
+    if (!exited) {
       await ended;
     }
   };
-  return { child, stream, stderr: () => stderr, ended, stop };
+  // Synchronous, for process exit: kill the group without waiting.
+  const kill = () => signal("SIGKILL");
+  return { child, stream, stderr: () => stderr, ended, stop, kill };
 }
