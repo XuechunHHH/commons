@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   BUILT_IN_TEMPLATES,
+  chosenTemplate,
   FEATURE_WORK_TEMPLATE,
   RESEARCH_TEMPLATE,
   SIMPLE_TEMPLATE,
+  templateChoice,
 } from "./builtin.js";
 import { templateFromLink, templateLink } from "./link.js";
 import {
@@ -251,6 +253,52 @@ describe("the built-in templates", () => {
     ).toEqual({ answer: "ask", rule: null });
   });
 
+  it("leave example env files and code that reads process.env to the person", () => {
+    const rules = FEATURE_WORK_TEMPLATE.rules;
+    const ask = { answer: "ask", rule: null };
+    for (const path of ["/repo/.env.example", "/repo/.env.sample", "/repo/config/.env.template"]) {
+      expect(decidePermission(rules, { tool: "edit", paths: [path] }), path).toEqual(ask);
+    }
+    for (const path of ["/repo/src/secretStore.ts", "/repo/test/credentials.test.ts"]) {
+      expect(decidePermission(rules, { tool: "edit", paths: [path] }), path).toEqual(ask);
+    }
+    expect(decidePermission(rules, { tool: "edit", paths: ["/repo/.env.local"] }).answer).toBe(
+      "reject",
+    );
+    expect(decidePermission(rules, { tool: "edit", paths: ["/repo/secrets.json"] }).answer).toBe(
+      "reject",
+    );
+    for (const title of [
+      "grep -rn process.env src",
+      "cp .env.example .env.example.bak",
+      "npm test -- credentials.test.ts",
+      "python -c 'import os; print(os.environ)'",
+    ]) {
+      expect(decidePermission(rules, { tool: "execute", title }), title).toEqual(ask);
+    }
+    // Cutting out process.env never hides a real .env next to it.
+    expect(
+      decidePermission(rules, { tool: "execute", title: "echo process.env; cat .env" }).answer,
+    ).toBe("reject");
+    expect(decidePermission(rules, { tool: "execute", title: "printenv" }).answer).toBe("reject");
+  });
+
+  it("check that an except field has the field it narrows", () => {
+    const rule = (match: unknown) => ({
+      id: "team",
+      name: "Team",
+      version: 1,
+      workItemSections: ["Plan"],
+      rules: [{ id: "r", kind: "always-reject", match, reason: "no" }],
+    });
+    expect(() => parseTemplate(rule({ tools: ["edit"], exceptPaths: [".env.example"] }))).toThrow(
+      /exceptPaths needs paths/,
+    );
+    expect(() => parseTemplate(rule({ tools: ["execute"], exceptText: ["process.env"] }))).toThrow(
+      /exceptText needs text/,
+    );
+  });
+
   it("give agents their rules as text", () => {
     const text = rulesText(FEATURE_WORK_TEMPLATE);
     expect(text).toContain("- Every work item states its requirements, then its design");
@@ -258,6 +306,14 @@ describe("the built-in templates", () => {
       "- Never do this, a person does it: An agent stops before changing credential files",
     );
     expect(text).toContain("- Ask a person first: An agent asks a person before deleting files.");
+  });
+});
+
+describe("a project's template choice", () => {
+  it("names a built-in template by ID and version", () => {
+    expect(chosenTemplate(templateChoice(RESEARCH_TEMPLATE))).toBe(RESEARCH_TEMPLATE);
+    expect(chosenTemplate({ template: "research", version: 99 })).toBeUndefined();
+    expect(chosenTemplate(null)).toBeUndefined();
   });
 });
 

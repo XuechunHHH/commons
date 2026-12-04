@@ -122,6 +122,9 @@ describe("parseEvent", () => {
       makeEvent("Released", { claim: OTHER_ID }),
       makeEvent("HandedOff", { task: OTHER_ID, done: "x", remaining: "y" }),
       makeEvent("Retracted", { target: OTHER_ID, targetKind: "FactAdded", reason: "wrong" }),
+      makeEvent("WorkItemRenamed", { workItem: OTHER_ID, title: "y" }),
+      makeEvent("TaskRenamed", { task: OTHER_ID, title: "y" }),
+      makeEvent("TemplateChosen", { template: "feature-work", version: 1 }),
     ];
     expect(events.map((event) => event.kind)).toEqual([...EVENT_KINDS]);
   });

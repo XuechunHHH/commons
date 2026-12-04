@@ -154,25 +154,34 @@ function ruleMatches(rule: PermissionRule, subject: Subject, check: () => void):
   if (!toolFits(match, subject)) {
     return false;
   }
+  const globMatches = (globs: readonly string[], path: string) =>
+    globs.some((glob) => {
+      check();
+      return pathMatches(glob, path);
+    });
   if (
     match.paths !== undefined &&
-    !match.paths.some((glob) =>
-      subject.paths.some((path) => {
-        check();
-        return pathMatches(glob, path);
-      }),
+    !subject.paths.some(
+      (path) => globMatches(match.paths ?? [], path) && !globMatches(match.exceptPaths ?? [], path),
     )
   ) {
     return false;
   }
-  if (
-    match.text !== undefined &&
-    !match.text.some((text) => {
+  if (match.text !== undefined) {
+    let haystack = subject.haystack;
+    for (const except of match.exceptText ?? []) {
       check();
-      return subject.haystack.includes(text.toLowerCase());
-    })
-  ) {
-    return false;
+      // A line break, so the text on either side never joins into a new match.
+      haystack = haystack.replaceAll(except.toLowerCase(), "\n");
+    }
+    if (
+      !match.text.some((text) => {
+        check();
+        return haystack.includes(text.toLowerCase());
+      })
+    ) {
+      return false;
+    }
   }
   return true;
 }

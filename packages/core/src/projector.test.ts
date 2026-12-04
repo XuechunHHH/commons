@@ -246,6 +246,10 @@ describe.each(STORE_BUILDS)("Projector on the $name build", ({ open }) => {
         { kind: "url", ref: "https://example.com/tax" },
       ],
       about: ["rounding", "tax"],
+      task: task.id,
+      contradicts: [other.id],
+      workItem: null,
+      section: null,
     });
     expect(facts.find((view) => view.id === other.id)).toMatchObject({
       scope: "private",
@@ -297,6 +301,9 @@ describe.each(STORE_BUILDS)("Projector on the $name build", ({ open }) => {
       at: TEST_EPOCH_MS + HOUR_MS,
       supersedes: [old.id],
       current: true,
+      workItem: work.id,
+      basedOn: [fact.id],
+      source: null,
     });
     expect(decisions.find((view) => view.id === old.id)?.current).toBe(false);
   });
@@ -322,6 +329,9 @@ describe.each(STORE_BUILDS)("Projector on the $name build", ({ open }) => {
           status: "closed",
           opened: TEST_EPOCH_MS,
           closed: TEST_EPOCH_MS + HOUR_MS,
+          continuedIn: [second.id],
+          titleEvent: first.id,
+          source: null,
         },
         {
           id: second.id,
@@ -330,6 +340,9 @@ describe.each(STORE_BUILDS)("Projector on the $name build", ({ open }) => {
           status: "open",
           opened: TEST_EPOCH_MS,
           closed: null,
+          continuedIn: [],
+          titleEvent: second.id,
+          source: null,
         },
       ].sort((a, b) => (a.id < b.id ? -1 : 1)),
     );

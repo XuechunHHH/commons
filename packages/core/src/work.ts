@@ -5,12 +5,16 @@
 export {
   exportProject,
   exportWorkItem,
-  isDecisionsHeading,
-  isTasksHeading,
   MarkdownExportError,
   type MarkdownFile,
 } from "./markdown/export.js";
-export { MAX_MARKDOWN_LENGTH, normalizeText, slugOf } from "./markdown/format.js";
+export {
+  FILE_ID_LENGTH,
+  isDecisionsHeading,
+  isTasksHeading,
+  MAX_MARKDOWN_LENGTH,
+  normalizeText,
+} from "./markdown/format.js";
 export { importWorkItem, type MarkdownImport, type MarkdownSource } from "./markdown/import.js";
 export {
   MarkdownImportError,
@@ -32,9 +36,11 @@ export {
 } from "./overview/overview.js";
 export {
   BUILT_IN_TEMPLATES,
+  chosenTemplate,
   FEATURE_WORK_TEMPLATE,
   RESEARCH_TEMPLATE,
   SIMPLE_TEMPLATE,
+  templateChoice,
 } from "./templates/builtin.js";
 export { TEMPLATE_LINK_PARAM, templateFromLink, templateLink } from "./templates/link.js";
 export {
@@ -81,23 +87,22 @@ export {
 export { type Drafted, draftEvent, type EventAuthor } from "./workitems/draft.js";
 export {
   buildSummary,
-  isoDate,
+  replacements,
   type StaleReason,
   SUMMARY_KINDS,
   type Summary,
   type SummaryKind,
   summaryStaleness,
 } from "./workitems/summary.js";
+export { isoDate, oneLine } from "./workitems/text.js";
 export {
   decisionsOf,
   findWorkItem,
-  linksFromEvents,
+  memberName,
   type ProjectView,
   readProjectView,
-  SECTION_ENTITY_PREFIX,
+  sectionKey,
   sectionOf,
   sectionsOf,
   tasksOf,
-  WORK_ITEM_ENTITY_PREFIX,
-  type WorkLinks,
 } from "./workitems/view.js";

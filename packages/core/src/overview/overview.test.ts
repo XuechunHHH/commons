@@ -94,6 +94,21 @@ describe("the all-projects page", () => {
     expect(NOW - TEST_EPOCH_MS).toBeGreaterThan(WEEK_MS);
   });
 
+  it("leaves out a decision this week that was already replaced", async () => {
+    const project = await openTestProject({ project: "p", startMs: NOW - DAY_MS });
+    const first = await project.write("DecisionMade", { choice: "Postgres", reason: "known" });
+    await project.write("DecisionMade", {
+      choice: "SQLite",
+      reason: "simpler",
+      supersedes: [first],
+    });
+    const overview = await allProjects(
+      [{ project: "p", name: "P", projector: project.projector }],
+      NOW,
+    );
+    expect(overview.items.map(row)).toEqual(["decision-this-week P: SQLite"]);
+  });
+
   it("still shows the other projects when one store fails", async () => {
     const good = await openTestProject({ project: "good" });
     await good.write("WorkItemOpened", { title: "Fine" });

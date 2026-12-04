@@ -17,33 +17,62 @@ const GUIDES = [
   },
 ] as const;
 
-// Stop before touching credentials. These reject, as the daemon's default
-// does, so the person makes the change themselves. Files match by path, so an
-// edit to code that merely reads `process.env` still goes to the person.
+// Credential files, by path. Example and template files hold no secrets, so
+// they stay editable.
+const CREDENTIAL_PATHS = [
+  ".env",
+  ".env.*",
+  "*.pem",
+  "*.key",
+  "*.p12",
+  "*.pfx",
+  "id_rsa*",
+  "id_ed25519*",
+  ".npmrc",
+  ".netrc",
+  ".pgpass",
+  "**/.ssh/**",
+  "**/.aws/**",
+  "**/.docker/config.json",
+  "**/.kube/config",
+  "credentials",
+  "credentials.json",
+  "*.credentials",
+  "secrets.json",
+  "secrets.yaml",
+  "secrets.yml",
+  "*.secret",
+  "*.secrets",
+];
+const NOT_CREDENTIAL_PATHS = [
+  ".env.example",
+  ".env.sample",
+  ".env.template",
+  ".env.dist",
+  "*.example",
+  "*.sample",
+  "*.template",
+];
+
+// Stop before touching credentials. Changing a credential file is rejected,
+// as the daemon's default does, so the person makes the change themselves.
+// Reads are left to the person's usual answer, so "allow always" stays
+// available for reads. Files match by path, so an edit to code that
+// merely reads `process.env` still goes to the person as usual.
 const CREDENTIAL_FILES = {
   id: "credential-files",
   kind: "always-reject",
   match: {
     tools: ["edit", "delete", "move"],
-    paths: [
-      ".env",
-      ".env.*",
-      "*.pem",
-      "*.key",
-      "id_rsa*",
-      "id_ed25519*",
-      ".npmrc",
-      ".netrc",
-      "**/.ssh/**",
-      "**/.aws/**",
-      "*credentials*",
-      "*secret*",
-    ],
+    paths: CREDENTIAL_PATHS,
+    exceptPaths: NOT_CREDENTIAL_PATHS,
   },
   reason:
     "An agent stops before changing credential files: keys, tokens, passwords, and files such as .env. A person makes that change.",
 } as const;
 
+// Commands that read or change credentials. `.env` alone would also match
+// `process.env` and `.env.example`, so those are cut out first.
 const CREDENTIAL_COMMANDS = {
   id: "credential-commands",
   kind: "always-reject",
@@ -58,10 +87,19 @@ const CREDENTIAL_COMMANDS = {
       ".pem",
       ".npmrc",
       ".netrc",
-      "credentials",
       "aws configure",
       "npm login",
       "gh auth",
+      "printenv",
+    ],
+    exceptText: [
+      "process.env",
+      "import.meta.env",
+      "os.environ",
+      ".env.example",
+      ".env.sample",
+      ".env.template",
+      ".env.dist",
     ],
   },
   reason:
@@ -143,3 +181,24 @@ export const BUILT_IN_TEMPLATES: readonly Template[] = [
   FEATURE_WORK_TEMPLATE,
   RESEARCH_TEMPLATE,
 ];
+
+/**
+ * The template a project's TemplateChosen names, from `known` (the built-in
+ * templates by default, plus any the caller loaded from files or links), or
+ * undefined if none has that ID and version, or the creator chose none.
+ */
+export function chosenTemplate(
+  choice: { template: string; version: number } | null,
+  known: readonly Template[] = BUILT_IN_TEMPLATES,
+): Template | undefined {
+  return choice === null
+    ? undefined
+    : known.find(
+        (template) => template.id === choice.template && template.version === choice.version,
+      );
+}
+
+/** The body of the TemplateChosen event that makes `template` a project's template. */
+export function templateChoice(template: Template): { template: string; version: number } {
+  return { template: template.id, version: template.version };
+}

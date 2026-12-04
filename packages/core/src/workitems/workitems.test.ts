@@ -3,7 +3,7 @@ import { STORE_BUILDS } from "../test-support.js";
 import { CloseWorkItemError, closeWorkItem, openTasks } from "./close.js";
 import { buildSummary, summaryStaleness } from "./summary.js";
 import { openTestProject, type TestProject } from "./test-support.js";
-import { SECTION_ENTITY_PREFIX, sectionsOf, WORK_ITEM_ENTITY_PREFIX } from "./view.js";
+import { sectionsOf } from "./view.js";
 
 const SOURCE = [{ kind: "file" as const, ref: "notes.md@abc" }];
 
@@ -48,7 +48,7 @@ describe.each(STORE_BUILDS)("closing a work item on the $name build", ({ open })
     });
     await project.write("WorkItemClosed", body);
     const view = await project.view();
-    expect(view.links.continuedIn.get(billing)).toEqual([next]);
+    expect(view.workItems.find((w) => w.id === billing)?.continuedIn).toEqual([next]);
     const dump = JSON.parse(await project.projector.dump()) as {
       relationships: { type: string; from: { key: { id: string } }; to: { key: { id: string } } }[];
     };
@@ -110,7 +110,8 @@ describe("current-state summaries", () => {
     const section = await project.write("FactAdded", {
       text: "Invoices must show tax",
       sources: SOURCE,
-      about: [`${WORK_ITEM_ENTITY_PREFIX}${workItem}`, `${SECTION_ENTITY_PREFIX}Requirements`],
+      workItem: workItem,
+      section: "Requirements",
     });
     const decision = await project.write("DecisionMade", {
       choice: "Use Stripe invoices",
@@ -125,7 +126,8 @@ describe("current-state summaries", () => {
     const draft = await project.write("FactAdded", {
       text: "Refunds take a day",
       sources: SOURCE,
-      about: [`${WORK_ITEM_ENTITY_PREFIX}${open}`, `${SECTION_ENTITY_PREFIX}Design`],
+      workItem: open,
+      section: "Design",
     });
     return { workItem, learned, section, decision, draft };
   }
@@ -143,6 +145,28 @@ describe("current-state summaries", () => {
     expect(summary.text).toContain("Invoices must show tax");
     expect(summaryStaleness(summary, view)).toEqual([]);
     expect(sectionsOf(view, workItem).map((s) => s.heading)).toEqual(["Requirements"]);
+  });
+
+  it("states only the latest text of a section written twice", async () => {
+    const project = await openTestProject();
+    const workItem = await project.write("WorkItemOpened", { title: "Invoices" });
+    await project.write("FactAdded", {
+      text: "Old design",
+      sources: SOURCE,
+      workItem,
+      section: "Design",
+    });
+    const latest = await project.write("FactAdded", {
+      text: "New design",
+      sources: SOURCE,
+      workItem,
+      section: "design",
+    });
+    await project.write("WorkItemClosed", { workItem, moves: [] });
+    const summary = buildSummary(await project.view());
+    expect(summary.facts).toEqual([latest]);
+    expect(summary.text).toContain("New design");
+    expect(summary.text).not.toContain("Old design");
   });
 
   it("flags a summary whose decision was superseded", async () => {

@@ -80,12 +80,31 @@ const match = z
      * Case-insensitive.
      */
     paths: z.array(matchValue).min(1).max(MAX_MATCH_VALUES).optional(),
+    /**
+     * Globs of paths `paths` does not cover, such as `.env.example` next to
+     * `.env.*`. A path counts only if it matches `paths` and none of these.
+     */
+    exceptPaths: z.array(matchValue).min(1).max(MAX_MATCH_VALUES).optional(),
     /** Case-insensitive text found anywhere in the request's title, paths, or input. */
     text: z.array(matchValue).min(1).max(MAX_MATCH_VALUES).optional(),
+    /**
+     * Case-insensitive text `text` does not cover, such as `process.env`
+     * next to `.env`. It is cut out of the request before `text` is looked
+     * for, so `cat .env` still matches in `cat .env; echo $PROCESS.ENV`.
+     */
+    exceptText: z.array(matchValue).min(1).max(MAX_MATCH_VALUES).optional(),
   })
   .refine(
     (value) => value.tools !== undefined || value.paths !== undefined || value.text !== undefined,
     "a rule must match on tools, paths, or text",
+  )
+  .refine(
+    (value) => value.exceptPaths === undefined || value.paths !== undefined,
+    "exceptPaths needs paths",
+  )
+  .refine(
+    (value) => value.exceptText === undefined || value.text !== undefined,
+    "exceptText needs text",
   );
 
 const ruleId = z.string().regex(SLUG, "must be 1 to 40 lowercase letters, digits, or -");

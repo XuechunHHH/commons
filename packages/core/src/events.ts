@@ -15,6 +15,7 @@ import {
   EVENT_ID_PATTERN,
   MEMBER_ID_PATTERN,
   PROJECT_ID_PATTERN,
+  TEMPLATE_ID_PATTERN,
 } from "./ids.js";
 
 /** The schema version this code writes and projects. */
@@ -79,6 +80,9 @@ export const EVENT_KINDS = [
   "Released",
   "HandedOff",
   "Retracted",
+  "WorkItemRenamed",
+  "TaskRenamed",
+  "TemplateChosen",
 ] as const;
 
 /**
@@ -143,6 +147,11 @@ const source = z.strictObject({
   kind: z.enum(SOURCE_KINDS),
   ref: text,
 });
+// A work item section's heading, such as "Requirements": one line, with no
+// space at either end, so a markdown heading can hold it.
+const sectionName = name
+  .refine((value) => !/[\r\n]/.test(value), "must be one line")
+  .refine((value) => value === value.trim(), "must not start or end with a space");
 
 const bodies = {
   // `device` is the member's first device, with its proof of holding the key.
@@ -150,7 +159,17 @@ const bodies = {
   // project: the member ID must be the hash of `device.sign`, and an
   // invite-signed MemberAdded must name its own author as `member`. A
   // local-only project may leave it out.
-  MemberAdded: z.strictObject({ member: memberId, name, device: deviceKeys.optional() }),
+  //
+  // `invite` is the invite key that signed this MemberAdded, set exactly on
+  // an invite-signed one. When peers saw different MemberAdded events spend
+  // one invite, only the lowest event ID counts (LLD-04), and the Projector
+  // reads the invite from here.
+  MemberAdded: z.strictObject({
+    member: memberId,
+    name,
+    device: deviceKeys.optional(),
+    invite: publicKey.optional(),
+  }),
   // Another device of `member`, signed by one of the member's current
   // devices, so its author is the member.
   DeviceAdded: z.strictObject({ member: memberId, device: deviceKeys }),
@@ -179,6 +198,10 @@ const bodies = {
     contradicts: entityIds.optional(),
     scope: z.enum(FACT_SCOPES).optional(),
     estimate: z.boolean().optional(),
+    // The work item this fact is part of, and the section of it the fact is,
+    // such as its requirements. A section needs a work item.
+    workItem: entityId.optional(),
+    section: sectionName.optional(),
   }),
   DecisionMade: z.strictObject({
     choice: text,
@@ -186,8 +209,10 @@ const bodies = {
     supersedes: entityIds.optional(),
     basedOn: entityIds.optional(),
     workItem: entityId.optional(),
+    // Where the decision was written down, such as an imported file and commit.
+    source: source.optional(),
   }),
-  WorkItemOpened: z.strictObject({ title: name, goal: text.optional() }),
+  WorkItemOpened: z.strictObject({ title: name, goal: text.optional(), source: source.optional() }),
   WorkItemClosed: z.strictObject({
     workItem: entityId,
     moves: z
@@ -198,7 +223,11 @@ const bodies = {
         "each task can move only once",
       ),
   }),
-  TaskCreated: z.strictObject({ title: name, workItem: entityId.optional() }),
+  TaskCreated: z.strictObject({
+    title: name,
+    workItem: entityId.optional(),
+    source: source.optional(),
+  }),
   TaskStatusChanged: z.strictObject({
     task: entityId,
     status: z.enum(TASK_STATUSES),
@@ -216,6 +245,16 @@ const bodies = {
     target: entityId,
     targetKind: z.enum(RETRACTABLE_KINDS, "must be a kind of event that can be retracted"),
     reason: text,
+  }),
+  // A new title. The title with the latest clock wins, the open counting as
+  // the first.
+  WorkItemRenamed: z.strictObject({ workItem: entityId, title: name }),
+  TaskRenamed: z.strictObject({ task: entityId, title: name }),
+  // The project's template (LLD-08), by ID and version. Only the project
+  // creator's choice counts, and the latest one wins.
+  TemplateChosen: z.strictObject({
+    template: z.string().regex(TEMPLATE_ID_PATTERN, "must be a template id"),
+    version: z.int().positive(),
   }),
 } satisfies Record<(typeof EVENT_KINDS)[number], z.ZodType>;
 
@@ -273,11 +312,36 @@ export const eventSchema = z
     variant("Released"),
     variant("HandedOff"),
     variant("Retracted"),
+    variant("WorkItemRenamed"),
+    variant("TaskRenamed"),
+    variant("TemplateChosen"),
   ])
   .superRefine((event, context) => {
     clockMemberIsAuthor(event, context);
     if (!HLC_PATTERN.test(event.hlc)) {
       return;
+    }
+    if (
+      event.kind === "FactAdded" &&
+      event.body.section !== undefined &&
+      event.body.workItem === undefined
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["body", "section"],
+        message: "a section needs a work item",
+      });
+    }
+    if (
+      event.kind === "MemberAdded" &&
+      event.body.invite !== undefined &&
+      (event.body.device === undefined || event.body.member !== event.author)
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["body", "invite"],
+        message: "an invite-signed MemberAdded adds its own author, with a device",
+      });
     }
     if (event.kind === "DeviceAdded" && event.body.member !== event.author) {
       context.addIssue({

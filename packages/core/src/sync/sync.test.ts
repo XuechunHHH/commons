@@ -13,6 +13,7 @@ import {
   type TestMember,
   type TestProject,
 } from "../crypto/crypto.test-support.js";
+import { proveDeviceKeys } from "../crypto/device-proof.js";
 import { sealEnvelope } from "../crypto/envelope.js";
 import { createNextManifest } from "../crypto/manifest.js";
 import { type Event, eventId, parseEvent } from "../events.js";
@@ -194,6 +195,33 @@ describe("intake", () => {
       reason: "event does not match its envelope",
     });
     expect(await projector.facts()).toHaveLength(0);
+  });
+
+  it("refuses a MemberAdded that names an invite its device signed instead", async () => {
+    const { other, project, projector, intake } = await setup();
+    const invite = (await newMember()).deviceId;
+    const event = parseEvent({
+      v: 1,
+      kind: "MemberAdded",
+      project: project.project,
+      author: other.memberId,
+      hlc: formatHlc({ ms: NOW, counter: 0, member: other.memberId }),
+      body: {
+        member: other.memberId,
+        name: "Bo",
+        device: await proveDeviceKeys(project.project, other.memberId, other.keys),
+        invite,
+      },
+    });
+    const sealed = await seal(project, other, event);
+    const [outcome] = await intake.receive([sealed]);
+    expect(outcome).toMatchObject({
+      status: "refused",
+      reason: "names an invite that did not sign it",
+    });
+    expect(
+      (await projector.members()).find((m) => m.id === other.memberId)?.name ?? null,
+    ).toBeNull();
   });
 
   it("refuses an envelope whose signature or key record does not verify", async () => {

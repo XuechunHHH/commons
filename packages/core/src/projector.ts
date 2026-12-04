@@ -40,6 +40,10 @@ export const GRAPH_LABELS = {
   release: "Release",
   retraction: "Retraction",
   project: "Project",
+  templateChoice: "TemplateChoice",
+  nameClaim: "NameClaim",
+  deviceClaim: "DeviceClaim",
+  inviteSpend: "InviteSpend",
 } as const;
 
 /** Relationship types the Projector writes. */
@@ -57,7 +61,19 @@ export const RELATIONSHIPS = {
   learnedWhile: "LEARNED_WHILE",
   for: "FOR",
   to: "TO",
+  partOf: "PART_OF",
 } as const;
+
+/**
+ * How facts written before FactAdded had `workItem` and `section` named them
+ * (LLD-08's first version): as entities `workitem:<id>` and
+ * `section:<heading>` in `about`. `facts()` still reads them that way.
+ */
+export const LEGACY_WORK_ITEM_ENTITY_PREFIX = "workitem:";
+export const LEGACY_SECTION_ENTITY_PREFIX = "section:";
+
+// The ID of the one TemplateChoice node.
+const TEMPLATE_CHOICE_ID = "project";
 
 /** How many events one `apply` call may hold, unless `Projector.open` sets another limit. */
 export const MAX_EVENTS_PER_CALL = 500;
@@ -111,7 +127,22 @@ const INDEXES = [
   [L.keyEpoch, "id"],
   [L.entity, "name"],
   [L.source, "id"],
+  [L.templateChoice, "id"],
+  [L.nameClaim, "id"],
+  [L.nameClaim, "member"],
+  [L.deviceClaim, "id"],
+  [L.deviceClaim, "device"],
+  [L.inviteSpend, "id"],
+  [L.inviteSpend, "invite"],
 ] as const;
+
+/**
+ * The version of the graph this code builds from events. `Projector.open`
+ * rebuilds a store whose graph an older version built, so every store holds
+ * what this code would build. Version 2 added the membership claims
+ * (NameClaim, DeviceClaim, InviteSpend) that make invite spends order-free.
+ */
+export const GRAPH_VERSION = 2;
 
 /**
  * A Cypher condition that is true when the node `alias` is visible: its own
@@ -187,6 +218,9 @@ export type Disagreements = {
   contradictions: Contradiction[];
 };
 
+/** Where a node's event says it came from. */
+export type SourceView = { kind: string; ref: string };
+
 /** A visible fact. */
 export type FactView = {
   id: string;
@@ -196,8 +230,16 @@ export type FactView = {
   at: number;
   scope: string;
   estimate: boolean;
-  sources: { kind: string; ref: string }[];
+  sources: SourceView[];
   about: string[];
+  /** The task it was learned while doing (LEARNED_WHILE), if any. */
+  task: string | null;
+  /** The visible facts it contradicts, sorted. */
+  contradicts: string[];
+  /** The work item it is part of, from its event or, for older facts, its `about` entities. */
+  workItem: string | null;
+  /** The work item section it is, such as "Requirements", read the same way. */
+  section: string | null;
 };
 
 /** A visible decision. */
@@ -209,6 +251,11 @@ export type DecisionView = {
   at: number;
   supersedes: string[];
   current: boolean;
+  /** The visible work item it was made in (DECIDED), if any. */
+  workItem: string | null;
+  /** The visible facts it is based on, sorted. */
+  basedOn: string[];
+  source: SourceView | null;
 };
 
 /** A visible task. */
@@ -219,6 +266,13 @@ export type TaskView = {
   statusNote: string | null;
   author: string;
   workItem: string | null;
+  /** When it was created, in epoch milliseconds. */
+  at: number;
+  /** The event that set its status: its TaskCreated, or the winning TaskStatusChanged. */
+  statusEvent: string;
+  /** The event that set its title: its TaskCreated, or the winning TaskRenamed. */
+  titleEvent: string;
+  source: SourceView | null;
 };
 
 /** A visible work item. */
@@ -229,7 +283,18 @@ export type WorkItemView = {
   status: "open" | "closed";
   opened: number;
   closed: number | null;
+  /** The visible work items its tasks moved to when it closed (CONTINUED_IN), sorted. */
+  continuedIn: string[];
+  /** The event that set its title: its WorkItemOpened, or the winning WorkItemRenamed. */
+  titleEvent: string;
+  source: SourceView | null;
 };
+
+/** A member, by member id, with the name their latest accepted MemberAdded gave. */
+export type MemberView = { id: string; name: string | null };
+
+/** The project's template, as the creator's latest TemplateChosen names it. */
+export type TemplateChoiceView = { template: string; version: number; at: number };
 
 /** Options for `Projector.open`. */
 export type ProjectorOptions = {
@@ -309,22 +374,37 @@ export class Projector {
       );
     }
     const recorded = await store.transaction(async (run) => {
-      const rows = await run(`MATCH (p:${L.project}) RETURN p.id AS id, p.creator AS creator`);
+      const rows = await run(
+        `MATCH (p:${L.project}) RETURN p.id AS id, p.creator AS creator, p.graphVersion AS version`,
+      );
       if (rows.length === 0) {
-        await run(`CREATE (:${L.project} {id: $id, creator: $creator})`, {
+        await run(`CREATE (:${L.project} {id: $id, creator: $creator, graphVersion: $version})`, {
           id: options.project,
           creator: options.creator,
+          version: GRAPH_VERSION,
         });
-        return { id: options.project, creator: options.creator };
+        return { id: options.project, creator: options.creator, version: GRAPH_VERSION };
       }
-      return { id: String(rows[0]?.id), creator: String(rows[0]?.creator) };
+      return {
+        id: String(rows[0]?.id),
+        creator: String(rows[0]?.creator),
+        version: Number(rows[0]?.version ?? 1),
+      };
     });
     if (recorded.id !== options.project || recorded.creator !== options.creator) {
       throw new ProjectMismatchError(
         "this store holds another project, or the same project with another creator",
       );
     }
-    return new Projector(store, options);
+    const projector = new Projector(store, options);
+    if (recorded.version < GRAPH_VERSION) {
+      // An older version built this graph: build it again from the events.
+      await projector.rebuild();
+      await store.run(`MATCH (p:${L.project}) SET p.graphVersion = $version`, {
+        version: GRAPH_VERSION,
+      });
+    }
+    return projector;
   }
 
   /**
@@ -528,29 +608,49 @@ export class Projector {
     return rows.map((row) => String(row.id)).sort(compareCodeUnits);
   }
 
-  /** Every visible fact, sorted by ID. */
+  /**
+   * Every visible fact, sorted by ID. A fact written before FactAdded had
+   * `workItem` and `section` gets them from its `workitem:` and `section:`
+   * entities (LEGACY_WORK_ITEM_ENTITY_PREFIX), which stay in `about`.
+   */
   async facts(): Promise<FactView[]> {
     const rows = await this.#store.run(
       `MATCH (f:${L.fact}) WHERE ${visibleNode("f")} ` +
         "RETURN f.id AS id, f.text AS text, f.author AS author, f.agent AS agent, f.at AS at, " +
-        "f.scope AS scope, f.estimate AS estimate, " +
+        "f.scope AS scope, f.estimate AS estimate, f.section AS section, " +
         `[(f)-[:${R.sourcedFrom}]->(s:${L.source}) | {kind: s.kind, ref: s.ref}] AS sources, ` +
-        `[(f)-[:${R.about}]->(e:${L.entity}) | e.name] AS about`,
+        `[(f)-[:${R.about}]->(e:${L.entity}) | e.name] AS about, ` +
+        `[(f)-[:${R.learnedWhile}]->(t:${L.task}) | t.id] AS tasks, ` +
+        `[(f)-[:${R.contradicts}]->(o:${L.fact}) WHERE ${visibleNode("o")} | o.id] AS contradicts, ` +
+        `[(f)-[:${R.partOf}]->(w:${L.workItem}) | w.id] AS workItems`,
     );
     return rows
-      .map((row) => ({
-        id: String(row.id),
-        text: String(row.text),
-        author: String(row.author),
-        agent: nullableString(row.agent),
-        at: Number(row.at),
-        scope: String(row.scope),
-        estimate: row.estimate === true,
-        sources: (row.sources as { kind: unknown; ref: unknown }[])
-          .map((source) => ({ kind: String(source.kind), ref: String(source.ref) }))
-          .sort((a, b) => compareCodeUnits(a.kind, b.kind) || compareCodeUnits(a.ref, b.ref)),
-        about: strings(row.about).sort(compareCodeUnits),
-      }))
+      .map((row) => {
+        const about = strings(row.about).sort(compareCodeUnits);
+        const legacyWorkItem = withPrefix(about, LEGACY_WORK_ITEM_ENTITY_PREFIX);
+        const legacySection = withPrefix(about, LEGACY_SECTION_ENTITY_PREFIX);
+        const workItem = nullableString(strings(row.workItems)[0]);
+        return {
+          id: String(row.id),
+          text: String(row.text),
+          author: String(row.author),
+          agent: nullableString(row.agent),
+          at: Number(row.at),
+          scope: String(row.scope),
+          estimate: row.estimate === true,
+          sources: sourcesOf(row.sources),
+          about,
+          task: nullableString(strings(row.tasks)[0]),
+          contradicts: strings(row.contradicts).sort(compareCodeUnits),
+          workItem: workItem ?? (legacySection === null ? null : legacyWorkItem),
+          section:
+            workItem === null
+              ? legacyWorkItem === null
+                ? null
+                : legacySection
+              : nullableString(row.section),
+        };
+      })
       .sort((a, b) => compareCodeUnits(a.id, b.id));
   }
 
@@ -560,7 +660,10 @@ export class Projector {
       `MATCH (d:${L.decision}) WHERE ${visibleNode("d")} ` +
         "RETURN d.id AS id, d.choice AS choice, d.reason AS reason, d.author AS author, d.at AS at, " +
         `[(d)-[:${R.supersedes}]->(old:${L.decision}) WHERE ${visibleNode("old")} | old.id] AS supersedes, ` +
-        `${NOT_SUPERSEDED("d")} AS current`,
+        `${NOT_SUPERSEDED("d")} AS current, ` +
+        `[(w:${L.workItem})-[:${R.decided}]->(d) WHERE ${visibleNode("w")} | w.id] AS workItems, ` +
+        `[(d)-[:${R.basedOn}]->(f:${L.fact}) WHERE ${visibleNode("f")} | f.id] AS basedOn, ` +
+        `[(d)-[:${R.sourcedFrom}]->(s:${L.source}) | {kind: s.kind, ref: s.ref}] AS sources`,
     );
     return rows
       .map((row) => ({
@@ -571,6 +674,9 @@ export class Projector {
         at: Number(row.at),
         supersedes: strings(row.supersedes).sort(compareCodeUnits),
         current: row.current === true,
+        workItem: nullableString(strings(row.workItems).sort(compareCodeUnits)[0]),
+        basedOn: strings(row.basedOn).sort(compareCodeUnits),
+        source: sourcesOf(row.sources)[0] ?? null,
       }))
       .sort((a, b) => compareCodeUnits(a.id, b.id));
   }
@@ -580,8 +686,10 @@ export class Projector {
     const rows = await this.#store.run(
       `MATCH (t:${L.task}) WHERE ${visibleNode("t")} ` +
         "RETURN t.id AS id, t.title AS title, t.status AS status, t.statusNote AS statusNote, " +
-        "t.author AS author, " +
-        `[(w:${L.workItem})-[:${R.has}]->(t) WHERE ${visibleNode("w")} | w.id] AS workItems`,
+        "t.author AS author, t.at AS at, t.statusEvent AS statusEvent, " +
+        "coalesce(t.titleEvent, t.id) AS titleEvent, " +
+        `[(w:${L.workItem})-[:${R.has}]->(t) WHERE ${visibleNode("w")} | w.id] AS workItems, ` +
+        `[(t)-[:${R.sourcedFrom}]->(s:${L.source}) | {kind: s.kind, ref: s.ref}] AS sources`,
     );
     return rows
       .map((row) => ({
@@ -591,6 +699,10 @@ export class Projector {
         statusNote: nullableString(row.statusNote),
         author: String(row.author),
         workItem: nullableString(strings(row.workItems)[0]),
+        at: Number(row.at),
+        statusEvent: String(row.statusEvent),
+        titleEvent: String(row.titleEvent),
+        source: sourcesOf(row.sources)[0] ?? null,
       }))
       .sort((a, b) => compareCodeUnits(a.id, b.id));
   }
@@ -600,7 +712,9 @@ export class Projector {
     const rows = await this.#store.run(
       `MATCH (w:${L.workItem}) WHERE ${visibleNode("w")} ` +
         "RETURN w.id AS id, w.title AS title, w.goal AS goal, w.status AS status, " +
-        "w.opened AS opened, w.closed AS closed",
+        "w.opened AS opened, w.closed AS closed, coalesce(w.titleEvent, w.id) AS titleEvent, " +
+        `[(w)-[:${R.continuedIn}]->(next:${L.workItem}) WHERE ${visibleNode("next")} | next.id] AS continuedIn, ` +
+        `[(w)-[:${R.sourcedFrom}]->(s:${L.source}) | {kind: s.kind, ref: s.ref}] AS sources`,
     );
     return rows
       .map((row) => ({
@@ -610,8 +724,48 @@ export class Projector {
         status: row.status === "closed" ? ("closed" as const) : ("open" as const),
         opened: Number(row.opened),
         closed: row.closed === null || row.closed === undefined ? null : Number(row.closed),
+        continuedIn: strings(row.continuedIn).sort(compareCodeUnits),
+        titleEvent: String(row.titleEvent),
+        source: sourcesOf(row.sources)[0] ?? null,
       }))
       .sort((a, b) => compareCodeUnits(a.id, b.id));
+  }
+
+  /**
+   * Every member the graph knows, by member id, sorted: members named by a
+   * MemberAdded, and authors of any event. `name` is null for a member no
+   * accepted MemberAdded has named.
+   */
+  async members(): Promise<MemberView[]> {
+    const rows = await this.#store.run(`MATCH (m:${L.member}) RETURN m.key AS id, m.name AS name`);
+    return rows
+      .map((row) => ({ id: String(row.id), name: nullableString(row.name) }))
+      .sort((a, b) => compareCodeUnits(a.id, b.id));
+  }
+
+  /** The project's template, or null if the creator has not chosen one. */
+  async template(): Promise<TemplateChoiceView | null> {
+    const rows = await this.#store.run(
+      `MATCH (t:${L.templateChoice} {id: $id}) WHERE t.template IS NOT NULL ` +
+        "RETURN t.template AS template, t.version AS version, t.at AS at",
+      { id: TEMPLATE_CHOICE_ID },
+    );
+    const row = rows[0];
+    return row === undefined
+      ? null
+      : { template: String(row.template), version: Number(row.version), at: Number(row.at) };
+  }
+
+  /**
+   * The IDs that a Retracted event targets, sorted. A retraction by someone
+   * who may not make it has no effect, so this only says why an ID is not
+   * visible, and that its content must not be written again.
+   */
+  async retractedTargets(): Promise<string[]> {
+    const rows = await this.#store.run(
+      `MATCH (r:${L.retraction}) WHERE r.target IS NOT NULL RETURN DISTINCT r.target AS target`,
+    );
+    return rows.map((row) => String(row.target)).sort(compareCodeUnits);
   }
 
   async #prepare(input: unknown): Promise<Prepared | { id: string | null; reason: string }> {
@@ -671,6 +825,18 @@ function isRetractionOrRelease(event: Event): boolean {
 
 function strings(value: unknown): string[] {
   return Array.isArray(value) ? value.map(String) : [];
+}
+
+function sourcesOf(value: unknown): SourceView[] {
+  return (Array.isArray(value) ? (value as { kind: unknown; ref: unknown }[]) : [])
+    .map((source) => ({ kind: String(source.kind), ref: String(source.ref) }))
+    .sort((a, b) => compareCodeUnits(a.kind, b.kind) || compareCodeUnits(a.ref, b.ref));
+}
+
+// The rest of the first name in `names` that starts with `prefix`, or null.
+function withPrefix(names: readonly string[], prefix: string): string | null {
+  const found = names.find((name) => name.startsWith(prefix));
+  return found === undefined ? null : found.slice(prefix.length);
 }
 
 function nullableString(value: unknown): string | null {
@@ -747,6 +913,12 @@ async function project(run: GraphRun, event: Event, base: Base): Promise<void> {
       return handedOff(run, event, base);
     case "Retracted":
       return retracted(run, event, base);
+    case "WorkItemRenamed":
+      return setTitle(run, L.workItem, event.body.workItem, event.body.title, base);
+    case "TaskRenamed":
+      return setTitle(run, L.task, event.body.task, event.body.title, base);
+    case "TemplateChosen":
+      return templateChosen(run, event, base);
     default: {
       const unhandled: never = event;
       throw new Error(`no projection for event kind ${(unhandled as Event).kind}`);
@@ -778,33 +950,147 @@ function purgeClause(alias: string, label: string): string {
     : ` REMOVE ${properties.map((property) => `${alias}.${property}`).join(", ")}`;
 }
 
-async function memberAdded(run: GraphRun, event: EventOf<"MemberAdded">, base: Base) {
-  // Only the member, or the project creator, may name a member. A name from
-  // anyone else is stored as history and has no effect. The check is here,
-  // not in apply, so a rebuild (which may project events stored by older
-  // code) applies the same rule, and every peer stores the same events.
-  await run(
-    `MERGE (m:${L.member} {key: $member}) WITH m ` +
-      `WHERE ($author = $member OR $author = $creator) AND (${LATEST_WINS("m", "name")}) ` +
-      "SET m.name = $name, m.nameHlc = $hlc, m.nameEvent = $id",
-    { ...base, member: event.body.member, name: event.body.name },
-  );
-  if (event.body.device !== undefined) {
-    await deviceAdded(run, event.project, event.body.member, event.body.device, base);
-  }
-}
-
 // Keeps the value written by the earliest clock, with ties broken by event ID.
 const EARLIEST_WINS = (alias: string, prefix: string) =>
   `${alias}.${prefix}Hlc IS NULL OR $hlc < ${alias}.${prefix}Hlc OR ` +
   `($hlc = ${alias}.${prefix}Hlc AND $id < ${alias}.${prefix}Event)`;
 
+// A claim counts unless an invite it spent was spent by a lower event ID: of
+// several MemberAdded events one invite key signed, only the lowest counts
+// (LLD-04), whatever order peers saw them in.
+const CLAIM_COUNTS = (alias: string) =>
+  `(${alias}.invite IS NULL OR NOT EXISTS { MATCH (other:${L.inviteSpend}) ` +
+  `WHERE other.invite = ${alias}.invite AND other.id < ${alias}.id })`;
+
+async function memberAdded(run: GraphRun, event: EventOf<"MemberAdded">, base: Base) {
+  const { member, name, device, invite } = event.body;
+  // Only the member, or the project creator, may name a member. A name from
+  // anyone else is stored as history and has no effect. The check is here,
+  // not in apply, so a rebuild (which may project events stored by older
+  // code) applies the same rule, and every peer stores the same events.
+  await run(`MERGE (:${L.member} {key: $member})`, { member });
+  const self = base.author === member;
+  if (invite !== undefined && self) {
+    await run(`MERGE (s:${L.inviteSpend} {id: $id}) SET s.invite = $invite`, {
+      id: base.id,
+      invite,
+    });
+  }
+  if (self || base.author === base.creator) {
+    await run(
+      `MERGE (c:${L.nameClaim} {id: $id}) ` +
+        "SET c.member = $member, c.name = $name, c.hlc = $hlc, c.invite = $invite",
+      { id: base.id, member, name, hlc: base.hlc, invite: self ? (invite ?? null) : null },
+    );
+  }
+  if (device !== undefined) {
+    await recordDeviceClaim(
+      run,
+      event.project,
+      member,
+      device,
+      base,
+      self ? (invite ?? null) : null,
+    );
+  }
+  // What this event can change: its own member and device, or, for an
+  // invite spend, every member and device that spends the same invite.
+  const members = new Set([member]);
+  const devices = new Set(device === undefined ? [] : [device.sign]);
+  if (invite !== undefined && self) {
+    for (const row of await run(
+      `MATCH (c:${L.nameClaim}) WHERE c.invite = $invite RETURN DISTINCT c.member AS member`,
+      { invite },
+    )) {
+      members.add(String(row.member));
+    }
+    for (const row of await run(
+      `MATCH (c:${L.deviceClaim}) WHERE c.invite = $invite RETURN DISTINCT c.device AS device`,
+      { invite },
+    )) {
+      devices.add(String(row.device));
+    }
+  }
+  for (const key of members) {
+    await placeMemberName(run, key);
+  }
+  for (const key of devices) {
+    await placeDevice(run, key);
+  }
+}
+
+// A member's name is the counting name claim with the latest clock, ties
+// broken by event ID. Recomputed from every claim, so it does not depend on
+// event order.
+async function placeMemberName(run: GraphRun, member: string): Promise<void> {
+  const rows = await run(
+    `MATCH (c:${L.nameClaim} {member: $member}) WHERE ${CLAIM_COUNTS("c")} ` +
+      "RETURN c.id AS id, c.hlc AS hlc, c.name AS name",
+    { member },
+  );
+  const best = rows
+    .map((row) => ({ id: String(row.id), hlc: String(row.hlc), name: String(row.name) }))
+    .sort(compareEventOrder)
+    .at(-1);
+  await run(
+    best === undefined
+      ? `MATCH (m:${L.member} {key: $member}) REMOVE m.name, m.nameHlc, m.nameEvent`
+      : `MATCH (m:${L.member} {key: $member}) SET m.name = $name, m.nameHlc = $hlc, m.nameEvent = $id`,
+    best === undefined ? { member } : { member, name: best.name, hlc: best.hlc, id: best.id },
+  );
+}
+
 // Records which member a device belongs to. Only the member's own event
 // counts, and only with the device's proof that it holds the signing key, so
-// no one can claim another member's device. If one key is claimed twice
-// (only its holder can), the earliest claim wins, so the result does not
-// depend on event order. `Device.member` and `Device.box` come from that
-// claim. Which device may sign is still decided by crypto's MembershipLog.
+// no one can claim another member's device. Which device may sign is still
+// decided by crypto's MembershipLog.
+async function recordDeviceClaim(
+  run: GraphRun,
+  project: string,
+  member: string,
+  device: { sign: string; box: string; proof: string },
+  base: Base,
+  invite: string | null,
+): Promise<void> {
+  if (base.author !== member || !(await verifyDeviceProof(project, member, device))) {
+    return;
+  }
+  await run(
+    `MERGE (c:${L.deviceClaim} {id: $id}) ` +
+      "SET c.device = $sign, c.member = $member, c.box = $box, c.hlc = $hlc, c.invite = $invite",
+    { id: base.id, sign: device.sign, member, box: device.box, hlc: base.hlc, invite },
+  );
+}
+
+// If one key is claimed twice (only its holder can), the earliest counting
+// claim wins, so the result does not depend on event order. `Device.member`
+// and `Device.box` come from that claim; a device no claim counts for has no
+// node.
+async function placeDevice(run: GraphRun, sign: string): Promise<void> {
+  const rows = await run(
+    `MATCH (c:${L.deviceClaim} {device: $sign}) WHERE ${CLAIM_COUNTS("c")} ` +
+      "RETURN c.id AS id, c.hlc AS hlc, c.member AS member, c.box AS box",
+    { sign },
+  );
+  const first = rows
+    .map((row) => ({
+      id: String(row.id),
+      hlc: String(row.hlc),
+      member: String(row.member),
+      box: String(row.box),
+    }))
+    .sort(compareEventOrder)[0];
+  if (first === undefined) {
+    await run(`MATCH (d:${L.device} {key: $sign}) DETACH DELETE d`, { sign });
+    return;
+  }
+  await run(
+    `MERGE (d:${L.device} {key: $sign}) ` +
+      "SET d.member = $member, d.box = $box, d.claimHlc = $hlc, d.claimEvent = $id",
+    { sign, member: first.member, box: first.box, hlc: first.hlc, id: first.id },
+  );
+}
+
 async function deviceAdded(
   run: GraphRun,
   project: string,
@@ -812,14 +1098,8 @@ async function deviceAdded(
   device: { sign: string; box: string; proof: string },
   base: Base,
 ) {
-  if (base.author !== member || !(await verifyDeviceProof(project, member, device))) {
-    return;
-  }
-  await run(
-    `MERGE (d:${L.device} {key: $sign}) WITH d WHERE ${EARLIEST_WINS("d", "claim")} ` +
-      "SET d.member = $member, d.box = $box, d.claimHlc = $hlc, d.claimEvent = $id",
-    { ...base, member, sign: device.sign, box: device.box },
-  );
+  await recordDeviceClaim(run, project, member, device, base, null);
+  await placeDevice(run, device.sign);
 }
 
 // Records a removal claim for one (member, device) pair, by the member or the
@@ -864,6 +1144,50 @@ async function keyRotated(run: GraphRun, event: EventOf<"KeyRotated">, base: Bas
   );
 }
 
+// Links a node to its sources with SOURCED_FROM.
+async function linkSources(
+  run: GraphRun,
+  label: string,
+  id: string,
+  sources: readonly { kind: string; ref: string }[],
+): Promise<void> {
+  await run(
+    `MATCH (n:${label} {id: $id}) UNWIND $sources AS s ` +
+      // One key property, so the MERGE uses the Source.id index. A MERGE on
+      // {kind, ref} scans every Source node, and apply time grew with the graph.
+      `MERGE (source:${L.source} {id: s.kind + ':' + s.ref}) ` +
+      "ON CREATE SET source.kind = s.kind, source.ref = s.ref " +
+      `MERGE (n)-[:${R.sourcedFrom}]->(source)`,
+    { id, sources: sources.map((source) => ({ kind: source.kind, ref: source.ref })) },
+  );
+}
+
+// Keeps the title with the latest clock. A node's own open or create counts
+// as its first title, so a rename that arrives first still wins.
+async function setTitle(run: GraphRun, label: string, node: string, title: string, base: Base) {
+  await run(
+    `MERGE (n:${label} {id: $node}) WITH n WHERE ${LATEST_WINS("n", "title")} ` +
+      "SET n.title = $title, n.titleHlc = $hlc, n.titleEvent = $id",
+    { id: base.id, hlc: base.hlc, node, title },
+  );
+}
+
+// Only the project creator chooses the template, and the latest choice wins.
+async function templateChosen(run: GraphRun, event: EventOf<"TemplateChosen">, base: Base) {
+  await run(
+    `MERGE (t:${L.templateChoice} {id: $choice}) WITH t ` +
+      `WHERE $author = $creator AND (${LATEST_WINS("t", "choice")}) ` +
+      "SET t.template = $template, t.version = $version, t.at = $at, " +
+      "t.choiceHlc = $hlc, t.choiceEvent = $id",
+    {
+      ...base,
+      choice: TEMPLATE_CHOICE_ID,
+      template: event.body.template,
+      version: event.body.version,
+    },
+  );
+}
+
 async function factAdded(run: GraphRun, event: EventOf<"FactAdded">, base: Base) {
   const { body } = event;
   await run(
@@ -877,15 +1201,14 @@ async function factAdded(run: GraphRun, event: EventOf<"FactAdded">, base: Base)
       estimate: body.estimate ?? false,
     },
   );
-  await run(
-    `MATCH (f:${L.fact} {id: $id}) UNWIND $sources AS s ` +
-      // One key property, so the MERGE uses the Source.id index. A MERGE on
-      // {kind, ref} scans every Source node, and apply time grew with the graph.
-      `MERGE (source:${L.source} {id: s.kind + ':' + s.ref}) ` +
-      "ON CREATE SET source.kind = s.kind, source.ref = s.ref " +
-      `MERGE (f)-[:${R.sourcedFrom}]->(source)`,
-    { id: base.id, sources: body.sources },
-  );
+  await linkSources(run, L.fact, base.id, body.sources);
+  if (body.workItem !== undefined) {
+    await run(
+      `MATCH (f:${L.fact} {id: $id}) SET f.section = $section ` +
+        `WITH f MERGE (w:${L.workItem} {id: $workItem}) MERGE (f)-[:${R.partOf}]->(w)`,
+      { id: base.id, workItem: body.workItem, section: body.section ?? null },
+    );
+  }
   if (body.about !== undefined) {
     await run(
       `MATCH (f:${L.fact} {id: $id}) UNWIND $names AS name ` +
@@ -939,6 +1262,9 @@ async function decisionMade(run: GraphRun, event: EventOf<"DecisionMade">, base:
       { id: base.id, workItem: body.workItem },
     );
   }
+  if (body.source !== undefined) {
+    await linkSources(run, L.decision, base.id, [body.source]);
+  }
   await applyEarlierRetraction(run, "DecisionMade", base);
 }
 
@@ -946,11 +1272,15 @@ async function workItemOpened(run: GraphRun, event: EventOf<"WorkItemOpened">, b
   // A WorkItemClosed may already have been applied, so `open` never overwrites `closed`.
   await run(
     `MERGE (w:${L.workItem} {id: $id}) ` +
-      "SET w.title = $title, w.goal = $goal, w.opened = $at, w.author = $author, " +
+      "SET w.goal = $goal, w.opened = $at, w.author = $author, " +
       "w.status = coalesce(w.status, 'open') " +
       AUTHORED_BY("w"),
-    { ...base, title: event.body.title, goal: event.body.goal ?? null },
+    { ...base, goal: event.body.goal ?? null },
   );
+  await setTitle(run, L.workItem, base.id, event.body.title, base);
+  if (event.body.source !== undefined) {
+    await linkSources(run, L.workItem, base.id, [event.body.source]);
+  }
   await applyEarlierRetraction(run, "WorkItemOpened", base);
 }
 
@@ -1017,11 +1347,15 @@ async function placeTask(run: GraphRun, task: string): Promise<void> {
 
 async function taskCreated(run: GraphRun, event: EventOf<"TaskCreated">, base: Base) {
   await run(
-    `MERGE (t:${L.task} {id: $id}) SET t.title = $title, t.at = $at, t.author = $author, ` +
+    `MERGE (t:${L.task} {id: $id}) SET t.at = $at, t.author = $author, ` +
       "t.agent = $agent, t.origin = $origin " +
       AUTHORED_BY("t"),
-    { ...base, title: event.body.title, origin: event.body.workItem ?? null },
+    { ...base, origin: event.body.workItem ?? null },
   );
+  await setTitle(run, L.task, base.id, event.body.title, base);
+  if (event.body.source !== undefined) {
+    await linkSources(run, L.task, base.id, [event.body.source]);
+  }
   await placeTask(run, base.id);
   // Creation counts as the first status write, so a later change wins over it.
   await setTaskStatus(run, base, base.id, INITIAL_TASK_STATUS, null);

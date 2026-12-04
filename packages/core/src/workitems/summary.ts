@@ -6,7 +6,8 @@
 
 import { compareCodeUnits } from "../canonical.js";
 import type { DecisionView, FactView } from "../projector.js";
-import { decisionsOf, type ProjectView, sectionOf } from "./view.js";
+import { isoDate, oneLine } from "./text.js";
+import { decisionsOf, memberName, type ProjectView, sectionsOf } from "./view.js";
 
 /** The kinds of summary. */
 export const SUMMARY_KINDS = ["current-state"] as const;
@@ -52,16 +53,25 @@ export function buildSummary(view: ProjectView): Summary {
   const taskWorkItem = new Map(view.tasks.map((task) => [task.id, task.workItem]));
   const factsById = new Map(view.facts.map((fact) => [fact.id, fact]));
   const stated = new Set<string>();
+  for (const workItem of closed) {
+    // Only each section's latest text: earlier versions are history.
+    for (const { fact } of sectionsOf(view, workItem.id)) {
+      stated.add(fact.id);
+    }
+  }
   for (const fact of view.facts) {
-    const section = sectionOf(fact);
-    const task = view.links.factTask.get(fact.id);
-    const workItem = section?.workItem ?? (task === undefined ? null : taskWorkItem.get(task));
-    if (workItem !== null && workItem !== undefined && closedIds.has(workItem)) {
+    const workItem = fact.task === null ? undefined : taskWorkItem.get(fact.task);
+    if (
+      fact.section === null &&
+      workItem !== null &&
+      workItem !== undefined &&
+      closedIds.has(workItem)
+    ) {
       stated.add(fact.id);
     }
   }
   for (const decision of current) {
-    for (const fact of view.links.decisionBasedOn.get(decision.id) ?? []) {
+    for (const fact of decision.basedOn) {
       if (factsById.has(fact)) {
         stated.add(fact);
       }
@@ -69,7 +79,11 @@ export function buildSummary(view: ProjectView): Summary {
   }
   const facts = [...stated].sort(compareCodeUnits);
   const lines = ["# Current state", "", "## Decisions", ""];
-  lines.push(...(current.length === 0 ? ["None yet."] : current.map(decisionLine)));
+  lines.push(
+    ...(current.length === 0
+      ? ["None yet."]
+      : current.map((decision) => decisionLine(view, decision))),
+  );
   lines.push("", "## Finished work", "");
   if (closed.length === 0) {
     lines.push("None yet.");
@@ -133,8 +147,8 @@ export function summaryStaleness(
   return reasons;
 }
 
-// The current decisions that replace `id`, following chains of supersession.
-function replacements(view: Pick<ProjectView, "decisions">, id: string): string[] {
+/** The current decisions that replace decision `id`, following chains of supersession. */
+export function replacements(view: Pick<ProjectView, "decisions">, id: string): string[] {
   const found = new Set<string>();
   const seen = new Set<string>([id]);
   let frontier = [id];
@@ -155,15 +169,6 @@ function replacements(view: Pick<ProjectView, "decisions">, id: string): string[
   return [...found].sort(compareCodeUnits);
 }
 
-function decisionLine(decision: DecisionView): string {
-  return `- ${oneLine(decision.choice)} (${decision.author}, ${isoDate(decision.at)}): ${oneLine(decision.reason)}`;
-}
-
-function oneLine(text: string): string {
-  return text.replace(/\s+/g, " ").trim();
-}
-
-/** The UTC date of an epoch-millisecond time, as YYYY-MM-DD. */
-export function isoDate(ms: number): string {
-  return new Date(ms).toISOString().slice(0, 10);
+function decisionLine(view: Pick<ProjectView, "members">, decision: DecisionView): string {
+  return `- ${oneLine(decision.choice)} (${memberName(view, decision.author)}, ${isoDate(decision.at)}): ${oneLine(decision.reason)}`;
 }

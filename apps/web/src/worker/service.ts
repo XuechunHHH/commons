@@ -720,7 +720,7 @@ export class CommonsService {
   async #workItems(project: string, now: number): Promise<WorkItemDetail[]> {
     const store = await this.#project(project);
     const graph = await store.graph(now);
-    const view = await readProjectView(store.projector, store.store);
+    const view = await readProjectView(store.projector);
     const decisionsBy = new Map<string, DecisionCard[]>();
     for (const [decision, workItem] of graph.decidedIn) {
       const card = graph.decisions.get(decision);

@@ -52,7 +52,7 @@ export async function openTestProject(
       return id;
     },
     applyAll,
-    view: () => readProjectView(projector, store),
+    view: () => readProjectView(projector),
   };
 }
 
