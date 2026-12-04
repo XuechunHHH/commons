@@ -1,47 +1,118 @@
 // Helpers for the snapshot tests. Excluded from the build.
 //
-// The fake signer stands in for LLD-05's Ed25519 device keys: an HMAC-SHA256
-// with a secret per device, through Web Crypto. It has the same interface, so
-// LLD-05's signer plugs in without changing the snapshot code.
+// Devices sign with real Ed25519 keys from LLD-05's `generateDeviceKeys`.
+// crypto does not export a detached sign or verify, so the signer and
+// verifier here call libsodium directly, as LLD-05's own signer will.
 
-import { canonicalJson } from "../canonical.js";
-import type { Event } from "../events.js";
-import { makeEventWithId, TEST_EPOCH_MS } from "../test-support.js";
-import { toHex } from "./hash.js";
-import { HOUR_MS, type ManifestSigner, type ManifestVerifier } from "./manifest.js";
+import sodium from "libsodium-wrappers-sumo";
+import {
+  type DeviceKeys,
+  deviceIdOf,
+  generateDeviceKeys,
+  generateProjectKey,
+  projectKeyId,
+  type SealedEnvelope,
+  sealEnvelope,
+} from "../crypto/index.js";
+import { type Event, eventIdText } from "../events.js";
+import { memoryStorage } from "../storage/memory.js";
+import type { SnapshotStorage } from "../storage/storage.js";
+import { makeEventWithId, TEST_EPOCH_MS, TEST_PROJECT } from "../test-support.js";
+import {
+  type CurrentProjectKey,
+  HOUR_MS,
+  type ManifestSigner,
+  type ManifestVerifier,
+  type ProjectKeyFor,
+  type VerifiedSnapshot,
+  verifyChain,
+  writeSnapshot,
+} from "./manifest.js";
+import { storeSealed } from "./records.js";
+import { sealedEventLoader } from "./slider.js";
 
-const UTF8 = new TextEncoder();
+const VARIANT = () => sodium.base64_variants.URLSAFE_NO_PADDING;
 
-function hmacKey(device: string) {
-  return globalThis.crypto.subtle.importKey(
-    "raw",
-    UTF8.encode(`fake device secret for ${device}`),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign", "verify"],
-  );
-}
+/** A device with Ed25519 keys and a manifest signer. */
+export type TestDevice = { keys: DeviceKeys; device: string; signer: ManifestSigner };
 
-/** A fake signer for `device`. */
-export function fakeSigner(device: string): ManifestSigner {
+/** A new device. */
+export async function newDevice(): Promise<TestDevice> {
+  await sodium.ready;
+  const keys = await generateDeviceKeys();
+  const device = await deviceIdOf(keys.sign.publicKey);
   return {
+    keys,
     device,
-    async sign(message) {
-      return toHex(
-        new Uint8Array(
-          await globalThis.crypto.subtle.sign("HMAC", await hmacKey(device), message.slice()),
-        ),
-      );
+    signer: {
+      device,
+      async sign(message) {
+        return sodium.to_base64(
+          sodium.crypto_sign_detached(message, keys.sign.secretKey),
+          VARIANT(),
+        );
+      },
     },
   };
 }
 
-/** A fake verifier that knows every device's fake key. */
-export const fakeVerifier: ManifestVerifier = {
-  async verify(device, message, sig) {
-    return sig === (await fakeSigner(device).sign(message));
-  },
-};
+/** A verifier that knows the given devices' public keys, and no others. */
+export function verifierFor(...devices: TestDevice[]): ManifestVerifier {
+  const keys = new Map(devices.map((d) => [d.device, d.keys.sign.publicKey]));
+  return {
+    async verify(device, message, sig) {
+      const publicKey = keys.get(device);
+      if (publicKey === undefined) {
+        return false;
+      }
+      try {
+        return sodium.crypto_sign_verify_detached(
+          sodium.from_base64(sig, VARIANT()),
+          message,
+          publicKey,
+        );
+      } catch {
+        return false;
+      }
+    },
+  };
+}
+
+/** A project's keys: the current one, and a lookup by epoch and key ID. */
+export type TestKeys = { current: CurrentProjectKey; projectKeyFor: ProjectKeyFor };
+
+/** New project keys for `project`, one per epoch; the last epoch is current. */
+export async function projectKeys(epochs = 1, project = TEST_PROJECT): Promise<TestKeys> {
+  const byId = new Map<string, Uint8Array>();
+  let current: CurrentProjectKey | undefined;
+  for (let epoch = 0; epoch < epochs; epoch++) {
+    const key = await generateProjectKey();
+    byId.set(`${epoch}:${await projectKeyId(project, epoch, key)}`, key);
+    current = { epoch, key };
+  }
+  return {
+    current: current as CurrentProjectKey,
+    projectKeyFor: (epoch, keyId) => byId.get(`${epoch}:${keyId}`),
+  };
+}
+
+/** Seals one event as LLD-05 does, signed by `device`. */
+export function sealEvent(
+  event: Event,
+  id: string,
+  device: TestDevice,
+  projectKey: CurrentProjectKey,
+): Promise<SealedEnvelope> {
+  return sealEnvelope({
+    eventBytes: new TextEncoder().encode(eventIdText(event)),
+    eventId: id,
+    project: event.project,
+    epoch: projectKey.epoch,
+    author: event.author,
+    signer: device.keys.sign,
+    projectKey: projectKey.key,
+  });
+}
 
 /** A stored event and its ID. */
 export type HistoryEvent = { event: Event; id: string };
@@ -90,8 +161,76 @@ export async function sampleHistory(): Promise<HistoryEvent[][]> {
   ];
 }
 
+/** A project written over three hours by one device, with its chain verified. */
+export type WrittenHistory = {
+  storage: SnapshotStorage;
+  hours: HistoryEvent[][];
+  ids: string[];
+  device: TestDevice;
+  keys: TestKeys;
+  verifier: ManifestVerifier;
+  chain: VerifiedSnapshot[];
+  lastHead: string;
+};
+
 /**
- * A fake envelope: the event's canonical JSON. Real envelopes are sealed by
- * LLD-05; the snapshot code treats both as opaque bytes.
+ * Seals and stores the sample history and writes one manifest per hour, as
+ * a device would. Each hour is written 59 minutes in.
  */
-export const fakeSeal = (event: Event): Uint8Array => UTF8.encode(canonicalJson(event));
+export async function writeHistory(
+  storage: SnapshotStorage = memoryStorage(),
+): Promise<WrittenHistory> {
+  const device = await newDevice();
+  const keys = await projectKeys();
+  const hours = await sampleHistory();
+  const ids: string[] = [];
+  let lastHead: string | null = null;
+  for (const [hour, events] of hours.entries()) {
+    for (const { event, id } of events) {
+      await storeSealed(storage, await sealEvent(event, id, device, keys.current));
+      ids.push(id);
+    }
+    const result = await writeSnapshot({
+      storage,
+      project: TEST_PROJECT,
+      at: TEST_EPOCH_MS + hour * HOUR_MS + 59 * 60_000,
+      eventIds: ids,
+      signer: device.signer,
+      projectKey: keys.current,
+      projectKeyFor: keys.projectKeyFor,
+      lastHead,
+    });
+    if (!result.written || result.latest === undefined) {
+      throw new Error("the history did not write");
+    }
+    lastHead = result.latest.hash;
+  }
+  const verifier = verifierFor(device);
+  const chain = await verifyChain({
+    storage,
+    project: TEST_PROJECT,
+    device: device.device,
+    verifier,
+    projectKeyFor: keys.projectKeyFor,
+  });
+  return {
+    storage,
+    hours,
+    ids,
+    device,
+    keys,
+    verifier,
+    chain,
+    lastHead: lastHead as string,
+  };
+}
+
+/** The event loader for a written history: opens envelopes with LLD-05. */
+export function loaderFor(history: WrittenHistory) {
+  return sealedEventLoader({
+    storage: history.storage,
+    project: TEST_PROJECT,
+    projectKeyFor: history.keys.projectKeyFor,
+    isAuthorDevice: (_author, device) => (device === history.device.device ? "device" : false),
+  });
+}
