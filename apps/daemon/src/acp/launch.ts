@@ -13,6 +13,11 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { Readable, Writable } from "node:stream";
 import { ndJsonStream, type Stream } from "@agentclientprotocol/sdk";
 
+/** Thrown for an agent with no known adapter and no --adapter command. */
+export class UnknownAgentError extends Error {
+  override readonly name = "UnknownAgentError";
+}
+
 /** An ACP adapter on npm. */
 export type AdapterPackage = { package: string; version: string; bin: string };
 
@@ -51,7 +56,7 @@ export function adapterCommand(
   }
   const adapter = (AGENT_ADAPTERS as Record<string, AdapterPackage>)[agent];
   if (adapter === undefined) {
-    throw new Error(
+    throw new UnknownAgentError(
       `Commons does not know the agent "${agent}". Use claude or codex, or pass --adapter with an ACP command.`,
     );
   }
@@ -72,6 +77,8 @@ export type AdapterProcess = {
   stream: Stream;
   /** The end of the adapter's stderr, for error messages. */
   stderr: () => string;
+  /** Resolves when the adapter ends, or could not be started at all. */
+  ended: Promise<{ code: number | null; spawnError?: NodeJS.ErrnoException }>;
 };
 
 /** Spawns the adapter with its stdin and stdout as the ACP stream. */
@@ -81,6 +88,17 @@ export function spawnAdapter(command: readonly string[], cwd: string): AdapterPr
     throw new Error("The adapter command is empty.");
   }
   const child = spawn(file, args, { cwd, stdio: ["pipe", "pipe", "pipe"], env: process.env });
+  const ended = new Promise<{ code: number | null; spawnError?: NodeJS.ErrnoException }>(
+    (resolve) => {
+      // A command that cannot be started emits "error" instead of "exit".
+      child.once("error", (error: NodeJS.ErrnoException) =>
+        resolve({ code: null, spawnError: error }),
+      );
+      child.once("exit", (code) => resolve({ code }));
+    },
+  );
+  // Writing to an adapter that never started, or already exited, must not crash Commons.
+  child.stdin?.on("error", () => undefined);
   let stderr = "";
   child.stderr?.on("data", (chunk: Buffer) => {
     stderr = `${stderr}${chunk.toString()}`.slice(-MAX_STDERR_CHARS);
@@ -92,5 +110,5 @@ export function spawnAdapter(command: readonly string[], cwd: string): AdapterPr
     Writable.toWeb(child.stdin) as WritableStream<Uint8Array>,
     Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
   );
-  return { child, stream, stderr: () => stderr };
+  return { child, stream, stderr: () => stderr, ended };
 }

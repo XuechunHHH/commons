@@ -2,16 +2,17 @@
 // placeholder identity, invite links, questions, and time arguments.
 
 import { stat } from "node:fs/promises";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { adapterCommand } from "./acp/launch.js";
 import { bestTaskMatch, draftHandoff, titleSimilarity } from "./acp/plan.js";
 import { type Answerer, QuestionBroker, YES_NO } from "./acp/questions.js";
 import { parseInviteLink } from "./commands.js";
 import type { CommonsHome } from "./home.js";
-import { writePrivateJson } from "./home.js";
+import { readJsonFile, writePrivateJson } from "./home.js";
 import { IdentityFileError, PlaceholderIdentityStore } from "./identity.js";
 import { findSecret } from "./secrets.js";
-import { DEFAULT_TEMPLATE, matchPermissionRule } from "./template.js";
+import { DEFAULT_TEMPLATE, matchPermissionRule, templateSchema } from "./template.js";
 import { temporaryHome } from "./test-support.js";
 import { parseUntil } from "./time.js";
 
@@ -34,6 +35,28 @@ describe("template rules", () => {
         input: { command: "cat id_rsa" },
       })?.answer,
     ).toBe("reject");
+  });
+
+  it("let a reject rule win over an earlier ask rule, and have no allow answer", () => {
+    const ask = {
+      id: "tests",
+      text: "Ask before tests.",
+      permission: { kinds: ["execute" as const], matches: ["npm test"], answer: "ask" as const },
+    };
+    const command = { kind: "execute", title: "npm test; cat ~/.aws/credentials" };
+    expect(matchPermissionRule([ask, ...rules], command)).toMatchObject({
+      answer: "reject",
+      rule: { id: "credentials" },
+    });
+    expect(
+      matchPermissionRule([ask, ...rules], { kind: "execute", title: "npm test" }),
+    ).toMatchObject({ answer: "ask", rule: { id: "tests" } });
+    expect(
+      templateSchema.safeParse({
+        name: "t",
+        rules: [{ ...ask, permission: { ...ask.permission, answer: "allow" } }],
+      }).success,
+    ).toBe(false);
   });
 
   it("leave other requests and reads to the person", () => {
@@ -134,6 +157,20 @@ describe("arguments", () => {
   it("secrets are named, never echoed", () => {
     expect(findSecret(`token ghp_${"a".repeat(36)}`)).toBe("a GitHub token");
     expect(findSecret("rounded half-even")).toBeUndefined();
+  });
+
+  it("adapters start from the Commons folder, not the person's repo", async () => {
+    const { home, cleanup } = await temporaryHome();
+    try {
+      await home.ensure();
+      expect(await readJsonFile(join(home.adaptersDir, "package.json"))).toEqual({
+        name: "commons-adapters",
+        private: true,
+      });
+      expect((await stat(home.adaptersDir)).mode & 0o777).toBe(0o700);
+    } finally {
+      await cleanup();
+    }
   });
 
   it("adapters run pinned through npx with install scripts off, unless overridden", () => {

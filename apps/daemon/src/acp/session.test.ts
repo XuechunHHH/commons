@@ -25,8 +25,9 @@ import { AgentSession } from "./session.js";
 const PERMISSION_OPTIONS = [
   { optionId: "allow", name: "Allow once", kind: "allow_once" as const },
   { optionId: "always", name: "Allow always", kind: "allow_always" as const },
-  { optionId: "reject", name: "Reject once", kind: "reject_once" as const },
+  // reject_always comes first, so the test shows a rule still picks reject_once.
   { optionId: "never", name: "Reject always", kind: "reject_always" as const },
+  { optionId: "reject", name: "Reject once", kind: "reject_once" as const },
 ];
 
 type FakeRecord = {
@@ -270,8 +271,8 @@ describe("AgentSession", () => {
     expect(asked[0]?.choices.map((choice) => choice.label)).toEqual([
       "Allow once",
       "Allow always",
-      "Reject once",
       "Reject always",
+      "Reject once",
     ]);
     const cards = Object.fromEntries(session.view.state.permissions.map((card) => [card.id, card]));
     expect(cards["env-1"]?.answer).toEqual({ optionId: "reject", by: "rule", rule: "credentials" });

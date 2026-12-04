@@ -3,8 +3,9 @@
 import { resolve } from "node:path";
 import { createInterface, type Interface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
+import { setTimeout as sleep } from "node:timers/promises";
 import { AGENT_ID_PATTERN, PROJECT_ID_PATTERN } from "@commons/core";
-import { adapterCommand, spawnAdapter } from "./acp/launch.js";
+import { adapterCommand, spawnAdapter, UnknownAgentError } from "./acp/launch.js";
 import { type Answerer, type Question, QuestionBroker } from "./acp/questions.js";
 import { TerminalRenderer } from "./acp/render.js";
 import { AgentSession, type ShareOutbox } from "./acp/session.js";
@@ -19,6 +20,39 @@ import { createProjectSettings, listProjects, randomProjectId, resolveProject } 
 /** Thrown for a mistake in how a command was called. The CLI prints it and exits with code 2. */
 export class UsageError extends Error {
   override readonly name = "UsageError";
+}
+
+/** Thrown when the agent's adapter cannot start a session. The CLI prints it and exits with code 1. */
+export class AgentStartError extends Error {
+  override readonly name = "AgentStartError";
+}
+
+/** How long to wait for a failed adapter to exit before explaining the failure. */
+const ADAPTER_EXIT_WAIT_MS = 1_000;
+
+// Why the agent did not start, in words the person can act on.
+function startFailure(
+  agent: string,
+  command: readonly string[],
+  ended: { code: number | null; spawnError?: NodeJS.ErrnoException } | undefined,
+  stderr: string,
+  error: unknown,
+): string {
+  if (ended?.spawnError?.code === "ENOENT") {
+    return (
+      `Could not start ${agent}: "${command[0]}" was not found. ` +
+      "Install Node.js 22.12 or later, which includes npx, or pass --adapter with an ACP command."
+    );
+  }
+  if (ended?.spawnError !== undefined) {
+    return `Could not start ${agent}: ${ended.spawnError.message}`;
+  }
+  const output = stderr.trim();
+  const reason =
+    ended === undefined
+      ? `the session did not start (${(error as Error).message})`
+      : `the adapter exited with code ${ended.code} before the session started`;
+  return `Could not start ${agent}: ${reason}.${output === "" ? "" : `\nThe adapter said:\n${output}`}`;
 }
 
 /** The name a member gets when `--as` is not given. */
@@ -137,7 +171,12 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
   const identity = await requireIdentity(home);
   const settings = await resolveProject(home, options.project);
   const cwd = resolve(options.cwd ?? process.cwd());
-  const command = adapterCommand(options.agent, options.adapter);
+  let command: string[];
+  try {
+    command = adapterCommand(options.agent, options.adapter);
+  } catch (error) {
+    throw error instanceof UnknownAgentError ? new UsageError(error.message) : error;
+  }
   const out = (text: string) => io.stdout.write(`${text}\n`);
 
   let host: StoreHost;
@@ -174,10 +213,10 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
   questions.add(live);
 
   out(`Starting ${options.agent} in ${cwd} for "${settings.name}"...`);
-  const adapter = spawnAdapter(command, cwd);
-  const exited = new Promise<number | null>((done) =>
-    adapter.child.once("exit", (code) => done(code)),
-  );
+  // The adapter starts in a folder Commons owns; the agent works in `cwd`,
+  // which session/new passes to it.
+  await home.ensure();
+  const adapter = spawnAdapter(command, home.adaptersDir);
   const cleanup = async () => {
     session?.close();
     adapter.child.kill();
@@ -200,18 +239,18 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
       outbox: fileOutbox(home, settings.id),
       target: adapter.stream,
     });
-    const failed = exited.then((code) => {
-      throw new UsageError(
-        `The ${options.agent} adapter exited (code ${code}) before the session started.\n${adapter.stderr()}`,
-      );
+    const failed = adapter.ended.then(() => {
+      throw new Error("the adapter ended");
     });
     // Whichever loses the race must not become an unhandled rejection.
     starting.catch(() => undefined);
     failed.catch(() => undefined);
     session = await Promise.race([starting, failed]);
   } catch (error) {
+    // Give the adapter a moment to exit, so its stderr and exit code explain the failure.
+    const ended = await Promise.race([adapter.ended, sleep(ADAPTER_EXIT_WAIT_MS, undefined)]);
     await cleanup();
-    throw error;
+    throw new AgentStartError(startFailure(options.agent, command, ended, adapter.stderr(), error));
   }
   const renderer = new TerminalRenderer((text) => io.stdout.write(text), {
     showThinking: options.showThinking ?? false,

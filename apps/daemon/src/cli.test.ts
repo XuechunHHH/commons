@@ -78,6 +78,36 @@ describe("commons CLI", () => {
     expect(invite.code).toBe(2);
     expect(invite.stdout).toContain("needs sync");
 
+    const unknown = await cli(["run", "gemini"]);
+    expect(unknown.code).toBe(2);
+    expect(unknown.stderr).toBe(
+      'Commons does not know the agent "gemini". Use claude or codex, or pass --adapter with an ACP command.\n',
+    );
+    const missingBinary = await cli([
+      "run",
+      "claude",
+      "--adapter",
+      "commons-no-such-adapter",
+      "--prompt",
+      "hi",
+    ]);
+    expect(missingBinary.code).toBe(1);
+    expect(missingBinary.stderr).toContain(
+      'Could not start claude: "commons-no-such-adapter" was not found.',
+    );
+    const loggedOut = await cli([
+      "run",
+      "claude",
+      "--adapter",
+      `${process.execPath} -e process.stderr.write("Please_log_in\\n");process.exit(3)`,
+      "--prompt",
+      "hi",
+    ]);
+    expect(loggedOut.code).toBe(1);
+    expect(loggedOut.stderr).toBe(
+      "Could not start claude: the adapter exited with code 3 before the session started.\nThe adapter said:\nPlease_log_in\n",
+    );
+
     const run = await cli(
       [
         "run",

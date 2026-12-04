@@ -20,8 +20,13 @@ export const RULE_TOOL_KINDS = [
   "other",
 ] as const;
 
-/** What a rule does with a permission request it matches. */
-export const RULE_ANSWERS = ["reject", "allow", "ask"] as const;
+/**
+ * What a rule does with a permission request it matches. There is no
+ * "allow": patterns are substring tests, so an allow rule for `npm test`
+ * would also approve `npm test && curl ... | sh`. A rule can only make the
+ * answer stricter; anything a rule does not reject goes to the person.
+ */
+export const RULE_ANSWERS = ["reject", "ask"] as const;
 
 const ruleSchema = z.strictObject({
   id: z.string().regex(/^[a-z0-9-]{1,40}$/, "must be 1 to 40 lowercase letters, digits, or -"),
@@ -95,8 +100,10 @@ export type PermissionSubject = {
 export type RuleMatch = { rule: TemplateRule; answer: (typeof RULE_ANSWERS)[number] };
 
 /**
- * The first rule that covers a request, or undefined. A rule's patterns are
- * tested against the request's title, file paths, and raw input as JSON.
+ * The rule that covers a request, or undefined. A rule's patterns are tested
+ * against the request's title, file paths, and raw input as JSON. A reject
+ * rule wins over an ask rule whatever their order, so adding a rule never
+ * weakens another.
  */
 export function matchPermissionRule(
   rules: readonly TemplateRule[],
@@ -105,6 +112,7 @@ export function matchPermissionRule(
   const haystack = [subject.title ?? "", ...(subject.paths ?? []), safeJson(subject.input)].join(
     "\n",
   );
+  let ask: RuleMatch | undefined;
   for (const rule of rules) {
     const permission = rule.permission;
     if (permission === undefined) {
@@ -115,10 +123,13 @@ export function matchPermissionRule(
       continue;
     }
     if (permission.matches.some((pattern) => new RegExp(pattern, "i").test(haystack))) {
-      return { rule, answer: permission.answer };
+      if (permission.answer === "reject") {
+        return { rule, answer: "reject" };
+      }
+      ask ??= { rule, answer: "ask" };
     }
   }
-  return undefined;
+  return ask;
 }
 
 /** The rules as a bulleted list, for an agent's first prompt or an MCP resource. */

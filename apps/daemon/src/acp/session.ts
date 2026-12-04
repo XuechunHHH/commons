@@ -231,18 +231,18 @@ export class AgentSession {
       paths: (toolCall.locations ?? row?.locations ?? []).map((location) => location.path),
       input: toolCall.rawInput,
     });
-    if (match !== undefined && match.answer !== "ask") {
-      const kinds = match.answer === "reject" ? ["reject_once", "reject_always"] : ["allow_once"];
-      const option = options.find((candidate) => kinds.includes(candidate.kind));
+    if (match?.answer === "reject") {
+      // Prefer reject_once, so a rule never makes the agent refuse a tool for good.
+      const option =
+        options.find((candidate) => candidate.kind === "reject_once") ??
+        options.find((candidate) => candidate.kind === "reject_always");
       if (option !== undefined) {
         this.view.permission({
           ...card,
           answer: { optionId: option.optionId, by: "rule", rule: match.rule.id },
         });
         this.view.notice(
-          match.answer === "reject"
-            ? `The "${match.rule.id}" rule rejected: ${title}. ${match.rule.text} If you want it done, do it yourself or tell the agent.`
-            : `The "${match.rule.id}" rule allowed: ${title}.`,
+          `The "${match.rule.id}" rule rejected: ${title}. ${match.rule.text} If you want it done, do it yourself or tell the agent.`,
         );
         return { outcome: { outcome: "selected", optionId: option.optionId } };
       }

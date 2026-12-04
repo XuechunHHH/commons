@@ -51,6 +51,16 @@ export class CommonsHome {
     return join(this.root, "run");
   }
 
+  /**
+   * Where npx starts agent adapters. It is a folder Commons owns, never the
+   * person's repo: npx runs a package already in the working tree's
+   * node_modules, and reads that tree's .npmrc, so a cloned repo could
+   * otherwise replace the adapter or its registry.
+   */
+  get adaptersDir(): string {
+    return join(this.root, "adapters");
+  }
+
   /** The project's `.rl` store: its events and the graph built from them. */
   storeFile(project: string): string {
     return join(this.projectsDir, `${project}.rl`);
@@ -89,9 +99,15 @@ export class CommonsHome {
 
   /** Creates the folders, private to the user. */
   async ensure(): Promise<void> {
-    for (const dir of [this.root, this.projectsDir, this.runDir]) {
+    for (const dir of [this.root, this.projectsDir, this.runDir, this.adaptersDir]) {
       await mkdir(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
       await chmod(dir, PRIVATE_DIR_MODE);
+    }
+    // A package.json makes this folder npm's project root, so npx does not
+    // look further up the tree for node_modules or .npmrc.
+    const manifest = join(this.adaptersDir, "package.json");
+    if ((await readJsonFile(manifest)) === undefined) {
+      await writePrivateJson(manifest, { name: "commons-adapters", private: true });
     }
   }
 }
