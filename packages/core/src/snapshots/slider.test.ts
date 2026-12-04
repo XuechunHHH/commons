@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Event } from "../events.js";
+import { formatHlc } from "../clock.js";
+import { type Event, eventId } from "../events.js";
 import { memoryStorage } from "../storage/memory.js";
 import { envelopeKey, keyRecordKey, type SnapshotStorage } from "../storage/storage.js";
 import {
@@ -9,6 +10,7 @@ import {
   TEST_EPOCH_MS,
   TEST_PROJECT,
 } from "../test-support.js";
+import { readStoredEvents } from "./export.js";
 import { SHA256 } from "./hash.js";
 import {
   HOUR_MS,
@@ -136,6 +138,45 @@ describe("openSnapshot", () => {
     expect(snapshot.unreadable).toEqual([fact.id]);
     expect(snapshot.applied).toHaveLength(2);
     expect(await snapshot.projector.dump()).not.toContain("Stripe charges");
+  });
+
+  it("opens a snapshot holding an event of a newer version, stored but not projected", async () => {
+    const storage = memoryStorage();
+    const newer = {
+      v: 2,
+      kind: "TaskCreated",
+      project: TEST_PROJECT,
+      author: TEST_CREATOR,
+      hlc: formatHlc({ ms: TEST_EPOCH_MS, counter: 0, member: TEST_CREATOR }),
+      body: { title: "From the future", priority: "high" },
+    };
+    const id = await eventId(newer);
+    await storeEnvelope(storage, id, UTF8.encode(JSON.stringify(newer)));
+    await storeKeyRecord(storage, id, UTF8.encode("key"));
+    const { latest } = await writeSnapshot({
+      storage,
+      project: TEST_PROJECT,
+      at: TEST_EPOCH_MS,
+      eventIds: [id],
+      signer: fakeSigner("laptop"),
+      hash: SHA256,
+      lastHead: null,
+    });
+    if (latest === undefined) {
+      throw new Error("no snapshot");
+    }
+    const store = STORE_BUILDS[0].open();
+    const snapshot = await openSnapshot({
+      storage,
+      manifest: latest.manifest,
+      hash: SHA256,
+      loadEvent: loaderFor(storage),
+      store,
+      creator: TEST_CREATOR,
+    });
+    expect(snapshot.applied).toEqual([]);
+    expect(snapshot.unreadable).toEqual([]);
+    expect(await readStoredEvents(store)).toEqual([newer]);
   });
 
   it("rejects an event that does not hash to its ID", async () => {

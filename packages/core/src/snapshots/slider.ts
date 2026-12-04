@@ -1,7 +1,7 @@
 // The time slider's data: the project as of one snapshot, and what changed
 // between two.
 
-import { type Event, type EventKind, eventId, parseEvent } from "../events.js";
+import { type Event, type EventKind, eventId, readEvent, type UnknownEvent } from "../events.js";
 import { Projector } from "../projector.js";
 import type { SnapshotStorage } from "../storage/storage.js";
 import type { GraphStore } from "../store.js";
@@ -19,15 +19,23 @@ export type EventLoader = (id: string) => Promise<unknown>;
 /** The group, in a diff, of events that could not be read. */
 export const UNREADABLE = "unreadable";
 
-/** Event IDs grouped by event kind, each list sorted. */
-export type EventsByKind = Partial<Record<EventKind | typeof UNREADABLE, string[]>>;
+/**
+ * Event IDs grouped by event kind, each list sorted. An event of a kind this
+ * code does not know is grouped under its own kind.
+ */
+export type EventsByKind = Partial<Record<EventKind | typeof UNREADABLE | string, string[]>>;
 
-async function loadChecked(id: string, loadEvent: EventLoader): Promise<Event | undefined> {
+// An event of a newer version or an unknown kind is returned unchanged; the
+// Projector stores it without projecting it.
+async function loadChecked(
+  id: string,
+  loadEvent: EventLoader,
+): Promise<Event | UnknownEvent | undefined> {
   const input = await loadEvent(id);
   if (input === undefined) {
     return undefined;
   }
-  const event = parseEvent(input);
+  const { event } = readEvent(input);
   if ((await eventId(event)) !== id) {
     throw new SnapshotIntegrityError(`the event loaded for ${id} has another ID`);
   }
@@ -69,7 +77,7 @@ export type OpenedSnapshot = {
 export async function openSnapshot(options: OpenSnapshotOptions): Promise<OpenedSnapshot> {
   const { storage, manifest, hash, loadEvent, store, creator } = options;
   const ids = await loadEventIds(storage, manifest.root, hash);
-  const events: Event[] = [];
+  const events: (Event | UnknownEvent)[] = [];
   const unreadable: string[] = [];
   for (const id of ids) {
     const event = await loadChecked(id, loadEvent);
