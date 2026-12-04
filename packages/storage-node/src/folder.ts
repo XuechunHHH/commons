@@ -2,11 +2,14 @@
 // checked before any path is built, so a key can never reach outside root.
 
 import { randomUUID } from "node:crypto";
-import { mkdir, open, readdir, readFile, rename, rm } from "node:fs/promises";
+import { type FileHandle, mkdir, open, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
   assertStoragePrefix,
+  checkSize,
+  parseDeletableKey,
   parseStorageKey,
+  readLimit,
   type SnapshotStorage,
   STORAGE_NAME_PATTERN,
   type StoragePrefix,
@@ -50,14 +53,37 @@ export function folderStorage(root: string): SnapshotStorage {
         throw error;
       }
     },
-    async get(key) {
+    async get(key, options) {
+      const limit = readLimit(key, options);
+      let handle: FileHandle;
       try {
-        return new Uint8Array(await readFile(path(key).file));
+        handle = await open(path(key).file, "r");
       } catch (error) {
         if (isMissing(error)) {
           return undefined;
         }
         throw error;
+      }
+      try {
+        // The size is checked before the bytes are read, and the read stops
+        // one byte past it, so a file that grew in between is caught.
+        const { size } = await handle.stat();
+        checkSize(key, size, limit);
+        const buffer = new Uint8Array(size + 1);
+        let length = 0;
+        while (length < buffer.length) {
+          const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length);
+          if (bytesRead === 0) {
+            break;
+          }
+          length += bytesRead;
+        }
+        if (length > size) {
+          throw new Error(`${key} grew while it was read`);
+        }
+        return buffer.slice(0, length);
+      } finally {
+        await handle.close();
       }
     },
     async list(prefix) {
@@ -76,6 +102,7 @@ export function folderStorage(root: string): SnapshotStorage {
       }
     },
     async delete(key) {
+      parseDeletableKey(key);
       await rm(path(key).file, { force: true });
     },
   };

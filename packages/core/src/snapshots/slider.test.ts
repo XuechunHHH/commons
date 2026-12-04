@@ -1,215 +1,227 @@
 import { describe, expect, it } from "vitest";
-import { formatHlc } from "../clock.js";
-import { type Event, eventId } from "../events.js";
-import { memoryStorage } from "../storage/memory.js";
-import { envelopeKey, keyRecordKey, type SnapshotStorage } from "../storage/storage.js";
+import type { Event } from "../events.js";
+import { envelopeKey } from "../storage/storage.js";
 import {
+  makeEventWithId,
   openTestProjector,
   STORE_BUILDS,
   TEST_CREATOR,
   TEST_EPOCH_MS,
   TEST_PROJECT,
 } from "../test-support.js";
-import { readStoredEvents } from "./export.js";
-import { SHA256 } from "./hash.js";
+import { SnapshotIntegrityError } from "./errors.js";
+import { HOUR_MS, type VerifiedSnapshot, verifyChain, writeSnapshot } from "./manifest.js";
+import { retractKeyRecord, storeSealed } from "./records.js";
 import {
-  HOUR_MS,
-  type SnapshotEntry,
-  SnapshotIntegrityError,
-  verifyChain,
-  writeSnapshot,
-} from "./manifest.js";
-import { retractKeyRecord, storeEnvelope, storeKeyRecord } from "./records.js";
-import { diffSnapshots, type EventLoader, openSnapshot, UNREADABLE } from "./slider.js";
-import { fakeSeal, fakeSigner, fakeVerifier, sampleHistory } from "./test-support.js";
+  diffSnapshots,
+  openSnapshot,
+  RETRACTED,
+  sealedEventLoader,
+  snapshotsAt,
+} from "./slider.js";
+import { loaderFor, newDevice, sealEvent, verifierFor, writeHistory } from "./test-support.js";
 
-const UTF8 = new TextEncoder();
-const UTF8_DECODE = new TextDecoder();
-
-// Stands in for LLD-05's envelope open: an event is readable only while its
-// key record exists.
-const loaderFor =
-  (storage: SnapshotStorage): EventLoader =>
-  async (id) => {
-    if ((await storage.get(keyRecordKey(id))) === undefined) {
-      return undefined;
-    }
-    const sealed = await storage.get(envelopeKey(id));
-    return sealed === undefined ? undefined : JSON.parse(UTF8_DECODE.decode(sealed));
-  };
-
-async function writeHistory() {
-  const storage = memoryStorage();
-  const hours = await sampleHistory();
-  const known: string[] = [];
-  let lastHead: string | null = null;
-  for (const [hour, events] of hours.entries()) {
-    for (const { event, id } of events) {
-      await storeEnvelope(storage, id, fakeSeal(event));
-      await storeKeyRecord(storage, id, UTF8.encode("key"));
-      known.push(id);
-    }
-    const written = await writeSnapshot({
-      storage,
-      project: TEST_PROJECT,
-      at: TEST_EPOCH_MS + hour * HOUR_MS,
-      eventIds: known,
-      signer: fakeSigner("laptop"),
-      hash: SHA256,
-      lastHead,
-    });
-    lastHead = written.latest?.hash ?? null;
-  }
-  const chain = await verifyChain({
-    storage,
-    project: TEST_PROJECT,
-    device: "laptop",
-    hash: SHA256,
-    verifier: fakeVerifier,
-  });
-  return { storage, hours, chain };
-}
-
-const at = (chain: SnapshotEntry[], index: number) => {
-  const entry = chain[index];
-  if (entry === undefined) {
+const at = (chain: readonly VerifiedSnapshot[], index: number) => {
+  const snapshot = chain[index];
+  if (snapshot === undefined) {
     throw new Error(`no snapshot ${index}`);
   }
-  return entry.manifest;
+  return snapshot;
 };
+
+const noneRetracted = () => false;
 
 describe.each(STORE_BUILDS)("openSnapshot on $name", ({ open }) => {
   it("gives the same dump as replaying only the events up to that hour", async () => {
-    const { storage, hours, chain } = await writeHistory();
-    for (const [index] of chain.entries()) {
+    const history = await writeHistory();
+    for (const [index] of history.chain.entries()) {
       const snapshot = await openSnapshot({
-        storage,
-        manifest: at(chain, index),
-        hash: SHA256,
-        loadEvent: loaderFor(storage),
+        storage: history.storage,
+        projectKeyFor: history.keys.projectKeyFor,
+        snapshots: at(history.chain, index),
+        loadEvent: loaderFor(history),
+        isRetracted: noneRetracted,
         store: open(),
         creator: TEST_CREATOR,
       });
       const replay = await openTestProjector(open());
-      const upTo: Event[] = hours.slice(0, index + 1).flatMap((h) => h.map((e) => e.event));
+      const upTo: Event[] = history.hours.slice(0, index + 1).flatMap((h) => h.map((e) => e.event));
       await replay.apply(upTo);
       expect(await snapshot.projector.dump()).toBe(await replay.dump());
       expect(snapshot.applied).toHaveLength(upTo.length);
-      expect(snapshot.unreadable).toEqual([]);
+      expect(snapshot.retracted).toEqual([]);
     }
   });
 });
 
 describe("openSnapshot", () => {
   it("shows the decision that was current at each hour", async () => {
-    const { storage, hours, chain } = await writeHistory();
+    const history = await writeHistory();
     const current = [];
-    for (const [index] of chain.entries()) {
+    for (const [index] of history.chain.entries()) {
       const { projector } = await openSnapshot({
-        storage,
-        manifest: at(chain, index),
-        hash: SHA256,
-        loadEvent: loaderFor(storage),
+        storage: history.storage,
+        projectKeyFor: history.keys.projectKeyFor,
+        snapshots: at(history.chain, index),
+        loadEvent: loaderFor(history),
+        isRetracted: noneRetracted,
         store: STORE_BUILDS[0].open(),
         creator: TEST_CREATOR,
       });
       current.push(await projector.currentDecisions());
     }
-    const stripe = hours[0]?.[2]?.id;
-    const adyen = hours[1]?.[1]?.id;
+    const stripe = history.hours[0]?.[2]?.id;
+    const adyen = history.hours[1]?.[1]?.id;
     expect(current).toEqual([[stripe], [adyen], [adyen]]);
   });
 
-  it("lists retracted events as unreadable and builds the rest", async () => {
-    const { storage, hours, chain } = await writeHistory();
-    const fact = hours[0]?.[1];
+  it("lists a retracted event as retracted, from the live project, and builds the rest", async () => {
+    const history = await writeHistory();
+    const fact = history.hours[0]?.[1];
     if (fact === undefined) {
       throw new Error("no fact");
     }
-    await retractKeyRecord(storage, fact.id);
+    await retractKeyRecord(history.storage, fact.id);
+    // Hour 0 is older than the Retracted event, so the live project says so.
     const snapshot = await openSnapshot({
-      storage,
-      manifest: at(chain, 0),
-      hash: SHA256,
-      loadEvent: loaderFor(storage),
+      storage: history.storage,
+      projectKeyFor: history.keys.projectKeyFor,
+      snapshots: at(history.chain, 0),
+      loadEvent: loaderFor(history),
+      isRetracted: (id) => id === fact.id,
       store: STORE_BUILDS[0].open(),
       creator: TEST_CREATOR,
     });
-    expect(snapshot.unreadable).toEqual([fact.id]);
+    expect(snapshot.retracted).toEqual([fact.id]);
     expect(snapshot.applied).toHaveLength(2);
     expect(await snapshot.projector.dump()).not.toContain("Stripe charges");
-  });
-
-  it("opens a snapshot holding an event of a newer version, stored but not projected", async () => {
-    const storage = memoryStorage();
-    const newer = {
-      v: 2,
-      kind: "TaskCreated",
-      project: TEST_PROJECT,
-      author: TEST_CREATOR,
-      hlc: formatHlc({ ms: TEST_EPOCH_MS, counter: 0, member: TEST_CREATOR }),
-      body: { title: "From the future", priority: "high" },
-    };
-    const id = await eventId(newer);
-    await storeEnvelope(storage, id, UTF8.encode(JSON.stringify(newer)));
-    await storeKeyRecord(storage, id, UTF8.encode("key"));
-    const { latest } = await writeSnapshot({
-      storage,
-      project: TEST_PROJECT,
-      at: TEST_EPOCH_MS,
-      eventIds: [id],
-      signer: fakeSigner("laptop"),
-      hash: SHA256,
-      lastHead: null,
-    });
-    if (latest === undefined) {
-      throw new Error("no snapshot");
-    }
-    const store = STORE_BUILDS[0].open();
-    const snapshot = await openSnapshot({
-      storage,
-      manifest: latest.manifest,
-      hash: SHA256,
-      loadEvent: loaderFor(storage),
-      store,
+    // Hour 2 holds the Retracted event itself, so no outside answer is needed.
+    const later = await openSnapshot({
+      storage: history.storage,
+      projectKeyFor: history.keys.projectKeyFor,
+      snapshots: at(history.chain, 2),
+      loadEvent: loaderFor(history),
+      isRetracted: noneRetracted,
+      store: STORE_BUILDS[0].open(),
       creator: TEST_CREATOR,
     });
-    expect(snapshot.applied).toEqual([]);
-    expect(snapshot.unreadable).toEqual([]);
-    expect(await readStoredEvents(store)).toEqual([newer]);
+    expect(later.retracted).toEqual([fact.id]);
   });
 
-  it("rejects an event that does not hash to its ID", async () => {
-    const { storage, hours, chain } = await writeHistory();
-    const [member, fact] = hours[0] ?? [];
-    if (member === undefined || fact === undefined) {
-      throw new Error("no events");
+  it("shows a deleted key record as tampering, not as a retraction", async () => {
+    const history = await writeHistory();
+    const decision = history.hours[1]?.[1];
+    if (decision === undefined) {
+      throw new Error("no decision");
     }
-    await storage.put(envelopeKey(fact.id), fakeSeal(member.event));
+    await retractKeyRecord(history.storage, decision.id);
     await expect(
       openSnapshot({
-        storage,
-        manifest: at(chain, 0),
-        hash: SHA256,
-        loadEvent: loaderFor(storage),
+        storage: history.storage,
+        projectKeyFor: history.keys.projectKeyFor,
+        snapshots: at(history.chain, 2),
+        loadEvent: loaderFor(history),
+        isRetracted: noneRetracted,
         store: STORE_BUILDS[0].open(),
         creator: TEST_CREATOR,
       }),
-    ).rejects.toThrow(SnapshotIntegrityError);
+    ).rejects.toThrow(/was not retracted/);
+  });
+
+  it("refuses an envelope that does not open, or one that is missing", async () => {
+    const history = await writeHistory();
+    const [member, fact] = history.hours[0] ?? [];
+    if (member === undefined || fact === undefined) {
+      throw new Error("no events");
+    }
+    const options = {
+      storage: history.storage,
+      projectKeyFor: history.keys.projectKeyFor,
+      snapshots: at(history.chain, 0),
+      loadEvent: loaderFor(history),
+      isRetracted: noneRetracted,
+      creator: TEST_CREATOR,
+    };
+    // The member's envelope stored under the fact's ID.
+    await history.storage.put(
+      envelopeKey(fact.id),
+      (await history.storage.get(envelopeKey(member.id))) as Uint8Array,
+    );
+    await expect(openSnapshot({ ...options, store: STORE_BUILDS[0].open() })).rejects.toThrow(
+      SnapshotIntegrityError,
+    );
+  });
+
+  it("opens the project as of an hour across devices", async () => {
+    const history = await writeHistory();
+    // A phone that knew a different event in hour 1.
+    const phone = await newDevice();
+    // A fact only the phone knew, written in hour 1.
+    const extra = await makeEventWithId(
+      "FactAdded",
+      { text: "Adyen supports SEPA", sources: [{ kind: "url", ref: "https://example.com/sepa" }] },
+      { ms: TEST_EPOCH_MS + HOUR_MS + 5 },
+    );
+    await storeSealed(
+      history.storage,
+      await sealEvent(extra.event, extra.id, phone, history.keys.current),
+    );
+    await writeSnapshot({
+      storage: history.storage,
+      project: TEST_PROJECT,
+      at: TEST_EPOCH_MS + HOUR_MS,
+      eventIds: [...history.ids.slice(0, 3), extra.id],
+      signer: phone.signer,
+      projectKey: history.keys.current,
+      projectKeyFor: history.keys.projectKeyFor,
+      lastHead: null,
+    });
+    const phoneChain = await verifyChain({
+      storage: history.storage,
+      project: TEST_PROJECT,
+      device: phone.device,
+      verifier: verifierFor(phone),
+      projectKeyFor: history.keys.projectKeyFor,
+    });
+    const chains = [history.chain, phoneChain];
+    expect(snapshotsAt(chains, TEST_EPOCH_MS - 1)).toEqual([]);
+    expect(snapshotsAt(chains, TEST_EPOCH_MS + 30 * 60_000)).toEqual([history.chain[0]]);
+    const hourOne = snapshotsAt(chains, TEST_EPOCH_MS + HOUR_MS + 1);
+    expect(hourOne).toEqual([history.chain[1], phoneChain[0]]);
+    // Events signed by either device open.
+    const devices = new Set([history.device.device, phone.device]);
+    const snapshot = await openSnapshot({
+      storage: history.storage,
+      projectKeyFor: history.keys.projectKeyFor,
+      snapshots: hourOne,
+      loadEvent: sealedEventLoader({
+        storage: history.storage,
+        project: TEST_PROJECT,
+        projectKeyFor: history.keys.projectKeyFor,
+        isAuthorDevice: (_author, device) => (devices.has(device) ? "device" : false),
+      }),
+      isRetracted: noneRetracted,
+      store: STORE_BUILDS[0].open(),
+      creator: TEST_CREATOR,
+    });
+    // The laptop's five events by hour 1, and the fact only the phone knew.
+    expect(snapshot.applied.sort()).toEqual([...history.ids.slice(0, 5), extra.id].sort());
   });
 });
 
 describe("diffSnapshots", () => {
   it("groups the events added between two hours by kind", async () => {
-    const { storage, hours, chain } = await writeHistory();
+    const history = await writeHistory();
     const diff = await diffSnapshots({
-      storage,
-      from: at(chain, 0),
-      to: at(chain, 2),
-      hash: SHA256,
-      loadEvent: loaderFor(storage),
+      storage: history.storage,
+      projectKeyFor: history.keys.projectKeyFor,
+      from: at(history.chain, 0),
+      to: at(history.chain, 2),
+      loadEvent: loaderFor(history),
+      isRetracted: noneRetracted,
+      creator: TEST_CREATOR,
     });
-    const ids = (hour: number, index: number) => hours[hour]?.[index]?.id;
+    const ids = (hour: number, index: number) => history.hours[hour]?.[index]?.id;
     expect(diff.added).toEqual({
       TaskCreated: [ids(1, 0)],
       DecisionMade: [ids(1, 1)],
@@ -219,35 +231,35 @@ describe("diffSnapshots", () => {
     expect(diff.removed).toEqual({});
   });
 
-  it("puts the events it cannot read in their own group, and diffs backwards too", async () => {
-    const { storage, hours, chain } = await writeHistory();
-    const task = hours[1]?.[0];
+  it("puts retracted events in their own group, and diffs backwards too", async () => {
+    const history = await writeHistory();
+    const task = history.hours[1]?.[0];
     if (task === undefined) {
       throw new Error("no task");
     }
-    await retractKeyRecord(storage, task.id);
+    await retractKeyRecord(history.storage, task.id);
     const diff = await diffSnapshots({
-      storage,
-      from: at(chain, 1),
-      to: at(chain, 0),
-      hash: SHA256,
-      loadEvent: loaderFor(storage),
+      storage: history.storage,
+      projectKeyFor: history.keys.projectKeyFor,
+      from: at(history.chain, 1),
+      to: at(history.chain, 0),
+      loadEvent: loaderFor(history),
+      isRetracted: (id) => id === task.id,
+      creator: TEST_CREATOR,
     });
     expect(diff.added).toEqual({});
-    expect(diff.removed[UNREADABLE]).toEqual([task.id]);
+    expect(diff.removed[RETRACTED]).toEqual([task.id]);
     expect(Object.values(diff.removed).flat()).toHaveLength(2);
-  });
-
-  it("refuses snapshots of two projects", async () => {
-    const { storage, chain } = await writeHistory();
     await expect(
       diffSnapshots({
-        storage,
-        from: at(chain, 0),
-        to: { ...at(chain, 1), project: "other" },
-        hash: SHA256,
-        loadEvent: loaderFor(storage),
+        storage: history.storage,
+        projectKeyFor: history.keys.projectKeyFor,
+        from: at(history.chain, 1),
+        to: at(history.chain, 0),
+        loadEvent: loaderFor(history),
+        isRetracted: noneRetracted,
+        creator: TEST_CREATOR,
       }),
-    ).rejects.toThrow(SnapshotIntegrityError);
+    ).rejects.toThrow(/was not retracted/);
   });
 });

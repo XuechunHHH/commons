@@ -19,7 +19,7 @@ Commons gives a project one shared memory that every agent and every teammate re
 ## How it uses Relate
 
 - **Mode:** single file.
-- **Why this mode:** a project's memory is one `.rl` file you can export, send to a teammate, and keep as an hourly snapshot. In the browser the file lives in OPFS, through Relate's WebAssembly build.
+- **Why this mode:** a project's memory is one Relate store: a `.rl` file in Node.js, and Relate's own layout in OPFS in the browser, through its WebAssembly build. Export downloads a portable `.commons` file of the project's encrypted events, which any Commons device can import, in Node.js or the browser. The daemon can also export the `.rl` file itself.
 - **What the graph models:** members, facts, decisions, work items, tasks, claims, handoffs, and their sources.
 
 ## Setup and run

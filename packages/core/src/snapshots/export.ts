@@ -1,9 +1,10 @@
-// Export and import. Export is a copy of the live `.rl` file, which holds the
-// event log and the graph; copying the bytes is the job of the code that owns
-// the file (the web app's download button, or `exportRlFile` in
-// @commons/storage-node). Import reads the events out of an opened copy and
-// applies them to a fresh Projector, so the graph is rebuilt by the current
-// code and a file from an older version still works.
+// Import of a daemon's `.rl` file, which holds the event log and the graph.
+// `exportRlFile` in @commons/storage-node copies the file; this reads the
+// events out of an opened copy and applies them to a fresh Projector, so the
+// graph is rebuilt by the current code. It reads Event nodes with `id`,
+// `json`, and `sig` properties, the layout the Projector writes today.
+// Relate's browser build cannot open a `.rl` file, so the web app exports
+// and imports the portable `.commons` event log instead (see eventlog.ts).
 
 import { compareEventOrder, type Event, eventId, readEvent, type UnknownEvent } from "../events.js";
 import {

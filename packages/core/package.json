@@ -28,6 +28,12 @@
       "types": "./dist/sync/index.d.ts",
       "import": "./dist/sync/index.js",
       "default": "./dist/sync/index.js"
+    },
+    "./work": {
+      "@commons/source": "./src/work.ts",
+      "types": "./dist/work.d.ts",
+      "import": "./dist/work.js",
+      "default": "./dist/work.js"
     }
   },
   "sideEffects": false,
