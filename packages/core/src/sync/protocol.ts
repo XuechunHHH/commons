@@ -137,6 +137,8 @@ const relayMessage = z.discriminatedUnion("type", [
   want,
   put,
   z.strictObject({ type: z.literal("ack"), eventIds }),
+  // The answer to `retract`: the IDs whose key records the relay deleted.
+  z.strictObject({ type: z.literal("retracted"), eventIds }),
   z.strictObject({
     type: z.literal("reject"),
     eventId: eventId.nullable(),

@@ -5,7 +5,8 @@
 //
 // Rate-limit counters live in memory and start full after a wake. A
 // connection that has not sent a valid hello within the limit is closed on
-// its next message.
+// its next message, on the next wake, or when a newer connection needs its
+// place: silent connections have their own small limit, oldest out first.
 
 import { DEFAULT_LIMITS, RelayProject, type Session, type SessionState } from "@commons/relay-core";
 import { PROJECT_HEADER } from "./routes.js";
@@ -39,7 +40,10 @@ export class RelayProjectObject implements DurableObject {
         const attachment = ws.deserializeAttachment() as Attachment | null;
         if (attachment !== null) {
           const transport = transportFor(ws, project, attachment.openedAt);
-          this.#sessions.set(ws, relay.restore(transport, attachment.state));
+          const session = relay.restore(transport, attachment.state, attachment.openedAt);
+          if (session !== undefined) {
+            this.#sessions.set(ws, session);
+          }
         }
       }
       return relay;

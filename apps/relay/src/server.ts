@@ -101,12 +101,9 @@ export async function startRelay(options: RelayServerOptions = {}): Promise<Runn
       const relay = RelayProject.open(project, storageFor(project), {
         ...(options.limits === undefined ? {} : { limits: options.limits }),
         now,
-        allowNewProject: () => {
-          if (projectCount >= maxProjects) {
-            return false;
-          }
+        allowNewProject: () => projectCount < maxProjects,
+        onProjectCreated: () => {
           projectCount += 1;
-          return true;
         },
       });
       entry = { relay, refs: 0 };

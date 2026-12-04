@@ -7,7 +7,7 @@
 // write records how long the relay took to accept it, for the status bar.
 
 import type { SealedEnvelope } from "../crypto/envelope.js";
-import type { SigningKeyPair } from "../crypto/keys.js";
+import { deviceIdOf, type SigningKeyPair } from "../crypto/keys.js";
 import type { Event } from "../events.js";
 import { BucketIndex } from "./buckets.js";
 import type { EventIntake, IntakeOutcome } from "./intake.js";
@@ -113,6 +113,8 @@ export class SyncClient {
   /** Event IDs this device refused, so it does not ask for them again on this run. */
   readonly #refused = new Set<string>();
   readonly #ackTimes: number[] = [];
+  /** Retracts sent on the current connection and not yet answered. */
+  readonly #retractsInFlight = new Set<string>();
   #socket: SyncSocket | undefined;
   #state: SyncState = "idle";
   #attempt = 0;
@@ -194,14 +196,56 @@ export class SyncClient {
     });
   }
 
-  /** Retracts an event: deletes its key record here and asks the relay to do the same. */
+  /**
+   * Retracts an event: deletes its key record here and queues a retract for
+   * the relay, sent now if live and otherwise on the next connect. A received
+   * `Retracted` queues one the same way, through `SyncStore.retract`.
+   */
   retract(eventId: string): Promise<void> {
     return this.#serial(async () => {
       await this.#options.store.retract(eventId);
       if (this.#state === "live") {
-        this.#send({ type: "retract", eventIds: [eventId] });
+        await this.#flushRetracts();
       }
     });
+  }
+
+  /**
+   * Sends the queued retracts for envelopes this device signed: the relay
+   * deletes only those. Others are dropped from the queue, because the
+   * author's device sends them when it applies the same `Retracted`.
+   */
+  async #flushRetracts(): Promise<void> {
+    const store = this.#options.store;
+    const device = await deviceIdOf(this.#options.signer.publicKey);
+    const mine: string[] = [];
+    for (const id of await store.pendingRetracts()) {
+      if (this.#retractsInFlight.has(id)) {
+        continue;
+      }
+      const item = await store.get(id);
+      if (item?.envelope.device === device) {
+        mine.push(id);
+      } else {
+        await store.removePendingRetract(id);
+      }
+    }
+    for (let start = 0; start < mine.length; start += MAX_IDS_PER_MESSAGE) {
+      const batch = mine.slice(start, start + MAX_IDS_PER_MESSAGE);
+      for (const id of batch) {
+        this.#retractsInFlight.add(id);
+      }
+      this.#send({ type: "retract", eventIds: batch });
+    }
+  }
+
+  async #onRetracted(): Promise<void> {
+    // The relay answers with the IDs it deleted; the rest of the batch it
+    // does not hold, so none of them needs sending again.
+    for (const id of [...this.#retractsInFlight]) {
+      this.#retractsInFlight.delete(id);
+      await this.#options.store.removePendingRetract(id);
+    }
   }
 
   #serial<T>(task: () => Promise<T>): Promise<T> {
@@ -335,6 +379,8 @@ export class SyncClient {
         return this.#onPut(message);
       case "ack":
         return this.#onAck(message.eventIds);
+      case "retracted":
+        return this.#onRetracted();
       case "reject":
         return this.#onReject(message);
       case "invite":
@@ -373,9 +419,12 @@ export class SyncClient {
   async #onNeed(buckets: readonly string[]): Promise<void> {
     this.#state = "live";
     this.#attempt = 0;
+    this.#retractsInFlight.clear();
     for (const bucket of buckets) {
+      // A bucket this device has nothing in needs no ids: the relay's own ids
+      // for it are enough.
       const ids = this.#index.ids(bucket);
-      for (let start = 0; start === 0 || start < ids.length; start += MAX_IDS_PER_MESSAGE) {
+      for (let start = 0; start < ids.length; start += MAX_IDS_PER_MESSAGE) {
         this.#send({
           type: "ids",
           bucket,
@@ -384,6 +433,7 @@ export class SyncClient {
       }
     }
     await this.#flushOutbox();
+    await this.#flushRetracts();
   }
 
   async #onIds(eventIds: readonly string[]): Promise<void> {

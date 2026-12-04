@@ -37,8 +37,15 @@ export interface SyncStore {
   hold(eventId: string): Promise<void>;
   release(eventId: string): Promise<void>;
 
-  /** Deletes the key record and remembers the retraction, so the record never comes back. */
+  /**
+   * Deletes the key record and remembers the retraction, so the record never
+   * comes back. Also queues the ID for the relay, like the outbox, until
+   * `removePendingRetract`.
+   */
   retract(eventId: string): Promise<void>;
+  /** Retracted event IDs not yet sent to the relay, oldest first. */
+  pendingRetracts(): Promise<string[]>;
+  removePendingRetract(eventId: string): Promise<void>;
   isRetracted(eventId: string): Promise<boolean>;
 
   /** The manifest chain this device verified, first to last. */
@@ -51,6 +58,7 @@ export class MemorySyncStore implements SyncStore {
   readonly #outbox = new Set<string>();
   readonly #held = new Set<string>();
   readonly #tombstones = new Set<string>();
+  readonly #pendingRetracts = new Set<string>();
   readonly #manifests: unknown[] = [];
 
   async list(): Promise<StoredEnvelope[]> {
@@ -106,10 +114,19 @@ export class MemorySyncStore implements SyncStore {
 
   async retract(eventId: string): Promise<void> {
     this.#tombstones.add(eventId);
+    this.#pendingRetracts.add(eventId);
     const item = this.#items.get(eventId);
     if (item !== undefined) {
       this.#items.set(eventId, { envelope: item.envelope });
     }
+  }
+
+  async pendingRetracts(): Promise<string[]> {
+    return [...this.#pendingRetracts];
+  }
+
+  async removePendingRetract(eventId: string): Promise<void> {
+    this.#pendingRetracts.delete(eventId);
   }
 
   async isRetracted(eventId: string): Promise<boolean> {

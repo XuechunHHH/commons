@@ -15,8 +15,10 @@ export interface RelayLimits {
   readonly projectPerSecond: number;
   /** Refused messages a connection may send before the relay closes it. */
   readonly maxStrikes: number;
-  /** Open connections per project, joined or not. */
+  /** Joined connections per project. */
   readonly maxConnectionsPerProject: number;
+  /** Connections per project that have not sent a valid hello yet. The oldest is closed first. */
+  readonly maxUnjoinedPerProject: number;
   /** How long a connection may stay open without a valid `hello`, in ms. */
   readonly helloTimeoutMs: number;
   /** A project with no activity for this long is deleted, in ms. */
@@ -38,6 +40,7 @@ export const DEFAULT_LIMITS: RelayLimits = {
   projectPerSecond: 200,
   maxStrikes: 50,
   maxConnectionsPerProject: 64,
+  maxUnjoinedPerProject: 16,
   helloTimeoutMs: 10_000,
   idleExpiryMs: IDLE_EXPIRY_MS,
   touchEveryMs: 60 * 60 * 1000,
@@ -57,10 +60,22 @@ export class TokenBucket {
     this.#last = now;
   }
 
+  /**
+   * Adds `tokens` once, even beyond the burst. The relay grants a joining
+   * device enough for the catch-up its own `need` asks for.
+   */
+  credit(tokens: number): void {
+    this.#tokens += tokens;
+  }
+
   /** Takes `cost` tokens if there are that many. */
   take(cost: number, now: number): boolean {
     const elapsed = Math.max(0, now - this.#last) / 1000;
-    this.#tokens = Math.min(this.burst, this.#tokens + elapsed * this.perSecond);
+    // Refill up to the burst, but never take away a credit above it.
+    this.#tokens = Math.max(
+      this.#tokens,
+      Math.min(this.burst, this.#tokens + elapsed * this.perSecond),
+    );
     this.#last = now;
     if (this.#tokens < cost) {
       return false;

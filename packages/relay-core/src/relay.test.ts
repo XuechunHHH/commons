@@ -112,6 +112,58 @@ describe("joining", () => {
     expect(relay.eventCount).toBe(0);
   });
 
+  it("uses a project slot only for a first manifest that verified and was stored", async () => {
+    let created = 0;
+    const cap = 1;
+    relay = await RelayProject.open(team.project, storage, {
+      allowNewProject: () => created < cap,
+      onProjectCreated: () => {
+        created += 1;
+      },
+    });
+    const client = await rawClient(relay);
+    const other = await newTeam();
+    for (let i = 0; i < 5; i += 1) {
+      await client.send({ type: "manifest", signed: { ...other.genesis, project: team.project } });
+    }
+    expect(created).toBe(0);
+    await client.send({ type: "manifest", signed: { ...team.genesis } });
+    expect(created).toBe(1);
+    expect(relay.manifestVersion).toBe(1);
+  });
+
+  it("never lets silent connections lock members out", async () => {
+    relay = await openRelay({ maxUnjoinedPerProject: 4, maxConnectionsPerProject: 3 });
+    await joined();
+    const silent: RawClient[] = [];
+    for (let i = 0; i < 20; i += 1) {
+      silent.push(await rawClient(relay));
+    }
+    expect(silent.filter((c) => c.closed === undefined)).toHaveLength(4);
+    const bo = await rawClient(relay);
+    await bo.hello(team.devices[1]);
+    expect(bo.of("need")).toHaveLength(1);
+    const cy = await rawClient(relay);
+    await cy.hello(team.devices[2]);
+    expect(cy.of("need")).toHaveLength(1);
+    // The joined limit is checked at hello: a fourth member device is refused.
+    const extra = await rawClient(relay);
+    await extra.hello(team.devices[0]);
+    expect(rejects(extra)).toEqual(["too many connections"]);
+  });
+
+  it("closes a restored silent connection that is past the hello timeout", async () => {
+    const now = Date.now();
+    const closed: number[] = [];
+    const restored = relay.restore(
+      { send: () => undefined, close: (code) => closed.push(code) },
+      { nonce: "n" },
+      now - relay.limits.helloTimeoutMs,
+    );
+    expect(restored).toBeUndefined();
+    expect(closed).toEqual([CLOSE_CODES.helloTimeout]);
+  });
+
   it("refuses a first manifest whose project ID is not its own hash", async () => {
     const other = await newTeam();
     const client = await rawClient(relay);
@@ -177,21 +229,28 @@ describe("envelope checks", () => {
     expect(relay.eventCount).toBe(1);
   });
 
-  it("refuses a key record signed by another device", async () => {
+  it("never acknowledges an envelope without a valid key record", async () => {
     const ana = await joined();
     const bo = await joined(team.devices[1]);
     const event = factEvent(team, team.devices[0], "mine");
     const sealed = await sealFor(team, team.devices[0], event);
     const forged = await sealFor(team, team.devices[1], event);
-    await ana.send({
-      type: "put",
-      envelopes: [{ ...sealed.envelope }],
-      keyRecords: [{ ...forged.keyRecord }],
-    });
+    // A record by another device, a record with a broken signature, and none at all.
+    const broken = { ...sealed.keyRecord, sig: "A".repeat(86) };
+    for (const keyRecords of [[{ ...forged.keyRecord }], [broken], []]) {
+      await ana.send({ type: "put", envelopes: [{ ...sealed.envelope }], keyRecords });
+    }
+    expect(rejects(ana)).toEqual([
+      "key record refused",
+      "key record refused",
+      "key record refused",
+    ]);
+    expect(ana.of("ack")).toHaveLength(0);
+    expect(bo.of("put")).toHaveLength(0);
+    expect(relay.eventCount).toBe(0);
+    await put(ana, sealed);
     expect(ana.of("ack")).toHaveLength(1);
-    expect(bo.of("put")[0]?.keyRecords).toEqual([]);
-    const stored = await storage.getEnvelope(sealed.envelope.eventId);
-    expect(await storage.getKeyRecord(stored?.hash as string)).toBeUndefined();
+    expect(bo.of("put")[0]?.keyRecords).toEqual([sealed.keyRecord]);
   });
 
   it("refuses envelopes once the project's storage is full", async () => {
@@ -293,6 +352,17 @@ describe("manifests", () => {
     const event = factEvent(team, team.devices[2], "after removal");
     await put(ana, await sealFor(team, team.devices[2], event));
     expect(rejects(ana)).toEqual(["signer is not in the manifest"]);
+  });
+
+  it("counts manifests toward the project's storage", async () => {
+    relay = await openRelay({ maxProjectBytes: JSON.stringify(team.genesis).length + 10 });
+    const ana = await joined();
+    await ana.send({
+      type: "manifest",
+      signed: { ...(await nextWithout(team.devices[2].device)) },
+    });
+    expect(rejects(ana)).toEqual(["project storage full"]);
+    expect(relay.manifestVersion).toBe(1);
   });
 
   it("refuses a manifest signed by a non-admin, and asks for the gap when one is skipped", async () => {
@@ -452,6 +522,21 @@ describe("retraction and expiry", () => {
     const bo = await joined(team.devices[1]);
     await bo.send({ type: "want", eventIds: [sealed.envelope.eventId] });
     expect(bo.of("put")[0]?.keyRecords).toEqual([]);
+  });
+
+  it("retracts only stored envelopes the session's own device signed, and answers with retracted", async () => {
+    const ana = await joined();
+    const bo = await joined(team.devices[1]);
+    const anas = await sealFor(team, team.devices[0], factEvent(team, team.devices[0], "a"));
+    await put(ana, anas);
+    const unknown = "e".repeat(64);
+    await bo.send({ type: "retract", eventIds: [anas.envelope.eventId, unknown] });
+    expect(bo.of("retracted")).toEqual([{ type: "retracted", eventIds: [] }]);
+    expect(await storage.isRetracted(anas.envelope.eventId)).toBe(false);
+    expect(await storage.isRetracted(unknown)).toBe(false);
+    await ana.send({ type: "retract", eventIds: [anas.envelope.eventId, unknown] });
+    expect(ana.of("retracted")).toEqual([{ type: "retracted", eventIds: [anas.envelope.eventId] }]);
+    expect(await storage.isRetracted(unknown)).toBe(false);
   });
 
   it("expires a project idle for 30 days", async () => {
