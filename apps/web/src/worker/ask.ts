@@ -1,0 +1,202 @@
+// "Ask the project": vector search over facts and decisions, then a graph
+// traversal that follows SUPERSEDES from the newest decision back to the
+// first, with the facts each one was BASED_ON and their sources. Both steps
+// run as Cypher in the project's own Relate store. Without the embedding
+// model, the search step matches keywords instead and says so.
+
+import type { GraphStore } from "@commons/core";
+import type { AskResult, FactCard } from "../shared/protocol";
+import { chainFromHead, headOf } from "./chain";
+import { EMBEDDING_DIMENSIONS, type Embedder } from "./embedder";
+import type { ProjectGraph } from "./project";
+import { retryOutdated } from "./project";
+
+/** The vector index over fact embeddings. */
+export const FACT_INDEX = "fact_embedding";
+
+/** The vector index over decision embeddings. */
+export const DECISION_INDEX = "decision_embedding";
+
+/** How many nearest neighbours each search returns. */
+export const SEARCH_TOP_K = 8;
+
+/** A related fact is shown only above this cosine similarity. */
+export const MIN_FACT_SCORE = 0.3;
+
+/** A decision anchors the answer only above this cosine similarity. */
+export const MIN_DECISION_SCORE = 0.3;
+
+/** The statements that create the two vector indexes. Safe to run again. */
+export const VECTOR_INDEX_STATEMENTS = [FACT_INDEX, DECISION_INDEX].map((index) => {
+  const label = index === FACT_INDEX ? "Fact" : "Decision";
+  return (
+    `CREATE VECTOR INDEX ${index} IF NOT EXISTS FOR (n:${label}) ON n.embedding ` +
+    `OPTIONS {indexConfig: {\`vector.dimensions\`: ${EMBEDDING_DIMENSIONS}, \`vector.similarity_function\`: 'cosine'}}`
+  );
+});
+
+/** The text a decision is embedded from. */
+export function decisionText(choice: string, reason: string): string {
+  return `${choice}. ${reason}`;
+}
+
+/**
+ * Computes embeddings for facts and decisions that have none, and stores
+ * them on the nodes. Returns how many it embedded. Does nothing without a
+ * model. A node the model fails on is marked `embeddingFailed` and skipped
+ * from then on, so one bad node never fails the writes after it; it is
+ * found by keywords only.
+ */
+export async function embedMissing(store: GraphStore, embedder: Embedder): Promise<number> {
+  if (!(await embedder.ready()).available) {
+    return 0;
+  }
+  const rows = await store.run(
+    "MATCH (n) WHERE (n:Fact OR n:Decision) AND n.embedding IS NULL AND n.author IS NOT NULL " +
+      "AND n.retracted IS NULL AND n.embeddingFailed IS NULL " +
+      "RETURN n.id AS id, labels(n) AS labels, n.text AS text, n.choice AS choice, n.reason AS reason",
+  );
+  let count = 0;
+  for (const row of rows) {
+    const isFact = (row.labels as string[]).includes("Fact");
+    const input = isFact ? String(row.text) : decisionText(String(row.choice), String(row.reason));
+    const label = isFact ? "Fact" : "Decision";
+    let vector: number[] | null;
+    try {
+      vector = await embedder.embed(input);
+    } catch {
+      await retryOutdated(() =>
+        store.run(`MATCH (n:${label} {id: $id}) SET n.embeddingFailed = true`, {
+          id: String(row.id),
+        }),
+      );
+      continue;
+    }
+    if (vector === null) {
+      break;
+    }
+    await retryOutdated(() =>
+      store.run(
+        `MATCH (n:${label} {id: $id}) SET n.embedding = vector($v, ${EMBEDDING_DIMENSIONS}, FLOAT32)`,
+        { id: String(row.id), v: vector },
+      ),
+    );
+    count++;
+  }
+  return count;
+}
+
+const STOPWORDS = new Set(
+  "a an and are as at be by did do does for from had has have how i in is it its of on or our so that the this to was we were what when where which who why will with you".split(
+    " ",
+  ),
+);
+
+/** Lowercase word stems, without stopwords: a crude stem that drops common endings. */
+export function keywords(text: string): string[] {
+  return (text.toLowerCase().match(/[a-z0-9]+/g) ?? [])
+    .filter((word) => !STOPWORDS.has(word))
+    .map((word) => word.replace(/(ing|ed|es|s)$/, "") || word);
+}
+
+function keywordScore(query: string[], text: string): number {
+  if (query.length === 0) {
+    return 0;
+  }
+  const words = new Set(keywords(text));
+  const hits = query.filter((word) => words.has(word)).length;
+  return hits / query.length;
+}
+
+type Hit = { id: string; score: number };
+
+async function vectorSearch(store: GraphStore, index: string, vector: number[]): Promise<Hit[]> {
+  const rows = await store.run(
+    `CALL db.index.vector.queryNodes('${index}', ${SEARCH_TOP_K}, $q) YIELD node, score ` +
+      "WHERE node.author IS NOT NULL AND node.retracted IS NULL " +
+      "RETURN node.id AS id, score",
+    { q: vector },
+  );
+  return rows.map((row) => ({ id: String(row.id), score: Number(row.score) }));
+}
+
+/** Answers a question about one project. */
+export async function askProject(
+  store: GraphStore,
+  graph: ProjectGraph,
+  embedder: Embedder,
+  question: string,
+): Promise<AskResult> {
+  const status = await embedder.ready();
+  let embedMs: number | null = null;
+  let factHits: Hit[];
+  let decisionHits: Hit[];
+  let vector: number[] | null = null;
+  if (status.available) {
+    const embedStart = performance.now();
+    try {
+      vector = await embedder.embed(question);
+    } catch {
+      vector = null;
+    }
+    embedMs = performance.now() - embedStart;
+  }
+  const searchFrom = performance.now();
+  if (vector !== null) {
+    factHits = (await vectorSearch(store, FACT_INDEX, vector)).filter((hit) =>
+      graph.facts.has(hit.id),
+    );
+    decisionHits = (await vectorSearch(store, DECISION_INDEX, vector)).filter((hit) =>
+      graph.decisions.has(hit.id),
+    );
+  } else {
+    const query = keywords(question);
+    const rank = (items: [string, string][]): Hit[] =>
+      items
+        .map(([id, text]) => ({ id, score: keywordScore(query, text) }))
+        .filter((hit) => hit.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, SEARCH_TOP_K);
+    factHits = rank([...graph.facts.values()].map((fact) => [fact.id, fact.text]));
+    decisionHits = rank(
+      [...graph.decisions.values()].map((d) => [d.id, decisionText(d.choice, d.reason)]),
+    );
+  }
+  const searchMs = performance.now() - searchFrom;
+
+  const traverseStart = performance.now();
+  const minDecision = vector === null ? 0 : MIN_DECISION_SCORE;
+  const minFact = vector === null ? 0 : MIN_FACT_SCORE;
+  let anchor: string | undefined = decisionHits.find((hit) => hit.score >= minDecision)?.id;
+  const topFact = factHits[0];
+  const topDecision = decisionHits[0];
+  if (topFact !== undefined && (topDecision === undefined || topFact.score > topDecision.score)) {
+    // A fact matches better: answer with the decision based on it, if any.
+    const based = [...graph.basedOn.entries()].find(([, facts]) => facts.includes(topFact.id));
+    anchor = based?.[0] ?? anchor;
+  }
+  const chain =
+    anchor === undefined ? [] : await chainFromHead(store, graph, await headOf(store, anchor));
+  const inChain = new Set(chain.flatMap((step) => step.basedOn.map((fact) => fact.id)));
+  const facts: (FactCard & { score: number })[] = factHits
+    .filter((hit) => hit.score >= minFact && !inChain.has(hit.id))
+    .slice(0, 4)
+    .flatMap((hit) => {
+      const fact = graph.facts.get(hit.id);
+      return fact === undefined ? [] : [{ ...fact, score: hit.score }];
+    });
+  const traverseMs = performance.now() - traverseStart;
+
+  return {
+    question,
+    mode: vector === null ? "keyword" : "vector",
+    modeNote: vector === null ? status.note : null,
+    chain,
+    facts,
+    timings: {
+      embedMs: embedMs === null ? null : Math.round(embedMs),
+      searchMs: Math.round(searchMs),
+      traverseMs: Math.round(traverseMs),
+    },
+  };
+}

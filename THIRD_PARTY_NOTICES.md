@@ -16,10 +16,16 @@ Commons uses the components below. Each one is used under its own license, and c
 | [@types/ws](https://github.com/DefinitelyTyped/DefinitelyTyped) | Types for ws in `apps/daemon` (dev dependency) | MIT |
 | [fast-check](https://github.com/dubzzz/fast-check) | Property tests in `@commons/core` (dev dependency) | MIT |
 | [pure-rand](https://github.com/dubzzz/pure-rand) | Random numbers for fast-check (dev dependency) | MIT |
-| [ONNX Runtime Web](https://github.com/microsoft/onnxruntime) (`onnxruntime-web`) | Runs the embedding model in the browser. Used by the benchmark in `packages/bench` so far. | MIT |
-| [Tokenizers.js](https://github.com/huggingface/tokenizers.js) (`@huggingface/tokenizers`) | Tokenizes text for the embedding model. Used by the benchmark in `packages/bench` so far. | Apache-2.0 |
-| [all-MiniLM-L6-v2](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2), ONNX conversion [Xenova/all-MiniLM-L6-v2](https://huggingface.co/Xenova/all-MiniLM-L6-v2) | The embedding model, downloaded at run time and not committed. Used by the benchmark in `packages/bench` so far. | Apache-2.0 |
+| [ONNX Runtime Web](https://github.com/microsoft/onnxruntime) (`onnxruntime-web`) | Runs the embedding model in the web app's worker, and in the benchmark in `packages/bench`. Its WebAssembly binary ships with the site. | MIT |
+| [Tokenizers.js](https://github.com/huggingface/tokenizers.js) (`@huggingface/tokenizers`) | Tokenizes text for the embedding model, in the web app's worker and the benchmark | Apache-2.0 |
+| [all-MiniLM-L6-v2](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2), ONNX conversion [Xenova/all-MiniLM-L6-v2](https://huggingface.co/Xenova/all-MiniLM-L6-v2) | The embedding model for "ask the project". Not committed: `npm run assets -w apps/web` downloads it once at a pinned revision, checked by SHA-256, and the site serves it from its own origin. The benchmark downloads it at run time. | Apache-2.0 |
 | [libsodium.js](https://github.com/jedisct1/libsodium.js) (`libsodium-wrappers-sumo`, `libsodium-sumo`), a build of [libsodium](https://github.com/jedisct1/libsodium) | Signing, encryption, hashing, and key derivation, in the browser and in Node.js | ISC |
+| [React](https://github.com/facebook/react) (`react`, `react-dom`, `scheduler`) | The web app's interface in `apps/web` | MIT |
+| [Newsreader](https://github.com/productiontype/Newsreader), packaged by [Fontsource](https://github.com/fontsource/font-files) (`@fontsource-variable/newsreader`) | The serif display face of the web app, served with the site with its license at `/licenses/newsreader-OFL.txt` | OFL-1.1 (the font) |
+| [Vite](https://github.com/vitejs/vite) and [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react) | Builds and serves the web app (dev dependency) | MIT |
+| [happy-dom](https://github.com/capricorn86/happy-dom) | The DOM for the web app's component tests (dev dependency) | MIT |
+| [Testing Library](https://github.com/testing-library) (`@testing-library/react`, `@testing-library/dom`, `@testing-library/user-event`) | The web app's component tests (dev dependency) | MIT |
+| [Playwright Test](https://github.com/microsoft/playwright) (`@playwright/test`) | The web app's browser tests (dev dependency) | Apache-2.0 |
 
 `commons run` also starts an agent's ACP adapter, which is not a dependency of Commons and does not ship with it. The first time the person runs that agent, `npm ci` installs it from the public npm registry into `~/.commons/adapters`, from the lockfile in `apps/daemon/adapters/<agent>`. The adapters are [claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp) (Apache-2.0, which uses Anthropic's Claude Agent SDK under Anthropic's own terms) and [codex-acp](https://github.com/agentclientprotocol/codex-acp) (Apache-2.0).
 

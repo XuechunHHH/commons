@@ -1,0 +1,124 @@
+// Turns events into the lines of "what changed", for the brief and for the
+// time slider's difference between two hours. Each line reads its names and
+// links from the current graph, so a renamed member or a later decision shows
+// up correctly, and a retracted item is left out.
+
+import { type Event, parseHlc, type UnknownEvent } from "@commons/core";
+import type { ChangeItem, Person } from "../shared/protocol";
+import { claimView, type ProjectGraph, personOf } from "./project";
+
+/** The kinds that make a line. Members, releases, and retractions do not. */
+const LINE_KINDS = new Set([
+  "DecisionMade",
+  "FactAdded",
+  "TaskCreated",
+  "TaskStatusChanged",
+  "Claimed",
+  "HandedOff",
+  "WorkItemOpened",
+  "WorkItemClosed",
+]);
+
+/**
+ * The lines for `events` whose clock time is in `[from, to)`, newest first.
+ * `ids` maps each event to its ID, because a line looks up what the event made.
+ */
+export function changeLines(
+  events: readonly { event: Event | UnknownEvent; id: string }[],
+  graph: ProjectGraph,
+  me: Person,
+  window: { from: number; to: number },
+  options: { includeTaskCreated: boolean },
+): ChangeItem[] {
+  const person = (id: string) => personOf(graph.names, id, me);
+  const lines: ChangeItem[] = [];
+  for (const { event, id } of events) {
+    if (!LINE_KINDS.has(event.kind)) {
+      continue;
+    }
+    const at = parseHlc(event.hlc).ms;
+    if (at < window.from || at >= window.to) {
+      continue;
+    }
+    const known = event as Event;
+    switch (known.kind) {
+      case "DecisionMade": {
+        const decision = graph.decisions.get(id);
+        if (decision !== undefined) {
+          const replaces = (graph.supersedes.get(id) ?? []).flatMap((old) => {
+            const card = graph.decisions.get(old);
+            return card === undefined ? [] : [card];
+          });
+          lines.push({ kind: "decision", at, decision, replaces });
+        }
+        break;
+      }
+      case "FactAdded": {
+        const fact = graph.facts.get(id);
+        if (fact !== undefined) {
+          lines.push({ kind: "fact", at, fact });
+        }
+        break;
+      }
+      case "TaskCreated":
+      case "TaskStatusChanged": {
+        if (known.kind === "TaskCreated" && !options.includeTaskCreated) {
+          break;
+        }
+        const taskId = known.kind === "TaskCreated" ? id : known.body.task;
+        const task = graph.tasks.get(taskId);
+        if (task !== undefined) {
+          lines.push({
+            kind: "task",
+            at,
+            task: { id: task.id, title: task.title },
+            status: known.kind === "TaskCreated" ? "todo" : known.body.status,
+            note: known.kind === "TaskCreated" ? null : (known.body.note ?? null),
+            author: person(known.author),
+            agent: known.agent ?? null,
+            factsLearned: task.factsLearned,
+          });
+        }
+        break;
+      }
+      case "Claimed": {
+        const claim = graph.claims.find((row) => row.id === id);
+        const task = graph.tasks.get(known.body.task);
+        if (claim !== undefined && task !== undefined) {
+          lines.push({
+            kind: "claim",
+            at,
+            claim: claimView(claim, person),
+            task: { id: task.id, title: task.title },
+          });
+        }
+        break;
+      }
+      case "HandedOff": {
+        const handoff = graph.handoffs.find((row) => row.id === id);
+        if (handoff !== undefined) {
+          lines.push({ kind: "handoff", at, handoff });
+        }
+        break;
+      }
+      case "WorkItemOpened":
+      case "WorkItemClosed": {
+        const workItemId = known.kind === "WorkItemOpened" ? id : known.body.workItem;
+        const workItem = graph.workItems.get(workItemId);
+        if (workItem !== undefined) {
+          lines.push({
+            kind: "workItem",
+            at,
+            workItem: { id: workItem.id, title: workItem.title },
+            change: known.kind === "WorkItemOpened" ? "opened" : "closed",
+            author: person(known.author),
+          });
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  return lines.sort((a, b) => b.at - a.at);
+}
