@@ -1,0 +1,60 @@
+// Imports a project file. The file is read here and handed to the worker,
+// which checks every event before it applies any.
+
+import { type ChangeEvent, useId, useRef, useState } from "react";
+import { useClient } from "../api";
+import { navigate } from "../router";
+import { Button } from "../ui/ui";
+
+/** A button that picks a `.commons` file and imports it. */
+export function ImportButton({ label = "Import" }: { label?: string }) {
+  const client = useClient();
+  const input = useRef<HTMLInputElement>(null);
+  const id = useId();
+  const [message, setMessage] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const onFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (file === undefined) {
+      return;
+    }
+    setBusy(true);
+    setMessage(null);
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const result = await client.call("importProject", { bytes });
+      setMessage(`Imported ${result.events} new events.`);
+      navigate({ name: "project", project: result.id, tab: "brief" });
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <span style={{ display: "inline-grid", gap: 4 }}>
+      <input
+        ref={input}
+        id={id}
+        type="file"
+        accept=".commons,application/json"
+        className="visually-hidden"
+        tabIndex={-1}
+        aria-label="Project file to import"
+        onChange={onFile}
+        data-testid="import-file"
+      />
+      <Button onClick={() => input.current?.click()} disabled={busy}>
+        {busy ? "Importing" : label}
+      </Button>
+      <span
+        role="status"
+        aria-live="polite"
+        style={{ fontSize: "var(--t-xs)", color: "var(--ink-3)" }}
+      >
+        {message}
+      </span>
+    </span>
+  );
+}

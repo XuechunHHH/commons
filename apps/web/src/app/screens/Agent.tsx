@@ -1,0 +1,314 @@
+// The live view of an agent's session: plan, thinking, tool calls, memory
+// actions, permission cards, and the share digest. It is private to the
+// person running the agent; the project keeps only facts, decisions, tasks,
+// claims, and handoffs, never thinking or transcripts.
+
+import { useEffect, useMemo, useReducer, useRef, useState } from "react";
+import {
+  answerPermission,
+  EMPTY_SESSION,
+  exampleSession,
+  reduceSession,
+  type SessionItem,
+  type SessionSource,
+  type SessionState,
+  type SessionUpdate,
+  type ToolKind,
+} from "../agent/session";
+import { Button, Note, Tag } from "../ui/ui";
+import styles from "./agent.module.css";
+import screens from "./screens.module.css";
+
+const ICON_PATHS: Record<ToolKind | "memory" | "permission", string> = {
+  read: "M4 5h10a3 3 0 0 1 3 3v11H7a3 3 0 0 1-3-3V5Zm3 11h10",
+  edit: "M5 19l1-4L15 6l3 3-9 9-4 1Z",
+  search: "M11 18a7 7 0 1 1 0-14 7 7 0 0 1 0 14Zm5-2 4 4",
+  execute: "M5 7l5 5-5 5M12 17h7",
+  fetch: "M12 4v11m0 0-4-4m4 4 4-4M5 20h14",
+  think: "M12 4a6 6 0 0 0-3 11v3h6v-3a6 6 0 0 0-3-11Z",
+  other: "M6 12h12",
+  memory: "M12 3l2.5 5.5L20 9l-4 4 1 6-5-3-5 3 1-6-4-4 5.5-.5L12 3Z",
+  permission: "M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6l7-3Z",
+};
+
+function Icon({ kind, label }: { kind: keyof typeof ICON_PATHS; label: string }) {
+  return (
+    <svg className={styles.icon} viewBox="0 0 24 24" role="img" aria-label={label}>
+      <path
+        d={ICON_PATHS[kind]}
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+const STATUS_TEXT = {
+  pending: "Pending",
+  in_progress: "Running",
+  completed: "Done",
+  failed: "Failed",
+} as const;
+
+function Row({
+  item,
+  onAnswer,
+}: {
+  item: SessionItem;
+  onAnswer: (request: string, option: string) => void;
+}) {
+  if (item.kind === "memory") {
+    return (
+      <li className={`${styles.row} ${styles.memory}`}>
+        <div className={styles.rowHead}>
+          <Icon kind="memory" label="Memory action" />
+          <span className={styles.rowTitle}>{item.action.text}</span>
+          {item.action.link ? <Tag tone="accent">{item.action.link.kind}</Tag> : <span />}
+        </div>
+      </li>
+    );
+  }
+  if (item.kind === "permission") {
+    const answered = item.request.options.find((option) => option.id === item.answer);
+    return (
+      <li className={`${styles.row} ${answered ? "" : styles.permission}`}>
+        <div className={styles.rowHead}>
+          <Icon kind="permission" label="Permission request" />
+          <span className={styles.rowTitle}>{item.request.title}</span>
+          {answered ? <Tag>{answered.name}</Tag> : <Tag tone="accent">Needs you</Tag>}
+        </div>
+        <pre className={styles.terminal}>{item.request.detail}</pre>
+        {answered ? null : (
+          <fieldset className={styles.options}>
+            <legend className="visually-hidden">{item.request.title}</legend>
+            {item.request.options.map((option) => (
+              <Button
+                key={option.id}
+                size="small"
+                variant={option.kind === "allow_once" ? "primary" : "secondary"}
+                onClick={() => onAnswer(item.request.id, option.id)}
+              >
+                {option.name}
+              </Button>
+            ))}
+          </fieldset>
+        )}
+      </li>
+    );
+  }
+  const { call } = item;
+  return (
+    <li className={styles.row}>
+      <div className={styles.rowHead}>
+        <Icon kind={call.kind} label={call.kind} />
+        <span className={styles.rowTitle}>{call.title}</span>
+        <Tag tone={call.status === "failed" ? "accent" : "neutral"}>{STATUS_TEXT[call.status]}</Tag>
+      </div>
+      {call.locations.map((location) => (
+        <span key={`${location.path}:${location.line ?? ""}`} className={styles.location}>
+          {location.path}
+          {location.line === undefined ? "" : `:${location.line}`}
+        </span>
+      ))}
+      {call.content.map((content) =>
+        content.type === "terminal" ? (
+          <pre key={content.command} className={styles.terminal}>
+            $ {content.command}
+            {"\n"}
+            {content.output}
+          </pre>
+        ) : content.type === "diff" ? (
+          <pre key={content.path} className={styles.diff}>
+            {content.oldText.split("\n").map((line) => (
+              <span key={`-${line}`} className={styles.removed}>
+                − {line}
+              </span>
+            ))}
+            {content.newText.split("\n").map((line) => (
+              <span key={`+${line}`} className={styles.added}>
+                + {line}
+              </span>
+            ))}
+          </pre>
+        ) : (
+          <p key={content.text}>{content.text}</p>
+        ),
+      )}
+    </li>
+  );
+}
+
+/** The session view, for a session state. */
+export function SessionView({
+  state,
+  running,
+  live,
+  onAnswer,
+  onStop,
+}: {
+  state: SessionState;
+  running: boolean;
+  live: boolean;
+  onAnswer: (request: string, option: string) => void;
+  onStop: () => void;
+}) {
+  const { digest } = state.stop ?? { digest: null };
+  return (
+    <div className={styles.view}>
+      {state.plan.length > 0 ? (
+        <section className={screens.panel} aria-labelledby="plan-title">
+          <div className={screens.sectionHead}>
+            <h2 id="plan-title" style={{ fontSize: "var(--t-lg)" }}>
+              Plan
+            </h2>
+            {running ? (
+              <Button size="small" onClick={onStop}>
+                Stop
+              </Button>
+            ) : null}
+          </div>
+          <ol className={styles.plan}>
+            {state.plan.map((entry) => (
+              <li key={entry.content} className={styles.planStep} data-status={entry.status}>
+                <span className={styles.check} aria-hidden="true" />
+                <span className={styles.planText}>
+                  {entry.content}
+                  <span className="visually-hidden">, {entry.status.replace("_", " ")}</span>
+                </span>
+                <span className={screens.muted}>{entry.priority}</span>
+              </li>
+            ))}
+          </ol>
+        </section>
+      ) : null}
+      {state.thought ? (
+        <details className={styles.thinking}>
+          <summary>Thinking</summary>
+          <p className={styles.thinkingText}>{state.thought}</p>
+        </details>
+      ) : null}
+      <ol className={styles.timeline} aria-label="Tool calls and memory actions" aria-live="polite">
+        {state.items.map((item) => (
+          <Row
+            key={
+              item.kind === "tool"
+                ? item.call.id
+                : item.kind === "memory"
+                  ? item.action.id
+                  : item.request.id
+            }
+            item={item}
+            onAnswer={onAnswer}
+          />
+        ))}
+      </ol>
+      {state.message ? <p className={screens.lede}>{state.message}</p> : null}
+      {state.stop && digest ? (
+        <section className={styles.digest} aria-labelledby="digest-title">
+          <p id="digest-title" className={styles.digestText}>
+            {state.stop.reason === "cancelled"
+              ? "Stopped. Nothing new to share."
+              : `I learned ${digest.learned} things, made ${digest.decided} decision, finished ${digest.finished} task. Share them with the project?`}
+          </p>
+          {state.stop.reason === "end_turn" ? (
+            <div className={styles.options}>
+              <Button variant="primary" disabled={!live}>
+                Share with the project
+              </Button>
+              <Button disabled={!live}>Review first</Button>
+            </div>
+          ) : null}
+          {!live ? (
+            <p className={screens.muted}>
+              This is a recorded example, so there is nothing to share.
+            </p>
+          ) : null}
+        </section>
+      ) : null}
+    </div>
+  );
+}
+
+function useSession(source: SessionSource | null) {
+  const [state, dispatch] = useReducer(
+    (
+      current: SessionState,
+      action: { update: SessionUpdate } | { answer: [string, string] } | "reset",
+    ) =>
+      action === "reset"
+        ? EMPTY_SESSION
+        : "update" in action
+          ? reduceSession(current, action.update)
+          : answerPermission(current, action.answer[0], action.answer[1]),
+    EMPTY_SESSION,
+  );
+  useEffect(() => {
+    if (source === null) {
+      return;
+    }
+    dispatch("reset");
+    return source.start((update) => dispatch({ update }));
+  }, [source]);
+  return {
+    state,
+    answer: (request: string, option: string) => dispatch({ answer: [request, option] }),
+  };
+}
+
+/** The agent screen. With no daemon connected, it offers the recorded example. */
+export function Agent({ makeExample = exampleSession }: { makeExample?: () => SessionSource }) {
+  const [run, setRun] = useState(0);
+  const source = useMemo(() => (run === 0 ? null : makeExample()), [run, makeExample]);
+  const { state, answer } = useSession(source);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const running = source !== null && state.stop === null;
+  return (
+    <div className={`${screens.stack} ${screens.column}`} style={{ gap: "var(--s-6)" }}>
+      <section className={screens.section} style={{ gap: "var(--s-3)" }}>
+        <h2 ref={heading}>Watch an agent work</h2>
+        <p className={screens.muted}>
+          The live view is private to you, on your own devices. The project keeps only the facts,
+          decisions, tasks, claims, and handoffs you share, never thinking or transcripts.
+        </p>
+      </section>
+      {source === null ? (
+        <>
+          <Note title="No agent is connected">
+            Terminal agents connect through the Commons daemon, which isn't part of this build yet.
+            When it is, a session started with <code>commons run claude</code> shows up here as it
+            happens.
+          </Note>
+          <div>
+            <Button variant="primary" onClick={() => setRun((n) => n + 1)}>
+              Play a recorded example
+            </Button>
+          </div>
+        </>
+      ) : (
+        <>
+          <div className={styles.banner}>
+            <span>{source.label}</span>
+            {!running ? (
+              <Button size="small" variant="quiet" onClick={() => setRun((n) => n + 1)}>
+                Play again
+              </Button>
+            ) : null}
+          </div>
+          <SessionView
+            state={state}
+            running={running}
+            live={source.live}
+            onAnswer={(request, option) => {
+              answer(request, option);
+              source.respond(request, option);
+            }}
+            onStop={() => source.cancel()}
+          />
+        </>
+      )}
+    </div>
+  );
+}

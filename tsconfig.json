@@ -36,6 +36,21 @@
     },
     {
       "path": "apps/daemon/tsconfig.test.json"
+    },
+    {
+      "path": "apps/web"
+    },
+    {
+      "path": "apps/web/tsconfig.worker.json"
+    },
+    {
+      "path": "apps/web/tsconfig.test.json"
+    },
+    {
+      "path": "apps/web/tsconfig.node.json"
+    },
+    {
+      "path": "apps/web/tsconfig.tools.json"
     }
   ]
 }

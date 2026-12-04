@@ -1,0 +1,20 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "noEmit": true,
+    "jsx": "react-jsx",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": ["node", "vitest", "vite/client"],
+    "resolveJsonModule": true,
+    "tsBuildInfoFile": "dist/.tsbuildinfo.test"
+  },
+  "include": ["src", "scripts"],
+  "references": [
+    {
+      "path": "../../packages/core"
+    }
+  ],
+  "exclude": ["src/worker/worker.ts"]
+}

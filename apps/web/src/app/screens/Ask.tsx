@@ -1,0 +1,117 @@
+// "Ask the project": a question, then the decision chain that answers it,
+// with dates, authors, reasons, and sources. Search runs in this browser.
+
+import { type FormEvent, useId, useState } from "react";
+import type { AskResult } from "../../shared/protocol";
+import { useClient } from "../api";
+import { Button, Note, Skeleton } from "../ui/ui";
+import styles from "./ask.module.css";
+import { Chain, Fact } from "./Chain";
+import chainStyles from "./chain.module.css";
+
+/** The answer's text about how it was found, with the measured time. */
+export function howFound(result: AskResult): string {
+  const total = (result.timings.embedMs ?? 0) + result.timings.searchMs + result.timings.traverseMs;
+  return result.mode === "vector"
+    ? `Found by meaning with an embedding model running in this browser, then a graph traversal, in ${total} ms.`
+    : `${result.modeNote ?? "Matched by keywords."} Then a graph traversal, in ${total} ms.`;
+}
+
+/** An answer. */
+export function Answer({ project, result }: { project: string; result: AskResult }) {
+  if (result.chain.length === 0 && result.facts.length === 0) {
+    return (
+      <div className={styles.answer}>
+        <p>Nothing in this project matches that yet.</p>
+        <p className={styles.how}>{howFound(result)}</p>
+      </div>
+    );
+  }
+  return (
+    <div className={styles.answer} aria-live="polite">
+      {result.chain.length > 0 ? (
+        <Chain project={project} chain={result.chain} label="Decision chain" />
+      ) : null}
+      {result.facts.length > 0 ? (
+        <section aria-label="Related facts" style={{ display: "grid", gap: 8 }}>
+          <h2 style={{ fontSize: "var(--t-lg)" }}>Related facts</h2>
+          <ul className={chainStyles.facts}>
+            {result.facts.map((fact) => (
+              <Fact key={fact.id} fact={fact} />
+            ))}
+          </ul>
+        </section>
+      ) : null}
+      <p className={styles.how}>{howFound(result)}</p>
+    </div>
+  );
+}
+
+/** The ask box. */
+export function AskBox({ project, suggestions }: { project: string; suggestions: string[] }) {
+  const client = useClient();
+  const id = useId();
+  const [question, setQuestion] = useState("");
+  const [state, setState] = useState<
+    | { state: "idle" }
+    | { state: "asking" }
+    | { state: "done"; result: AskResult }
+    | { state: "error"; message: string }
+  >({ state: "idle" });
+  const ask = async (text: string) => {
+    if (text.trim() === "") {
+      return;
+    }
+    setState({ state: "asking" });
+    try {
+      setState({ state: "done", result: await client.call("ask", { project, question: text }) });
+    } catch (error) {
+      setState({ state: "error", message: error instanceof Error ? error.message : String(error) });
+    }
+  };
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    void ask(question);
+  };
+  return (
+    <section className={styles.ask} aria-labelledby={id}>
+      <label id={id} htmlFor={`${id}-q`} className={styles.label}>
+        Ask the project
+      </label>
+      <form className={styles.form} onSubmit={submit}>
+        <input
+          id={`${id}-q`}
+          className={styles.input}
+          value={question}
+          onChange={(event) => setQuestion(event.target.value)}
+          placeholder="Why did we…"
+          autoComplete="off"
+          maxLength={1000}
+        />
+        <Button variant="primary" type="submit" disabled={question.trim() === ""}>
+          Ask
+        </Button>
+      </form>
+      {state.state === "idle" && suggestions.length > 0 ? (
+        <div className={styles.suggestions}>
+          {suggestions.map((text) => (
+            <button
+              key={text}
+              type="button"
+              className={styles.suggestion}
+              onClick={() => {
+                setQuestion(text);
+                void ask(text);
+              }}
+            >
+              {text}
+            </button>
+          ))}
+        </div>
+      ) : null}
+      {state.state === "asking" ? <Skeleton lines={3} label="Searching the project" /> : null}
+      {state.state === "error" ? <Note tone="error">{state.message}</Note> : null}
+      {state.state === "done" ? <Answer project={project} result={state.result} /> : null}
+    </section>
+  );
+}

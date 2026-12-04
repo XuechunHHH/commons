@@ -1,0 +1,42 @@
+// Helpers shared by the L3 specs.
+
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { expect, type Page } from "@playwright/test";
+
+/** The sample project's id. */
+export const SAMPLE = "sample-billing-rewrite";
+
+/** Whether the embedding model is on the site, so search runs by meaning. */
+export const HAS_MODEL = existsSync(
+  join(
+    dirname(fileURLToPath(import.meta.url)),
+    "../public/models/all-MiniLM-L6-v2/model_quantized.onnx",
+  ),
+);
+
+/** Opens a screen and waits until the worker has answered. */
+export async function open(page: Page, hash: string): Promise<void> {
+  await page.goto(`/${hash}`);
+  await expect(page.getByRole("link", { name: "Commons" })).toBeVisible();
+  await expect(page.locator("h1")).toBeVisible();
+  await expect(page.locator("[data-loading]")).toHaveCount(0);
+}
+
+/** Records a decision on the Decisions tab and returns to the page it opens. */
+export async function recordDecision(
+  page: Page,
+  options: { choice: string; reason: string; replaces?: string },
+): Promise<void> {
+  const form = page
+    .getByRole("form", { name: "Record a decision" })
+    .or(page.locator("form", { has: page.getByRole("heading", { name: "Record a decision" }) }));
+  await form.getByLabel("Decision", { exact: true }).fill(options.choice);
+  await form.getByLabel("Reason").fill(options.reason);
+  if (options.replaces !== undefined) {
+    await form.getByLabel("Replaces").selectOption({ label: options.replaces });
+  }
+  await form.getByRole("button", { name: "Record decision" }).click();
+  await expect(page.getByRole("heading", { name: options.choice, level: 2 })).toBeVisible();
+}

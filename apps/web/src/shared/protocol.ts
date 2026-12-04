@@ -1,0 +1,358 @@
+// The typed messages between the page and the worker that owns every
+// project store. Requests and replies are plain structured-clone data, so
+// they cross a worker boundary or a BroadcastChannel unchanged.
+
+import type { TaskStatus } from "@commons/core";
+
+/** The device's own member. */
+export type Me = { id: string; name: string };
+
+/** Whether the browser agreed to keep this site's storage under pressure. */
+export type Persistence = "persisted" | "refused" | "unsupported";
+
+/** A person, by member id, with the name the project knows them by. */
+export type Person = { id: string; name: string };
+
+/** A source a fact cites. */
+export type SourceView = { kind: string; ref: string };
+
+/** A fact as the screens show it. */
+export type FactCard = {
+  id: string;
+  text: string;
+  author: Person;
+  agent: string | null;
+  at: number;
+  estimate: boolean;
+  sources: SourceView[];
+  about: string[];
+};
+
+/** A decision as the screens show it, without its links. */
+export type DecisionCard = {
+  id: string;
+  choice: string;
+  reason: string;
+  author: Person;
+  agent: string | null;
+  at: number;
+  current: boolean;
+};
+
+/** One decision in a "why" chain, with what it was based on. */
+export type ChainStep = DecisionCard & { basedOn: FactCard[] };
+
+/** A decision with the decisions around it and the facts behind it. */
+export type DecisionDetail = DecisionCard & {
+  workItem: { id: string; title: string } | null;
+  /** The decisions this one replaced. */
+  replaces: DecisionCard[];
+  /** The decisions that replaced this one. */
+  replacedBy: DecisionCard[];
+  basedOn: FactCard[];
+  /** This decision and everything it replaced, newest first. */
+  chain: ChainStep[];
+};
+
+/** A live or ended claim on a task. */
+export type ClaimView = {
+  id: string;
+  member: Person;
+  agent: string | null;
+  at: number;
+  until: number;
+  live: boolean;
+};
+
+/** A task as the screens show it. */
+export type TaskCard = {
+  id: string;
+  title: string;
+  status: TaskStatus;
+  statusNote: string | null;
+  workItem: string | null;
+  claims: ClaimView[];
+  factsLearned: number;
+};
+
+/** A handoff an agent or person left on a task. */
+export type HandoffView = {
+  id: string;
+  task: { id: string; title: string };
+  done: string;
+  remaining: string;
+  author: Person;
+  agent: string | null;
+  at: number;
+};
+
+/** A work item with everything in it. */
+export type WorkItemDetail = {
+  id: string;
+  title: string;
+  goal: string | null;
+  status: "open" | "closed";
+  opened: number;
+  closed: number | null;
+  /** Requirement lines. See `WorkItemSections` in the worker: a stub until LLD-08. */
+  requirements: string[];
+  decisions: DecisionCard[];
+  tasks: TaskCard[];
+  /** Where this work item's open tasks went when it closed. */
+  continuedIn: { id: string; title: string }[];
+};
+
+/** Disagreements the team needs to settle. */
+export type DisagreementView =
+  | { kind: "contradiction"; a: FactCard; b: FactCard }
+  | { kind: "supersession"; decision: DecisionCard; by: DecisionCard[] }
+  | { kind: "claims"; task: { id: string; title: string }; claims: ClaimView[] };
+
+/** One line in "what changed". */
+export type ChangeItem =
+  | { kind: "decision"; at: number; decision: DecisionCard; replaces: DecisionCard[] }
+  | { kind: "fact"; at: number; fact: FactCard }
+  | {
+      kind: "task";
+      at: number;
+      task: { id: string; title: string };
+      status: TaskStatus;
+      note: string | null;
+      author: Person;
+      agent: string | null;
+      factsLearned: number;
+    }
+  | { kind: "claim"; at: number; claim: ClaimView; task: { id: string; title: string } }
+  | { kind: "handoff"; at: number; handoff: HandoffView }
+  | {
+      kind: "workItem";
+      at: number;
+      workItem: { id: string; title: string };
+      change: "opened" | "closed";
+      author: Person;
+    };
+
+/** The project brief. */
+export type Brief = {
+  project: ProjectHeader;
+  /** The time "what changed" starts from: the last visit, or two days before the latest change. */
+  since: number;
+  firstVisit: boolean;
+  changes: ChangeItem[];
+  disagreements: DisagreementView[];
+  liveClaims: { claim: ClaimView; task: { id: string; title: string } }[];
+  openWork: { workItems: number; tasks: number; blocked: number };
+};
+
+/** A project's name and the few facts every screen header shows. */
+export type ProjectHeader = {
+  id: string;
+  name: string;
+  goal: string | null;
+  sample: boolean;
+  members: Person[];
+  eventCount: number;
+  lastChange: number | null;
+};
+
+/** A blocked task, and why. */
+export type BlockedTask = { project: string; task: TaskCard; workItemTitle: string | null };
+
+/** The all-projects page. */
+export type Overview = {
+  projects: (ProjectHeader & { openWorkItems: number; openTasks: number; blocked: number })[];
+  blocked: BlockedTask[];
+  decisionsThisWeek: { project: string; projectName: string; decision: DecisionCard }[];
+  /** Open tasks left in closed work items. */
+  leftBehind: { project: string; projectName: string; workItemTitle: string; task: TaskCard }[];
+  /** Current-state summaries whose facts were superseded. A stub until LLD-08. */
+  staleSummaries: { project: string; projectName: string; summary: string; reason: string }[];
+  /**
+   * Agents that wrote to each project, so the first screen can show them
+   * sharing one memory. No counts or times: Commons never tracks how much
+   * anyone works (tenet 4).
+   */
+  agents: { member: Person; agent: string; project: string; projectName: string }[];
+};
+
+/** How "ask the project" found its answer. */
+export type AskMode = "vector" | "keyword";
+
+/** The answer to a question. */
+export type AskResult = {
+  question: string;
+  mode: AskMode;
+  /** Why the vector model was not used, when mode is keyword. */
+  modeNote: string | null;
+  /** The decision chain that answers the question, newest first. Empty if none matched. */
+  chain: ChainStep[];
+  /** Other facts that match the question. */
+  facts: (FactCard & { score: number })[];
+  /** How long the search and traversal took in the worker. */
+  timings: { embedMs: number | null; searchMs: number; traverseMs: number };
+};
+
+/** The project as of one hour. */
+export type ProjectAt = {
+  at: number;
+  eventCount: number;
+  decisions: DecisionCard[];
+  tasks: TaskCard[];
+  facts: FactCard[];
+  workItems: { id: string; title: string; status: "open" | "closed" }[];
+  buildMs: number;
+};
+
+/** The hours the time slider can show. */
+export type Timeline = {
+  first: number | null;
+  last: number | null;
+  /** Hours (start of the hour, epoch ms) that have at least one change. */
+  activeHours: number[];
+};
+
+/** What changed between two hours, one line per event. */
+export type DiffResult = { from: number; to: number; changes: ChangeItem[] };
+
+/** Sync's state. LLD-04 builds it; until then it is always "unavailable". */
+export type SyncStatus =
+  | { state: "unavailable"; reason: string }
+  | { state: "paused" }
+  | { state: "connecting" }
+  | { state: "synced"; lastSyncMs: number | null; at: number }
+  | { state: "offline"; pending: number };
+
+/** Why an action is not available in this build. */
+export type Unavailable = { available: false; reason: string };
+
+/** The optional assistant's settings. The key itself never leaves the worker. */
+export type AssistantSettings = {
+  provider: AssistantProvider | null;
+  hasKey: boolean;
+};
+
+/** The vendors the optional assistant can use. */
+export const ASSISTANT_PROVIDERS = ["anthropic", "openai"] as const;
+
+/** One of ASSISTANT_PROVIDERS. */
+export type AssistantProvider = (typeof ASSISTANT_PROVIDERS)[number];
+
+/** A project file the page downloads, and its name. */
+export type ExportedFile = { fileName: string; bytes: Uint8Array; eventCount: number };
+
+/** What the worker answers on start. */
+export type Hello = {
+  me: Me;
+  persistence: Persistence;
+  model: { available: boolean; note: string | null };
+  sync: SyncStatus;
+};
+
+/** Every request, by method name: its params and its result. */
+export type Api = {
+  hello: { params: Record<string, never>; result: Hello };
+  overview: { params: { now: number }; result: Overview };
+  createProject: { params: { name: string; goal: string }; result: { id: string } };
+  header: { params: { project: string }; result: ProjectHeader };
+  brief: { params: { project: string; now: number }; result: Brief };
+  ask: { params: { project: string; question: string }; result: AskResult };
+  decision: { params: { project: string; id: string }; result: DecisionDetail };
+  decisions: { params: { project: string }; result: DecisionCard[] };
+  facts: { params: { project: string }; result: FactCard[] };
+  recordDecision: {
+    params: {
+      project: string;
+      choice: string;
+      reason: string;
+      supersedes: string[];
+      basedOn: string[];
+      workItem: string | null;
+    };
+    result: { id: string };
+  };
+  remember: {
+    params: {
+      project: string;
+      text: string;
+      source: SourceView;
+      about: string[];
+      task: string | null;
+      estimate: boolean;
+    };
+    result: { id: string };
+  };
+  workItems: { params: { project: string; now: number }; result: WorkItemDetail[] };
+  openWorkItem: {
+    params: { project: string; title: string; goal: string };
+    result: { id: string };
+  };
+  closeWorkItem: {
+    params: { project: string; workItem: string; moves: { task: string; to: string }[] };
+    result: { id: string };
+  };
+  createTask: {
+    params: { project: string; title: string; workItem: string };
+    result: { id: string };
+  };
+  setTaskStatus: {
+    params: { project: string; task: string; status: TaskStatus; note: string | null };
+    result: { id: string };
+  };
+  tasks: { params: { project: string; now: number }; result: TaskCard[] };
+  claim: { params: { project: string; task: string; until: number }; result: { id: string } };
+  release: { params: { project: string; claim: string }; result: { id: string } };
+  timeline: { params: { project: string }; result: Timeline };
+  timelineAt: { params: { project: string; at: number }; result: ProjectAt };
+  diff: { params: { project: string; from: number; to: number }; result: DiffResult };
+  exportProject: { params: { project: string }; result: ExportedFile };
+  importProject: { params: { bytes: Uint8Array }; result: { id: string; events: number } };
+  renameMe: { params: { name: string }; result: Me };
+  invite: { params: { project: string }; result: Unavailable };
+  join: { params: { link: string }; result: Unavailable };
+  setSyncPaused: { params: { paused: boolean }; result: SyncStatus };
+  assistant: { params: Record<string, never>; result: AssistantSettings };
+  saveAssistant: {
+    params: { provider: AssistantProvider; key: string };
+    result: AssistantSettings;
+  };
+  clearAssistant: { params: Record<string, never>; result: AssistantSettings };
+};
+
+/** A method name. */
+export type Method = keyof Api;
+
+/** The params of a method. */
+export type Params<M extends Method> = Api[M]["params"];
+
+/** The result of a method. */
+export type Result<M extends Method> = Api[M]["result"];
+
+/** A request the worker receives. */
+export type Request<M extends Method = Method> = { id: number; method: M; params: Params<M> };
+
+/** Error codes the worker sends, so the page can say what went wrong without guessing. */
+export const ERROR_CODES = [
+  "not-found",
+  "invalid",
+  "unavailable",
+  "storage-locked",
+  "conflict",
+  "internal",
+] as const;
+
+/** One of ERROR_CODES. */
+export type ErrorCode = (typeof ERROR_CODES)[number];
+
+/** The worker's answer to one request. */
+export type Reply =
+  | { id: number; ok: true; result: unknown }
+  | { id: number; ok: false; error: { code: ErrorCode; message: string } };
+
+/** Something the worker tells every tab without being asked. */
+export type Notice =
+  | { kind: "changed"; project: string; at: number }
+  | { kind: "sync"; status: SyncStatus }
+  | { kind: "loading"; project: string; phase: "opening" | "building" | "ready" };
+
+/** Any message from the worker. */
+export type WorkerMessage = { type: "reply"; reply: Reply } | { type: "notice"; notice: Notice };

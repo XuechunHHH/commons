@@ -1,0 +1,162 @@
+// @vitest-environment happy-dom
+// L1 component tests: each screen's loading, error, empty, and full states,
+// against a real service on in-memory Relate stores.
+
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import { failingClient, loadingClient, renderWith, serviceClient } from "../../test/render";
+import { emptyRegistry, memoryRegistry } from "../../worker/registry";
+import { SAMPLE_ID } from "../../worker/sample";
+import { startTestService } from "../../worker/test-support";
+import { Agent } from "./Agent";
+import { Brief } from "./Brief";
+import { Decision, Decisions } from "./Decisions";
+import { Home } from "./Home";
+import { Settings } from "./Settings";
+import { Time } from "./Time";
+import { Work } from "./Work";
+
+async function sample() {
+  const { service } = await startTestService();
+  return serviceClient(service);
+}
+
+async function emptyProject() {
+  const { service } = await startTestService();
+  const { id } = await service.handle("createProject", { name: "Empty", goal: "" });
+  return { client: serviceClient(service), id };
+}
+
+const SCREENS = [
+  { name: "Brief", ui: (p: string) => <Brief project={p} /> },
+  { name: "Work", ui: (p: string) => <Work project={p} /> },
+  { name: "Decisions", ui: (p: string) => <Decisions project={p} /> },
+  { name: "Time", ui: (p: string) => <Time project={p} /> },
+] as const;
+
+describe.each(SCREENS)("$name", ({ ui }) => {
+  it("shows a loading state, never a blank screen", () => {
+    renderWith(loadingClient, ui(SAMPLE_ID));
+    expect(screen.getByRole("status")).toBeTruthy();
+  });
+
+  it("shows the worker's error", async () => {
+    renderWith(failingClient, ui(SAMPLE_ID));
+    expect((await screen.findByRole("alert")).textContent).toContain("Another window holds");
+  });
+
+  it("shows an empty project calmly", async () => {
+    const { client, id } = await emptyProject();
+    const { container } = renderWith(client, ui(id));
+    await waitFor(() => expect(container.querySelector('[role="status"]')).toBeNull());
+    expect(container.textContent).toMatch(/No |Nothing/);
+  });
+});
+
+describe("Home", () => {
+  it("lists the sample project, what's blocked, and the agents", async () => {
+    renderWith(await sample(), <Home />);
+    expect((await screen.findAllByText("Billing rewrite")).length).toBeGreaterThan(0);
+    expect(screen.getByText("Refund flow")).toBeTruthy();
+    expect(screen.getByText("Delete the old cron job")).toBeTruthy();
+    expect(screen.getByText("Ana Ruiz's Claude")).toBeTruthy();
+  });
+
+  it("is empty when the device has no projects", async () => {
+    const registry = memoryRegistry({ ...emptyRegistry(), sampleCreated: true });
+    const { service } = await startTestService({ registry });
+    renderWith(serviceClient(service), <Home />);
+    expect(await screen.findByText("No projects yet")).toBeTruthy();
+  });
+
+  it("shows loading and error states", async () => {
+    const { unmount } = renderWith(loadingClient, <Home />);
+    expect(screen.getAllByRole("status").length).toBeGreaterThan(0);
+    unmount();
+    renderWith(failingClient, <Home />);
+    expect((await screen.findByRole("alert")).textContent).toContain("couldn't be opened");
+  });
+});
+
+describe("Brief", () => {
+  it("shows the switch to Stripe with what it replaced, and the disagreement", async () => {
+    renderWith(await sample(), <Brief project={SAMPLE_ID} />);
+    const changes = await screen.findByRole("list", { name: "Changes" });
+    expect(within(changes).getAllByText("Use Stripe invoices, not our own PDFs").length).toBe(1);
+    expect(changes.textContent).toContain("Replaces Render invoice PDFs ourselves");
+    expect(screen.getByText("Two facts disagree")).toBeTruthy();
+  });
+
+  it("answers a question with the decision chain", async () => {
+    renderWith(await sample(), <Brief project={SAMPLE_ID} />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Why did we switch to Stripe invoices?" }),
+    );
+    const chain = await screen.findByRole("list", { name: "Decision chain" });
+    expect(within(chain).getAllByRole("listitem").length).toBeGreaterThanOrEqual(3);
+    expect(chain.textContent).toContain("docs.stripe.com/invoicing");
+  });
+});
+
+describe("Work", () => {
+  it("shows work items with their decisions and tasks", async () => {
+    renderWith(await sample(), <Work project={SAMPLE_ID} />);
+    expect(await screen.findByRole("heading", { name: "Invoice generation" })).toBeTruthy();
+    expect(screen.getByLabelText("Status of Refund flow")).toBeTruthy();
+    expect(screen.getByText("Open tasks moved to Invoice generation.")).toBeTruthy();
+  });
+});
+
+describe("Decision", () => {
+  it("shows what it replaced, why, and its facts with sources", async () => {
+    const { service } = await startTestService();
+    const decisions = await service.handle("decisions", { project: SAMPLE_ID });
+    const stripe = decisions.find((d) => d.choice.startsWith("Use Stripe"));
+    renderWith(serviceClient(service), <Decision project={SAMPLE_ID} id={stripe?.id ?? ""} />);
+    expect(await screen.findByRole("heading", { name: "Replaces" })).toBeTruthy();
+    expect(
+      screen.getAllByText("Render invoice PDFs ourselves with headless Chromium").length,
+    ).toBeGreaterThan(0);
+    expect(screen.getAllByText("docs.stripe.com/invoicing").length).toBeGreaterThan(0);
+  });
+
+  it("says when the decision is not found", async () => {
+    renderWith(await sample(), <Decision project={SAMPLE_ID} id={"0".repeat(64)} />);
+    expect((await screen.findByRole("alert")).textContent).toContain("isn't in this project");
+  });
+});
+
+describe("Time", () => {
+  it("shows the project at an hour, rebuilt from the events up to then", async () => {
+    renderWith(await sample(), <Time project={SAMPLE_ID} />);
+    expect(await screen.findByLabelText("Show the project at")).toBeTruthy();
+    expect(await screen.findByText(/rebuilt in/)).toBeTruthy();
+  });
+});
+
+describe("Agent", () => {
+  it("says no agent is connected, and labels the example as recorded", async () => {
+    renderWith(loadingClient, <Agent />);
+    expect(screen.getByText("No agent is connected")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Play a recorded example" }));
+    expect(screen.getByText(/Recorded example. Not a live agent/)).toBeTruthy();
+  });
+});
+
+describe("Settings", () => {
+  it("shows invites and sync as unavailable, and offers export", async () => {
+    renderWith(await sample(), <Settings project={SAMPLE_ID} />);
+    expect(await screen.findByText("Ana Ruiz")).toBeTruthy();
+    expect(
+      (screen.getByRole("button", { name: "Copy invite link" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(screen.getByText("Sync is off")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Export this project" })).toBeTruthy();
+  });
+
+  it("shows loading while the members load", () => {
+    renderWith(loadingClient, <Settings project={SAMPLE_ID} />);
+    expect(screen.getAllByRole("status").length).toBeGreaterThan(0);
+  });
+});

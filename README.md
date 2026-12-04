@@ -24,10 +24,16 @@ Commons gives a project one shared memory that every agent and every teammate re
 
 ## Setup and run
 
-Coming with the launch, in two ways:
+- **Try it in the browser:** open the website, once it launches. No install and no sign-up.
+- **Run it from a clone,** with Node.js 22 or later:
 
-- **Try it in the browser:** open the website. No install and no sign-up.
-- **Run it from a clone:** install steps and one command that starts the same app locally.
+  ```sh
+  npm ci
+  npm run assets -w apps/web   # downloads the embedding model once, checked by SHA-256
+  npm run dev -w apps/web      # serves the app on http://127.0.0.1:5173
+  ```
+
+  Without the model, "ask the project" matches keywords instead and says so.
 
 ### Terminal agents
 
@@ -50,7 +56,7 @@ The core product needs no API key. The optional built-in assistant uses your own
 
 ## Where the data lives
 
-The sample project's store will be committed at `data/billing-rewrite.rl`.
+The sample project "Billing rewrite" is two weeks of a team's history in [data/sample-events.json](data/sample-events.json). [data/billing-rewrite.rl](data/billing-rewrite.rl) is the same project as a single-file Relate store, built from those events with Relate's Node.js build (`npm run sample -w apps/web`). The web app creates the sample from the same events file on first visit, and keeps every project in this browser's OPFS.
 
 On your machine, the `commons` command keeps everything in `~/.commons`. The folders are mode 0700 and the files 0600. `COMMONS_HOME` moves the folder.
 

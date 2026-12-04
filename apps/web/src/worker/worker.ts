@@ -1,0 +1,78 @@
+// The dedicated worker that owns every project store. Only the tab that
+// holds the Web Lock starts it (see app/client.ts), because OPFS lets one
+// worker open a store and the page thread cannot open one at all.
+
+import { IndexedDbSecretStore, relateWasmStore } from "@commons/core";
+import initRelate, { RelateDb } from "@relate/relate-wasm";
+import relateWasmUrl from "@relate/relate-wasm/relate_bg.wasm?url";
+import sampleUrl from "../../../../data/sample-events.json?url";
+import type { Persistence, Reply, Request, WorkerMessage } from "../shared/protocol";
+import { browserEmbedder } from "./embedder";
+import { plainProjectFile } from "./projectFile";
+import { opfsRegistry, type RegistryDirectory } from "./registry";
+import { CommonsService, type SampleData, ServiceError } from "./service";
+import { noSections, noSummaries, unavailableInvites, unavailableSync } from "./stubs";
+
+declare const self: DedicatedWorkerGlobalScope;
+
+function post(message: WorkerMessage, transfer: Transferable[] = []): void {
+  self.postMessage(message, transfer);
+}
+
+// `persist()` is only exposed to windows, so the owning tab asks for it and
+// the worker reads the answer with `persisted()`.
+async function persistence(): Promise<Persistence> {
+  if (typeof navigator.storage?.persisted !== "function") {
+    return "unsupported";
+  }
+  return (await navigator.storage.persisted()) ? "persisted" : "refused";
+}
+
+async function boot(): Promise<CommonsService> {
+  await initRelate({ module_or_path: relateWasmUrl });
+  const root = await navigator.storage.getDirectory();
+  return CommonsService.start({
+    openStore: async (name) => relateWasmStore(await RelateDb.open(`opfs://${name}`)),
+    memoryStore: () => relateWasmStore(new RelateDb()),
+    registry: opfsRegistry(root as unknown as RegistryDirectory),
+    secrets: new IndexedDbSecretStore(),
+    embedder: browserEmbedder(),
+    loadSample: async () => (await (await fetch(sampleUrl)).json()) as SampleData,
+    persist: persistence,
+    notify: (notice) => post({ type: "notice", notice }),
+    now: Date.now,
+    projectFile: plainProjectFile,
+    sync: unavailableSync,
+    invites: unavailableInvites,
+    sections: noSections,
+    summaries: noSummaries,
+  });
+}
+
+const service = boot();
+
+self.onmessage = async (message: MessageEvent<Request>) => {
+  const { id, method, params } = message.data;
+  let reply: Reply;
+  const transfer: Transferable[] = [];
+  try {
+    const result = await (await service).handle(method, params as never);
+    if (method === "exportProject") {
+      transfer.push((result as { bytes: Uint8Array }).bytes.buffer as ArrayBuffer);
+    }
+    reply = { id, ok: true, result };
+  } catch (error) {
+    const known = error instanceof ServiceError;
+    const text = error instanceof Error ? error.message : String(error);
+    reply = {
+      id,
+      ok: false,
+      error: {
+        code: known ? error.code : text.includes("locked") ? "storage-locked" : "internal",
+        // Engine errors never carry parameters (see GraphStoreError), so the text is safe to show.
+        message: known ? text : `Something went wrong in the worker: ${text}`,
+      },
+    };
+  }
+  post({ type: "reply", reply }, transfer);
+};

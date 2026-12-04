@@ -7,7 +7,7 @@
   },
   "files": {
     "ignoreUnknown": true,
-    "includes": ["**", "!**/*.md", "!packages/bench/results"]
+    "includes": ["**", "!**/*.md", "!packages/bench/results", "!data"]
   },
   "formatter": {
     "enabled": true,
@@ -70,6 +70,26 @@
         "packages/storage-s3/**",
         "!packages/storage-s3/**/*.test.ts",
         "!packages/storage-s3/*.config.ts"
+      ],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "noNodejsModules": "error"
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "apps/web/**",
+        "!apps/web/**/*.test.ts",
+        "!apps/web/**/*.test.tsx",
+        "!apps/web/**/test-support.ts",
+        "!apps/web/src/test/**",
+        "!apps/web/src/test-setup.ts",
+        "!apps/web/scripts/**",
+        "!apps/web/e2e/**",
+        "!apps/web/*.config.ts"
       ],
       "linter": {
         "rules": {
