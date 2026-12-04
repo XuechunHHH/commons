@@ -11,6 +11,7 @@ import { SnapshotIntegrityError } from "./errors.js";
 import { applyInBatches } from "./export.js";
 import { hourOf, loadEventIds, type ProjectKeyFor, type VerifiedSnapshot } from "./manifest.js";
 import { readSealed } from "./records.js";
+import { effectiveRetractionTargets } from "./retractions.js";
 
 /**
  * Returns the event with ID `id`, or undefined if its key record is gone,
@@ -140,29 +141,24 @@ async function loadChecked(
   return event;
 }
 
-function retractedTarget(event: Event | UnknownEvent): string | undefined {
-  if (event.kind !== "Retracted") {
-    return undefined;
-  }
-  const { target } = event.body as { target?: unknown };
-  return typeof target === "string" ? target : undefined;
-}
-
 // Throws unless every unreadable ID was retracted: by a Retracted event in
-// `loaded`, or in the live project. A key record that is gone for any other
+// `loaded` that takes effect (its author wrote the target or created the
+// project), or in the live project. A key record that is gone for any other
 // reason means someone deleted it, which is tampering, not history.
 async function checkUnreadable(
   unreadable: readonly string[],
   loaded: Iterable<Event | UnknownEvent>,
-  isRetracted: RetractedCheck,
+  context: { storage: SnapshotStorage; isRetracted: RetractedCheck; creator: string },
 ): Promise<void> {
-  const targets = new Set<string>();
-  for (const event of loaded) {
-    const target = retractedTarget(event);
-    if (target !== undefined) {
-      targets.add(target);
-    }
+  const { storage, isRetracted, creator } = context;
+  if (unreadable.length === 0) {
+    return;
   }
+  const targets = await effectiveRetractionTargets(
+    loaded,
+    async (id) => (await readSealed(storage, id))?.envelope.author,
+    creator,
+  );
   for (const id of unreadable) {
     if (!targets.has(id) && !(await isRetracted(id))) {
       throw new SnapshotIntegrityError(
@@ -173,7 +169,7 @@ async function checkUnreadable(
 }
 
 async function unionIds(
-  storage: SnapshotStorage,
+  source: { storage: SnapshotStorage; projectKeyFor: ProjectKeyFor },
   snapshots: readonly VerifiedSnapshot[],
 ): Promise<{ project: string; ids: string[] }> {
   const [first] = snapshots;
@@ -185,18 +181,28 @@ async function unionIds(
     if (snapshot.manifest.project !== first.manifest.project) {
       throw new SnapshotIntegrityError("the snapshots belong to different projects");
     }
-    for (const id of await loadEventIds(storage, snapshot.manifest.root, snapshot.count)) {
+    const listed = await loadEventIds(
+      { ...source, project: first.manifest.project },
+      snapshot.manifest.root,
+      snapshot.count,
+    );
+    for (const id of listed) {
       ids.add(id);
     }
   }
   return { project: first.manifest.project, ids: [...ids].sort() };
 }
 
+const asList = (value: VerifiedSnapshot | readonly VerifiedSnapshot[]) =>
+  Array.isArray(value) ? (value as readonly VerifiedSnapshot[]) : [value as VerifiedSnapshot];
+
 /** What `openSnapshot` needs. */
 export type OpenSnapshotOptions = {
   storage: SnapshotStorage;
   /** One snapshot, or one per device, such as `snapshotsAt` returns. */
   snapshots: VerifiedSnapshot | readonly VerifiedSnapshot[];
+  /** The project keys, to open the snapshots' sealed ID lists. */
+  projectKeyFor: ProjectKeyFor;
   loadEvent: EventLoader;
   isRetracted: RetractedCheck;
   /** A fresh, empty graph store, such as an in-memory Relate database. */
@@ -227,10 +233,7 @@ export type OpenedSnapshot = {
  */
 export async function openSnapshot(options: OpenSnapshotOptions): Promise<OpenedSnapshot> {
   const { storage, loadEvent, isRetracted, store, creator } = options;
-  const snapshots = Array.isArray(options.snapshots)
-    ? (options.snapshots as readonly VerifiedSnapshot[])
-    : [options.snapshots as VerifiedSnapshot];
-  const { project, ids } = await unionIds(storage, snapshots);
+  const { project, ids } = await unionIds(options, asList(options.snapshots));
   const events: (Event | UnknownEvent)[] = [];
   const unreadable: string[] = [];
   for (const id of ids) {
@@ -241,7 +244,7 @@ export async function openSnapshot(options: OpenSnapshotOptions): Promise<Opened
       events.push(event);
     }
   }
-  await checkUnreadable(unreadable, events, isRetracted);
+  await checkUnreadable(unreadable, events, { storage, isRetracted, creator });
   const projector = await Projector.open(store, { project, creator });
   const { outcomes } = await applyInBatches(projector, events);
   const applied = outcomes.flatMap((outcome) => (outcome.status === "applied" ? [outcome.id] : []));
@@ -265,14 +268,18 @@ export type DiffSnapshotsOptions = {
   storage: SnapshotStorage;
   from: VerifiedSnapshot | readonly VerifiedSnapshot[];
   to: VerifiedSnapshot | readonly VerifiedSnapshot[];
+  /** The project keys, to open the snapshots' sealed ID lists. */
+  projectKeyFor: ProjectKeyFor;
   loadEvent: EventLoader;
   isRetracted: RetractedCheck;
+  /** The member who created the project, whose retractions always take effect. */
+  creator: string;
 };
 
 async function groupByKind(
   ids: readonly string[],
   loadEvent: EventLoader,
-  isRetracted: RetractedCheck,
+  context: { storage: SnapshotStorage; isRetracted: RetractedCheck; creator: string },
 ): Promise<EventsByKind> {
   const groups: EventsByKind = {};
   const loaded: (Event | UnknownEvent)[] = [];
@@ -289,12 +296,9 @@ async function groupByKind(
     group.push(id);
     groups[kind] = group;
   }
-  await checkUnreadable(unreadable, loaded, isRetracted);
+  await checkUnreadable(unreadable, loaded, context);
   return groups;
 }
-
-const asList = (value: VerifiedSnapshot | readonly VerifiedSnapshot[]) =>
-  Array.isArray(value) ? (value as readonly VerifiedSnapshot[]) : [value as VerifiedSnapshot];
 
 /**
  * The events added and removed between two points, grouped by kind for
@@ -302,9 +306,10 @@ const asList = (value: VerifiedSnapshot | readonly VerifiedSnapshot[]) =>
  * SnapshotIntegrityError if one cannot be read and was not retracted.
  */
 export async function diffSnapshots(options: DiffSnapshotsOptions): Promise<SnapshotDiff> {
-  const { storage, loadEvent, isRetracted } = options;
-  const before = await unionIds(storage, asList(options.from));
-  const after = await unionIds(storage, asList(options.to));
+  const { storage, loadEvent, isRetracted, creator } = options;
+  const context = { storage, isRetracted, creator };
+  const before = await unionIds(options, asList(options.from));
+  const after = await unionIds(options, asList(options.to));
   if (before.project !== after.project) {
     throw new SnapshotIntegrityError("the two snapshots belong to different projects");
   }
@@ -314,12 +319,12 @@ export async function diffSnapshots(options: DiffSnapshotsOptions): Promise<Snap
     added: await groupByKind(
       after.ids.filter((id) => !beforeSet.has(id)),
       loadEvent,
-      isRetracted,
+      context,
     ),
     removed: await groupByKind(
       before.ids.filter((id) => !afterSet.has(id)),
       loadEvent,
-      isRetracted,
+      context,
     ),
   };
 }

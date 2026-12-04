@@ -2,9 +2,12 @@
 // manifest of the event IDs it knows, linked to its previous manifest by
 // hash. Rewriting any manifest, or the ID list it covers, breaks the chain.
 //
-// The hour and the event count are sealed with the project key, so storage
-// sees only the hash chain, the Merkle root, the device, the key epoch, and
-// the signature. Every hash is BLAKE2b-256. Signing is a parameter: LLD-05's
+// The hour and the event count are sealed with the project key, and so is
+// each ID list, padded to a bucket of ID_LIST_BUCKET IDs. Storage sees the
+// hash chain, the Merkle root, the device, the key epoch and key ID, the
+// signature, and each ID list's size, which gives the count only to within
+// a bucket. It still sees when objects were written and how many envelopes
+// there are. Every hash is BLAKE2b-256. Signing is a parameter: LLD-05's
 // device keys supply the Ed25519 signer and verifier.
 
 import { z } from "zod";
@@ -275,6 +278,62 @@ export function idListLength(count: number): number {
   return count === 0 ? 2 : 2 + 66 * count + (count - 1);
 }
 
+/**
+ * ID lists are padded to a multiple of this many IDs before they are sealed,
+ * so a list's stored size gives the event count only to within this many.
+ */
+export const ID_LIST_BUCKET = 64;
+
+/** Put before the associated data of a sealed ID list. */
+export const ID_LIST_SEALING_CONTEXT = "commons/id-list/v1\n";
+
+// The length of the padded plaintext for `count` IDs.
+const paddedLength = (count: number) =>
+  idListLength(Math.ceil(Math.max(count, 1) / ID_LIST_BUCKET) * ID_LIST_BUCKET);
+
+// The largest stored ID list for `count` IDs: the sealed, padded text as
+// base64url, plus a nonce, a tag, and the small JSON wrapper.
+const sealedIdListMaxBytes = (count: number) =>
+  Math.ceil(((paddedLength(count) + 64) * 4) / 3) + 512;
+
+const sealedIdListSchema = z
+  .object({
+    epoch: z.number().int().nonnegative(),
+    keyId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
+    sealed: z.string().regex(/^[A-Za-z0-9_-]+$/),
+  })
+  .strict();
+
+function idListSealingData(project: string, root: string, epoch: number, keyId: string) {
+  return UTF8.encode(ID_LIST_SEALING_CONTEXT + canonicalJson({ project, root, epoch, keyId }));
+}
+
+/**
+ * The stored form of an ID list: the sorted IDs as canonical JSON, padded with
+ * spaces to a whole bucket and sealed with the project key, bound to the
+ * project and the root. Storage learns the count only to within ID_LIST_BUCKET.
+ */
+export function sealIdList(
+  crypto: SnapshotCrypto,
+  ids: readonly string[],
+  sealing: { project: string; root: string; epoch: number; keyId: string; key: Uint8Array },
+): Uint8Array {
+  const text = canonicalJson([...ids]);
+  const padded = text + " ".repeat(paddedLength(ids.length) - text.length);
+  const sealed = crypto.seal(
+    UTF8.encode(padded),
+    idListSealingData(sealing.project, sealing.root, sealing.epoch, sealing.keyId),
+    sealing.key,
+  );
+  return UTF8.encode(
+    canonicalJson({
+      epoch: sealing.epoch,
+      keyId: sealing.keyId,
+      sealed: crypto.toBase64Url(sealed),
+    }),
+  );
+}
+
 // ID lists already checked against their root, per storage. A list is stored
 // under its root, so once checked it is kept in memory and not read again.
 // Only the most recent few per storage are kept.
@@ -288,7 +347,7 @@ function remember(storage: SnapshotStorage, root: string, ids: readonly string[]
     CHECKED_ID_LISTS.set(storage, lists);
   }
   lists.delete(root);
-  lists.set(root, ids);
+  lists.set(root, Object.freeze([...ids]));
   if (lists.size > CHECKED_ID_LISTS_PER_STORAGE) {
     const oldest = lists.keys().next().value;
     if (oldest !== undefined) {
@@ -297,17 +356,26 @@ function remember(storage: SnapshotStorage, root: string, ids: readonly string[]
   }
 }
 
+/** Where an ID list is read from, and the keys to open it. */
+export type IdListSource = {
+  storage: SnapshotStorage;
+  project: string;
+  projectKeyFor: ProjectKeyFor;
+};
+
 /**
- * Reads the sorted event IDs stored under Merkle root `root`, and checks
- * that there are `count` of them, sorted and unique, and that they hash to
- * `root`. The stored length is checked before the bytes are read, because
- * canonical JSON of `count` IDs has one exact length.
+ * Reads the sealed event IDs stored under Merkle root `root`, opens them
+ * with the project key named in the stored wrapper, and checks that there
+ * are `count` of them, sorted and unique, padded as `sealIdList` pads, and
+ * that they hash to `root`. The stored size is capped from `count` before
+ * the bytes are read.
  */
 export async function loadEventIds(
-  storage: SnapshotStorage,
+  source: IdListSource,
   root: string,
   count: number,
 ): Promise<readonly string[]> {
+  const { storage, project, projectKeyFor } = source;
   const cached = CHECKED_ID_LISTS.get(storage)?.get(root);
   if (cached !== undefined) {
     if (cached.length !== count) {
@@ -316,15 +384,34 @@ export async function loadEventIds(
     return cached;
   }
   const crypto = await snapshotCrypto();
-  const length = idListLength(count);
-  const bytes = await storage.get(idsKey(root), { maxBytes: length });
+  const bytes = await storage.get(idsKey(root), { maxBytes: sealedIdListMaxBytes(count) });
   if (bytes === undefined) {
     throw new SnapshotIntegrityError(`the ID list for root ${root} is missing`);
   }
-  if (bytes.length !== length) {
-    throw new SnapshotIntegrityError(`the ID list for root ${root} has the wrong count`);
+  const wrapper = sealedIdListSchema.safeParse(decodeJson(bytes, `the ID list for root ${root}`));
+  if (!wrapper.success) {
+    throw new SnapshotIntegrityError(`the ID list for root ${root} is not a sealed list`);
   }
-  const value = decodeJson(bytes, `the ID list for root ${root}`);
+  const { epoch, keyId, sealed } = wrapper.data;
+  const key = keyFor(projectKeyFor, epoch, keyId);
+  let text: string;
+  try {
+    text = UTF8_STRICT.decode(
+      crypto.open(
+        crypto.fromBase64Url(sealed),
+        idListSealingData(project, root, epoch, keyId),
+        key,
+      ),
+    );
+  } catch {
+    throw new SnapshotIntegrityError(`the ID list for root ${root} does not open`);
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new SnapshotIntegrityError(`the ID list for root ${root} is not JSON`);
+  }
   if (!Array.isArray(value) || value.length !== count) {
     throw new SnapshotIntegrityError(`the ID list for root ${root} has the wrong count`);
   }
@@ -336,14 +423,20 @@ export async function loadEventIds(
       `the ID list for root ${root} holds a value that is not an event ID`,
     );
   }
-  if (sorted.length !== value.length || sorted.some((id, index) => id !== value[index])) {
-    throw new SnapshotIntegrityError(`the ID list for root ${root} is not sorted and unique`);
+  const canonical = canonicalJson(sorted);
+  if (
+    sorted.length !== value.length ||
+    text.length !== paddedLength(count) ||
+    !text.startsWith(canonical) ||
+    text.slice(canonical.length).trim() !== ""
+  ) {
+    throw new SnapshotIntegrityError(`the ID list for root ${root} is not sorted and padded`);
   }
   if (merkleRoot(sorted, crypto.hash) !== root) {
     throw new SnapshotIntegrityError(`the ID list for root ${root} does not match the root`);
   }
   remember(storage, root, sorted);
-  return sorted;
+  return CHECKED_ID_LISTS.get(storage)?.get(root) ?? sorted;
 }
 
 /** The hash of `device`'s latest manifest, or undefined if it has written none. */
@@ -417,7 +510,7 @@ async function readPrevious(options: WriteSnapshotOptions, headHash: string): Pr
   return {
     // The head is the device's own last manifest (checked against lastHead).
     snapshot: verified(headHash, manifest, fields),
-    ids: () => loadEventIds(storage, manifest.root, fields.count),
+    ids: () => loadEventIds({ storage, project, projectKeyFor }, manifest.root, fields.count),
   };
 }
 
@@ -496,7 +589,11 @@ export async function writeSnapshot(options: WriteSnapshotOptions): Promise<Writ
   });
   const bytes = encodeManifest(manifest);
   const manifestHashHex = toHex(crypto.hash.digest(bytes));
-  await putOnce(storage, idsKey(root), UTF8.encode(canonicalJson(ids)));
+  await putOnce(
+    storage,
+    idsKey(root),
+    sealIdList(crypto, ids, { project, root, epoch, keyId, key }),
+  );
   await putOnce(storage, manifestKey(manifestHashHex), bytes);
   await storage.put(headKey(signer.device), UTF8.encode(manifestHashHex));
   remember(storage, root, ids);
@@ -619,7 +716,11 @@ export async function verifyChain(options: VerifyChainOptions): Promise<Verified
   if (options.checkEventIds ?? true) {
     let earlier: ReadonlySet<string> = new Set<string>();
     for (const snapshot of chain) {
-      const ids = await loadEventIds(storage, snapshot.manifest.root, snapshot.count);
+      const ids = await loadEventIds(
+        { storage, project, projectKeyFor },
+        snapshot.manifest.root,
+        snapshot.count,
+      );
       const current = new Set(ids);
       for (const id of earlier) {
         if (!current.has(id)) {

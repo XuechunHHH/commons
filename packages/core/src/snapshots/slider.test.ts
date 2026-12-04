@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Event } from "../events.js";
 import { envelopeKey } from "../storage/storage.js";
 import {
+  makeEventWithId,
   openTestProjector,
   STORE_BUILDS,
   TEST_CREATOR,
@@ -36,6 +37,7 @@ describe.each(STORE_BUILDS)("openSnapshot on $name", ({ open }) => {
     for (const [index] of history.chain.entries()) {
       const snapshot = await openSnapshot({
         storage: history.storage,
+        projectKeyFor: history.keys.projectKeyFor,
         snapshots: at(history.chain, index),
         loadEvent: loaderFor(history),
         isRetracted: noneRetracted,
@@ -59,6 +61,7 @@ describe("openSnapshot", () => {
     for (const [index] of history.chain.entries()) {
       const { projector } = await openSnapshot({
         storage: history.storage,
+        projectKeyFor: history.keys.projectKeyFor,
         snapshots: at(history.chain, index),
         loadEvent: loaderFor(history),
         isRetracted: noneRetracted,
@@ -82,6 +85,7 @@ describe("openSnapshot", () => {
     // Hour 0 is older than the Retracted event, so the live project says so.
     const snapshot = await openSnapshot({
       storage: history.storage,
+      projectKeyFor: history.keys.projectKeyFor,
       snapshots: at(history.chain, 0),
       loadEvent: loaderFor(history),
       isRetracted: (id) => id === fact.id,
@@ -94,6 +98,7 @@ describe("openSnapshot", () => {
     // Hour 2 holds the Retracted event itself, so no outside answer is needed.
     const later = await openSnapshot({
       storage: history.storage,
+      projectKeyFor: history.keys.projectKeyFor,
       snapshots: at(history.chain, 2),
       loadEvent: loaderFor(history),
       isRetracted: noneRetracted,
@@ -113,6 +118,7 @@ describe("openSnapshot", () => {
     await expect(
       openSnapshot({
         storage: history.storage,
+        projectKeyFor: history.keys.projectKeyFor,
         snapshots: at(history.chain, 2),
         loadEvent: loaderFor(history),
         isRetracted: noneRetracted,
@@ -130,6 +136,7 @@ describe("openSnapshot", () => {
     }
     const options = {
       storage: history.storage,
+      projectKeyFor: history.keys.projectKeyFor,
       snapshots: at(history.chain, 0),
       loadEvent: loaderFor(history),
       isRetracted: noneRetracted,
@@ -149,10 +156,12 @@ describe("openSnapshot", () => {
     const history = await writeHistory();
     // A phone that knew a different event in hour 1.
     const phone = await newDevice();
-    const extra = history.hours[2]?.[0];
-    if (extra === undefined) {
-      throw new Error("no event");
-    }
+    // A fact only the phone knew, written in hour 1.
+    const extra = await makeEventWithId(
+      "FactAdded",
+      { text: "Adyen supports SEPA", sources: [{ kind: "url", ref: "https://example.com/sepa" }] },
+      { ms: TEST_EPOCH_MS + HOUR_MS + 5 },
+    );
     await storeSealed(
       history.storage,
       await sealEvent(extra.event, extra.id, phone, history.keys.current),
@@ -183,6 +192,7 @@ describe("openSnapshot", () => {
     const devices = new Set([history.device.device, phone.device]);
     const snapshot = await openSnapshot({
       storage: history.storage,
+      projectKeyFor: history.keys.projectKeyFor,
       snapshots: hourOne,
       loadEvent: sealedEventLoader({
         storage: history.storage,
@@ -194,7 +204,7 @@ describe("openSnapshot", () => {
       store: STORE_BUILDS[0].open(),
       creator: TEST_CREATOR,
     });
-    // The laptop's five events by hour 1, and the claim only the phone knew.
+    // The laptop's five events by hour 1, and the fact only the phone knew.
     expect(snapshot.applied.sort()).toEqual([...history.ids.slice(0, 5), extra.id].sort());
   });
 });
@@ -204,10 +214,12 @@ describe("diffSnapshots", () => {
     const history = await writeHistory();
     const diff = await diffSnapshots({
       storage: history.storage,
+      projectKeyFor: history.keys.projectKeyFor,
       from: at(history.chain, 0),
       to: at(history.chain, 2),
       loadEvent: loaderFor(history),
       isRetracted: noneRetracted,
+      creator: TEST_CREATOR,
     });
     const ids = (hour: number, index: number) => history.hours[hour]?.[index]?.id;
     expect(diff.added).toEqual({
@@ -228,10 +240,12 @@ describe("diffSnapshots", () => {
     await retractKeyRecord(history.storage, task.id);
     const diff = await diffSnapshots({
       storage: history.storage,
+      projectKeyFor: history.keys.projectKeyFor,
       from: at(history.chain, 1),
       to: at(history.chain, 0),
       loadEvent: loaderFor(history),
       isRetracted: (id) => id === task.id,
+      creator: TEST_CREATOR,
     });
     expect(diff.added).toEqual({});
     expect(diff.removed[RETRACTED]).toEqual([task.id]);
@@ -239,10 +253,12 @@ describe("diffSnapshots", () => {
     await expect(
       diffSnapshots({
         storage: history.storage,
+        projectKeyFor: history.keys.projectKeyFor,
         from: at(history.chain, 1),
         to: at(history.chain, 0),
         loadEvent: loaderFor(history),
         isRetracted: noneRetracted,
+        creator: TEST_CREATOR,
       }),
     ).rejects.toThrow(/was not retracted/);
   });

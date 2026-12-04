@@ -36,18 +36,31 @@ export function encodeRecord(record: Envelope | KeyRecord): Uint8Array {
   return UTF8.encode(canonicalJson(record));
 }
 
+const sameBytes = (a: Uint8Array, b: Uint8Array) =>
+  a.length === b.length && a.every((byte, index) => byte === b[index]);
+
 /**
- * Stores a sealed envelope under its event ID, unless one is already there.
- * Returns whether it wrote, so a quiet hour writes nothing. The bytes are
- * not checked here; `storeSealed` checks them.
+ * Stores a sealed envelope under its event ID, unless the same bytes are
+ * already there. Returns whether it wrote, so a quiet hour writes nothing.
+ * Throws SnapshotIntegrityError if a different envelope already holds the
+ * event's slot, rather than keeping one silently. The bytes are not checked
+ * here; `storeSealed` checks them.
  */
-export function storeEnvelope(
+export async function storeEnvelope(
   storage: SnapshotStorage,
   eventId: string,
   sealed: Uint8Array,
 ): Promise<boolean> {
   checkEventId(eventId);
-  return putOnce(storage, envelopeKey(eventId), sealed);
+  const key = envelopeKey(eventId);
+  const existing = await storage.get(key);
+  if (existing !== undefined) {
+    if (!sameBytes(existing, sealed)) {
+      throw new SnapshotIntegrityError(`another envelope already holds the slot of ${eventId}`);
+    }
+    return false;
+  }
+  return putOnce(storage, key, sealed);
 }
 
 /** Whether the event was retracted in this storage: it has a tombstone. */
@@ -105,13 +118,13 @@ export async function storeSealed(
     keyRecord.keyId !== envelope.keyId ||
     keyRecord.device !== envelope.device
   ) {
-    throw new TypeError("the key record does not belong to the envelope");
+    throw new SnapshotIntegrityError("the key record does not belong to the envelope");
   }
   if (
     !(await verifyEnvelopeSignature(envelope)) ||
     !(await verifyKeyRecord(keyRecord, envelope.project))
   ) {
-    throw new TypeError("the envelope or key record is not validly signed");
+    throw new SnapshotIntegrityError("the envelope or key record is not validly signed");
   }
   const written = await storeEnvelope(storage, envelope.eventId, encodeRecord(envelope));
   await storeKeyRecord(storage, envelope.eventId, encodeRecord(keyRecord));

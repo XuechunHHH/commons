@@ -20,18 +20,20 @@ import {
 import { type Event, readEvent, type UnknownEvent } from "../events.js";
 import type { ApplyResult, Projector } from "../projector.js";
 import { memoryStorage } from "../storage/memory.js";
-import type { SnapshotStorage } from "../storage/storage.js";
+import { envelopeKey, type SnapshotStorage } from "../storage/storage.js";
 import { SnapshotIntegrityError } from "./errors.js";
 import { applyInBatches } from "./export.js";
 import type { ProjectKeyFor } from "./manifest.js";
 import {
   encodeRecord,
+  isTombstoned,
   readSealed,
   retractKeyRecord,
   type StoredSealed,
   storeEnvelope,
   storeSealed,
 } from "./records.js";
+import { effectiveRetractionTargets } from "./retractions.js";
 import { type SealedEventLoaderOptions, sealedEventLoader } from "./slider.js";
 
 /** The `format` value in the header line. */
@@ -214,29 +216,44 @@ export type ImportEventLogOptions = {
   bytes: Uint8Array;
   /** The project the caller expects. A file of another project is refused. */
   project: string;
+  /** The member who created the project, whose retractions always take effect. */
+  creator: string;
   projectKeyFor: ProjectKeyFor;
   /** As LLD-05's `openEnvelope` takes it (see SealedEventLoaderOptions). */
   isAuthorDevice: SealedEventLoaderOptions["isAuthorDevice"];
   /** A Projector for the project, usually on a fresh store. */
   target: Projector;
-  /** Where to keep the imported envelopes. Defaults to a new in-memory storage. */
+  /**
+   * Where to keep the imported envelopes. Nothing is written here until the
+   * whole file has been checked. Defaults to a new in-memory storage.
+   */
   storage?: SnapshotStorage;
 };
 
 /** What `importEventLog` did. */
 export type ImportEventLogResult = ApplyResult & {
-  /** Events whose key record the file leaves out because they were retracted, sorted. */
+  /** Events retracted in the file, whose key records are not kept, sorted. */
   retracted: string[];
 };
 
 /**
- * Imports an event-log file: checks it, opens every event it can with
- * LLD-05's `openEnvelope` (signature, author device, decryption, event ID),
- * and applies them to `target` in clock order and in batches. An event of a
- * newer version or an unknown kind is stored but not projected, so it
- * survives a later export. An event without a key record must be the target
- * of a `Retracted` event in the file; otherwise the file was tampered with
- * and the import is refused before anything is applied.
+ * Imports an event-log file. Every check runs on a scratch copy first:
+ * the file's shape, both signatures of every record, and opening every event
+ * with LLD-05's `openEnvelope` (author device, key, decryption, event ID).
+ * Only then does anything reach `storage` or `target`, so a refused file
+ * leaves both untouched.
+ *
+ * A `Retracted` event takes effect, as in the Projector, only if its author
+ * wrote the target or created the project. Each event it retracts gets a
+ * tombstone in `storage` before any record is copied, and its key record is
+ * never kept, even if the file carries one. An event with no key record must
+ * be one of those, or already have a tombstone in `storage`; otherwise the
+ * file was tampered with and the import is refused. A different envelope
+ * already stored under one of the file's event IDs also refuses it.
+ *
+ * Events are applied in clock order and in batches. An event of a newer
+ * version or an unknown kind is stored but not projected, so it survives a
+ * later export.
  */
 export async function importEventLog(
   options: ImportEventLogOptions,
@@ -245,10 +262,10 @@ export async function importEventLog(
   if (log.project !== options.project) {
     throw new EventLogFormatError("the file is for another project");
   }
-  const storage = options.storage ?? memoryStorage();
-  await storeEventLog(storage, log);
+  const scratch = memoryStorage();
+  await storeEventLog(scratch, log);
   const load = sealedEventLoader({
-    storage,
+    storage: scratch,
     project: log.project,
     projectKeyFor: options.projectKeyFor,
     isAuthorDevice: options.isAuthorDevice,
@@ -263,22 +280,44 @@ export async function importEventLog(
       events.push(readEvent(input).event);
     }
   }
-  const retractedTargets = new Set(
-    events.flatMap((event) => {
-      const target =
-        event.kind === "Retracted" ? (event.body as { target?: unknown }).target : undefined;
-      return typeof target === "string" ? [target] : [];
-    }),
+  const authors = new Map(log.entries.map(({ envelope }) => [envelope.eventId, envelope.author]));
+  const targets = await effectiveRetractionTargets(
+    events,
+    (id) => authors.get(id),
+    options.creator,
   );
+  const storage = options.storage ?? scratch;
   for (const id of unreadable) {
-    if (!retractedTargets.has(id)) {
+    if (!targets.has(id) && !(await isTombstoned(storage, id))) {
       throw new SnapshotIntegrityError(`event ${id} has no key record and was not retracted`);
     }
   }
-  // Tombstone the retracted events, so their key records never come back.
-  for (const id of unreadable) {
+  if (storage !== scratch) {
+    // A different envelope already in the caller's storage refuses the file
+    // before anything is written.
+    for (const { envelope } of log.entries) {
+      const existing = await storage.get(envelopeKey(envelope.eventId));
+      const bytes = encodeRecord(envelope);
+      if (existing !== undefined && !sameBytes(existing, bytes)) {
+        throw new SnapshotIntegrityError(
+          `another envelope already holds the slot of ${envelope.eventId}`,
+        );
+      }
+    }
+  }
+  // Tombstones first, so no retracted key record is ever written.
+  const retracted = [
+    ...new Set([...[...targets].filter((id) => authors.has(id)), ...unreadable]),
+  ].sort();
+  for (const id of retracted) {
     await retractKeyRecord(storage, id);
   }
+  if (storage !== scratch) {
+    await storeEventLog(storage, log);
+  }
   const result = await applyInBatches(options.target, events);
-  return { ...result, retracted: unreadable };
+  return { ...result, retracted };
 }
+
+const sameBytes = (a: Uint8Array, b: Uint8Array) =>
+  a.length === b.length && a.every((byte, index) => byte === b[index]);

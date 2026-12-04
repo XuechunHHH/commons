@@ -10,7 +10,6 @@ import {
   encodeManifest,
   HOUR_MS,
   hourOf,
-  idListLength,
   listDevices,
   loadEventIds,
   loadManifest,
@@ -19,6 +18,7 @@ import {
   manifestSigningBytes,
   openSealedFields,
   readHead,
+  sealIdList,
   type VerifyChainOptions,
   verifyChain,
   writeSnapshot,
@@ -66,7 +66,16 @@ async function plant(
     options.root ??
     (ids === undefined ? history.chain[2]?.manifest.root : merkleRoot(ids, crypto.hash));
   if (ids !== undefined) {
-    await history.storage.put(idsKey(root as string), UTF8.encode(canonicalJson([...ids].sort())));
+    await history.storage.put(
+      idsKey(root as string),
+      sealIdList(crypto, [...ids].sort(), {
+        project: TEST_PROJECT,
+        root: root as string,
+        epoch: 0,
+        keyId: history.chain[0]?.manifest.keyId as string,
+        key: history.keys.current.key,
+      }),
+    );
   }
   const manifest = await buildManifest(crypto, {
     project: TEST_PROJECT,
@@ -329,7 +338,18 @@ describe("the chain check fails on any change", () => {
     }
     const root = history.chain[0]?.manifest.root as string;
     const swapped = [...history.ids.slice(0, 2), NEW_EVENT].sort();
-    await fresh.put(idsKey(root), UTF8.encode(canonicalJson(swapped)));
+    const crypto = await snapshotCrypto();
+    const keyId = history.chain[0]?.manifest.keyId as string;
+    await fresh.put(
+      idsKey(root),
+      sealIdList(crypto, swapped, {
+        project: TEST_PROJECT,
+        root,
+        epoch: 0,
+        keyId,
+        key: history.keys.current.key,
+      }),
+    );
     await expect(verify({ ...history, storage: fresh })).rejects.toThrow(/does not match the root/);
     expect(await verify({ ...history, storage: fresh }, { checkEventIds: false })).toHaveLength(3);
   });
@@ -363,19 +383,42 @@ describe("the chain check fails on any change", () => {
 });
 
 describe("ID lists", () => {
-  it("are checked for their exact length before they are read", async () => {
+  it("are sealed and padded, so storage sees neither the IDs nor the exact count", async () => {
+    const history = await writeHistory();
+    const sizes = [];
+    for (const snapshot of history.chain) {
+      const stored = (await history.storage.get(idsKey(snapshot.manifest.root))) as Uint8Array;
+      const text = new TextDecoder().decode(stored);
+      for (const id of history.ids) {
+        expect(text).not.toContain(id);
+      }
+      sizes.push(stored.length);
+    }
+    // Lists of 3, 5, and 7 IDs fall in one bucket, so they store the same size.
+    expect(new Set(sizes).size).toBe(1);
+  });
+
+  it("are capped in size before they are read, and kept in memory once checked", async () => {
     const history = await writeHistory();
     const fresh = memoryStorage();
     const root = history.chain[0]?.manifest.root as string;
+    const source = {
+      storage: fresh,
+      project: TEST_PROJECT,
+      projectKeyFor: history.keys.projectKeyFor,
+    };
     const list = (await history.storage.get(idsKey(root))) as Uint8Array;
-    expect(list.length).toBe(idListLength(3));
     await fresh.put(idsKey(root), new Uint8Array(10_000_000));
-    await expect(loadEventIds(fresh, root, 3)).rejects.toThrow(/limit/);
+    await expect(loadEventIds(source, root, 3)).rejects.toThrow(/limit/);
     await fresh.put(idsKey(root), list);
-    expect(await loadEventIds(fresh, root, 3)).toHaveLength(3);
-    // Once checked, the list is kept, so a later change in storage is not read.
+    // Another project's source does not open it: the project is bound in.
+    await expect(loadEventIds({ ...source, project: "other" }, root, 3)).rejects.toThrow(
+      /does not open/,
+    );
+    expect(await loadEventIds(source, root, 3)).toHaveLength(3);
     await fresh.put(idsKey(root), UTF8.encode("[]"));
-    expect(await loadEventIds(fresh, root, 3)).toHaveLength(3);
+    expect(await loadEventIds(source, root, 3)).toHaveLength(3);
+    await expect(loadEventIds(source, root, 4)).rejects.toThrow(/wrong count/);
   });
 });
 
