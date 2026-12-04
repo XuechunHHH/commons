@@ -50,7 +50,7 @@ const PROJECT = "AwMDAwMDAwMDAwMDAwMDAw";
 const INVITE_KEY = "_RckOFqgx1tk-3jNYC-h2ZH96_drE8WO1wLqyDXp9hg";
 const ENCODED_FIELDS = "AAAAAXQAAAACYWIAAAAIAAAAAAAAAAEAAAAC__8";
 const ENVELOPE_HASH = "aX2Gho24lhvjwvGekXTViWpFhprGhptVVEkCMRizg_U";
-const MANIFEST_HASH = "yJYruaq7Gm7_5viSwxRElLqTVGpfbnlPbG3pY0pJyXY";
+const MANIFEST_HASH = "gFP7HOrkJAjnluPukq1xj77SPSnWfJmyR_UTFuI66xU";
 const BUNDLE_ID = "OxDrNiGwN7-JOM3D1L1jDFFPVE2-ZuL2WUsGGJ6BKHg";
 const RECOVERY_KEY = "kYTTaebES5nIjtVciQTx1RyAOzGnLWgfjKXNXxMeCz8";
 
@@ -80,9 +80,9 @@ const MANIFEST = {
   prev: null,
   admins: [SIGN_PUBLIC_KEY],
   devices: [SIGN_PUBLIC_KEY],
-  invites: [{ key: INVITE_KEY, expiresAt: INVITE_EXPIRES_AT }],
+  invites: [{ key: INVITE_KEY, expiresAt: INVITE_EXPIRES_AT, bundle: BUNDLE_ID }],
   signer: SIGN_PUBLIC_KEY,
-  sig: "_OrQsXmnlxA274nSIdlI0VlP_ARgurBpT_uCgFdGy9D53UZU5z9pt75jRyIHRyEYyJNdes-1dSBbse5fR9H7Bg",
+  sig: "M_e0zBROHJh5lV-RWVgqur4zBHWXrL-h5RKl7fHP_CkvYRF5WrsAdZvubJV1GEWRht5DAxtf0fh4R7FXNQGoDA",
 } as const;
 
 const RECOVERY_KIT = {
@@ -165,7 +165,7 @@ describe("known-answer vectors", () => {
       {
         admins: [SIGN_PUBLIC_KEY],
         devices: [SIGN_PUBLIC_KEY],
-        invites: [{ key: INVITE_KEY, expiresAt: INVITE_EXPIRES_AT }],
+        invites: [{ key: INVITE_KEY, expiresAt: INVITE_EXPIRES_AT, bundle: BUNDLE_ID }],
       },
       keys.sign,
     );

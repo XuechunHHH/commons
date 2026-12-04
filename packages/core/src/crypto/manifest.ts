@@ -8,6 +8,7 @@ import {
   CryptoVerifyError,
   encodeFields,
   fromBase64Url,
+  HASH_BYTES,
   toBase64Url,
 } from "./bytes.js";
 import { canonicalBytes, canonicalJson } from "./canonical.js";
@@ -19,10 +20,16 @@ import { asRecord, checkBase64UrlId, checkString } from "./validate.js";
 export const MANIFEST_VERSION = 1;
 const MANIFEST_SIG_TAG = "commons/relay-manifest-sig/v1";
 
-/** An open invite: its signing public key and when it stops working, in ms since the Unix epoch. */
+/**
+ * An open invite: its signing public key, when it stops working (ms since the
+ * Unix epoch), and the ID its bundle is stored under on the relay. The relay
+ * deletes that bundle once the invite is spent or expired; until then, anyone
+ * holding the link can read the bundle.
+ */
 export interface InviteEntry {
   readonly key: string;
   readonly expiresAt: number;
+  readonly bundle: string;
 }
 
 export interface RelayManifestBody {
@@ -165,7 +172,15 @@ export async function parseManifest(value: unknown): Promise<RelayManifest> {
 }
 
 export type GateResult =
-  | { readonly accepted: true; readonly via: "device" | "invite" }
+  | { readonly accepted: true; readonly via: "device" }
+  | {
+      readonly accepted: true;
+      readonly via: "invite";
+      /** The invite key, now spent. Persist it before storing or forwarding the envelope. */
+      readonly invite: string;
+      /** The invite bundle to delete now, so the link no longer gives the project key. */
+      readonly bundle: string;
+    }
   | { readonly accepted: false; readonly reason: string };
 
 /**
@@ -252,7 +267,18 @@ export class RelayGate {
       return { accepted: false, reason: "invite expired" };
     }
     this.#spent.add(invite.key);
-    return { accepted: true, via: "invite" };
+    return { accepted: true, via: "invite", invite: invite.key, bundle: invite.bundle };
+  }
+
+  /**
+   * Invites in the current manifest that are spent or expired at `now`. The
+   * relay deletes each one's bundle: expiry in the bundle is checked by the
+   * joining client, so it does not stop a reader on its own.
+   */
+  closedInvites(now: number): InviteEntry[] {
+    return this.#manifest.invites.filter(
+      (entry) => this.#spent.has(entry.key) || now >= entry.expiresAt,
+    );
   }
 }
 
@@ -278,7 +304,7 @@ function normalizeBody(manifest: RelayManifestBody): RelayManifestBody {
     }
   }
   const invites = [...manifest.invites]
-    .map((entry) => ({ key: entry.key, expiresAt: entry.expiresAt }))
+    .map((entry) => ({ key: entry.key, expiresAt: entry.expiresAt, bundle: entry.bundle }))
     .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   for (let i = 1; i < invites.length; i++) {
     if (invites[i]?.key === invites[i - 1]?.key) {
@@ -327,7 +353,9 @@ async function inviteList(value: unknown): Promise<InviteEntry[]> {
     if (typeof expiresAt !== "number" || !Number.isSafeInteger(expiresAt) || expiresAt < 0) {
       throw new CryptoFormatError("invite expiresAt must be a non-negative integer");
     }
-    invites.push({ key, expiresAt });
+    const bundle = checkString(record.bundle, "invite bundle");
+    await fromBase64Url(bundle, "invite bundle", HASH_BYTES);
+    invites.push({ key, expiresAt, bundle });
   }
   return invites;
 }

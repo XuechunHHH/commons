@@ -15,6 +15,8 @@ export {
   MAX_CLOCK_DRIFT_MS,
   parseHlc,
 } from "./clock.js";
+// Keys, the encrypted envelope, invites, rotation, retraction, recovery (LLD-05).
+export * from "./crypto/index.js";
 export {
   compareEventOrder,
   EVENT_KINDS,
@@ -68,6 +70,3 @@ export {
   relateNodeStore,
   relateWasmStore,
 } from "./store.js";
-
-// Keys, the encrypted envelope, invites, rotation, retraction, recovery (LLD-05).
-export * from "./crypto/index.js";

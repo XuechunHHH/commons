@@ -128,7 +128,7 @@ export async function createInvite(input: CreateInviteInput): Promise<CreatedInv
         nonce: await toBase64Url(nonce),
         ciphertext: await toBase64Url(ciphertext),
       },
-      manifestEntry: { key: await deviceIdOf(invite.publicKey), expiresAt },
+      manifestEntry: { key: await deviceIdOf(invite.publicKey), expiresAt, bundle: id },
     };
   } finally {
     sodium.memzero(key);
@@ -179,8 +179,14 @@ export interface OpenInviteInput {
 /**
  * Decrypts an invite bundle. Throws `CryptoVerifyError` if the bundle is not
  * the one the secret names, does not decrypt, is for another project, or has
- * expired. A spent invite is caught by the relay, which accepts one event
- * per invite key.
+ * expired.
+ *
+ * The expiry check here runs on the joining client, so it is not a
+ * confidentiality control: whoever holds the link and a copy of the bundle
+ * can read the epoch's project key. Single use and expiry hold because the
+ * relay accepts one event per invite key (`RelayGate.check`) and deletes the
+ * bundle once the invite is spent or expired (`GateResult.bundle`,
+ * `RelayGate.closedInvites`).
  */
 export async function openInviteBundle(input: OpenInviteInput): Promise<InviteContents> {
   const sodium = await getSodium();

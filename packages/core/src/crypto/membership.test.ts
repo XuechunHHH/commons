@@ -215,6 +215,8 @@ describe("invites", () => {
     expect(await gate.check(first.sealed.envelope, NOW + 1)).toEqual({
       accepted: true,
       via: "invite",
+      invite: invite.manifestEntry.key,
+      bundle: invite.bundle.id,
     });
     // Existing members can read the join event: the invite key signed for the new member.
     const opened = await openTestEvent(
@@ -247,6 +249,35 @@ describe("invites", () => {
     );
     await restarted.update(v3);
     expect((await restarted.check(second.sealed.envelope, NOW + 3)).accepted).toBe(false);
+  });
+
+  it("tells the relay which bundle to delete, so a used or expired link reads nothing", async () => {
+    const ttlMs = 1000;
+    const { invite, gate } = await setUp(ttlMs);
+    expect(invite.manifestEntry.bundle).toBe(invite.bundle.id);
+    // A stand-in relay store: bundles by ID, deleted as the gate says.
+    const bundles = new Map([[invite.bundle.id, invite.bundle]]);
+    const fetchBundle = (id: string) => bundles.get(id) ?? null;
+    const { secret } = await parseInviteLink(invite.link);
+    const id = await inviteBundleId(secret);
+
+    const first = await join(invite.link, fetchBundle(id), NOW + 1);
+    const result = await gate.check(first.sealed.envelope, NOW + 1);
+    if (!result.accepted || result.via !== "invite") {
+      throw new Error("expected the join to be accepted through the invite");
+    }
+    bundles.delete(result.bundle);
+    expect(gate.closedInvites(NOW + 1)).toEqual([invite.manifestEntry]);
+    // Whoever finds the link later gets no bundle, so no project key.
+    expect(fetchBundle(id)).toBeNull();
+    await expect(join(invite.link, fetchBundle(id), NOW + 2)).rejects.toThrow(
+      "invite bundle must be an object",
+    );
+
+    // An invite nobody used is closed at its expiry too.
+    const unused = await setUp(ttlMs);
+    expect(unused.gate.closedInvites(NOW + ttlMs - 1)).toEqual([]);
+    expect(unused.gate.closedInvites(NOW + ttlMs)).toEqual([unused.invite.manifestEntry]);
   });
 
   it("refuses an expired invite, in the bundle and at the relay", async () => {
