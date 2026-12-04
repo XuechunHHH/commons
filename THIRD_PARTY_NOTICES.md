@@ -6,4 +6,4 @@ Commons uses the components below. Each one is used under its own license, and c
 |---|---|---|
 | [Relate](https://github.com/relatedb/relate) | The graph database, in the browser (WebAssembly) and in Node.js | Apache-2.0 |
 
-Every dependency added to the project is listed here in the same change that adds it.
+Every runtime dependency is listed here in the same change that adds it. Dev dependencies are not listed, because they do not ship.
