@@ -24,7 +24,7 @@ import {
   verifyEnvelopeSignature,
   verifyKeyRecord,
 } from "./envelope.js";
-import { checkProjectId } from "./validate.js";
+import { checkDerivedProjectId } from "./validate.js";
 
 /** Anything that holds data for an event and can drop it: key records, plaintext caches. */
 export interface RetractableStore {
@@ -60,7 +60,7 @@ export class InMemoryKeyRecordStore implements KeyRecordStore {
   readonly #tombstones = new Set<string>();
 
   constructor(project: string) {
-    this.#project = checkProjectId(project);
+    this.#project = checkDerivedProjectId(project);
   }
 
   async put(value: unknown, envelopeValue: unknown): Promise<boolean> {

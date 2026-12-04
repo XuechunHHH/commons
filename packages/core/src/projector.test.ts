@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { proveDeviceKeys } from "./crypto/device-proof.js";
+import { generateDeviceKeys } from "./crypto/keys.js";
 import { eventId, eventIdText } from "./events.js";
 import {
   EventIntegrityError,
@@ -31,7 +33,138 @@ async function setup(open: () => GraphStore = nodeMemoryStore) {
   return { store, projector };
 }
 
+const SIGN_KEY = `${"A".repeat(42)}E`;
+const KEY_ID = `${"C".repeat(42)}w`;
+
 describe.each(STORE_BUILDS)("Projector on the $name build", ({ open }) => {
+  it("records a device for its member only with the device's proof, whatever the event order", async () => {
+    const phone = await generateDeviceKeys();
+    const laptop = await generateDeviceKeys();
+    const phoneProof = await proveDeviceKeys(TEST_PROJECT, "bob", phone);
+    const laptopProof = await proveDeviceKeys(TEST_PROJECT, "bob", laptop);
+    // Bob proves the phone again later with a new box key; the earliest claim stands.
+    const phoneAgain = await proveDeviceKeys(TEST_PROJECT, "bob", {
+      sign: phone.sign,
+      box: laptop.box,
+    });
+    // Mallory names Bob's phone for herself with her own proof: it does not verify.
+    const mallory = await generateDeviceKeys();
+    const malloryProof = await proveDeviceKeys(TEST_PROJECT, "mallory", mallory);
+    const events = [
+      makeEvent(
+        "MemberAdded",
+        { member: "bob", name: "Bob", device: phoneProof },
+        { author: "bob" },
+      ),
+      makeEvent(
+        "DeviceAdded",
+        { member: "bob", device: laptopProof },
+        { author: "bob", ms: TEST_EPOCH_MS + 1 },
+      ),
+      makeEvent(
+        "DeviceAdded",
+        { member: "bob", device: phoneAgain },
+        { author: "bob", ms: TEST_EPOCH_MS + 2 },
+      ),
+      makeEvent(
+        "DeviceAdded",
+        { member: "mallory", device: { ...malloryProof, sign: phoneProof.sign } },
+        { author: "mallory", ms: TEST_EPOCH_MS - 1 },
+      ),
+      // A MemberAdded for Bob written by someone else records nothing.
+      makeEvent(
+        "MemberAdded",
+        { member: "bob", name: "Bob", device: malloryProof },
+        { author: "mallory" },
+      ),
+    ];
+    const devices = (store: GraphStore) =>
+      store.run(
+        "MATCH (d:Device) WHERE d.member IS NOT NULL " +
+          "RETURN d.member AS member, d.key AS key, d.box AS box ORDER BY key",
+      );
+    const forward = await setup(open);
+    await forward.projector.apply(events);
+    const backward = await setup(open);
+    await backward.projector.apply([...events].reverse());
+    const expected = [
+      { member: "bob", key: phoneProof.sign, box: phoneProof.box },
+      { member: "bob", key: laptopProof.sign, box: laptopProof.box },
+    ].sort((a, b) => (a.key < b.key ? -1 : 1));
+    expect(await devices(forward.store)).toEqual(expected);
+    expect(await devices(backward.store)).toEqual(expected);
+  });
+
+  it("keeps the earliest removal per member and device, by the member or the creator", async () => {
+    const phone = await generateDeviceKeys();
+    const phoneProof = await proveDeviceKeys(TEST_PROJECT, "bob", phone);
+    const removed = (store: GraphStore) =>
+      store.run(
+        "MATCH (d:Device), (r:DeviceRemoval) WHERE r.device = d.key AND r.member = d.member " +
+          "RETURN d.key AS key, r.fromEpoch AS epoch",
+      );
+    const events = [
+      makeEvent(
+        "MemberAdded",
+        { member: "bob", name: "Bob", device: phoneProof },
+        { author: "bob" },
+      ),
+      makeEvent(
+        "DeviceRemoved",
+        { member: "bob", device: phoneProof.sign, fromEpoch: 3 },
+        { author: "bob" },
+      ),
+      makeEvent("DeviceRemoved", { member: "bob", device: phoneProof.sign, fromEpoch: 2 }),
+      // An outsider's removal is ignored, and a removal that names the device
+      // under another member counts for nothing.
+      makeEvent(
+        "DeviceRemoved",
+        { member: "bob", device: phoneProof.sign, fromEpoch: 1 },
+        { author: "mallory" },
+      ),
+      makeEvent(
+        "DeviceRemoved",
+        { member: "mallory", device: phoneProof.sign, fromEpoch: 1 },
+        { author: "mallory" },
+      ),
+    ];
+    const forward = await setup(open);
+    await forward.projector.apply(events);
+    const backward = await setup(open);
+    await backward.projector.apply([...events].reverse());
+    expect(await removed(forward.store)).toEqual([{ key: phoneProof.sign, epoch: 2 }]);
+    expect(await removed(backward.store)).toEqual([{ key: phoneProof.sign, epoch: 2 }]);
+  });
+
+  it("records each claimed rotation by key ID and epoch, the same in either order", async () => {
+    const body = (epoch: number) => ({
+      epoch,
+      keyId: KEY_ID,
+      rotation: { epoch, keyId: KEY_ID, signer: SIGN_KEY },
+      manifest: { epoch, keyId: KEY_ID },
+    });
+    const events = [
+      makeEvent("KeyRotated", body(1), { ms: TEST_EPOCH_MS + 5 }),
+      makeEvent("KeyRotated", body(1)),
+      makeEvent("KeyRotated", body(5), { author: "mallory", ms: TEST_EPOCH_MS + 1 }),
+    ];
+    const rows = (store: GraphStore) =>
+      store.run(
+        "MATCH (k:KeyEpoch) RETURN k.keyId AS keyId, k.epoch AS epoch, k.at AS at, " +
+          "k.author AS author, k.signer AS signer ORDER BY epoch",
+      );
+    const forward = await setup(open);
+    await forward.projector.apply(events);
+    const backward = await setup(open);
+    await backward.projector.apply([...events].reverse());
+    const expected = [
+      { keyId: KEY_ID, epoch: 1, at: TEST_EPOCH_MS, author: TEST_CREATOR, signer: SIGN_KEY },
+      { keyId: KEY_ID, epoch: 5, at: TEST_EPOCH_MS + 1, author: "mallory", signer: SIGN_KEY },
+    ];
+    expect(await rows(forward.store)).toEqual(expected);
+    expect(await rows(backward.store)).toEqual(expected);
+  });
+
   it("keeps the member name with the latest clock, even when it arrives first", async () => {
     const { store, projector } = await setup(open);
     await projector.apply(
