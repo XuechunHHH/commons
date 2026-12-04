@@ -1,8 +1,11 @@
 // The browser's secret store. Each secret is encrypted with AES-GCM under a
 // Web Crypto key made with `extractable: false` and kept in the same
 // IndexedDB database. Scripts on the page can use that key but cannot export
-// it, so a copy of the database alone does not reveal the secrets.
+// it. The browser still writes the key's material to its profile on disk,
+// so this does not protect against someone who copies the profile; it keeps
+// the raw key away from page scripts and from exports of the database.
 
+import { CryptoVerifyError } from "./bytes.js";
 import type { SecretStore } from "./keystore.js";
 import { secretAssociatedData } from "./keystore.js";
 
@@ -11,8 +14,10 @@ const SECRET_DB_VERSION = 1;
 const WRAPPING_KEY_STORE = "wrapping-key";
 const SECRETS_STORE = "secrets";
 const WRAPPING_KEY_ID = "aes-gcm";
+const AES_GCM = "AES-GCM";
 const AES_KEY_BITS = 256;
 const AES_GCM_IV_BYTES = 12;
+const WRAPPING_KEY_USAGES: readonly KeyUsage[] = ["encrypt", "decrypt"];
 
 interface StoredSecret {
   readonly iv: Uint8Array;
@@ -54,12 +59,16 @@ export class IndexedDbSecretStore implements SecretStore {
       return undefined;
     }
     const key = await this.#key();
-    const plaintext = await this.#crypto.subtle.decrypt(
-      { name: "AES-GCM", iv: new Uint8Array(stored.iv), additionalData: associatedData(name) },
-      key,
-      stored.ciphertext,
-    );
-    return new Uint8Array(plaintext);
+    try {
+      const plaintext = await this.#crypto.subtle.decrypt(
+        { name: AES_GCM, iv: new Uint8Array(stored.iv), additionalData: associatedData(name) },
+        key,
+        stored.ciphertext,
+      );
+      return new Uint8Array(plaintext);
+    } catch {
+      throw new CryptoVerifyError("stored secret does not decrypt");
+    }
   }
 
   async put(name: string, value: Uint8Array): Promise<void> {
@@ -71,7 +80,7 @@ export class IndexedDbSecretStore implements SecretStore {
     let ciphertext: ArrayBuffer;
     try {
       ciphertext = await this.#crypto.subtle.encrypt(
-        { name: "AES-GCM", iv, additionalData: associatedData(name) },
+        { name: AES_GCM, iv, additionalData: associatedData(name) },
         key,
         plaintext,
       );
@@ -98,56 +107,91 @@ export class IndexedDbSecretStore implements SecretStore {
   }
 
   #open(): Promise<IDBDatabase> {
-    this.#db ??= new Promise((resolve, reject) => {
-      const open = this.#factory.open(this.#dbName, SECRET_DB_VERSION);
-      open.onupgradeneeded = () => {
-        open.result.createObjectStore(WRAPPING_KEY_STORE);
-        open.result.createObjectStore(SECRETS_STORE);
-      };
-      open.onsuccess = () => resolve(open.result);
-      open.onerror = () => reject(open.error);
-    });
+    if (this.#db === undefined) {
+      const opening = new Promise<IDBDatabase>((resolve, reject) => {
+        const open = this.#factory.open(this.#dbName, SECRET_DB_VERSION);
+        open.onupgradeneeded = () => {
+          open.result.createObjectStore(WRAPPING_KEY_STORE);
+          open.result.createObjectStore(SECRETS_STORE);
+        };
+        open.onsuccess = () => resolve(open.result);
+        open.onerror = () => reject(open.error);
+        open.onblocked = () => reject(new Error("the key database is open in an older version"));
+      });
+      // A failed open is not cached, so the next call tries again.
+      opening.catch(() => {
+        if (this.#db === opening) {
+          this.#db = undefined;
+        }
+      });
+      this.#db = opening;
+    }
     return this.#db;
   }
 
   /** Loads the wrapping key, or makes and stores a new non-extractable one. */
   #key(): Promise<CryptoKey> {
-    this.#wrappingKey ??= this.#loadOrCreateKey();
+    if (this.#wrappingKey === undefined) {
+      const loading = this.#loadOrCreateKey();
+      loading.catch(() => {
+        if (this.#wrappingKey === loading) {
+          this.#wrappingKey = undefined;
+        }
+      });
+      this.#wrappingKey = loading;
+    }
     return this.#wrappingKey;
   }
 
   async #loadOrCreateKey(): Promise<CryptoKey> {
     const db = await this.#open();
-    const existing = await request<CryptoKey | undefined>(
-      db
-        .transaction(WRAPPING_KEY_STORE, "readonly")
-        .objectStore(WRAPPING_KEY_STORE)
-        .get(WRAPPING_KEY_ID),
-    );
+    const existing = await this.#storedKey(db);
     if (existing !== undefined) {
       return existing;
     }
     const created = await this.#crypto.subtle.generateKey(
-      { name: "AES-GCM", length: AES_KEY_BITS },
+      { name: AES_GCM, length: AES_KEY_BITS },
       false,
-      ["encrypt", "decrypt"],
+      [...WRAPPING_KEY_USAGES],
     );
     // `add` fails if another tab stored a key first; then use that one.
     try {
       await complete(db, WRAPPING_KEY_STORE, (store) => store.add(created, WRAPPING_KEY_ID));
       return created;
     } catch {
-      const winner = await request<CryptoKey | undefined>(
-        db
-          .transaction(WRAPPING_KEY_STORE, "readonly")
-          .objectStore(WRAPPING_KEY_STORE)
-          .get(WRAPPING_KEY_ID),
-      );
+      const winner = await this.#storedKey(db);
       if (winner === undefined) {
         throw new Error("could not store the wrapping key");
       }
       return winner;
     }
+  }
+
+  /** Reads the stored wrapping key and refuses one with other settings. */
+  async #storedKey(db: IDBDatabase): Promise<CryptoKey | undefined> {
+    const key = await request<CryptoKey | undefined>(
+      db
+        .transaction(WRAPPING_KEY_STORE, "readonly")
+        .objectStore(WRAPPING_KEY_STORE)
+        .get(WRAPPING_KEY_ID),
+    );
+    if (key === undefined) {
+      return undefined;
+    }
+    const algorithm = key.algorithm as AesKeyAlgorithm;
+    const usagesMatch =
+      key.usages.length === WRAPPING_KEY_USAGES.length &&
+      WRAPPING_KEY_USAGES.every((usage) => key.usages.includes(usage));
+    if (
+      key.extractable ||
+      key.type !== "secret" ||
+      algorithm.name !== AES_GCM ||
+      algorithm.length !== AES_KEY_BITS ||
+      !usagesMatch
+    ) {
+      throw new CryptoVerifyError("the stored wrapping key has unexpected settings");
+    }
+    return key;
   }
 }
 

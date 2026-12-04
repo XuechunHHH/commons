@@ -1,0 +1,188 @@
+import { describe, expect, it } from "vitest";
+import { STORE_BUILDS } from "../test-support.js";
+import { CloseWorkItemError, closeWorkItem, openTasks } from "./close.js";
+import { buildSummary, summaryStaleness } from "./summary.js";
+import { openTestProject, type TestProject } from "./test-support.js";
+import { SECTION_ENTITY_PREFIX, sectionsOf, WORK_ITEM_ENTITY_PREFIX } from "./view.js";
+
+const SOURCE = [{ kind: "file" as const, ref: "notes.md@abc" }];
+
+async function twoWorkItems(project: TestProject) {
+  const billing = await project.write("WorkItemOpened", { title: "Billing", goal: "Bill people" });
+  const next = await project.write("WorkItemOpened", { title: "Billing, part 2" });
+  const parser = await project.write("TaskCreated", { title: "Parser", workItem: billing });
+  const webhooks = await project.write("TaskCreated", { title: "Webhooks", workItem: billing });
+  const done = await project.write("TaskCreated", { title: "Schema", workItem: billing });
+  await project.write("TaskStatusChanged", { task: done, status: "done" });
+  return { billing, next, parser, webhooks, done };
+}
+
+describe.each(STORE_BUILDS)("closing a work item on the $name build", ({ open }) => {
+  it("fails without a destination for each open task, and lists them", async () => {
+    const project = await openTestProject({ store: open() });
+    const { billing, next, parser, webhooks } = await twoWorkItems(project);
+    const view = await project.view();
+    expect(openTasks(view, billing).map((task) => task.title)).toEqual(["Parser", "Webhooks"]);
+    let error: unknown;
+    try {
+      closeWorkItem(view, billing, { [parser]: next });
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(CloseWorkItemError);
+    expect((error as CloseWorkItemError).issues).toEqual([
+      { kind: "no-destination", task: webhooks },
+    ]);
+  });
+
+  it("moves each open task, and the move produces CONTINUED_IN", async () => {
+    const project = await openTestProject({ store: open() });
+    const { billing, next, parser, webhooks, done } = await twoWorkItems(project);
+    const body = closeWorkItem(await project.view(), billing, { [parser]: next, [webhooks]: next });
+    expect(body).toEqual({
+      workItem: billing,
+      moves: [
+        { task: parser, to: next },
+        { task: webhooks, to: next },
+      ],
+    });
+    await project.write("WorkItemClosed", body);
+    const view = await project.view();
+    expect(view.links.continuedIn.get(billing)).toEqual([next]);
+    const dump = JSON.parse(await project.projector.dump()) as {
+      relationships: { type: string; from: { key: { id: string } }; to: { key: { id: string } } }[];
+    };
+    expect(
+      dump.relationships
+        .filter((relationship) => relationship.type === "CONTINUED_IN")
+        .map((relationship) => [relationship.from.key.id, relationship.to.key.id]),
+    ).toEqual([[billing, next]]);
+    // The done task stays; the open ones are in the next work item now.
+    expect(openTasks(view, billing)).toEqual([]);
+    expect(view.tasks.find((task) => task.id === done)?.workItem).toBe(billing);
+    expect(openTasks(view, next).map((task) => task.id)).toEqual([parser, webhooks]);
+  });
+});
+
+describe("closeWorkItem's checks", () => {
+  it("rejects a destination that is closed, missing, or the work item itself", async () => {
+    const project = await openTestProject();
+    const { billing, next, parser, webhooks, done } = await twoWorkItems(project);
+    const other = await project.write("WorkItemOpened", { title: "Old work" });
+    await project.write("WorkItemClosed", { workItem: other, moves: [] });
+    const view = await project.view();
+    const missing = "f".repeat(64);
+    expect(() =>
+      closeWorkItem(view, billing, { [parser]: other, [webhooks]: billing, [done]: next }),
+    ).toThrow(CloseWorkItemError);
+    try {
+      closeWorkItem(view, billing, { [parser]: other, [webhooks]: missing, [done]: next });
+    } catch (error) {
+      expect((error as CloseWorkItemError).issues.map((issue) => issue.kind).sort()).toEqual([
+        "bad-destination",
+        "bad-destination",
+        "not-open-here",
+      ]);
+    }
+    expect(() => closeWorkItem(view, other, {})).toThrow(/already closed/);
+    expect(() => closeWorkItem(view, missing, {})).toThrow(/does not exist/);
+  });
+
+  it("closes a work item with no open tasks without any moves", async () => {
+    const project = await openTestProject();
+    const empty = await project.write("WorkItemOpened", { title: "Empty" });
+    expect(closeWorkItem(await project.view(), empty, new Map())).toEqual({
+      workItem: empty,
+      moves: [],
+    });
+  });
+});
+
+describe("current-state summaries", () => {
+  async function finishedWork(project: TestProject) {
+    const workItem = await project.write("WorkItemOpened", { title: "Invoices" });
+    const task = await project.write("TaskCreated", { title: "Pick a provider", workItem });
+    const learned = await project.write("FactAdded", {
+      text: "Stripe renders invoices",
+      sources: SOURCE,
+      task,
+    });
+    const section = await project.write("FactAdded", {
+      text: "Invoices must show tax",
+      sources: SOURCE,
+      about: [`${WORK_ITEM_ENTITY_PREFIX}${workItem}`, `${SECTION_ENTITY_PREFIX}Requirements`],
+    });
+    const decision = await project.write("DecisionMade", {
+      choice: "Use Stripe invoices",
+      reason: "PDF rendering took 4 days",
+      basedOn: [learned],
+      workItem,
+    });
+    await project.write("TaskStatusChanged", { task, status: "done" });
+    await project.write("WorkItemClosed", { workItem, moves: [] });
+    // Open work is not part of the current state.
+    const open = await project.write("WorkItemOpened", { title: "Refunds" });
+    const draft = await project.write("FactAdded", {
+      text: "Refunds take a day",
+      sources: SOURCE,
+      about: [`${WORK_ITEM_ENTITY_PREFIX}${open}`, `${SECTION_ENTITY_PREFIX}Design`],
+    });
+    return { workItem, learned, section, decision, draft };
+  }
+
+  it("states the current decisions and the facts of finished work", async () => {
+    const project = await openTestProject();
+    const { workItem, learned, section, decision, draft } = await finishedWork(project);
+    const view = await project.view();
+    const summary = buildSummary(view);
+    expect(summary.workItems).toEqual([workItem]);
+    expect(summary.decisions).toEqual([decision]);
+    expect(summary.facts).toEqual([learned, section].sort());
+    expect(summary.facts).not.toContain(draft);
+    expect(summary.text).toContain("Use Stripe invoices");
+    expect(summary.text).toContain("Invoices must show tax");
+    expect(summaryStaleness(summary, view)).toEqual([]);
+    expect(sectionsOf(view, workItem).map((s) => s.heading)).toEqual(["Requirements"]);
+  });
+
+  it("flags a summary whose decision was superseded", async () => {
+    const project = await openTestProject();
+    const { decision } = await finishedWork(project);
+    const summary = buildSummary(await project.view());
+    const replacement = await project.write("DecisionMade", {
+      choice: "Render PDFs ourselves after all",
+      reason: "Stripe's fees went up",
+      supersedes: [decision],
+    });
+    const view = await project.view();
+    expect(summaryStaleness(summary, view)).toEqual([
+      { kind: "superseded", decision, by: [replacement] },
+    ]);
+    // Rebuilding gives a current summary again.
+    expect(summaryStaleness(buildSummary(view), view)).toEqual([]);
+  });
+
+  it("flags a summary whose fact was contradicted or retracted", async () => {
+    const project = await openTestProject();
+    const { learned, section } = await finishedWork(project);
+    const summary = buildSummary(await project.view());
+    const contradiction = await project.write("FactAdded", {
+      text: "Stripe does not render our tax lines",
+      sources: SOURCE,
+      contradicts: [learned],
+    });
+    await project.write("Retracted", {
+      target: section,
+      targetKind: "FactAdded",
+      reason: "wrong project",
+    });
+    const reasons = summaryStaleness(summary, await project.view());
+    expect(reasons).toHaveLength(2);
+    expect(reasons).toEqual(
+      expect.arrayContaining([
+        { kind: "contradicted", fact: learned, by: [contradiction] },
+        { kind: "gone", id: section },
+      ]),
+    );
+  });
+});

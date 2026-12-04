@@ -3,7 +3,10 @@
 
 import {
   assertStoragePrefix,
+  checkSize,
+  parseDeletableKey,
   parseStorageKey,
+  readLimit,
   type SnapshotStorage,
   type StoragePrefix,
 } from "./storage.js";
@@ -16,16 +19,20 @@ export function memoryStorage(): SnapshotStorage {
       parseStorageKey(key);
       values.set(key, bytes.slice());
     },
-    async get(key) {
-      parseStorageKey(key);
-      return values.get(key)?.slice();
+    async get(key, options) {
+      const limit = readLimit(key, options);
+      const value = values.get(key);
+      if (value !== undefined) {
+        checkSize(key, value.length, limit);
+      }
+      return value?.slice();
     },
     async list(prefix: StoragePrefix) {
       assertStoragePrefix(prefix);
       return [...values.keys()].filter((key) => key.startsWith(prefix)).sort();
     },
     async delete(key) {
-      parseStorageKey(key);
+      parseDeletableKey(key);
       values.delete(key);
     },
   };

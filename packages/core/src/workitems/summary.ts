@@ -1,0 +1,169 @@
+// The current-state summary: how the project works today, rebuilt by a pure
+// function from finished work items and current decisions, never written by
+// hand. A summary lists the facts and decisions it states (its STATES links),
+// so a summary built earlier is stale when one of them was superseded,
+// contradicted, or retracted since.
+
+import { compareCodeUnits } from "../canonical.js";
+import type { DecisionView, FactView } from "../projector.js";
+import { decisionsOf, type ProjectView, sectionOf } from "./view.js";
+
+/** The kinds of summary. */
+export const SUMMARY_KINDS = ["current-state"] as const;
+
+/** A summary kind. */
+export type SummaryKind = (typeof SUMMARY_KINDS)[number];
+
+/** A summary, and the decisions and facts it states. */
+export type Summary = {
+  kind: SummaryKind;
+  /** The finished work items it was built from, sorted. */
+  workItems: string[];
+  /** The decisions it states, sorted. */
+  decisions: string[];
+  /** The facts it states, sorted. */
+  facts: string[];
+  /** The summary as markdown. */
+  text: string;
+};
+
+/** Why a summary is stale. */
+export type StaleReason =
+  /** A decision it states is no longer current. `by` lists the current decisions that replace it. */
+  | { kind: "superseded"; decision: string; by: string[] }
+  /** A fact it states is contradicted by a visible fact. */
+  | { kind: "contradicted"; fact: string; by: string[] }
+  /** A decision or fact it states is gone: retracted, or no longer visible. */
+  | { kind: "gone"; id: string };
+
+/**
+ * Builds the current-state summary. It states every current decision, and
+ * the facts of finished work: their sections, the facts learned while doing
+ * their tasks, and the facts their current decisions are based on.
+ */
+export function buildSummary(view: ProjectView): Summary {
+  const closed = view.workItems
+    .filter((workItem) => workItem.status === "closed")
+    .sort((a, b) => (a.closed ?? 0) - (b.closed ?? 0) || compareCodeUnits(a.id, b.id));
+  const closedIds = new Set(closed.map((workItem) => workItem.id));
+  const current = view.decisions
+    .filter((decision) => decision.current)
+    .sort((a, b) => a.at - b.at || compareCodeUnits(a.id, b.id));
+  const taskWorkItem = new Map(view.tasks.map((task) => [task.id, task.workItem]));
+  const factsById = new Map(view.facts.map((fact) => [fact.id, fact]));
+  const stated = new Set<string>();
+  for (const fact of view.facts) {
+    const section = sectionOf(fact);
+    const task = view.links.factTask.get(fact.id);
+    const workItem = section?.workItem ?? (task === undefined ? null : taskWorkItem.get(task));
+    if (workItem !== null && workItem !== undefined && closedIds.has(workItem)) {
+      stated.add(fact.id);
+    }
+  }
+  for (const decision of current) {
+    for (const fact of view.links.decisionBasedOn.get(decision.id) ?? []) {
+      if (factsById.has(fact)) {
+        stated.add(fact);
+      }
+    }
+  }
+  const facts = [...stated].sort(compareCodeUnits);
+  const lines = ["# Current state", "", "## Decisions", ""];
+  lines.push(...(current.length === 0 ? ["None yet."] : current.map(decisionLine)));
+  lines.push("", "## Finished work", "");
+  if (closed.length === 0) {
+    lines.push("None yet.");
+  }
+  for (const workItem of closed) {
+    lines.push(`- ${oneLine(workItem.title)}`);
+    for (const decision of decisionsOf(view, workItem.id).filter((d) => d.current)) {
+      lines.push(`  - decided: ${oneLine(decision.choice)}`);
+    }
+  }
+  const factLines = facts
+    .map((id) => factsById.get(id))
+    .filter((fact): fact is FactView => fact !== undefined)
+    .sort((a, b) => a.at - b.at || compareCodeUnits(a.id, b.id))
+    .map((fact) => `- ${oneLine(fact.text)}${fact.estimate ? " (estimate)" : ""}`);
+  if (factLines.length > 0) {
+    lines.push("", "## Facts", "", ...factLines);
+  }
+  return {
+    kind: "current-state",
+    workItems: closed.map((workItem) => workItem.id).sort(compareCodeUnits),
+    decisions: current.map((decision) => decision.id).sort(compareCodeUnits),
+    facts,
+    text: `${lines.join("\n")}\n`,
+  };
+}
+
+/**
+ * Why `summary` is stale against the project as it is now: a decision it
+ * states was superseded, a fact it states is contradicted, or either is gone.
+ * Empty when the summary is current.
+ */
+export function summaryStaleness(
+  summary: Summary,
+  view: Pick<ProjectView, "decisions" | "facts" | "contradictions">,
+): StaleReason[] {
+  const reasons: StaleReason[] = [];
+  const decisions = new Map(view.decisions.map((decision) => [decision.id, decision]));
+  const facts = new Set(view.facts.map((fact) => fact.id));
+  for (const id of summary.decisions) {
+    const decision = decisions.get(id);
+    if (decision === undefined) {
+      reasons.push({ kind: "gone", id });
+    } else if (!decision.current) {
+      reasons.push({ kind: "superseded", decision: id, by: replacements(view, id) });
+    }
+  }
+  for (const id of summary.facts) {
+    if (!facts.has(id)) {
+      reasons.push({ kind: "gone", id });
+      continue;
+    }
+    const by = view.contradictions
+      .filter((contradiction) => contradiction.contradicts === id)
+      .map((contradiction) => contradiction.fact)
+      .sort(compareCodeUnits);
+    if (by.length > 0) {
+      reasons.push({ kind: "contradicted", fact: id, by });
+    }
+  }
+  return reasons;
+}
+
+// The current decisions that replace `id`, following chains of supersession.
+function replacements(view: Pick<ProjectView, "decisions">, id: string): string[] {
+  const found = new Set<string>();
+  const seen = new Set<string>([id]);
+  let frontier = [id];
+  while (frontier.length > 0) {
+    const next: string[] = [];
+    for (const decision of view.decisions) {
+      if (seen.has(decision.id) || !decision.supersedes.some((old) => frontier.includes(old))) {
+        continue;
+      }
+      seen.add(decision.id);
+      if (decision.current) {
+        found.add(decision.id);
+      }
+      next.push(decision.id);
+    }
+    frontier = next;
+  }
+  return [...found].sort(compareCodeUnits);
+}
+
+function decisionLine(decision: DecisionView): string {
+  return `- ${oneLine(decision.choice)} (${decision.author}, ${isoDate(decision.at)}): ${oneLine(decision.reason)}`;
+}
+
+function oneLine(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/** The UTC date of an epoch-millisecond time, as YYYY-MM-DD. */
+export function isoDate(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 10);
+}

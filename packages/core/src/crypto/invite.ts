@@ -3,19 +3,22 @@
 // derives the key that decrypts it. The bundle holds what a new device needs
 // to join with no other member online.
 
+import type { JsonValue } from "../canonical.js";
 import {
   blake2b256,
   CryptoFormatError,
   CryptoVerifyError,
   encodeFields,
   fromBase64Url,
-  fromUtf8,
+  parseDecryptedJson,
   toBase64Url,
 } from "./bytes.js";
-import { type CanonicalValue, canonicalBytes } from "./canonical.js";
+import { canonicalBytes } from "./canonical.js";
 import { AEAD_NONCE_BYTES } from "./envelope.js";
 import {
+  checkSigningKeyPair,
   deviceIdOf,
+  projectKeyId,
   SIGN_PUBLIC_KEY_BYTES,
   SIGN_SECRET_KEY_BYTES,
   type SigningKeyPair,
@@ -23,7 +26,14 @@ import {
 } from "./keys.js";
 import type { InviteEntry } from "./manifest.js";
 import { getSodium } from "./sodium.js";
-import { asRecord, checkBase64UrlId, checkEpoch, checkLength, checkString } from "./validate.js";
+import {
+  asRecord,
+  checkEpoch,
+  checkLength,
+  checkProjectId,
+  checkString,
+  checkTime,
+} from "./validate.js";
 
 /** How long an invite works unless the caller says otherwise: 7 days, in ms. */
 export const DEFAULT_INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -52,8 +62,10 @@ export interface InviteContents {
   readonly project: string;
   readonly epoch: number;
   readonly projectKey: Uint8Array;
+  /** The key ID of `projectKey`, recomputed on open. */
+  readonly keyId: string;
   /** The member list, as the caller passed it to `createInvite`. */
-  readonly members: CanonicalValue;
+  readonly members: JsonValue;
   /** The one-time key that signs the new member's `MemberAdded`. */
   readonly inviteKeys: SigningKeyPair;
   readonly expiresAt: number;
@@ -65,7 +77,8 @@ export interface CreateInviteInput {
   readonly project: string;
   readonly epoch: number;
   readonly projectKey: Uint8Array;
-  readonly members: CanonicalValue;
+  /** Any JSON value; it is encoded as canonical JSON. */
+  readonly members: JsonValue;
   /** ms since the Unix epoch. */
   readonly now: number;
   readonly ttlMs?: number;
@@ -80,27 +93,55 @@ export interface CreatedInvite {
   readonly manifestEntry: InviteEntry;
 }
 
+/** The random values one invite uses. Only tests pass these in, to get fixed bytes. */
+export interface InviteRandomness {
+  readonly secret: Uint8Array;
+  readonly inviteSeed: Uint8Array;
+  readonly nonce: Uint8Array;
+}
+
 export async function createInvite(input: CreateInviteInput): Promise<CreatedInvite> {
   const sodium = await getSodium();
-  checkBase64UrlId(input.project, "project");
+  const randomness = {
+    secret: sodium.randombytes_buf(INVITE_SECRET_BYTES),
+    inviteSeed: sodium.randombytes_buf(sodium.crypto_sign_SEEDBYTES),
+    nonce: sodium.randombytes_buf(AEAD_NONCE_BYTES),
+  };
+  try {
+    return await createInviteWith(input, randomness);
+  } finally {
+    sodium.memzero(randomness.secret);
+    sodium.memzero(randomness.inviteSeed);
+  }
+}
+
+/**
+ * `createInvite` with fixed randomness. Not exported from the package:
+ * known-answer tests use it to fix every byte of the bundle.
+ */
+export async function createInviteWith(
+  input: CreateInviteInput,
+  randomness: InviteRandomness,
+): Promise<CreatedInvite> {
+  const sodium = await getSodium();
+  checkProjectId(input.project);
   checkEpoch(input.epoch);
   checkLength(input.projectKey, SYMMETRIC_KEY_BYTES, "project key");
+  checkLength(randomness.secret, INVITE_SECRET_BYTES, "invite secret");
+  checkLength(randomness.nonce, AEAD_NONCE_BYTES, "nonce");
   const ttlMs = input.ttlMs ?? DEFAULT_INVITE_TTL_MS;
   if (!Number.isSafeInteger(ttlMs) || ttlMs <= 0) {
     throw new CryptoFormatError("ttlMs must be a positive integer");
   }
-  const expiresAt = input.now + ttlMs;
-  if (!Number.isSafeInteger(expiresAt)) {
-    throw new CryptoFormatError("invite expiry is out of range");
-  }
+  const expiresAt = checkTime(input.now + ttlMs, "invite expiry");
   const origin = siteOrigin(input.site);
 
-  const secret = sodium.randombytes_buf(INVITE_SECRET_BYTES);
-  const invite = sodium.crypto_sign_keypair();
-  const id = await inviteBundleId(secret);
-  const key = await bundleKey(secret);
+  const invite = sodium.crypto_sign_seed_keypair(randomness.inviteSeed);
+  const id = await inviteBundleId(randomness.secret);
+  const key = await bundleKey(randomness.secret);
+  let plaintext: Uint8Array | undefined;
   try {
-    const plaintext = canonicalBytes({
+    plaintext = canonicalBytes({
       v: INVITE_BUNDLE_VERSION,
       project: input.project,
       epoch: input.epoch,
@@ -110,37 +151,44 @@ export async function createInvite(input: CreateInviteInput): Promise<CreatedInv
       inviteSecretKey: await toBase64Url(invite.privateKey),
       expiresAt,
     });
-    const nonce = sodium.randombytes_buf(AEAD_NONCE_BYTES);
     const ciphertext = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
       plaintext,
       bundleAssociatedData(input.project, id),
       null,
-      nonce,
+      randomness.nonce,
       key,
     );
-    sodium.memzero(plaintext);
-    const link = `${origin}/#${JOIN_FRAGMENT_KEY}=${input.project}.${await toBase64Url(secret)}`;
+    const secretText = await toBase64Url(randomness.secret);
     return {
-      link,
+      link: `${origin}/#${JOIN_FRAGMENT_KEY}=${input.project}.${secretText}`,
       bundle: {
         v: INVITE_BUNDLE_VERSION,
         id,
-        nonce: await toBase64Url(nonce),
+        nonce: await toBase64Url(randomness.nonce),
         ciphertext: await toBase64Url(ciphertext),
       },
       manifestEntry: { key: await deviceIdOf(invite.publicKey), expiresAt, bundle: id },
     };
   } finally {
     sodium.memzero(key);
-    sodium.memzero(secret);
     sodium.memzero(invite.privateKey);
+    if (plaintext !== undefined) {
+      sodium.memzero(plaintext);
+    }
   }
 }
 
-/** Reads `#join=<projectId>.<inviteSecret>` from an invite link. */
-export async function parseInviteLink(
-  link: string,
-): Promise<{ readonly project: string; readonly secret: Uint8Array }> {
+export interface InviteLink {
+  readonly project: string;
+  readonly secret: Uint8Array;
+}
+
+/**
+ * Reads `#join=<projectId>.<inviteSecret>` from an invite link. The web app
+ * should clear the fragment with `history.replaceState` once it has read it,
+ * so the secret does not stay in the browser history.
+ */
+export async function parseInviteLink(link: string): Promise<InviteLink> {
   let url: URL;
   try {
     url = new URL(link);
@@ -156,7 +204,7 @@ export async function parseInviteLink(
     throw new CryptoFormatError("invite link fragment must be <projectId>.<inviteSecret>");
   }
   const [project, secretText] = parts as [string, string];
-  checkBase64UrlId(project, "project");
+  checkProjectId(project);
   const secret = await fromBase64Url(secretText, "invite secret", INVITE_SECRET_BYTES);
   return { project, secret };
 }
@@ -185,7 +233,7 @@ export interface OpenInviteInput {
  * confidentiality control: whoever holds the link and a copy of the bundle
  * can read the epoch's project key. Single use and expiry hold because the
  * relay accepts one event per invite key (`RelayGate.check`) and deletes the
- * bundle once the invite is spent or expired (`GateResult.bundle`,
+ * bundle once the invite is spent or expired (`RelayGateResult.bundle`,
  * `RelayGate.closedInvites`).
  */
 export async function openInviteBundle(input: OpenInviteInput): Promise<InviteContents> {
@@ -218,7 +266,7 @@ export async function openInviteBundle(input: OpenInviteInput): Promise<InviteCo
 
   let contents: Record<string, unknown>;
   try {
-    contents = asRecord(JSON.parse(fromUtf8(plaintext)), "invite contents");
+    contents = asRecord(parseDecryptedJson(plaintext, "invite contents"), "invite contents");
   } finally {
     sodium.memzero(plaintext);
   }
@@ -228,12 +276,12 @@ export async function openInviteBundle(input: OpenInviteInput): Promise<InviteCo
   if (contents.project !== input.project) {
     throw new CryptoVerifyError("invite is for another project");
   }
-  const expiresAt = contents.expiresAt;
-  if (typeof expiresAt !== "number" || !Number.isSafeInteger(expiresAt)) {
-    throw new CryptoFormatError("invite expiresAt must be an integer");
-  }
+  const expiresAt = checkTime(contents.expiresAt, "invite expiresAt");
   if (input.now >= expiresAt) {
     throw new CryptoVerifyError("invite expired");
+  }
+  if (!("members" in contents)) {
+    throw new CryptoFormatError("invite contents have no member list");
   }
   const publicKey = await fromBase64Url(
     contents.invitePublicKey,
@@ -245,29 +293,28 @@ export async function openInviteBundle(input: OpenInviteInput): Promise<InviteCo
     "inviteSecretKey",
     SIGN_SECRET_KEY_BYTES,
   );
-  const rebuilt = sodium.crypto_sign_seed_keypair(sodium.crypto_sign_ed25519_sk_to_seed(secretKey));
-  if (!sodium.memcmp(rebuilt.publicKey, publicKey)) {
-    throw new CryptoFormatError("invite public key does not match its secret key");
-  }
+  await checkSigningKeyPair(publicKey, secretKey);
+  const epoch = checkEpoch(contents.epoch);
+  const projectKey = await fromBase64Url(contents.projectKey, "projectKey", SYMMETRIC_KEY_BYTES);
   return {
     project: input.project,
-    epoch: checkEpoch(contents.epoch),
-    projectKey: await fromBase64Url(contents.projectKey, "projectKey", SYMMETRIC_KEY_BYTES),
-    members: (contents.members ?? null) as CanonicalValue,
+    epoch,
+    projectKey,
+    keyId: await projectKeyId(input.project, epoch, projectKey),
+    members: contents.members as JsonValue,
     inviteKeys: { publicKey, secretKey },
     expiresAt,
   };
 }
 
-function bundleKey(secret: Uint8Array): Promise<Uint8Array> {
+async function bundleKey(secret: Uint8Array): Promise<Uint8Array> {
   checkLength(secret, INVITE_SECRET_BYTES, "invite secret");
-  return getSodium().then((sodium) =>
-    sodium.crypto_kdf_derive_from_key(
-      SYMMETRIC_KEY_BYTES,
-      BUNDLE_KEY_SUBKEY_ID,
-      INVITE_KDF_CONTEXT,
-      secret,
-    ),
+  const sodium = await getSodium();
+  return sodium.crypto_kdf_derive_from_key(
+    SYMMETRIC_KEY_BYTES,
+    BUNDLE_KEY_SUBKEY_ID,
+    INVITE_KDF_CONTEXT,
+    secret,
   );
 }
 

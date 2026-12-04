@@ -1,0 +1,15 @@
+{
+  "note": "Test fixture only. The project key decrypts nothing but the sample events in event-log-v1.commons.hex.",
+  "projectKey": "oqodkHATysgTvWpXd0kQZH3eElbbYagKYn-1BCYRT8w",
+  "device": "0XirDjStkMuerYjBem7wMcgD_IBlfYK2uK7sLgrNQHg",
+  "eventIds": [
+    "147ebec2816dcb07ac1c0040b5907898912c45234054fd3fe33ff538e6814a9e",
+    "381a52b2ef3e5349da14175bc39ce6346a6f90a69582ee9cda69227839438d0b",
+    "68444cd06214083b73ce16947d0d2faf9d3ac6a8654601944cf4014227808c47",
+    "69ec1ebcd5f5f883a5410cb32d5e6592dd20b2da39f3fe1db9170e0c39bc0854",
+    "8d3505b17c6eeb1d3f6fae4eb14653ef4b508200bee2ca715ff2cc1b7d2d8a80",
+    "90b2ad7d542c2e03c0873654b7624970be05706356547e480c0f91660e1e4052",
+    "fbd8be93481dbd2f5573e71caa434df6db32398574749860f02ab93fce3b8691"
+  ],
+  "retracted": ["fbd8be93481dbd2f5573e71caa434df6db32398574749860f02ab93fce3b8691"]
+}

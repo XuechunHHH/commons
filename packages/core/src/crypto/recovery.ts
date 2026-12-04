@@ -1,27 +1,27 @@
 // The recovery code for a solo project. Shown once at creation, it encrypts
 // the device keys and project keys with a key derived through crypto_pwhash
 // (Argon2id). With the code and the recovery kit, a new device restores keys
-// that decrypt the project.
+// that decrypt the project. The kit holds the project keys it was sealed
+// with, so seal a new kit after each rotation.
 
 import {
   CryptoFormatError,
   CryptoVerifyError,
   encodeFields,
   fromBase64Url,
-  fromUtf8,
+  parseDecryptedJson,
   toBase64Url,
 } from "./bytes.js";
 import { canonicalBytes } from "./canonical.js";
 import { AEAD_NONCE_BYTES } from "./envelope.js";
 import {
   type DeviceKeys,
-  type ExportedDeviceKeys,
   exportDeviceKeys,
   importDeviceKeys,
   SYMMETRIC_KEY_BYTES,
 } from "./keys.js";
-import { getSodium } from "./sodium.js";
-import { asRecord, checkBase64UrlId, checkEpoch, checkLength } from "./validate.js";
+import { getSodium, type Sodium } from "./sodium.js";
+import { asRecord, checkEpoch, checkLength, checkProjectId, MAX_LIST_LENGTH } from "./validate.js";
 
 /** 20 random bytes: 160 bits, written as 32 base32 characters. */
 export const RECOVERY_CODE_BYTES = 20;
@@ -32,7 +32,8 @@ export const RECOVERY_KIT_VERSION = 1;
 const RECOVERY_CODE_GROUP = 4;
 const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 const RECOVERY_AD_TAG = "commons/recovery-kit/v1";
-const ARGON2ID = "argon2id13";
+/** The only key derivation a kit may name. */
+export const RECOVERY_KDF = "argon2id13";
 
 /** A project key the kit restores. */
 export interface RecoveredProjectKey {
@@ -44,12 +45,33 @@ export interface RecoveredProjectKey {
 /** What is stored next to the project. Safe to keep anywhere: only the code opens it. */
 export interface RecoveryKit {
   readonly v: 1;
-  readonly alg: "argon2id13";
+  readonly alg: typeof RECOVERY_KDF;
   readonly opslimit: number;
   readonly memlimit: number;
   readonly salt: string;
   readonly nonce: string;
   readonly ciphertext: string;
+}
+
+export interface SealRecoveryKitInput {
+  readonly code: string;
+  readonly device: DeviceKeys;
+  readonly projectKeys: readonly RecoveredProjectKey[];
+}
+
+export interface OpenRecoveryKitInput {
+  readonly code: string;
+  readonly kit: unknown;
+}
+
+export interface RecoveredKeys {
+  readonly device: DeviceKeys;
+  readonly projectKeys: RecoveredProjectKey[];
+}
+
+export interface RecoveryLimits {
+  readonly opslimit: number;
+  readonly memlimit: number;
 }
 
 /** A new recovery code, such as `ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567`. */
@@ -74,16 +96,7 @@ export function parseRecoveryCode(code: string): Uint8Array {
   if (text.length !== RECOVERY_CODE_CHARS) {
     throw new CryptoFormatError("recovery code has the wrong length");
   }
-  const bytes = base32Decode(text);
-  if (bytes.length !== RECOVERY_CODE_BYTES) {
-    throw new CryptoFormatError("recovery code has the wrong length");
-  }
-  return bytes;
-}
-
-export interface RecoveryLimits {
-  readonly opslimit: number;
-  readonly memlimit: number;
+  return base32Decode(text);
 }
 
 /** Argon2id cost for new kits: libsodium's interactive limits (2 passes, 64 MiB). */
@@ -95,11 +108,7 @@ export async function defaultRecoveryLimits(): Promise<RecoveryLimits> {
   };
 }
 
-export async function sealRecoveryKit(input: {
-  readonly code: string;
-  readonly device: DeviceKeys;
-  readonly projectKeys: readonly RecoveredProjectKey[];
-}): Promise<RecoveryKit> {
+export async function sealRecoveryKit(input: SealRecoveryKitInput): Promise<RecoveryKit> {
   const sodium = await getSodium();
   const limits = await defaultRecoveryLimits();
   const salt = sodium.randombytes_buf(sodium.crypto_pwhash_SALTBYTES);
@@ -112,20 +121,21 @@ export async function sealRecoveryKit(input: {
  * package: known-answer tests use it to fix every byte.
  */
 export async function sealRecoveryKitWith(
-  input: {
-    readonly code: string;
-    readonly device: DeviceKeys;
-    readonly projectKeys: readonly RecoveredProjectKey[];
-  },
+  input: SealRecoveryKitInput,
   params: RecoveryLimits & { readonly salt: Uint8Array; readonly nonce: Uint8Array },
 ): Promise<RecoveryKit> {
   const sodium = await getSodium();
-  await checkLimits(params);
+  assertLimits(sodium, params);
   checkLength(params.salt, sodium.crypto_pwhash_SALTBYTES, "salt");
   checkLength(params.nonce, AEAD_NONCE_BYTES, "nonce");
+  // Parse the code first, so a typo throws before any secret is in memory.
+  const codeBytes = parseRecoveryCode(input.code);
+  if (input.projectKeys.length > MAX_LIST_LENGTH) {
+    throw new CryptoFormatError(`a kit holds at most ${MAX_LIST_LENGTH} project keys`);
+  }
   const projectKeys = [];
   for (const entry of input.projectKeys) {
-    checkBase64UrlId(entry.project, "project");
+    checkProjectId(entry.project);
     checkEpoch(entry.epoch);
     checkLength(entry.key, SYMMETRIC_KEY_BYTES, "project key");
     projectKeys.push({
@@ -134,11 +144,12 @@ export async function sealRecoveryKitWith(
       key: await toBase64Url(entry.key),
     });
   }
+  const key = await deriveRecoveryKey(codeBytes, params.salt, params);
+  sodium.memzero(codeBytes);
   const plaintext = canonicalBytes({
-    device: { ...(await exportDeviceKeys(input.device)) },
+    device: await exportDeviceKeys(input.device),
     projectKeys,
   });
-  const key = await deriveRecoveryKey(parseRecoveryCode(input.code), params.salt, params);
   try {
     const ciphertext = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
       plaintext,
@@ -149,7 +160,7 @@ export async function sealRecoveryKitWith(
     );
     return {
       v: RECOVERY_KIT_VERSION,
-      alg: ARGON2ID,
+      alg: RECOVERY_KDF,
       opslimit: params.opslimit,
       memlimit: params.memlimit,
       salt: await toBase64Url(params.salt),
@@ -167,28 +178,26 @@ export async function sealRecoveryKitWith(
  * code or a changed kit, and `CryptoFormatError` on a malformed kit or one
  * whose Argon2id cost is outside the accepted range.
  */
-export async function openRecoveryKit(input: {
-  readonly code: string;
-  readonly kit: unknown;
-}): Promise<{ readonly device: DeviceKeys; readonly projectKeys: RecoveredProjectKey[] }> {
+export async function openRecoveryKit(input: OpenRecoveryKitInput): Promise<RecoveredKeys> {
   const sodium = await getSodium();
   const kit = asRecord(input.kit, "recovery kit");
-  if (kit.v !== RECOVERY_KIT_VERSION || kit.alg !== ARGON2ID) {
+  if (kit.v !== RECOVERY_KIT_VERSION || kit.alg !== RECOVERY_KDF) {
     throw new CryptoFormatError("unsupported recovery kit version");
   }
   const limits = { opslimit: kit.opslimit, memlimit: kit.memlimit };
-  await checkLimits(limits);
-  const valid = limits as RecoveryLimits;
+  assertLimits(sodium, limits);
   const salt = await fromBase64Url(kit.salt, "salt", sodium.crypto_pwhash_SALTBYTES);
   const nonce = await fromBase64Url(kit.nonce, "nonce", AEAD_NONCE_BYTES);
   const ciphertext = await fromBase64Url(kit.ciphertext, "ciphertext");
-  const key = await deriveRecoveryKey(parseRecoveryCode(input.code), salt, valid);
+  const codeBytes = parseRecoveryCode(input.code);
+  const key = await deriveRecoveryKey(codeBytes, salt, limits);
+  sodium.memzero(codeBytes);
   let plaintext: Uint8Array;
   try {
     plaintext = sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
       null,
       ciphertext,
-      recoveryAssociatedData(valid, salt),
+      recoveryAssociatedData(limits, salt),
       nonce,
       key,
     );
@@ -199,19 +208,19 @@ export async function openRecoveryKit(input: {
   }
   let contents: Record<string, unknown>;
   try {
-    contents = asRecord(JSON.parse(fromUtf8(plaintext)), "recovery contents");
+    contents = asRecord(parseDecryptedJson(plaintext, "recovery contents"), "recovery contents");
   } finally {
     sodium.memzero(plaintext);
   }
-  const device = await importDeviceKeys(contents.device as ExportedDeviceKeys);
-  if (!Array.isArray(contents.projectKeys)) {
+  const device = await importDeviceKeys(contents.device);
+  if (!Array.isArray(contents.projectKeys) || contents.projectKeys.length > MAX_LIST_LENGTH) {
     throw new CryptoFormatError("projectKeys must be an array");
   }
   const projectKeys: RecoveredProjectKey[] = [];
   for (const item of contents.projectKeys) {
     const entry = asRecord(item, "project key");
     projectKeys.push({
-      project: checkBase64UrlId(entry.project, "project"),
+      project: checkProjectId(entry.project),
       epoch: checkEpoch(entry.epoch),
       key: await fromBase64Url(entry.key, "key", SYMMETRIC_KEY_BYTES),
     });
@@ -219,54 +228,56 @@ export async function openRecoveryKit(input: {
   return { device, projectKeys };
 }
 
-/** Argon2id of the decoded code bytes, so formatting never changes the key. */
+/**
+ * Argon2id of the decoded code bytes, so formatting never changes the key.
+ * Leaves `codeBytes` as it is; the caller wipes it.
+ */
 export async function deriveRecoveryKey(
   codeBytes: Uint8Array,
   salt: Uint8Array,
   limits: RecoveryLimits,
 ): Promise<Uint8Array> {
   const sodium = await getSodium();
-  try {
-    return sodium.crypto_pwhash(
-      SYMMETRIC_KEY_BYTES,
-      codeBytes,
-      salt,
-      limits.opslimit,
-      limits.memlimit,
-      sodium.crypto_pwhash_ALG_ARGON2ID13,
-    );
-  } finally {
-    sodium.memzero(codeBytes);
-  }
+  return sodium.crypto_pwhash(
+    SYMMETRIC_KEY_BYTES,
+    codeBytes,
+    salt,
+    limits.opslimit,
+    limits.memlimit,
+    sodium.crypto_pwhash_ALG_ARGON2ID13,
+  );
 }
 
 /**
  * Accepts costs from libsodium's minimum up to its moderate limits, so a
  * planted kit cannot make a device spend gigabytes or hours on one attempt.
  */
-async function checkLimits(limits: { opslimit: unknown; memlimit: unknown }): Promise<void> {
-  const sodium = await getSodium();
-  const { opslimit, memlimit } = limits;
-  if (
-    typeof opslimit !== "number" ||
-    !Number.isSafeInteger(opslimit) ||
-    opslimit < sodium.crypto_pwhash_OPSLIMIT_MIN ||
-    opslimit > sodium.crypto_pwhash_OPSLIMIT_MODERATE
-  ) {
-    throw new CryptoFormatError("recovery kit opslimit is out of range");
-  }
-  if (
-    typeof memlimit !== "number" ||
-    !Number.isSafeInteger(memlimit) ||
-    memlimit < sodium.crypto_pwhash_MEMLIMIT_MIN ||
-    memlimit > sodium.crypto_pwhash_MEMLIMIT_MODERATE
-  ) {
-    throw new CryptoFormatError("recovery kit memlimit is out of range");
+function assertLimits(
+  sodium: Sodium,
+  limits: { readonly opslimit: unknown; readonly memlimit: unknown },
+): asserts limits is RecoveryLimits {
+  checkRange(
+    limits.opslimit,
+    sodium.crypto_pwhash_OPSLIMIT_MIN,
+    sodium.crypto_pwhash_OPSLIMIT_MODERATE,
+    "opslimit",
+  );
+  checkRange(
+    limits.memlimit,
+    sodium.crypto_pwhash_MEMLIMIT_MIN,
+    sodium.crypto_pwhash_MEMLIMIT_MODERATE,
+    "memlimit",
+  );
+}
+
+function checkRange(value: unknown, min: number, max: number, field: string): void {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min || value > max) {
+    throw new CryptoFormatError(`recovery kit ${field} is out of range`);
   }
 }
 
 function recoveryAssociatedData(limits: RecoveryLimits, salt: Uint8Array): Uint8Array {
-  return encodeFields(RECOVERY_AD_TAG, [ARGON2ID, limits.opslimit, limits.memlimit, salt]);
+  return encodeFields(RECOVERY_AD_TAG, [RECOVERY_KDF, limits.opslimit, limits.memlimit, salt]);
 }
 
 function base32Encode(bytes: Uint8Array): string {
@@ -274,7 +285,7 @@ function base32Encode(bytes: Uint8Array): string {
   let value = 0;
   let out = "";
   for (const byte of bytes) {
-    value = (value << 8) | byte;
+    value = ((value << 8) | byte) & 0xffff;
     bits += 8;
     while (bits >= 5) {
       out += BASE32_ALPHABET[(value >>> (bits - 5)) & 31];

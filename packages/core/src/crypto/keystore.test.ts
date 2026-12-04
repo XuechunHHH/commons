@@ -1,9 +1,10 @@
 import { IDBFactory } from "fake-indexeddb";
 import { describe, expect, it } from "vitest";
-import { CryptoFormatError, CryptoVerifyError } from "./bytes.js";
+import { CryptoFormatError, CryptoVerifyError, utf8 } from "./bytes.js";
 import { newMember, newProject, openTestEvent, sealTestEvent } from "./crypto.test-support.js";
-import { exportDeviceKeys, generateDeviceKeys, importDeviceKeys } from "./keys.js";
+import { exportDeviceKeys, generateDeviceKeys, importDeviceKeys, projectKeyId } from "./keys.js";
 import {
+  DEVICE_KEYS_SECRET,
   InMemorySecretStore,
   loadDeviceKeys,
   loadProjectKey,
@@ -13,45 +14,77 @@ import {
 import { IndexedDbSecretStore, SECRET_DB_NAME } from "./keystore-indexeddb.js";
 import {
   createRecoveryCode,
+  defaultRecoveryLimits,
+  deriveRecoveryKey,
   openRecoveryKit,
   parseRecoveryCode,
   sealRecoveryKit,
 } from "./recovery.js";
 
+function openDb(indexedDB: IDBFactory, name: string): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open(name);
+    open.onsuccess = () => resolve(open.result);
+    open.onerror = () => reject(open.error);
+  });
+}
+
+function read<T>(db: IDBDatabase, storeName: string, key: string): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const req = db.transaction(storeName, "readonly").objectStore(storeName).get(key);
+    req.onsuccess = () => resolve(req.result as T);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function write(db: IDBDatabase, storeName: string, key: string, value: unknown): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, "readwrite");
+    tx.objectStore(storeName).put(value, key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
 describe("device keys", () => {
   it("export and import round trip", async () => {
     const keys = await generateDeviceKeys();
-    const imported = await importDeviceKeys(await exportDeviceKeys(keys));
-    expect(imported).toEqual(keys);
+    expect(await importDeviceKeys(await exportDeviceKeys(keys))).toEqual(keys);
   });
 
   it("refuses keys whose public half does not match the secret half", async () => {
     const a = await exportDeviceKeys(await generateDeviceKeys());
     const b = await exportDeviceKeys(await generateDeviceKeys());
-    await expect(importDeviceKeys({ ...a, signPublicKey: b.signPublicKey })).rejects.toBeInstanceOf(
-      CryptoFormatError,
-    );
-    await expect(importDeviceKeys({ ...a, boxPublicKey: b.boxPublicKey })).rejects.toBeInstanceOf(
-      CryptoFormatError,
-    );
-    // The secret key embeds a copy of the public key; swapping both halves is caught too.
-    await expect(importDeviceKeys({ ...a, signSecretKey: b.signSecretKey })).rejects.toBeInstanceOf(
-      CryptoFormatError,
-    );
+    for (const mixed of [
+      { ...a, signPublicKey: b.signPublicKey },
+      { ...a, boxPublicKey: b.boxPublicKey },
+      // The secret key embeds a copy of the public key; swapping it is caught too.
+      { ...a, signSecretKey: b.signSecretKey },
+    ]) {
+      await expect(importDeviceKeys(mixed)).rejects.toBeInstanceOf(CryptoFormatError);
+    }
   });
 });
 
 describe("in-memory secret store", () => {
-  it("saves and loads device and project keys", async () => {
+  it("saves and loads device and project keys by key ID", async () => {
     const store = new InMemorySecretStore();
     const keys = await generateDeviceKeys();
-    const { project, keys: projectKeys } = await newProject();
+    const p = await newProject();
+    const key = p.keys.get(0) as Uint8Array;
+    const keyId = await projectKeyId(p.project, 0, key);
     expect(await loadDeviceKeys(store)).toBeUndefined();
     await saveDeviceKeys(store, keys);
-    await saveProjectKey(store, project, 0, projectKeys.get(0) as Uint8Array);
+    await saveProjectKey(store, p.project, 0, keyId, key);
     expect(await loadDeviceKeys(store)).toEqual(keys);
-    expect(await loadProjectKey(store, project, 0)).toEqual(projectKeys.get(0));
-    expect(await loadProjectKey(store, project, 1)).toBeUndefined();
+    expect(await loadProjectKey(store, p.project, 0, keyId)).toEqual(key);
+    expect(await loadProjectKey(store, p.project, 1, keyId)).toBeUndefined();
+  });
+
+  it("turns garbage stored device keys into a verify error", async () => {
+    const store = new InMemorySecretStore();
+    await store.put(DEVICE_KEYS_SECRET, utf8("not json"));
+    await expect(loadDeviceKeys(store)).rejects.toBeInstanceOf(CryptoVerifyError);
   });
 });
 
@@ -65,7 +98,7 @@ describe("IndexedDB secret store", () => {
 
     const second = new IndexedDbSecretStore({ indexedDB });
     expect(await loadDeviceKeys(second)).toEqual(keys);
-    await second.delete("device-keys");
+    await second.delete(DEVICE_KEYS_SECRET);
     expect(await loadDeviceKeys(second)).toBeUndefined();
     await second.close();
   });
@@ -77,21 +110,13 @@ describe("IndexedDB secret store", () => {
     await store.put("probe", secret);
     await store.close();
 
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const open = indexedDB.open(SECRET_DB_NAME);
-      open.onsuccess = () => resolve(open.result);
-      open.onerror = () => reject(open.error);
-    });
-    const read = <T>(storeName: string, key: string) =>
-      new Promise<T>((resolve, reject) => {
-        const req = db.transaction(storeName, "readonly").objectStore(storeName).get(key);
-        req.onsuccess = () => resolve(req.result as T);
-        req.onerror = () => reject(req.error);
-      });
-    const wrappingKey = await read<CryptoKey>("wrapping-key", "aes-gcm");
+    const db = await openDb(indexedDB, SECRET_DB_NAME);
+    const wrappingKey = await read<CryptoKey>(db, "wrapping-key", "aes-gcm");
     expect(wrappingKey.extractable).toBe(false);
-    await expect(crypto.subtle.exportKey("raw", wrappingKey)).rejects.toThrow();
-    const stored = await read<{ iv: Uint8Array; ciphertext: ArrayBuffer }>("secrets", "probe");
+    await expect(crypto.subtle.exportKey("raw", wrappingKey)).rejects.toThrow(
+      /not extractable|extractable/i,
+    );
+    const stored = await read<{ ciphertext: ArrayBuffer }>(db, "secrets", "probe");
     expect(new Uint8Array(stored.ciphertext)).not.toEqual(secret);
     expect(stored.ciphertext.byteLength).toBe(32 + 16);
     db.close();
@@ -102,32 +127,37 @@ describe("IndexedDB secret store", () => {
     const store = new IndexedDbSecretStore({ indexedDB, dbName: "swap" });
     await store.put("a", new Uint8Array([1, 2, 3]));
     await store.close();
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const open = indexedDB.open("swap");
-      open.onsuccess = () => resolve(open.result);
-      open.onerror = () => reject(open.error);
-    });
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction("secrets", "readwrite");
-      const secrets = tx.objectStore("secrets");
-      const req = secrets.get("a");
-      req.onsuccess = () => secrets.put(req.result, "b");
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
+    const db = await openDb(indexedDB, "swap");
+    await write(db, "secrets", "b", await read(db, "secrets", "a"));
     db.close();
     const reopened = new IndexedDbSecretStore({ indexedDB, dbName: "swap" });
-    await expect(reopened.get("b")).rejects.toThrow();
+    await expect(reopened.get("b")).rejects.toThrow("stored secret does not decrypt");
     expect(await reopened.get("a")).toEqual(new Uint8Array([1, 2, 3]));
+    await reopened.close();
+  });
+
+  it("refuses a stored wrapping key with other settings, such as an extractable one", async () => {
+    const indexedDB = new IDBFactory();
+    const store = new IndexedDbSecretStore({ indexedDB, dbName: "planted" });
+    await store.put("a", new Uint8Array([1]));
+    await store.close();
+    const db = await openDb(indexedDB, "planted");
+    const planted = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, [
+      "encrypt",
+      "decrypt",
+    ]);
+    await write(db, "wrapping-key", "aes-gcm", planted);
+    db.close();
+    const reopened = new IndexedDbSecretStore({ indexedDB, dbName: "planted" });
+    await expect(reopened.get("a")).rejects.toThrow("unexpected settings");
     await reopened.close();
   });
 });
 
 describe("recovery code", () => {
   it("restores keys that decrypt the project", async () => {
-    const p = await newProject();
     const ana = await newMember();
-    const devices = new Map([[ana.memberId, [ana.deviceId]]]);
+    const p = await newProject(ana);
     const sealed = await sealTestEvent(p, 0, ana.memberId, ana.keys.sign, { n: "solo" });
     const code = await createRecoveryCode();
     expect(code).toMatch(/^([A-Z2-7]{4}-){7}[A-Z2-7]{4}$/);
@@ -142,7 +172,7 @@ describe("recovery code", () => {
     const recovered = await openRecoveryKit({ code: typed, kit: JSON.parse(JSON.stringify(kit)) });
     expect(recovered.device).toEqual(ana.keys);
     const keys = new Map(recovered.projectKeys.map((entry) => [entry.epoch, entry.key]));
-    const opened = await openTestEvent(p.project, keys, devices, sealed.envelope, sealed.keyRecord);
+    const opened = await openTestEvent({ ...p, keys }, sealed.envelope, sealed.keyRecord);
     expect(opened.eventBytes).toEqual(sealed.eventBytes);
   }, 30_000);
 
@@ -150,16 +180,17 @@ describe("recovery code", () => {
     const ana = await newMember();
     const code = await createRecoveryCode();
     const kit = await sealRecoveryKit({ code, device: ana.keys, projectKeys: [] });
-    const other = await createRecoveryCode();
-    await expect(openRecoveryKit({ code: other, kit })).rejects.toBeInstanceOf(CryptoVerifyError);
+    await expect(openRecoveryKit({ code: await createRecoveryCode(), kit })).rejects.toThrow(
+      "wrong recovery code",
+    );
     await expect(
       openRecoveryKit({ code, kit: { ...kit, opslimit: kit.opslimit + 1 } }),
-    ).rejects.toBeInstanceOf(CryptoVerifyError);
-    await expect(
-      openRecoveryKit({ code, kit: { ...kit, memlimit: 2 ** 40 } }),
-    ).rejects.toBeInstanceOf(CryptoFormatError);
-    await expect(openRecoveryKit({ code, kit: { ...kit, opslimit: 1000 } })).rejects.toBeInstanceOf(
-      CryptoFormatError,
+    ).rejects.toThrow("wrong recovery code");
+    await expect(openRecoveryKit({ code, kit: { ...kit, memlimit: 2 ** 40 } })).rejects.toThrow(
+      "memlimit is out of range",
+    );
+    await expect(openRecoveryKit({ code, kit: { ...kit, opslimit: 1000 } })).rejects.toThrow(
+      "opslimit is out of range",
     );
   }, 30_000);
 
@@ -169,4 +200,11 @@ describe("recovery code", () => {
     expect(() => parseRecoveryCode("A".repeat(33))).toThrow(CryptoFormatError);
     expect(parseRecoveryCode("A".repeat(32))).toEqual(new Uint8Array(20));
   });
+
+  it("leaves the caller's code bytes as they are", async () => {
+    const codeBytes = parseRecoveryCode(await createRecoveryCode());
+    const copy = codeBytes.slice();
+    await deriveRecoveryKey(codeBytes, new Uint8Array(16), await defaultRecoveryLimits());
+    expect(codeBytes).toEqual(copy);
+  }, 30_000);
 });

@@ -6,9 +6,9 @@ import {
   PutObjectCommand,
   type S3Client,
 } from "@aws-sdk/client-s3";
-import { STORAGE_CONTRACT_CASES } from "@commons/core/storage";
+import { STORAGE_CONTRACT_CASES, StorageKeyError, StorageSizeError } from "@commons/core/storage";
 import { describe, expect, expectTypeOf, it } from "vitest";
-import { type S3Command, type S3Sender, s3Storage } from "./s3.js";
+import { DAY_MS, MAX_RETAIN_DAYS, type S3Command, type S3Sender, s3Storage } from "./s3.js";
 
 const BUCKET = "team-snapshots";
 
@@ -42,10 +42,19 @@ class FakeS3 implements S3Sender {
   async send(command: S3Command): Promise<unknown> {
     const input = command.input as { Bucket?: string };
     if (input.Bucket !== BUCKET) {
-      throw Object.assign(new Error("no such bucket"), { name: "NoSuchBucket" });
+      throw Object.assign(new Error("no such bucket"), {
+        name: "NoSuchBucket",
+        $metadata: { httpStatusCode: 404 },
+      });
     }
     if (command instanceof PutObjectCommand) {
-      const { Key, Body, ObjectLockMode, ObjectLockRetainUntilDate } = command.input;
+      const { Key, Body, IfNoneMatch, ObjectLockMode, ObjectLockRetainUntilDate } = command.input;
+      if (IfNoneMatch === "*" && this.current(String(Key)) !== undefined) {
+        throw Object.assign(new Error("precondition failed"), {
+          name: "PreconditionFailed",
+          $metadata: { httpStatusCode: 412 },
+        });
+      }
       this.#add(String(Key), {
         body: (Body as Uint8Array).slice(),
         ...(ObjectLockMode === undefined ? {} : { mode: ObjectLockMode }),
@@ -64,7 +73,7 @@ class FakeS3 implements S3Sender {
         });
       }
       const copy = object.body.slice();
-      return { Body: { transformToByteArray: async () => copy } };
+      return { ContentLength: copy.length, Body: { transformToByteArray: async () => copy } };
     }
     if (command instanceof ListObjectsV2Command) {
       const { Prefix = "", ContinuationToken } = command.input;
@@ -168,7 +177,7 @@ describe("s3Storage", () => {
     expect([...fake.versions.keys()].filter((key) => !key.startsWith("projects/"))).toEqual([]);
   });
 
-  it("locks envelopes, manifests, and ID lists, but never key records or heads", async () => {
+  it("locks envelopes, tombstones, manifests, and ID lists, but never key records or heads", async () => {
     const fake = new FakeS3(true);
     const storage = s3Storage({
       client: fake,
@@ -176,18 +185,18 @@ describe("s3Storage", () => {
       objectLock: { mode: "COMPLIANCE", retainDays: 30 },
       now: () => fake.time,
     });
-    for (const prefix of ["envelopes/", "manifests/", "ids/", "keys/", "heads/"]) {
+    for (const prefix of ["envelopes/", "retracted/", "manifests/", "ids/", "keys/", "heads/"]) {
       await storage.put(`${prefix}${ID}`, Uint8Array.of(1));
     }
     const lockOf = (prefix: string) => fake.current(`${prefix}${ID}`);
-    for (const prefix of ["envelopes/", "manifests/", "ids/"]) {
+    for (const prefix of ["envelopes/", "retracted/", "manifests/", "ids/"]) {
       expect(lockOf(prefix)?.mode).toBe("COMPLIANCE");
-      expect(lockOf(prefix)?.until?.getTime()).toBe(fake.time + 30 * 86_400_000);
+      expect(lockOf(prefix)?.until?.getTime()).toBe(fake.time + 30 * DAY_MS);
     }
     expect(lockOf("keys/")?.mode).toBeUndefined();
     expect(lockOf("heads/")?.mode).toBeUndefined();
-    // A locked version cannot be removed, so deleting a manifest fails loudly.
-    await expect(storage.delete(`manifests/${ID}`)).rejects.toThrow(/locked/);
+    // Only key records can be deleted at all.
+    await expect(storage.delete(`manifests/${ID}`)).rejects.toThrow(StorageKeyError);
   });
 
   it("retraction on a versioned bucket leaves no version of the key record", async () => {
@@ -228,6 +237,53 @@ describe("s3Storage", () => {
     await expect(storage.delete(`keys/${ID}`)).rejects.toThrow(/locked/);
   });
 
+  it("does not stack a new version on a locked key", async () => {
+    const fake = new FakeS3(true);
+    const storage = s3Storage({
+      client: fake,
+      bucket: BUCKET,
+      objectLock: { mode: "COMPLIANCE", retainDays: 30 },
+      now: () => fake.time,
+    });
+    await storage.put(`manifests/${ID}`, Uint8Array.of(1));
+    await storage.put(`manifests/${ID}`, Uint8Array.of(2));
+    expect(fake.versions.get(`manifests/${ID}`)).toHaveLength(1);
+    expect(await storage.get(`manifests/${ID}`)).toEqual(Uint8Array.of(1));
+    // Heads are not locked, so they still move.
+    await storage.put("heads/laptop", Uint8Array.of(1));
+    await storage.put("heads/laptop", Uint8Array.of(2));
+    expect(await storage.get("heads/laptop")).toEqual(Uint8Array.of(2));
+  });
+
+  it("treats a missing bucket as an error, not as empty storage", async () => {
+    const storage = s3Storage({ client: new FakeS3(), bucket: "other-bucket" });
+    await expect(storage.get("heads/laptop")).rejects.toThrow(/no such bucket/);
+  });
+
+  it("refuses a response with no body", async () => {
+    const client: S3Sender = { send: async () => ({}) };
+    const storage = s3Storage({ client, bucket: BUCKET });
+    await expect(storage.get("heads/laptop")).rejects.toThrow(/no body/);
+  });
+
+  it("checks the length the store reports before reading the body", async () => {
+    let read = false;
+    const client: S3Sender = {
+      send: async () => ({
+        ContentLength: 10_000,
+        Body: {
+          transformToByteArray: async () => {
+            read = true;
+            return new Uint8Array(10_000);
+          },
+        },
+      }),
+    };
+    const storage = s3Storage({ client, bucket: BUCKET });
+    await expect(storage.get("heads/laptop")).rejects.toThrow(StorageSizeError);
+    expect(read).toBe(false);
+  });
+
   it("passes on errors other than a missing key", async () => {
     const storage = s3Storage({ client: new FakeS3(), bucket: "other-bucket" });
     await expect(storage.get(`keys/${ID}`)).rejects.toThrow(/no such bucket/);
@@ -239,7 +295,7 @@ describe("s3Storage", () => {
     for (const prefix of ["../", "a", "/a/", "a//"]) {
       expect(() => s3Storage({ client, bucket: BUCKET, prefix })).toThrow(TypeError);
     }
-    for (const retainDays of [0, 1.5, Number.NaN]) {
+    for (const retainDays of [0, 1.5, Number.NaN, MAX_RETAIN_DAYS + 1]) {
       expect(() =>
         s3Storage({ client, bucket: BUCKET, objectLock: { mode: "GOVERNANCE", retainDays } }),
       ).toThrow(RangeError);
