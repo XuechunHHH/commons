@@ -34,20 +34,23 @@ async function writeHistory() {
   const storage = memoryStorage();
   const hours = await sampleHistory();
   const known: string[] = [];
+  let lastHead: string | null = null;
   for (const [hour, events] of hours.entries()) {
     for (const { event, id } of events) {
       await storeEnvelope(storage, id, fakeSeal(event));
       await storeKeyRecord(storage, id, UTF8.encode("key"));
       known.push(id);
     }
-    await writeSnapshot({
+    const written = await writeSnapshot({
       storage,
       project: TEST_PROJECT,
       at: TEST_EPOCH_MS + hour * HOUR_MS,
       eventIds: known,
       signer: fakeSigner("laptop"),
       hash: SHA256,
+      lastHead,
     });
+    lastHead = written.latest?.hash ?? null;
   }
   const chain = await verifyChain({
     storage,

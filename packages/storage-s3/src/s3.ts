@@ -3,15 +3,27 @@
 // credentials itself. Every object it stores is already encrypted (envelopes
 // and key records) or holds only hashes (manifests, ID lists, heads).
 //
-// With Object Lock, the objects that must never change (envelopes,
-// manifests, and ID lists) are written with a retention date, so not even
-// the bucket's owner can delete or overwrite them before it. Key records and
-// heads are never locked: retraction deletes key records, and heads move.
+// Object Lock needs a versioned bucket, and it protects versions, not keys.
+// With it on, envelopes, manifests, and ID lists are written with a retention
+// date: in COMPLIANCE mode no one, the bucket owner included, can delete or
+// replace a locked version before that date; in GOVERNANCE mode users with
+// the bypass permission can. A later put or delete still adds a new version
+// or a delete marker that readers see, and the hash checks in core catch a
+// changed manifest or ID list. Key records and heads are never locked.
+//
+// On a versioned bucket, a delete without a version ID only hides the object
+// behind a delete marker. So `delete` removes every version of the key, and
+// fails if any is left, because retraction must leave no readable copy of a
+// key record. That needs `s3:ListBucketVersions` and `s3:DeleteObjectVersion`.
+// A bucket whose default retention locks every object would lock key records
+// too; their delete then fails rather than reporting a retraction that did
+// not happen.
 
 import {
   DeleteObjectCommand,
   GetObjectCommand,
   ListObjectsV2Command,
+  ListObjectVersionsCommand,
   type ObjectLockMode,
   PutObjectCommand,
 } from "@aws-sdk/client-s3";
@@ -27,6 +39,7 @@ export type S3Command =
   | PutObjectCommand
   | GetObjectCommand
   | ListObjectsV2Command
+  | ListObjectVersionsCommand
   | DeleteObjectCommand;
 
 /** The part of an S3Client the plugin uses. A real S3Client fits it. */
@@ -75,6 +88,13 @@ function isMissing(error: unknown): boolean {
 }
 
 type GetOutput = { Body?: { transformToByteArray(): Promise<Uint8Array> } };
+type VersionsOutput = {
+  Versions?: { Key?: string; VersionId?: string }[];
+  DeleteMarkers?: { Key?: string; VersionId?: string }[];
+  IsTruncated?: boolean;
+  NextKeyMarker?: string;
+  NextVersionIdMarker?: string;
+};
 type ListOutput = {
   Contents?: { Key?: string }[];
   IsTruncated?: boolean;
@@ -161,9 +181,48 @@ export function s3Storage(options: S3StorageOptions): SnapshotStorage {
     },
     async delete(key) {
       parseStorageKey(key);
-      await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: base + key }));
+      const target = base + key;
+      const versionIds = await listVersionIds(client, bucket, target);
+      if (versionIds.length === 0) {
+        // An unversioned store that lists no versions: a plain delete removes the object.
+        await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: target }));
+        return;
+      }
+      for (const VersionId of versionIds) {
+        await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: target, VersionId }));
+      }
+      if ((await listVersionIds(client, bucket, target)).length > 0) {
+        throw new Error(`a version of ${key} is still stored after deleting every version`);
+      }
     },
   };
+}
+
+// Every version and delete marker of exactly `target`, across pages.
+async function listVersionIds(client: S3Sender, bucket: string, target: string) {
+  const ids: string[] = [];
+  let keyMarker: string | undefined;
+  let versionMarker: string | undefined;
+  let truncated = false;
+  do {
+    const output = (await client.send(
+      new ListObjectVersionsCommand({
+        Bucket: bucket,
+        Prefix: target,
+        ...(keyMarker === undefined ? {} : { KeyMarker: keyMarker }),
+        ...(versionMarker === undefined ? {} : { VersionIdMarker: versionMarker }),
+      }),
+    )) as VersionsOutput;
+    for (const entry of [...(output.Versions ?? []), ...(output.DeleteMarkers ?? [])]) {
+      if (entry.Key === target && entry.VersionId !== undefined) {
+        ids.push(entry.VersionId);
+      }
+    }
+    truncated = output.IsTruncated === true;
+    keyMarker = output.NextKeyMarker;
+    versionMarker = output.NextVersionIdMarker;
+  } while (truncated);
+  return ids;
 }
 
 function isStorageKey(key: string, prefix: StoragePrefix): boolean {

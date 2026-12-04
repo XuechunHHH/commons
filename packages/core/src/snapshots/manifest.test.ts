@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { canonicalJson } from "../canonical.js";
 import { memoryStorage } from "../storage/memory.js";
-import { envelopeKey, keyRecordKey, type SnapshotStorage } from "../storage/storage.js";
+import { envelopeKey, headKey, keyRecordKey, type SnapshotStorage } from "../storage/storage.js";
 import { TEST_EPOCH_MS, TEST_PROJECT } from "../test-support.js";
 import { type HashFunction, SHA256, toHex } from "./hash.js";
 import {
@@ -31,6 +31,7 @@ const signer = fakeSigner(DEVICE);
 async function writeHistory(storage: SnapshotStorage = memoryStorage()) {
   const hours = await sampleHistory();
   const known: string[] = [];
+  let lastHead: string | null = null;
   for (const [hour, events] of hours.entries()) {
     for (const { event, id } of events) {
       await storeEnvelope(storage, id, fakeSeal(event));
@@ -44,13 +45,18 @@ async function writeHistory(storage: SnapshotStorage = memoryStorage()) {
       eventIds: known,
       signer,
       hash: SHA256,
+      lastHead,
     });
     expect(result.written).toBe(true);
+    lastHead = result.latest?.hash ?? null;
   }
-  return { storage, hours, ids: known };
+  return { storage, hours, ids: known, lastHead };
 }
 
-const verify = (storage: SnapshotStorage, options: { checkEventIds?: boolean } = {}) =>
+const verify = (
+  storage: SnapshotStorage,
+  options: { checkEventIds?: boolean; knownHead?: string } = {},
+) =>
   verifyChain({
     storage,
     project: TEST_PROJECT,
@@ -93,7 +99,7 @@ describe("writeSnapshot and verifyChain", () => {
   });
 
   it("writes nothing in a quiet hour", async () => {
-    const { storage, ids } = await writeHistory();
+    const { storage, ids, lastHead } = await writeHistory();
     const before = await Promise.all(
       (["manifests/", "ids/", "envelopes/", "heads/"] as const).map((p) => storage.list(p)),
     );
@@ -104,6 +110,7 @@ describe("writeSnapshot and verifyChain", () => {
       eventIds: [...ids].reverse(),
       signer,
       hash: SHA256,
+      lastHead,
     });
     expect(result.written).toBe(false);
     expect(result.latest?.manifest.at).toBe("2026-12-04T02:00:00Z");
@@ -124,7 +131,7 @@ describe("writeSnapshot and verifyChain", () => {
   });
 
   it("refuses a second manifest for the same hour, or an earlier one", async () => {
-    const { storage, ids } = await writeHistory();
+    const { storage, ids, lastHead } = await writeHistory();
     for (const hour of [2, 1]) {
       await expect(
         writeSnapshot({
@@ -134,13 +141,14 @@ describe("writeSnapshot and verifyChain", () => {
           eventIds: [...ids, "f".repeat(64)],
           signer,
           hash: SHA256,
+          lastHead,
         }),
       ).rejects.toThrow(SnapshotWriteError);
     }
   });
 
   it("refuses to drop an event of the previous manifest", async () => {
-    const { storage, ids } = await writeHistory();
+    const { storage, ids, lastHead } = await writeHistory();
     await expect(
       writeSnapshot({
         storage,
@@ -149,6 +157,7 @@ describe("writeSnapshot and verifyChain", () => {
         eventIds: [...ids.slice(1), "f".repeat(64)],
         signer,
         hash: SHA256,
+        lastHead,
       }),
     ).rejects.toThrow(SnapshotWriteError);
   });
@@ -167,6 +176,7 @@ describe("writeSnapshot and verifyChain", () => {
           eventIds: [],
           signer: fakeSigner(device),
           hash: SHA256,
+          lastHead: null,
         }),
       ).rejects.toThrow(SnapshotWriteError);
     }
@@ -181,6 +191,7 @@ describe("writeSnapshot and verifyChain", () => {
       eventIds: ids.slice(0, 2),
       signer: fakeSigner("phone"),
       hash: SHA256,
+      lastHead: null,
     });
     expect(await listDevices(storage)).toEqual([DEVICE, "phone"]);
     expect(await verify(storage)).toHaveLength(3);
@@ -281,6 +292,53 @@ describe("the chain check fails on any change", () => {
       await storage.put(`manifests/${key}`, bytes);
       await expect(loadManifest(storage, key, SHA256)).rejects.toThrow(SnapshotIntegrityError);
     }
+  });
+});
+
+describe("a head someone moved is caught", () => {
+  it("refuses to write on a head moved back, deleted, or forged", async () => {
+    const { storage, ids, lastHead } = await writeHistory();
+    const [first] = await verify(storage);
+    const next = {
+      storage,
+      project: TEST_PROJECT,
+      at: TEST_EPOCH_MS + 5 * HOUR_MS,
+      eventIds: [...ids, "f".repeat(64)],
+      signer,
+      hash: SHA256,
+      lastHead,
+    };
+    // Moved back to the first manifest.
+    await storage.put(headKey(DEVICE), UTF8.encode(first?.hash as string));
+    await expect(writeSnapshot(next)).rejects.toThrow(/not the last manifest it wrote/);
+    // Deleted.
+    await storage.delete(headKey(DEVICE));
+    await expect(writeSnapshot(next)).rejects.toThrow(/not the last manifest it wrote/);
+    // A device that has written nothing refuses a head it did not write.
+    await storage.put(headKey(DEVICE), UTF8.encode(lastHead as string));
+    await expect(writeSnapshot({ ...next, lastHead: null })).rejects.toThrow(
+      /not the last manifest it wrote/,
+    );
+    // Put back, the write goes ahead and links to the real head.
+    const result = await writeSnapshot(next);
+    expect(result.latest?.manifest.prev).toBe(lastHead);
+  });
+
+  it("verifyChain fails when the chain no longer holds a known head", async () => {
+    const { storage, lastHead } = await writeHistory();
+    const [first] = await verify(storage);
+    expect(await verify(storage, { knownHead: lastHead as string })).toHaveLength(3);
+    expect(await verify(storage, { knownHead: first?.hash as string })).toHaveLength(3);
+    await storage.put(headKey(DEVICE), UTF8.encode(first?.hash as string));
+    // Without a known head, the shorter chain still verifies: the head is not signed.
+    expect(await verify(storage)).toHaveLength(1);
+    await expect(verify(storage, { knownHead: lastHead as string })).rejects.toThrow(
+      /no longer holds/,
+    );
+    await storage.delete(headKey(DEVICE));
+    await expect(verify(storage, { knownHead: lastHead as string })).rejects.toThrow(
+      /no longer holds/,
+    );
   });
 });
 

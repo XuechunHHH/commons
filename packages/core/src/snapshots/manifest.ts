@@ -242,6 +242,15 @@ export type WriteSnapshotOptions = {
   eventIds: Iterable<string>;
   signer: ManifestSigner;
   hash: HashFunction;
+  /**
+   * The hash of the last manifest this device wrote for the project, or null
+   * if it has written none. The device keeps it locally, outside the
+   * storage, and saves `latest.hash` after each write. The head in storage
+   * is not signed, so this is how a head that someone moved back, deleted,
+   * or pointed at a forged manifest is caught before the device signs on
+   * top of it.
+   */
+  lastHead: string | null;
 };
 
 /** What `writeSnapshot` did. */
@@ -258,6 +267,11 @@ export type WriteSnapshotResult = {
  * manifest, then moves the device's head, so the head never points at
  * something missing.
  *
+ * Store each event's envelope and key record with `storeEnvelope` and
+ * `storeKeyRecord` first: this writes only the ID list, the manifest, and
+ * the head.
+ *
+ * Throws SnapshotIntegrityError if the head in storage is not `lastHead`.
  * Throws SnapshotWriteError if the device already wrote a manifest for this
  * hour or a later one, or if the events leave out any event in its previous
  * manifest: events are never removed, so that would rewrite history.
@@ -274,6 +288,11 @@ export async function writeSnapshot(options: WriteSnapshotOptions): Promise<Writ
   }
   const root = await merkleRoot(ids, hash);
   const headHash = await readHead(storage, signer.device);
+  if (headHash !== (options.lastHead ?? undefined)) {
+    throw new SnapshotIntegrityError(
+      `the head of device ${signer.device} in storage is not the last manifest it wrote`,
+    );
+  }
   let prev: SnapshotEntry | undefined;
   if (headHash !== undefined) {
     const manifest = await loadManifest(storage, headHash, hash);
@@ -335,6 +354,13 @@ export type VerifyChainOptions = {
    * and that no event is dropped from one manifest to the next. Default true.
    */
   checkEventIds?: boolean;
+  /**
+   * A manifest hash of this device's chain that the caller saw before, such
+   * as the head it verified last time, kept outside the storage. The head in
+   * storage is not signed, so without this a head moved back to an older
+   * manifest, or deleted, gives a shorter chain that still verifies.
+   */
+  knownHead?: string;
 };
 
 /**
@@ -342,8 +368,12 @@ export type VerifyChainOptions = {
  * returns the manifests oldest first. Throws SnapshotIntegrityError if any
  * manifest is missing, does not match its hash, is signed badly, belongs to
  * another project or device, is not later than the one before it, or (with
- * `checkEventIds`) has an ID list that does not match or drops an event.
- * A device with no head has an empty chain.
+ * `checkEventIds`) has an ID list that does not match or drops an event,
+ * or if the chain does not hold `knownHead`. A device with no head has an
+ * empty chain.
+ *
+ * Without `knownHead`, a head moved back to an older manifest of the same
+ * chain is not detected: the head is not signed.
  */
 export async function verifyChain(options: VerifyChainOptions): Promise<SnapshotEntry[]> {
   const { storage, project, device, hash, verifier } = options;
@@ -372,6 +402,11 @@ export async function verifyChain(options: VerifyChainOptions): Promise<Snapshot
     }
     newestFirst.push({ hash: next, manifest });
     next = manifest.prev ?? undefined;
+  }
+  if (options.knownHead !== undefined && !seen.has(options.knownHead)) {
+    throw new SnapshotIntegrityError(
+      `the chain of device ${device} no longer holds manifest ${options.knownHead}`,
+    );
   }
   const chain = newestFirst.reverse();
   if (checkEventIds) {
