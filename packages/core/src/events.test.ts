@@ -41,7 +41,9 @@ const OTHER_ID = "a".repeat(64);
 const SIGN_KEY = `${"A".repeat(42)}E`;
 const BOX_KEY = `${"B".repeat(42)}A`;
 const KEY_ID = `${"C".repeat(42)}w`;
-const DEVICE = { sign: SIGN_KEY, box: BOX_KEY };
+// A well-formed 64-byte signature (86 characters); the schema checks its shape only.
+const PROOF = `${"P".repeat(85)}A`;
+const DEVICE = { sign: SIGN_KEY, box: BOX_KEY, proof: PROOF };
 
 function issuesOf(input: unknown): string[] {
   try {
@@ -140,6 +142,11 @@ describe("parseEvent", () => {
         }),
       ),
     ).toEqual(["body.device.sign: must be a 32-byte base64url public key"]);
+    expect(
+      issuesOf(
+        withBody(added, { member: "bob", name: "Bob", device: { ...DEVICE, proof: "short" } }),
+      ),
+    ).toEqual(["body.device.proof: must be a 64-byte base64url signature"]);
     const device = makeEvent("DeviceAdded", { member: TEST_CREATOR, device: DEVICE });
     expect(issuesOf(withBody(device, { member: "bob", device: DEVICE }))).toEqual([
       "body.member: a device is added by its own member",

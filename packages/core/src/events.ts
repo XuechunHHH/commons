@@ -125,9 +125,19 @@ const entityIds = z.array(entityId).min(1).max(MAX_LIST_LENGTH);
  */
 export const PUBLIC_KEY_PATTERN = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 
+/** A 64-byte Ed25519 signature as unpadded base64url: 86 characters. */
+export const SIGNATURE_PATTERN = /^[A-Za-z0-9_-]{85}[AQgw]$/;
+
 const publicKey = z.string().regex(PUBLIC_KEY_PATTERN, "must be a 32-byte base64url public key");
-/** A device's two public keys. Its ID is `sign`. */
-const deviceKeys = z.strictObject({ sign: publicKey, box: publicKey });
+/**
+ * A device's two public keys and its proof that it holds the signing key
+ * (LLD-05 `proveDeviceKeys`). Its ID is `sign`.
+ */
+const deviceKeys = z.strictObject({
+  sign: publicKey,
+  box: publicKey,
+  proof: z.string().regex(SIGNATURE_PATTERN, "must be a 64-byte base64url signature"),
+});
 
 const source = z.strictObject({
   kind: z.enum(SOURCE_KINDS),
@@ -135,16 +145,19 @@ const source = z.strictObject({
 });
 
 const bodies = {
-  // `device` is the member's first device. LLD-05 requires it on a
-  // MemberAdded that admits a member to a synced project: the member ID must
-  // be the hash of `device.sign`, and an invite-signed MemberAdded must name
-  // its own author as `member`. A local-only project may leave it out.
+  // `device` is the member's first device, with its proof of holding the key.
+  // LLD-05 requires it on a MemberAdded that admits a member to a synced
+  // project: the member ID must be the hash of `device.sign`, and an
+  // invite-signed MemberAdded must name its own author as `member`. A
+  // local-only project may leave it out.
   MemberAdded: z.strictObject({ member: memberId, name, device: deviceKeys.optional() }),
   // Another device of `member`, signed by one of the member's current
   // devices, so its author is the member.
   DeviceAdded: z.strictObject({ member: memberId, device: deviceKeys }),
-  // Stops `device` from signing from `fromEpoch` on: the epoch of the
-  // KeyRotated that removes it. Its author is the member or the creator.
+  // Stops `device` from signing from `fromEpoch` on. LLD-05 accepts it only
+  // when it is sealed in `fromEpoch` itself, after the KeyRotated to that
+  // epoch, by the member or an admin of that epoch's manifest; the graph
+  // records it as a claim (see the Projector).
   DeviceRemoved: z.strictObject({
     member: memberId,
     device: publicKey,

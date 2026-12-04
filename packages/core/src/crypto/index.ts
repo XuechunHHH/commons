@@ -8,6 +8,7 @@
 // `deviceKeysFromSeeds`) are not exported here.
 
 export { CryptoFormatError, CryptoVerifyError } from "./bytes.js";
+export { type ProvenDeviceKeys, proveDeviceKeys, verifyDeviceProof } from "./device-proof.js";
 export { DeviceRegistry } from "./devices.js";
 export {
   AEAD_NONCE_BYTES,

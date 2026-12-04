@@ -34,12 +34,13 @@ import {
   fromBase64Url,
   parseDecryptedJson,
 } from "./bytes.js";
+import { verifyDeviceProof } from "./device-proof.js";
 import { DeviceRegistry } from "./devices.js";
 import type { SignerKind } from "./envelope.js";
 import { memberIdOf, SIGN_PUBLIC_KEY_BYTES } from "./keys.js";
 import { manifestHash, type RelayManifest, verifyManifest } from "./manifest.js";
 import { verifyKeyRotation } from "./rotation.js";
-import { checkEpoch, checkProjectId } from "./validate.js";
+import { checkProjectId } from "./validate.js";
 
 /** A membership event as `openEnvelope` opened it. */
 export interface MembershipRecord {
@@ -66,7 +67,7 @@ const MEMBERSHIP_KINDS = new Set(["MemberAdded", "DeviceAdded", "DeviceRemoved",
  */
 export async function isInviteMemberAdded(
   eventBytes: Uint8Array,
-  signer: { readonly author: string },
+  signer: { readonly author: string; readonly device: string },
 ): Promise<boolean> {
   let event: Event;
   try {
@@ -80,7 +81,9 @@ export async function isInviteMemberAdded(
   return (
     event.author === signer.author &&
     event.body.member === signer.author &&
-    (await memberIdFromKey(event.body.device.sign)) === event.body.member
+    event.body.device.sign !== signer.device &&
+    (await memberIdFromKey(event.body.device.sign)) === event.body.member &&
+    (await verifyDeviceProof(event.project, event.body.member, event.body.device))
   );
 }
 
@@ -201,7 +204,9 @@ export class MembershipLog {
     if (event.project !== this.#project) {
       return refused("event is for another project");
     }
-    checkEpoch(record.epoch);
+    if (!Number.isSafeInteger(record.epoch) || record.epoch < 0) {
+      return refused("the record's epoch is not a non-negative integer");
+    }
     if (this.#applied.has(record.id)) {
       return { applied: true };
     }
@@ -236,18 +241,32 @@ export class MembershipLog {
     if (device === undefined) {
       return refused("MemberAdded has no device keys");
     }
-    if (event.author !== member || (await memberIdFromKey(device.sign)) !== member) {
-      return refused("member ID is not its author or not the hash of its device key");
+    if (event.author !== member) {
+      return refused("MemberAdded must be written by the member it adds");
+    }
+    if ((await memberIdFromKey(device.sign)) !== member) {
+      return refused("member ID is not the hash of the device's signing key");
+    }
+    if (!(await verifyDeviceProof(this.#project, member, device))) {
+      return refused("the device's proof of holding its key does not verify");
+    }
+    if (this.#isInviteKey(device.sign)) {
+      return refused("an invite key cannot become a device");
     }
     if (record.via === "invite") {
       if (this.registry.authorize(member, record.device, record.epoch) !== "invite") {
-        return refused("invite key is not open for this epoch");
+        return refused("invite is spent, for another epoch, or not an invite");
       }
-      this.registry.spendInvite(record.device);
     } else if (record.device !== device.sign || !this.#listedIn(device.sign, record.epoch)) {
       return refused("MemberAdded is signed by neither an invite nor its own listed device");
     }
-    this.registry.addDevice(member, device.sign, record.epoch);
+    const added = this.#addDevice(member, device.sign, record.epoch);
+    if (added !== undefined) {
+      return added;
+    }
+    if (record.via === "invite") {
+      this.registry.spendInvite(record.device);
+    }
     this.#boxKeys.set(device.sign, device.box);
     return { applied: true };
   }
@@ -260,76 +279,102 @@ export class MembershipLog {
     if ((await this.authorize(member, record.device, record.epoch)) !== "device") {
       return refused("DeviceAdded is not signed by a current device of the member");
     }
-    if (this.registry.memberOf(record.device) === undefined) {
-      this.registry.addDevice(member, record.device, record.epoch);
+    if (!(await verifyDeviceProof(this.#project, member, device))) {
+      return refused("the device's proof of holding its key does not verify");
     }
+    if (this.#isInviteKey(device.sign)) {
+      return refused("an invite key cannot become a device");
+    }
+    if (this.registry.memberOf(record.device) === undefined) {
+      const signer = this.#addDevice(member, record.device, record.epoch);
+      if (signer !== undefined) {
+        return signer;
+      }
+    }
+    const added = this.#addDevice(member, device.sign, record.epoch);
+    if (added !== undefined) {
+      return added;
+    }
+    this.#boxKeys.set(device.sign, device.box);
+    return { applied: true };
+  }
+
+  /**
+   * A removal must be sealed in the epoch it takes effect from, so the
+   * remover holds that epoch's key: a member already removed cannot remove
+   * the admins who removed them. The member may remove their own device;
+   * an admin of that epoch's manifest may remove any device, including one
+   * not yet added (the removal waits for it).
+   */
+  async #deviceRemoved(
+    record: MembershipRecord,
+    event: EventOf<"DeviceRemoved">,
+  ): Promise<MembershipOutcome> {
+    const { member, device, fromEpoch } = event.body;
+    if (fromEpoch !== record.epoch) {
+      return refused("a DeviceRemoved must be sealed in the epoch it takes effect from");
+    }
+    if ((await this.authorize(event.author, record.device, record.epoch)) !== "device") {
+      return refused("DeviceRemoved is not signed by a current device");
+    }
+    const byAdmin = this.#manifestFor(fromEpoch)?.admins.includes(record.device) ?? false;
+    const owner = this.registry.memberOf(device);
+    if (owner !== undefined && owner !== member) {
+      return refused("the device does not belong to that member");
+    }
+    if (owner === undefined && !byAdmin) {
+      return refused("only an admin removes a device that is not yet added");
+    }
+    if (event.author !== member && !byAdmin) {
+      return refused("only the member or an admin removes a device");
+    }
+    this.registry.removeDevice(device, fromEpoch);
+    return { applied: true };
+  }
+
+  /**
+   * A KeyRotated counts only once the relay's chain holds its manifest: the
+   * relay accepts one manifest per version, so this settles two rotations to
+   * the same epoch. A rotation whose manifest the chain does not hold yet is
+   * refused, and the caller applies it again after `appendManifest`.
+   */
+  async #keyRotated(event: EventOf<"KeyRotated">): Promise<MembershipOutcome> {
+    let hash: string;
     try {
-      this.registry.addDevice(member, device.sign, record.epoch);
+      hash = await manifestHash(event.body.manifest);
+    } catch {
+      return refused("the rotation's manifest is malformed");
+    }
+    const index = this.#hashes.get(hash);
+    if (index === undefined || index === 0) {
+      return refused("the relay's chain does not hold the rotation's manifest yet");
+    }
+    const manifest = this.#chain[index] as RelayManifest;
+    const previous = this.#chain[index - 1] as RelayManifest;
+    try {
+      await verifyKeyRotation(event.body.rotation, { previous, manifest });
+    } catch (error) {
+      return refused(error instanceof Error ? error.message : "rotation does not verify");
+    }
+    return { applied: true };
+  }
+
+  /** Adds a device, turning a conflicting claim into a refusal instead of a throw. */
+  #addDevice(member: string, device: string, epoch: number): MembershipOutcome | undefined {
+    try {
+      this.registry.addDevice(member, device, epoch);
+      return undefined;
     } catch (error) {
       if (error instanceof CryptoVerifyError) {
         return refused(error.message);
       }
       throw error;
     }
-    this.#boxKeys.set(device.sign, device.box);
-    return { applied: true };
   }
 
-  async #deviceRemoved(
-    record: MembershipRecord,
-    event: EventOf<"DeviceRemoved">,
-  ): Promise<MembershipOutcome> {
-    const signer = await this.authorize(event.author, record.device, record.epoch);
-    if (signer !== "device") {
-      return refused("DeviceRemoved is not signed by a current device");
-    }
-    const byMember = event.author === event.body.member;
-    const byAdmin = this.#manifestFor(record.epoch)?.admins.includes(record.device) ?? false;
-    if (!byMember && !byAdmin) {
-      return refused("only the member or an admin removes a device");
-    }
-    if (this.registry.memberOf(event.body.device) !== event.body.member) {
-      return refused("the device does not belong to that member");
-    }
-    this.registry.removeDevice(event.body.device, event.body.fromEpoch);
-    return { applied: true };
-  }
-
-  async #keyRotated(event: EventOf<"KeyRotated">): Promise<MembershipOutcome> {
-    const previous = this.#previousOf(event.body.manifest);
-    if (previous === null) {
-      return refused("the rotation's manifest does not follow one in the chain");
-    }
-    let next: RelayManifest;
-    try {
-      next = await verifyManifest(event.body.manifest, previous);
-    } catch (error) {
-      return refused(error instanceof Error ? error.message : "manifest does not verify");
-    }
-    try {
-      await verifyKeyRotation(event.body.rotation, { previous, manifest: next });
-    } catch (error) {
-      return refused(error instanceof Error ? error.message : "rotation does not verify");
-    }
-    const hash = await manifestHash(next);
-    const index = this.#hashes.get(hash);
-    if (index === undefined) {
-      if (this.manifest !== previous) {
-        return refused("the rotation's manifest is not in the relay's chain");
-      }
-      await this.appendManifest(next);
-    }
-    return { applied: true };
-  }
-
-  /** The manifest that `value` names as its previous one, if it is in the chain. */
-  #previousOf(value: unknown): RelayManifest | null {
-    const prev = (value as { prev?: unknown } | null)?.prev;
-    if (typeof prev !== "string") {
-      return null;
-    }
-    const index = this.#hashes.get(prev);
-    return index === undefined ? null : (this.#chain[index] as RelayManifest);
+  /** Whether any manifest in the chain lists `key` as an invite. */
+  #isInviteKey(key: string): boolean {
+    return this.#chain.some((manifest) => manifest.invites.some((invite) => invite.key === key));
   }
 
   /** The newest manifest in force for `epoch`. */
