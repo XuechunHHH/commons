@@ -233,7 +233,8 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
       mcpServer: {
         name: "commons",
         command: process.execPath,
-        args: [options.cliPath, "mcp", "--project", settings.id, "--agent", options.agent],
+        // `--name=value`, so an id that starts with "-" is not read as an option.
+        args: [options.cliPath, "mcp", `--project=${settings.id}`, `--agent=${options.agent}`],
         env: [{ name: COMMONS_HOME_ENV, value: home.root }],
       },
       outbox: fileOutbox(home, settings.id),

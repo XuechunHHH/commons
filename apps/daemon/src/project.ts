@@ -27,9 +27,15 @@ export class ProjectError extends Error {
 
 const PROJECT_ID_BYTES = 12;
 
-/** A random project id: 12 random bytes as base64url, 16 characters. */
+/** A random project id: 12 random bytes as base64url, 16 characters, never starting with `-`. */
 export function randomProjectId(): string {
-  return randomBytes(PROJECT_ID_BYTES).toString("base64url");
+  // An id that starts with "-" reads as an option on the command line.
+  for (;;) {
+    const id = randomBytes(PROJECT_ID_BYTES).toString("base64url");
+    if (!id.startsWith("-")) {
+      return id;
+    }
+  }
 }
 
 /** Writes a new project's settings. */

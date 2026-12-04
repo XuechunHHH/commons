@@ -11,6 +11,7 @@ import { parseInviteLink } from "./commands.js";
 import type { CommonsHome } from "./home.js";
 import { readJsonFile, writePrivateJson } from "./home.js";
 import { IdentityFileError, PlaceholderIdentityStore } from "./identity.js";
+import { randomProjectId } from "./project.js";
 import { findSecret } from "./secrets.js";
 import { DEFAULT_TEMPLATE, matchPermissionRule, templateSchema } from "./template.js";
 import { temporaryHome } from "./test-support.js";
@@ -109,6 +110,14 @@ describe("placeholder identity", () => {
     await expect(new PlaceholderIdentityStore(home).load()).rejects.toBeInstanceOf(
       IdentityFileError,
     );
+  });
+});
+
+describe("project ids", () => {
+  it("never start with a dash, so they are never read as an option", () => {
+    for (let index = 0; index < 2_000; index += 1) {
+      expect(randomProjectId()).toMatch(/^[A-Za-z0-9_][A-Za-z0-9_-]{15}$/);
+    }
   });
 });
 
