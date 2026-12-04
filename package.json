@@ -1,0 +1,25 @@
+{
+  "name": "commons",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": "^22.12.0 || >=24"
+  },
+  "scripts": {
+    "check": "npm run check:lockfile && npm run check:references && tsc -b && biome check . && vitest run && npm run check:denylist",
+    "check:lockfile": "node scripts/check-lockfile.mjs",
+    "check:references": "node scripts/check-references.mjs",
+    "check:denylist": "node scripts/check-denylist.mjs"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.10",
+    "@types/node": "^22.20.7",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
