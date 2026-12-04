@@ -55,7 +55,7 @@ Some changes are hard to undo or affect people outside the repo. Ask the owner, 
 ## Code rules
 
 - Write TypeScript in strict mode, as ES modules only.
-- Use named exports. Do not use default exports. Tool config files that match `*.config.ts` are the only exception.
+- Use named exports. Do not use default exports. Tool config files that match `*.config.ts` are one exception. The other is where a runtime requires one: the Worker entry `apps/relay-worker/src/entry.ts`, and the libsodium loader `apps/relay-worker/src/sodium-shim.ts` that stands in for a module imported by its default export. Each carries a `biome-ignore` comment that says why.
 - Import what you use at the top of the file. Do not write inline fully qualified names.
 - Write tests with vitest. Lint and format with biome.
 - Put each named constant in the module that owns it, and import it everywhere else. Do not copy the literal value.

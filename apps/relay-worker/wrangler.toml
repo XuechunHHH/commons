@@ -1,0 +1,33 @@
+# The hosted relay: a Cloudflare Worker with one SQLite-backed Durable Object
+# per project, on the free plan. See DEPLOY.md. No account ID is committed:
+# `wrangler login` picks the account, or set CLOUDFLARE_ACCOUNT_ID at deploy
+# time.
+
+name = "commons-relay"
+compatibility_date = "2026-11-01"
+
+# `npm run build -w @commons/relay-worker` writes these two files. Wrangler
+# uploads them as they are, so what runs is what the local test ran.
+main = "dist/worker.js"
+no_bundle = true
+find_additional_modules = true
+base_dir = "dist"
+rules = [{ type = "CompiledWasm", globs = ["**/*.wasm"], fallthrough = false }]
+
+# Serve on <name>.<account>.workers.dev only; no preview URLs per version.
+workers_dev = true
+preview_urls = false
+
+[[durable_objects.bindings]]
+name = "RELAY"
+class_name = "RelayProjectObject"
+
+# SQLite-backed Durable Objects are the ones the free plan offers.
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RelayProjectObject"]
+
+# The relay logs nothing itself. Keep Workers Logs off so request metadata is
+# not stored either.
+[observability]
+enabled = false

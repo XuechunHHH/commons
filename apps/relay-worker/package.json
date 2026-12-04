@@ -1,0 +1,19 @@
+{
+  "name": "@commons/relay-worker",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "scripts": {
+    "build": "node scripts/build.mjs"
+  },
+  "dependencies": {
+    "@commons/core": "*",
+    "@commons/relay-core": "*"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261203.1",
+    "esbuild": "0.28.2",
+    "workerd": "1.20261203.1"
+  }
+}

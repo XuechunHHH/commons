@@ -1,0 +1,126 @@
+// What a device keeps for sync: every envelope it holds with its key record,
+// the outbox of envelopes the relay has not acknowledged, events held back,
+// tombstones of retracted events, and its verified manifest chain.
+//
+// `MemorySyncStore` keeps all of it in memory, for tests and short-lived
+// tabs. The daemon and the web app keep the same records in their local
+// store (LLD-03, LLD-07) so the outbox survives a restart.
+
+import type { Envelope, KeyRecord } from "../crypto/envelope.js";
+
+/** One envelope a device holds, and its key record unless the event was retracted. */
+export interface StoredEnvelope {
+  readonly envelope: Envelope;
+  readonly keyRecord?: KeyRecord | undefined;
+}
+
+export interface SyncStore {
+  /** Every envelope held, for the bucket index at start. */
+  list(): Promise<StoredEnvelope[]>;
+  get(eventId: string): Promise<StoredEnvelope | undefined>;
+  /**
+   * Stores an envelope. Returns false, and keeps the first copy, if one with
+   * this event ID is already stored. A key record is stored with it unless
+   * the event was retracted.
+   */
+  put(item: StoredEnvelope): Promise<boolean>;
+  /** Adds a key record to an envelope that has none. Returns false if refused. */
+  putKeyRecord(eventId: string, keyRecord: KeyRecord): Promise<boolean>;
+
+  /** Event IDs of local writes the relay has not acknowledged, oldest first. */
+  outbox(): Promise<string[]>;
+  addToOutbox(eventId: string): Promise<void>;
+  removeFromOutbox(eventId: string): Promise<void>;
+
+  /** Event IDs stored but not yet applied, such as events whose clock is too far ahead. */
+  held(): Promise<string[]>;
+  hold(eventId: string): Promise<void>;
+  release(eventId: string): Promise<void>;
+
+  /** Deletes the key record and remembers the retraction, so the record never comes back. */
+  retract(eventId: string): Promise<void>;
+  isRetracted(eventId: string): Promise<boolean>;
+
+  /** The manifest chain this device verified, first to last. */
+  manifests(): Promise<unknown[]>;
+  appendManifest(manifest: unknown): Promise<void>;
+}
+
+export class MemorySyncStore implements SyncStore {
+  readonly #items = new Map<string, StoredEnvelope>();
+  readonly #outbox = new Set<string>();
+  readonly #held = new Set<string>();
+  readonly #tombstones = new Set<string>();
+  readonly #manifests: unknown[] = [];
+
+  async list(): Promise<StoredEnvelope[]> {
+    return [...this.#items.values()];
+  }
+
+  async get(eventId: string): Promise<StoredEnvelope | undefined> {
+    return this.#items.get(eventId);
+  }
+
+  async put(item: StoredEnvelope): Promise<boolean> {
+    const id = item.envelope.eventId;
+    if (this.#items.has(id)) {
+      return false;
+    }
+    const retracted = this.#tombstones.has(id);
+    this.#items.set(id, retracted ? { envelope: item.envelope } : item);
+    return true;
+  }
+
+  async putKeyRecord(eventId: string, keyRecord: KeyRecord): Promise<boolean> {
+    const item = this.#items.get(eventId);
+    if (item === undefined || item.keyRecord !== undefined || this.#tombstones.has(eventId)) {
+      return false;
+    }
+    this.#items.set(eventId, { envelope: item.envelope, keyRecord });
+    return true;
+  }
+
+  async outbox(): Promise<string[]> {
+    return [...this.#outbox];
+  }
+
+  async addToOutbox(eventId: string): Promise<void> {
+    this.#outbox.add(eventId);
+  }
+
+  async removeFromOutbox(eventId: string): Promise<void> {
+    this.#outbox.delete(eventId);
+  }
+
+  async held(): Promise<string[]> {
+    return [...this.#held];
+  }
+
+  async hold(eventId: string): Promise<void> {
+    this.#held.add(eventId);
+  }
+
+  async release(eventId: string): Promise<void> {
+    this.#held.delete(eventId);
+  }
+
+  async retract(eventId: string): Promise<void> {
+    this.#tombstones.add(eventId);
+    const item = this.#items.get(eventId);
+    if (item !== undefined) {
+      this.#items.set(eventId, { envelope: item.envelope });
+    }
+  }
+
+  async isRetracted(eventId: string): Promise<boolean> {
+    return this.#tombstones.has(eventId);
+  }
+
+  async manifests(): Promise<unknown[]> {
+    return [...this.#manifests];
+  }
+
+  async appendManifest(manifest: unknown): Promise<void> {
+    this.#manifests.push(manifest);
+  }
+}

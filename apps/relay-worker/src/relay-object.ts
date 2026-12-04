@@ -1,0 +1,130 @@
+// The Durable Object that runs one project's relay. It uses the WebSocket
+// Hibernation API: Cloudflare keeps the connections open while the object
+// sleeps, so an idle project costs no duration. On waking, the object
+// rebuilds each connection's session from the small state attached to it.
+//
+// Rate-limit counters live in memory and start full after a wake. A
+// connection that has not sent a valid hello within the limit is closed on
+// its next message.
+
+import { DEFAULT_LIMITS, RelayProject, type Session, type SessionState } from "@commons/relay-core";
+import { PROJECT_HEADER } from "./routes.js";
+import { releaseSodium } from "./sodium-shim.js";
+import { DurableProjectStorage } from "./storage.js";
+
+/** A connection's attachment: its project, session state, and when it opened. */
+interface Attachment {
+  readonly project: string;
+  readonly state: SessionState;
+  readonly openedAt: number;
+}
+
+export class RelayProjectObject implements DurableObject {
+  readonly #ctx: DurableObjectState;
+  readonly #storage: DurableProjectStorage;
+  readonly #sessions = new WeakMap<WebSocket, Session>();
+  #relay: Promise<RelayProject> | undefined;
+
+  constructor(ctx: DurableObjectState, _env: unknown) {
+    this.#ctx = ctx;
+    this.#storage = new DurableProjectStorage(ctx.storage, DEFAULT_LIMITS.idleExpiryMs);
+  }
+
+  /** Opens the project once per wake, and restores the sessions of sockets kept while asleep. */
+  #open(project: string): Promise<RelayProject> {
+    releaseSodium();
+    this.#relay ??= this.#ctx.blockConcurrencyWhile(async () => {
+      const relay = await RelayProject.open(project, this.#storage);
+      for (const ws of this.#ctx.getWebSockets()) {
+        const attachment = ws.deserializeAttachment() as Attachment | null;
+        if (attachment !== null) {
+          const transport = transportFor(ws, project, attachment.openedAt);
+          this.#sessions.set(ws, relay.restore(transport, attachment.state));
+        }
+      }
+      return relay;
+    });
+    return this.#relay;
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    const project = request.headers.get(PROJECT_HEADER);
+    if (project === null || request.headers.get("Upgrade") !== "websocket") {
+      return new Response("Expected a WebSocket upgrade\n", { status: 426 });
+    }
+    const stored = this.#storage.project;
+    if (stored !== undefined && stored !== project) {
+      return new Response("Not found\n", { status: 404 });
+    }
+    const relay = await this.#open(project);
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
+    this.#ctx.acceptWebSocket(server);
+    const session = await relay.connect(transportFor(server, project, Date.now()));
+    if (session !== undefined) {
+      this.#sessions.set(server, session);
+    }
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    const attachment = ws.deserializeAttachment() as Attachment | null;
+    if (attachment === null) {
+      ws.close(1011, "relay error");
+      return;
+    }
+    const relay = await this.#open(attachment.project);
+    const session = this.#sessions.get(ws);
+    if (session === undefined) {
+      ws.close(1011, "relay error");
+      return;
+    }
+    if (!session.joined && Date.now() - attachment.openedAt > relay.limits.helloTimeoutMs) {
+      relay.closeUnjoined(session);
+      return;
+    }
+    await relay.message(session, typeof message === "string" ? message : "");
+  }
+
+  async webSocketClose(ws: WebSocket): Promise<void> {
+    await this.#forget(ws);
+  }
+
+  async webSocketError(ws: WebSocket): Promise<void> {
+    await this.#forget(ws);
+  }
+
+  async #forget(ws: WebSocket): Promise<void> {
+    const session = this.#sessions.get(ws);
+    if (session !== undefined && this.#relay !== undefined) {
+      (await this.#relay).disconnect(session);
+    }
+    this.#sessions.delete(ws);
+  }
+
+  /** The expiry alarm: deletes the project if it has been idle for 30 days. */
+  async alarm(): Promise<void> {
+    const project = this.#storage.project;
+    if (project === undefined) {
+      return;
+    }
+    const relay = await this.#open(project);
+    if (relay.isExpired(Date.now())) {
+      await relay.expire();
+      this.#relay = undefined;
+    } else {
+      await this.#ctx.storage.setAlarm(Date.now() + relay.limits.touchEveryMs);
+    }
+  }
+}
+
+function transportFor(ws: WebSocket, project: string, openedAt: number) {
+  return {
+    send: (text: string) => ws.send(text),
+    close: (code: number, reason: string) => ws.close(code, reason),
+    save: (state: SessionState) => {
+      const attachment: Attachment = { project, state, openedAt };
+      ws.serializeAttachment(attachment);
+    },
+  };
+}

@@ -12,14 +12,17 @@ Commons uses the components below. Each one is used under its own license, and c
 | [tslib](https://github.com/microsoft/tslib) | TypeScript runtime helpers inside the AWS SDK, used by `@commons/storage-s3` | 0BSD |
 | [MCP TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk) (`@modelcontextprotocol/sdk`) | The MCP server in `apps/daemon`. Its own dependencies (such as ajv, express, hono, and zod-to-json-schema) are MIT, ISC, BSD-2-Clause, or BSD-3-Clause. | MIT |
 | [ACP TypeScript SDK](https://github.com/agentclientprotocol/typescript-sdk) (`@agentclientprotocol/sdk`) | The ACP client in `apps/daemon` that runs agent sessions | Apache-2.0 |
-| [ws](https://github.com/websockets/ws) | The live view WebSocket in `apps/daemon` | MIT |
-| [@types/ws](https://github.com/DefinitelyTyped/DefinitelyTyped) | Types for ws in `apps/daemon` (dev dependency) | MIT |
+| [ws](https://github.com/websockets/ws) | The live view WebSocket in `apps/daemon`, and the relay's WebSocket server in `apps/relay` | MIT |
+| [@types/ws](https://github.com/DefinitelyTyped/DefinitelyTyped) | Types for ws in `apps/daemon` and `apps/relay` (dev dependency) | MIT |
+| [workerd](https://github.com/cloudflare/workerd) (`workerd` and its `@cloudflare/workerd-<platform>` binary packages) | Runs the Cloudflare Worker relay locally in its tests, in `apps/relay-worker` (dev dependency). It declares an install script, which never runs because `.npmrc` sets `ignore-scripts=true`; its binary comes from the platform package instead. | Apache-2.0 |
+| [esbuild](https://github.com/evanw/esbuild) (`esbuild` and its `@esbuild/<platform>` binary packages) | Bundles the Worker relay in `apps/relay-worker` (dev dependency). Its install script never runs, as for workerd. | MIT |
+| [workers-types](https://github.com/cloudflare/workerd/tree/main/types) (`@cloudflare/workers-types`) | Types for the Workers runtime in `apps/relay-worker` (dev dependency) | MIT OR Apache-2.0 |
 | [fast-check](https://github.com/dubzzz/fast-check) | Property tests in `@commons/core` (dev dependency) | MIT |
 | [pure-rand](https://github.com/dubzzz/pure-rand) | Random numbers for fast-check (dev dependency) | MIT |
 | [ONNX Runtime Web](https://github.com/microsoft/onnxruntime) (`onnxruntime-web`) | Runs the embedding model in the browser. Used by the benchmark in `packages/bench` so far. | MIT |
 | [Tokenizers.js](https://github.com/huggingface/tokenizers.js) (`@huggingface/tokenizers`) | Tokenizes text for the embedding model. Used by the benchmark in `packages/bench` so far. | Apache-2.0 |
 | [all-MiniLM-L6-v2](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2), ONNX conversion [Xenova/all-MiniLM-L6-v2](https://huggingface.co/Xenova/all-MiniLM-L6-v2) | The embedding model, downloaded at run time and not committed. Used by the benchmark in `packages/bench` so far. | Apache-2.0 |
-| [libsodium.js](https://github.com/jedisct1/libsodium.js) (`libsodium-wrappers-sumo`, `libsodium-sumo`), a build of [libsodium](https://github.com/jedisct1/libsodium) | Signing, encryption, hashing, and key derivation, in the browser and in Node.js | ISC |
+| [libsodium.js](https://github.com/jedisct1/libsodium.js) (`libsodium-wrappers-sumo`, `libsodium-sumo`), a build of [libsodium](https://github.com/jedisct1/libsodium) | Signing, encryption, hashing, and key derivation, in the browser, in Node.js, and in the Worker relay, which ships its WebAssembly as a separate file | ISC |
 
 `commons run` also starts an agent's ACP adapter, which is not a dependency of Commons and does not ship with it: npx fetches it from npm the first time the person runs that agent. The adapters are [claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp) (Apache-2.0, which uses Anthropic's Claude Agent SDK under Anthropic's own terms) and [codex-acp](https://github.com/agentclientprotocol/codex-acp) (Apache-2.0).
 

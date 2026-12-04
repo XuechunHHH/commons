@@ -36,6 +36,24 @@
     },
     {
       "path": "apps/daemon/tsconfig.test.json"
+    },
+    {
+      "path": "packages/relay-core"
+    },
+    {
+      "path": "packages/relay-core/tsconfig.test.json"
+    },
+    {
+      "path": "apps/relay"
+    },
+    {
+      "path": "apps/relay/tsconfig.test.json"
+    },
+    {
+      "path": "apps/relay-worker"
+    },
+    {
+      "path": "apps/relay-worker/tsconfig.test.json"
     }
   ]
 }

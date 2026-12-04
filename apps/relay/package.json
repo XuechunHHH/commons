@@ -1,0 +1,28 @@
+{
+  "name": "@commons/relay",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "bin": {
+    "commons-relay": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "@commons/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@commons/core": "*",
+    "@commons/relay-core": "*",
+    "ws": "8.23.1"
+  },
+  "devDependencies": {
+    "@relate/relate": "1.5.0",
+    "@types/ws": "^8.18.2",
+    "fast-check": "^4.11.0"
+  }
+}
