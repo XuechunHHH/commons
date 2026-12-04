@@ -1,10 +1,10 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { refTexts } from "../lib/denylist.mjs";
+import { parseCatFileBatch, refTexts } from "../lib/denylist.mjs";
 
 const SCRIPT = fileURLToPath(new URL("../check-history.mjs", import.meta.url));
 // Made-up terms. The real list never appears in the repo.
@@ -33,6 +33,18 @@ describe("refTexts", () => {
   });
 });
 
+describe("parseCatFileBatch", () => {
+  it("reads each object and skips missing ones", () => {
+    const output = Buffer.from("a1 blob 3\nabc\nb2 missing\nc3 tag 0\n\n");
+    expect(
+      parseCatFileBatch(output).map(({ sha, type, content }) => [sha, type, content.toString()]),
+    ).toEqual([
+      ["a1", "blob", "abc"],
+      ["c3", "tag", ""],
+    ]);
+  });
+});
+
 describe("check-history", () => {
   /** @type {string} */
   let repo;
@@ -58,7 +70,9 @@ describe("check-history", () => {
   it("passes on clean history and counts what it scanned", () => {
     git("tag", "v1");
     const result = run(DENYLIST);
-    expect(result.stdout).toContain("History check passed: 1 commits, 1 branches, 1 tags");
+    expect(result.stdout).toContain(
+      "History check passed: 1 commits, 0 files, 0 tag messages, 1 branches, 1 tags",
+    );
     expect(result.status).toBe(0);
   });
 
@@ -81,6 +95,26 @@ describe("check-history", () => {
     expect(result.stderr).toContain("tag #1 matches denylist line 1");
     expect(result.stderr.toLowerCase()).not.toContain("probe.invalid");
     expect(result.stderr.toLowerCase()).not.toContain("example-term");
+  });
+
+  it("finds a term in a file that a later commit removed, without printing the path", () => {
+    writeFileSync(join(repo, "probe.invalid.txt"), "fine\nsee example-term here\n");
+    git("add", ".");
+    git("commit", "-q", "-m", "Add a file");
+    git("rm", "-q", "probe.invalid.txt");
+    git("commit", "-q", "-m", "Remove the file");
+    const result = run(DENYLIST);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/blob [0-9a-f]{7}:2 matches denylist line 1/);
+    expect(result.stderr.toLowerCase()).not.toContain("probe.invalid");
+    expect(result.stderr.toLowerCase()).not.toContain("example-term");
+  });
+
+  it("finds a term in an annotated tag message", () => {
+    git("tag", "-a", "v1", "-m", "Release with example-term");
+    const result = run(DENYLIST);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/tag [0-9a-f]{7}:\d+ matches denylist line 1/);
   });
 
   it("fails when no denylist is found, because nothing was scanned", () => {

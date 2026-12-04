@@ -8,6 +8,9 @@ import { DENYLIST_ENV, DENYLIST_FILE } from "./denylist.mjs";
 
 export const REPO_ROOT = fileURLToPath(new URL("../..", import.meta.url));
 
+// Room for `git log --all` and `git cat-file --batch` over the whole history.
+export const GIT_MAX_BUFFER_BYTES = 1024 * 1024 * 1024;
+
 /**
  * Returns a function that runs git in `cwd` and returns its stdout.
  * @param {string} cwd
@@ -19,9 +22,27 @@ export const gitIn =
     execFileSync("git", args, {
       cwd,
       encoding: "utf8",
-      maxBuffer: 256 * 1024 * 1024,
+      maxBuffer: GIT_MAX_BUFFER_BYTES,
       stdio: ["ignore", "pipe", "pipe"],
     });
+
+/**
+ * Reads the given objects with `git cat-file --batch` and returns its raw output.
+ * @param {string} cwd
+ * @param {string[]} shas
+ * @returns {Buffer}
+ */
+export function gitObjects(cwd, shas) {
+  if (shas.length === 0) {
+    return Buffer.alloc(0);
+  }
+  return execFileSync("git", ["cat-file", "--batch"], {
+    cwd,
+    input: `${shas.join("\n")}\n`,
+    maxBuffer: GIT_MAX_BUFFER_BYTES,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+}
 
 /**
  * Reads the denylist text from the environment, or from the untracked file in

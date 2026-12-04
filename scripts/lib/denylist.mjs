@@ -10,7 +10,7 @@
 // text read as UTF-8. A term split across lines, or in a file that is not
 // UTF-8 text (UTF-16, PDF, images), is not found. Git notes, tags, and
 // commits outside the range are not scanned; scripts/check-history.mjs scans
-// every commit and ref name once, before the repo goes public. The check
+// all of history and every ref name once, before the repo goes public. The check
 // catches accidents, not adversaries.
 //
 // Findings name a location and a denylist line number, never a term. A path
@@ -267,4 +267,61 @@ export function refTexts(refnames) {
     counts[kind] = (counts[kind] ?? 0) + 1;
     return { name: `${kind} #${counts[kind]}`, text: ref };
   });
+}
+
+/** @typedef {{ sha: string, type: string, content: Buffer }} GitObject */
+
+/**
+ * Parses `git cat-file --batch` output: for each object, a
+ * `<sha> <type> <size>` line, then <size> bytes, then a newline. A `missing`
+ * line has no content.
+ * @param {Buffer} output
+ * @returns {GitObject[]}
+ */
+export function parseCatFileBatch(output) {
+  /** @type {GitObject[]} */
+  const objects = [];
+  let offset = 0;
+  while (offset < output.length) {
+    const end = output.indexOf(0x0a, offset);
+    if (end === -1) {
+      throw new Error("git cat-file output ended inside a header");
+    }
+    const [sha = "", type = "", size] = output.subarray(offset, end).toString("utf8").split(" ");
+    offset = end + 1;
+    if (type === "missing" || size === undefined) {
+      continue;
+    }
+    const length = Number(size);
+    objects.push({ sha, type, content: output.subarray(offset, offset + length) });
+    offset += length + 1;
+  }
+  return objects;
+}
+
+/**
+ * Scans file contents (blobs) and annotated tag objects, line by line. A blob
+ * with a NUL byte is binary and is skipped, like any file that is not UTF-8
+ * text. Findings name the object's short SHA, never its path.
+ * @param {GitObject[]} objects
+ * @param {Term[]} terms
+ * @returns {string[]}
+ */
+export function findObjectMatches(objects, terms) {
+  /** @type {string[]} */
+  const findings = [];
+  for (const { sha, type, content } of objects) {
+    if ((type !== "blob" && type !== "tag") || content.includes(0)) {
+      continue;
+    }
+    content
+      .toString("utf8")
+      .split("\n")
+      .forEach((text, index) => {
+        for (const line of matchingLines(text, terms)) {
+          findings.push(`${type} ${sha.slice(0, 7)}:${index + 1} matches denylist line ${line}`);
+        }
+      });
+  }
+  return findings;
 }

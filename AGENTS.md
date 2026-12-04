@@ -42,9 +42,9 @@ Some changes are hard to undo or affect people outside the repo. Ask the owner, 
 - deploying anything that is reachable from the internet;
 - changing the repo's visibility or license. Before the repo goes public, run the one-time history scan, because the denylist check scans only the commits in a pull request or push:
   1. Fetch every ref GitHub will publish, pull request heads included: `git fetch origin --tags --prune '+refs/heads/*:refs/remotes/origin/*' '+refs/pull/*/head:refs/remotes/origin/pull/*'`.
-  2. Run `npm run check:history`. It checks the metadata of every commit that `git log --all` reaches, every branch name, and every tag name. It reads the denylist the same way as the denylist check, fails when it finds none, and prints ref numbers, short commit SHAs, and denylist line numbers, never a term.
+  2. Run `npm run check:history`. It checks everything that any ref reaches: the metadata of every commit, the text of every file in every commit (so a term added and later removed is found), every annotated tag message, and every branch, tag, and other ref name. It skips binary files. It reads the denylist the same way as the denylist check, fails when it finds none, and prints ref numbers, short commit and object SHAs, and denylist line numbers, never a term or a path. `git log --all --find-object=<sha>` finds the commits that hold an object.
   3. Fix every finding first. A finding in old history means rewriting history, which needs the owner's yes.
-  4. Review by hand what the scan does not cover: pull request titles, bodies, and comments, issues, and releases;
+  4. Review by hand what the scan does not cover: binary files, pull request titles, bodies, and comments, issues, and releases;
 - adding a dependency that is not MIT, Apache-2.0, BSD, or ISC licensed;
 - adding a dependency that needs an install script, because `.npmrc` sets `ignore-scripts=true`;
 - replacing Relate or adding a second database;
