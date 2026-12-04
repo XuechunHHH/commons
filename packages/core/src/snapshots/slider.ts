@@ -5,6 +5,7 @@ import { type Event, type EventKind, eventId, parseEvent } from "../events.js";
 import { Projector } from "../projector.js";
 import type { SnapshotStorage } from "../storage/storage.js";
 import type { GraphStore } from "../store.js";
+import { applyInBatches } from "./export.js";
 import type { HashFunction } from "./hash.js";
 import { loadEventIds, type Manifest, SnapshotIntegrityError } from "./manifest.js";
 
@@ -41,7 +42,11 @@ export type OpenSnapshotOptions = {
   loadEvent: EventLoader;
   /** A fresh, empty graph store, such as an in-memory Relate database. */
   store: GraphStore;
-  /** The member who created the project, as `Projector.open` needs it. */
+  /**
+   * The member who created the project, as `Projector.open` needs it: the
+   * creator recorded in the live project's `Project` node. LLD-05's
+   * follow-up replaces this with a signed record.
+   */
   creator: string;
 };
 
@@ -58,7 +63,8 @@ export type OpenedSnapshot = {
 /**
  * Builds the project as it was at `manifest`: reads the manifest's event
  * IDs, loads those events, checks each one hashes to its ID, and applies
- * them to a new Projector on `store`.
+ * them to a new Projector on `store`, in clock order and in batches (see
+ * `applyInBatches`).
  */
 export async function openSnapshot(options: OpenSnapshotOptions): Promise<OpenedSnapshot> {
   const { storage, manifest, hash, loadEvent, store, creator } = options;
@@ -74,7 +80,7 @@ export async function openSnapshot(options: OpenSnapshotOptions): Promise<Opened
     }
   }
   const projector = await Projector.open(store, { project: manifest.project, creator });
-  const { outcomes } = await projector.apply(events);
+  const { outcomes } = await applyInBatches(projector, events);
   const applied = outcomes.flatMap((outcome) => (outcome.status === "applied" ? [outcome.id] : []));
   return { projector, applied, unreadable };
 }
