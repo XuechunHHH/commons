@@ -83,6 +83,12 @@ export {
   verifyManifest,
 } from "./manifest.js";
 export {
+  isInviteMemberAdded,
+  MembershipLog,
+  type MembershipOutcome,
+  type MembershipRecord,
+} from "./membership-log.js";
+export {
   createRecoveryCode,
   type OpenRecoveryKitInput,
   openRecoveryKit,

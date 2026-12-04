@@ -167,7 +167,12 @@ export async function createInviteWith(
         nonce: await toBase64Url(randomness.nonce),
         ciphertext: await toBase64Url(ciphertext),
       },
-      manifestEntry: { key: await deviceIdOf(invite.publicKey), expiresAt, bundle: id },
+      manifestEntry: {
+        key: await deviceIdOf(invite.publicKey),
+        epoch: input.epoch,
+        expiresAt,
+        bundle: id,
+      },
     };
   } finally {
     sodium.memzero(key);

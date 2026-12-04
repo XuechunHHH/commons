@@ -31,7 +31,92 @@ async function setup(open: () => GraphStore = nodeMemoryStore) {
   return { store, projector };
 }
 
+const SIGN_KEY = `${"A".repeat(42)}E`;
+const OTHER_SIGN_KEY = `${"D".repeat(42)}E`;
+const BOX_KEY = `${"B".repeat(42)}A`;
+const NEW_BOX_KEY = `${"F".repeat(42)}A`;
+const KEY_ID = `${"C".repeat(42)}w`;
+
 describe.each(STORE_BUILDS)("Projector on the $name build", ({ open }) => {
+  it("links devices to their member, whatever order the events arrive in", async () => {
+    const events = [
+      makeEvent(
+        "MemberAdded",
+        { member: "bob", name: "Bob", device: { sign: SIGN_KEY, box: BOX_KEY } },
+        { author: "bob" },
+      ),
+      makeEvent(
+        "DeviceAdded",
+        { member: "bob", device: { sign: OTHER_SIGN_KEY, box: BOX_KEY } },
+        { author: "bob", ms: TEST_EPOCH_MS + 1 },
+      ),
+      makeEvent(
+        "DeviceAdded",
+        { member: "bob", device: { sign: SIGN_KEY, box: NEW_BOX_KEY } },
+        { author: "bob", ms: TEST_EPOCH_MS + 2 },
+      ),
+      // A MemberAdded by someone else claims a device for Bob, and links nothing.
+      makeEvent(
+        "MemberAdded",
+        { member: "bob", name: "Bob", device: { sign: `${"E".repeat(42)}E`, box: BOX_KEY } },
+        { author: "mallory" },
+      ),
+    ];
+    const devices = (store: GraphStore) =>
+      store.run(
+        "MATCH (d:Device)-[:DEVICE_OF]->(m:Member) RETURN m.key AS member, d.key AS key, d.box AS box ORDER BY key",
+      );
+    const forward = await setup(open);
+    await forward.projector.apply(events);
+    const backward = await setup(open);
+    await backward.projector.apply([...events].reverse());
+    const expected = [
+      { member: "bob", key: SIGN_KEY, box: NEW_BOX_KEY },
+      { member: "bob", key: OTHER_SIGN_KEY, box: BOX_KEY },
+    ];
+    expect(await devices(forward.store)).toEqual(expected);
+    expect(await devices(backward.store)).toEqual(expected);
+  });
+
+  it("keeps the earliest removal epoch, by the member or the creator only", async () => {
+    const { store, projector } = await setup(open);
+    await projector.apply([
+      makeEvent(
+        "DeviceRemoved",
+        { member: "bob", device: SIGN_KEY, fromEpoch: 3 },
+        { author: "bob" },
+      ),
+      makeEvent("DeviceRemoved", { member: "bob", device: SIGN_KEY, fromEpoch: 2 }),
+      makeEvent(
+        "DeviceRemoved",
+        { member: "bob", device: SIGN_KEY, fromEpoch: 1 },
+        { author: "mallory" },
+      ),
+    ]);
+    expect(
+      await store.run("MATCH (d:Device) RETURN d.key AS key, d.removedFromEpoch AS epoch"),
+    ).toEqual([{ key: SIGN_KEY, epoch: 2 }]);
+  });
+
+  it("records each key rotation by key ID with its epoch", async () => {
+    const { store, projector } = await setup(open);
+    const body = {
+      epoch: 1,
+      keyId: KEY_ID,
+      rotation: { epoch: 1, keyId: KEY_ID },
+      manifest: { epoch: 1, keyId: KEY_ID },
+    };
+    await projector.apply([
+      makeEvent("KeyRotated", body),
+      makeEvent("KeyRotated", body, { ms: TEST_EPOCH_MS + 5 }),
+    ]);
+    expect(
+      await store.run(
+        "MATCH (k:KeyEpoch)-[:BY]->(m:Member) RETURN k.id AS id, k.epoch AS epoch, k.at AS at, m.key AS by",
+      ),
+    ).toEqual([{ id: KEY_ID, epoch: 1, at: TEST_EPOCH_MS + 5, by: TEST_CREATOR }]);
+  });
+
   it("keeps the member name with the latest clock, even when it arrives first", async () => {
     const { store, projector } = await setup(open);
     await projector.apply(

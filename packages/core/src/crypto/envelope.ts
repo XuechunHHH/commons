@@ -272,8 +272,12 @@ export interface OpenEnvelopeInput {
    * an author from making one ciphertext that opens to two events.
    */
   readonly eventIdOf: (eventBytes: Uint8Array) => string | Promise<string>;
-  /** Whether the event was retracted. A retracted event is never opened. */
-  readonly isRetracted?: (eventId: string) => boolean | Promise<boolean>;
+  /**
+   * Whether the event was retracted. A retracted event is never opened.
+   * Required, so no caller forgets the tombstones; a caller with no
+   * retraction state passes `() => false` on purpose.
+   */
+  readonly isRetracted: (eventId: string) => boolean | Promise<boolean>;
 }
 
 export interface OpenedEnvelope {
@@ -301,7 +305,7 @@ export async function openEnvelope(input: OpenEnvelopeInput): Promise<OpenedEnve
   if (envelope.project !== input.project) {
     throw new CryptoVerifyError("envelope is for another project");
   }
-  if (input.isRetracted !== undefined && (await input.isRetracted(envelope.eventId))) {
+  if (await input.isRetracted(envelope.eventId)) {
     throw new CryptoVerifyError("event was retracted");
   }
   const record = await decodeKeyRecord(input.keyRecord);
@@ -333,13 +337,12 @@ export async function openEnvelope(input: OpenEnvelopeInput): Promise<OpenedEnve
     throw new CryptoVerifyError("project key does not have the envelope's key ID");
   }
 
-  const context = envelope;
   let eventKey: Uint8Array;
   try {
     eventKey = sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
       null,
       record.wrapped.subarray(AEAD_NONCE_BYTES),
-      keyRecordAssociatedData(context),
+      keyRecordAssociatedData(envelope),
       record.wrapped.subarray(0, AEAD_NONCE_BYTES),
       projectKey,
     );
@@ -351,7 +354,7 @@ export async function openEnvelope(input: OpenEnvelopeInput): Promise<OpenedEnve
     eventBytes = sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
       null,
       decoded.ciphertext,
-      eventAssociatedData(context),
+      eventAssociatedData(envelope),
       decoded.nonce,
       eventKey,
     );

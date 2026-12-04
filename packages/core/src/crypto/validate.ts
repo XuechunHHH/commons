@@ -35,9 +35,21 @@ export function checkTime(value: unknown, field: string): number {
   return value;
 }
 
+/**
+ * A derived project ID: BLAKE2b-256 of the first manifest, as 43 base64url
+ * characters (LLD-05). Narrower than LLD-02's `PROJECT_ID_PATTERN`, so a
+ * random or hand-made ID fails at the first crypto call, not at the relay.
+ * It may start with "-"; command lines take it as `--project=<id>`.
+ */
+export const DERIVED_PROJECT_ID_PATTERN = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+
 export function checkProjectId(value: unknown): string {
-  if (typeof value !== "string" || !PROJECT_ID_PATTERN.test(value)) {
-    throw new CryptoFormatError("project must be a project ID");
+  if (
+    typeof value !== "string" ||
+    !PROJECT_ID_PATTERN.test(value) ||
+    !DERIVED_PROJECT_ID_PATTERN.test(value)
+  ) {
+    throw new CryptoFormatError("project must be a derived project ID (43 base64url characters)");
   }
   return value;
 }

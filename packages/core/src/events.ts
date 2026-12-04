@@ -66,6 +66,9 @@ export const INITIAL_TASK_STATUS = "todo" satisfies TaskStatus;
 /** Every event kind, in the order the LLD lists them. */
 export const EVENT_KINDS = [
   "MemberAdded",
+  "DeviceAdded",
+  "DeviceRemoved",
+  "KeyRotated",
   "FactAdded",
   "DecisionMade",
   "WorkItemOpened",
@@ -116,13 +119,45 @@ const name = unicode.max(MAX_NAME_LENGTH).refine(isNotBlank, "must not be blank"
 const text = unicode.max(MAX_TEXT_LENGTH).refine(isNotBlank, "must not be blank");
 const entityIds = z.array(entityId).min(1).max(MAX_LIST_LENGTH);
 
+/**
+ * A 32-byte public key as unpadded base64url: an Ed25519 signing key or an
+ * X25519 box key (LLD-05). A device's ID is its signing key.
+ */
+export const PUBLIC_KEY_PATTERN = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+
+const publicKey = z.string().regex(PUBLIC_KEY_PATTERN, "must be a 32-byte base64url public key");
+/** A device's two public keys. Its ID is `sign`. */
+const deviceKeys = z.strictObject({ sign: publicKey, box: publicKey });
+
 const source = z.strictObject({
   kind: z.enum(SOURCE_KINDS),
   ref: text,
 });
 
 const bodies = {
-  MemberAdded: z.strictObject({ member: memberId, name }),
+  // `device` is the member's first device. LLD-05 requires it on a
+  // MemberAdded that admits a member to a synced project: the member ID must
+  // be the hash of `device.sign`, and an invite-signed MemberAdded must name
+  // its own author as `member`. A local-only project may leave it out.
+  MemberAdded: z.strictObject({ member: memberId, name, device: deviceKeys.optional() }),
+  // Another device of `member`, signed by one of the member's current
+  // devices, so its author is the member.
+  DeviceAdded: z.strictObject({ member: memberId, device: deviceKeys }),
+  // Stops `device` from signing from `fromEpoch` on: the epoch of the
+  // KeyRotated that removes it. Its author is the member or the creator.
+  DeviceRemoved: z.strictObject({
+    member: memberId,
+    device: publicKey,
+    fromEpoch: z.int().positive(),
+  }),
+  // The project key moved to `epoch`. `rotation` and `manifest` are LLD-05's
+  // signed KeyRotation and the relay manifest it names; crypto verifies them.
+  KeyRotated: z.strictObject({
+    epoch: z.int().positive(),
+    keyId: publicKey,
+    rotation: z.record(z.string(), z.unknown()),
+    manifest: z.record(z.string(), z.unknown()),
+  }),
   FactAdded: z.strictObject({
     text,
     sources: z.array(source).min(1, "a fact needs at least one source").max(MAX_LIST_LENGTH),
@@ -212,6 +247,9 @@ function clockMemberIsAuthor(
 export const eventSchema = z
   .discriminatedUnion("kind", [
     variant("MemberAdded"),
+    variant("DeviceAdded"),
+    variant("DeviceRemoved"),
+    variant("KeyRotated"),
     variant("FactAdded"),
     variant("DecisionMade"),
     variant("WorkItemOpened"),
@@ -227,6 +265,26 @@ export const eventSchema = z
     clockMemberIsAuthor(event, context);
     if (!HLC_PATTERN.test(event.hlc)) {
       return;
+    }
+    if (event.kind === "DeviceAdded" && event.body.member !== event.author) {
+      context.addIssue({
+        code: "custom",
+        path: ["body", "member"],
+        message: "a device is added by its own member",
+      });
+    }
+    if (
+      event.kind === "KeyRotated" &&
+      (event.body.rotation.epoch !== event.body.epoch ||
+        event.body.rotation.keyId !== event.body.keyId ||
+        event.body.manifest.epoch !== event.body.epoch ||
+        event.body.manifest.keyId !== event.body.keyId)
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["body"],
+        message: "the rotation and manifest must name the event's epoch and key ID",
+      });
     }
     const madeAt = parseHlc(event.hlc).ms;
     if (event.kind === "Claimed" && event.body.until <= madeAt) {

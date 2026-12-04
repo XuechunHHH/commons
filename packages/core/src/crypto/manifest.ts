@@ -4,6 +4,7 @@
 // hash of the first manifest, so whoever holds the first manifest can prove
 // the ID is theirs.
 
+import { compareCodeUnits } from "../canonical.js";
 import {
   blake2b256,
   CryptoFormatError,
@@ -20,6 +21,7 @@ import {
   decodeEnvelope,
   type Envelope,
   envelopeDigest,
+  envelopeHash,
   parseKeyRecord,
   verifyKeyRecord,
 } from "./envelope.js";
@@ -49,6 +51,8 @@ const PROJECT_ID_TAG = "commons/project-id/v1";
  */
 export interface InviteEntry {
   readonly key: string;
+  /** The epoch whose project key the bundle holds; the invite key signs only in it. */
+  readonly epoch: number;
   readonly expiresAt: number;
   readonly bundle: string;
 }
@@ -356,6 +360,7 @@ export type RelayRejectReason =
   | "signer is not in the manifest"
   | "invite already used"
   | "invite expired"
+  | "invite is for another epoch"
   | "signature does not verify";
 
 export type RelayGateResult =
@@ -370,10 +375,15 @@ export type RelayGateResult =
     }
   | { readonly accepted: false; readonly reason: RelayRejectReason };
 
-/** A spent invite key and its expiry, so the relay can forget it once it has expired. */
+/**
+ * A spent invite key, its expiry (so the relay can forget it once it has
+ * expired), and the `envelopeHash` of the one envelope it was spent on (so
+ * the relay keeps that envelope's key record and no other).
+ */
 export interface SpentInvite {
   readonly key: string;
   readonly expiresAt: number;
+  readonly envelope: string;
 }
 
 /**
@@ -387,13 +397,13 @@ export class RelayGate {
   #manifest: RelayManifest;
   #devices: ReadonlySet<string>;
   #invites: ReadonlyMap<string, InviteEntry>;
-  readonly #spent: Map<string, number>;
+  readonly #spent: Map<string, SpentInvite>;
 
-  private constructor(manifest: RelayManifest, spent: readonly SpentInvite[]) {
+  private constructor(manifest: RelayManifest) {
     this.#manifest = manifest;
     this.#devices = new Set(manifest.devices);
     this.#invites = new Map(manifest.invites.map((entry) => [entry.key, entry]));
-    this.#spent = new Map(spent.map((entry) => [entry.key, entry.expiresAt]));
+    this.#spent = new Map();
   }
 
   /**
@@ -405,7 +415,7 @@ export class RelayGate {
     if (manifest.project !== project) {
       throw new CryptoVerifyError("the first manifest is for another project");
     }
-    return new RelayGate(manifest, []);
+    return new RelayGate(manifest);
   }
 
   /**
@@ -430,7 +440,12 @@ export class RelayGate {
       await gate.update(next);
     }
     for (const entry of spentInvites) {
-      gate.#spent.set(entry.key, checkTime(entry.expiresAt, "expiresAt"));
+      const key = await checkBase64Url(entry.key, "spent invite key", SIGN_PUBLIC_KEY_BYTES);
+      gate.#spent.set(key, {
+        key,
+        expiresAt: checkTime(entry.expiresAt, "expiresAt"),
+        envelope: await checkBase64Url(entry.envelope, "spent invite envelope", HASH_BYTES),
+      });
     }
     return gate;
   }
@@ -441,9 +456,7 @@ export class RelayGate {
 
   /** Spent invite keys, to persist across restarts. */
   get spentInvites(): SpentInvite[] {
-    return [...this.#spent]
-      .map(([key, expiresAt]) => ({ key, expiresAt }))
-      .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    return [...this.#spent.values()].sort((a, b) => compareCodeUnits(a.key, b.key));
   }
 
   /** Replaces the manifest with the next one, after checking the chain. */
@@ -467,57 +480,99 @@ export class RelayGate {
    * invite work again.
    */
   async check(value: unknown, now: number): Promise<RelayGateResult> {
-    let envelope: Envelope;
-    let verified: boolean;
-    const devices = this.#devices;
-    const invites = this.#invites;
+    let decoded: DecodedEnvelope;
     try {
-      const decoded = await decodeEnvelope(value);
-      envelope = decoded.envelope;
-      if (envelope.project !== this.#manifest.project) {
-        return reject("another project");
-      }
-      const inviteBefore = invites.get(envelope.device);
-      if (!devices.has(envelope.device)) {
-        if (inviteBefore === undefined) {
-          return reject("signer is not in the manifest");
-        }
-        if (this.#spent.has(inviteBefore.key)) {
-          return reject("invite already used");
-        }
-        if (now >= inviteBefore.expiresAt) {
-          return reject("invite expired");
-        }
-      }
+      decoded = await decodeEnvelope(value);
+    } catch {
+      return reject("malformed");
+    }
+    const early = this.#admit(decoded.envelope, now);
+    if (early !== undefined) {
+      return early;
+    }
+    let verified: boolean;
+    let hash: string;
+    try {
       verified = await signatureVerifiesFor(decoded);
+      hash = await envelopeHash(decoded.envelope);
     } catch {
       return reject("malformed");
     }
     if (!verified) {
       return reject("signature does not verify");
     }
-    if (devices.has(envelope.device)) {
+    // An update may have landed during the awaits, so every check runs again
+    // against the current lists, with no await between it and the mark: two
+    // envelopes signed by one invite key cannot both pass, and a device or
+    // invite the new manifest dropped is refused.
+    const late = this.#admit(decoded.envelope, now);
+    if (late !== undefined) {
+      return late;
+    }
+    const { device } = decoded.envelope;
+    if (this.#devices.has(device)) {
       return { accepted: true, via: "device" };
     }
-    // The checks are repeated after the await, with no await between them and
-    // the mark, so two envelopes signed by one invite key cannot both pass.
-    const invite = invites.get(envelope.device) as InviteEntry;
-    if (this.#spent.has(invite.key)) {
-      return reject("invite already used");
-    }
-    this.#spent.set(invite.key, invite.expiresAt);
+    const invite = this.#invites.get(device) as InviteEntry;
+    this.#spent.set(invite.key, { key: invite.key, expiresAt: invite.expiresAt, envelope: hash });
     return { accepted: true, via: "invite", invite: invite.key, bundle: invite.bundle };
   }
 
+  /** The cheap checks, against the current lists. Undefined means "may pass". */
+  #admit(envelope: Envelope, now: number): RelayGateResult | undefined {
+    if (envelope.project !== this.#manifest.project) {
+      return reject("another project");
+    }
+    if (this.#devices.has(envelope.device)) {
+      return undefined;
+    }
+    const invite = this.#invites.get(envelope.device);
+    if (invite === undefined) {
+      return reject("signer is not in the manifest");
+    }
+    if (this.#spent.has(invite.key)) {
+      return reject("invite already used");
+    }
+    if (now >= invite.expiresAt) {
+      return reject("invite expired");
+    }
+    if (envelope.epoch !== invite.epoch) {
+      return reject("invite is for another epoch");
+    }
+    return undefined;
+  }
+
   /**
-   * Decides whether to keep a key record: signed by its own device, for this
-   * project, and that device is a device or invite key in the manifest.
+   * Decides whether to keep a key record, given the envelope the relay
+   * accepted and stored for it. The record must match that envelope and be
+   * signed by its device, and the envelope must be signed by a device in the
+   * current manifest, or be the one envelope an invite key was spent on. A
+   * record from an unspent, expired, or reused invite key is refused.
    */
-  async checkKeyRecord(value: unknown): Promise<boolean> {
+  async checkKeyRecord(value: unknown, acceptedEnvelope: unknown): Promise<boolean> {
     try {
       const record = await parseKeyRecord(value);
-      const known = this.#devices.has(record.device) || this.#invites.has(record.device);
-      return known && (await verifyKeyRecord(record, this.#manifest.project));
+      const decoded = await decodeEnvelope(acceptedEnvelope);
+      const { envelope } = decoded;
+      if (
+        envelope.project !== this.#manifest.project ||
+        record.eventId !== envelope.eventId ||
+        record.epoch !== envelope.epoch ||
+        record.keyId !== envelope.keyId ||
+        record.device !== envelope.device
+      ) {
+        return false;
+      }
+      if (!this.#devices.has(envelope.device)) {
+        const spent = this.#spent.get(envelope.device);
+        if (spent === undefined || spent.envelope !== (await envelopeHash(envelope))) {
+          return false;
+        }
+      }
+      return (
+        (await signatureVerifiesFor(decoded)) &&
+        (await verifyKeyRecord(record, this.#manifest.project))
+      );
     } catch {
       return false;
     }
@@ -540,7 +595,7 @@ export class RelayGate {
    * refused anyway while the manifest lists it.
    */
   pruneSpentInvites(now: number): void {
-    for (const [key, expiresAt] of this.#spent) {
+    for (const [key, { expiresAt }] of this.#spent) {
       if (now >= expiresAt && !this.#invites.has(key)) {
         this.#spent.delete(key);
       }
@@ -562,8 +617,13 @@ async function signatureVerifiesFor(decoded: DecodedEnvelope): Promise<boolean> 
 function normalizeContents(contents: ManifestContents): ManifestContents {
   const sorted = (keys: readonly string[]) => [...new Set(keys)].sort();
   const invites = contents.invites
-    .map((entry) => ({ key: entry.key, expiresAt: entry.expiresAt, bundle: entry.bundle }))
-    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    .map((entry) => ({
+      key: entry.key,
+      epoch: entry.epoch,
+      expiresAt: entry.expiresAt,
+      bundle: entry.bundle,
+    }))
+    .sort((a, b) => compareCodeUnits(a.key, b.key));
   return { admins: sorted(contents.admins), devices: sorted(contents.devices), invites };
 }
 
@@ -605,6 +665,7 @@ async function inviteList(value: unknown): Promise<InviteEntry[]> {
     previous = key;
     invites.push({
       key,
+      epoch: checkEpoch(record.epoch),
       expiresAt: checkTime(record.expiresAt, "invite expiresAt"),
       bundle: await checkBase64Url(record.bundle, "invite bundle", HASH_BYTES),
     });

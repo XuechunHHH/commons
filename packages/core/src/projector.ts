@@ -25,6 +25,8 @@ import type { GraphRun, GraphStore } from "./store.js";
 export const GRAPH_LABELS = {
   event: "Event",
   member: "Member",
+  device: "Device",
+  keyEpoch: "KeyEpoch",
   fact: "Fact",
   entity: "Entity",
   source: "Source",
@@ -41,6 +43,7 @@ export const GRAPH_LABELS = {
 /** Relationship types the Projector writes. */
 export const RELATIONSHIPS = {
   by: "BY",
+  deviceOf: "DEVICE_OF",
   about: "ABOUT",
   sourcedFrom: "SOURCED_FROM",
   contradicts: "CONTRADICTS",
@@ -82,6 +85,7 @@ const PURGED_PROPERTIES: Partial<Record<string, readonly string[]>> = {
 // listed is identified by `id`.
 const IDENTITY_PROPERTIES: Partial<Record<string, readonly string[]>> = {
   [L.member]: ["key"],
+  [L.device]: ["key"],
   [L.entity]: ["name"],
 };
 const DEFAULT_IDENTITY = ["id"] as const;
@@ -101,6 +105,8 @@ const INDEXES = [
   [L.move, "id"],
   [L.move, "task"],
   [L.member, "key"],
+  [L.device, "key"],
+  [L.keyEpoch, "id"],
   [L.entity, "name"],
   [L.source, "id"],
 ] as const;
@@ -713,6 +719,12 @@ async function project(run: GraphRun, event: Event, base: Base): Promise<void> {
   switch (event.kind) {
     case "MemberAdded":
       return memberAdded(run, event, base);
+    case "DeviceAdded":
+      return deviceAdded(run, event.body.member, event.body.device, base);
+    case "DeviceRemoved":
+      return deviceRemoved(run, event, base);
+    case "KeyRotated":
+      return keyRotated(run, event, base);
     case "FactAdded":
       return factAdded(run, event, base);
     case "DecisionMade":
@@ -774,6 +786,58 @@ async function memberAdded(run: GraphRun, event: EventOf<"MemberAdded">, base: B
       `WHERE ($author = $member OR $author = $creator) AND (${LATEST_WINS("m", "name")}) ` +
       "SET m.name = $name, m.nameHlc = $hlc, m.nameEvent = $id",
     { ...base, member: event.body.member, name: event.body.name },
+  );
+  if (event.body.device !== undefined) {
+    await deviceAdded(run, event.body.member, event.body.device, base);
+  }
+}
+
+// Links a device to its member. Only the member's own event links it: a
+// MemberAdded or DeviceAdded whose author is the member. Which device may
+// sign is decided by crypto's DeviceRegistry from the signed envelopes; the
+// graph records what the events claim. A box key from a later clock wins.
+async function deviceAdded(
+  run: GraphRun,
+  member: string,
+  device: { sign: string; box: string },
+  base: Base,
+) {
+  await run(
+    `MERGE (d:${L.device} {key: $sign}) MERGE (m:${L.member} {key: $member}) WITH d, m ` +
+      `WHERE $author = $member MERGE (d)-[:${R.deviceOf}]->(m) WITH d ` +
+      `WHERE ${LATEST_WINS("d", "box")} SET d.box = $box, d.boxHlc = $hlc, d.boxEvent = $id`,
+    { ...base, member, sign: device.sign, box: device.box },
+  );
+}
+
+// Records the earliest epoch a device was removed from, by its member or the
+// project creator, so the result does not depend on the order of events.
+async function deviceRemoved(run: GraphRun, event: EventOf<"DeviceRemoved">, base: Base) {
+  await run(
+    `MERGE (d:${L.device} {key: $device}) WITH d ` +
+      "WHERE ($author = $member OR $author = $creator) " +
+      "AND (d.removedFromEpoch IS NULL OR $fromEpoch < d.removedFromEpoch) " +
+      "SET d.removedFromEpoch = $fromEpoch",
+    {
+      ...base,
+      member: event.body.member,
+      device: event.body.device,
+      fromEpoch: event.body.fromEpoch,
+    },
+  );
+}
+
+// One node per project key, by key ID. Crypto decides which rotation counts;
+// the graph lists every rotation the events claim, with its epoch. The key
+// ID hashes the epoch, so every copy agrees on it; the author and time come
+// from the latest clock, so the result does not depend on event order.
+async function keyRotated(run: GraphRun, event: EventOf<"KeyRotated">, base: Base) {
+  await run(
+    `MERGE (k:${L.keyEpoch} {id: $keyId}) SET k.epoch = $epoch WITH k ` +
+      `WHERE ${LATEST_WINS("k", "event")} ` +
+      "SET k.at = $at, k.author = $author, k.eventHlc = $hlc, k.eventEvent = $id " +
+      AUTHORED_BY("k"),
+    { ...base, keyId: event.body.keyId, epoch: event.body.epoch },
   );
 }
 

@@ -12,6 +12,7 @@
 // manifest per version, so each epoch has one key: a second rotation to the
 // same epoch, even by an admin being removed, matches no accepted manifest.
 
+import { compareCodeUnits } from "../canonical.js";
 import {
   blake2b256,
   CryptoFormatError,
@@ -122,9 +123,7 @@ export async function rotateProjectKey(input: RotateProjectKeyInput): Promise<Ro
   if (input.recipients.length > MAX_LIST_LENGTH) {
     throw new CryptoFormatError(`a rotation has at most ${MAX_LIST_LENGTH} recipients`);
   }
-  const recipients = [...input.recipients].sort((a, b) =>
-    a.device < b.device ? -1 : a.device > b.device ? 1 : 0,
-  );
+  const recipients = [...input.recipients].sort((a, b) => compareCodeUnits(a.device, b.device));
   for (let i = 0; i < recipients.length; i++) {
     const recipient = recipients[i] as RotationRecipient;
     checkLength(recipient.boxPublicKey, BOX_KEY_BYTES, "box public key");

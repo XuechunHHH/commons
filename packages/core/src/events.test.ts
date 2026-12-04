@@ -17,7 +17,7 @@ import {
   parseEvent,
   readEvent,
 } from "./events.js";
-import { makeEvent, TEST_EPOCH_MS } from "./test-support.js";
+import { makeEvent, TEST_CREATOR, TEST_EPOCH_MS } from "./test-support.js";
 
 const FIXED_EVENT = {
   v: 1,
@@ -37,6 +37,11 @@ const FIXED_EVENT_TEXT =
 const FIXED_EVENT_ID = "b0ccab8efcd277cf877dc2c9e50beeebdbef61334967ed3b6febf87ebb060625";
 
 const OTHER_ID = "a".repeat(64);
+// Two 32-byte keys as unpadded base64url (43 characters, last one from the 16 that fit).
+const SIGN_KEY = `${"A".repeat(42)}E`;
+const BOX_KEY = `${"B".repeat(42)}A`;
+const KEY_ID = `${"C".repeat(42)}w`;
+const DEVICE = { sign: SIGN_KEY, box: BOX_KEY };
 
 function issuesOf(input: unknown): string[] {
   try {
@@ -97,6 +102,14 @@ describe("parseEvent", () => {
   it("accepts one valid event of each kind", () => {
     const events = [
       makeEvent("MemberAdded", { member: "bob", name: "Bob" }),
+      makeEvent("DeviceAdded", { member: TEST_CREATOR, device: DEVICE }),
+      makeEvent("DeviceRemoved", { member: "bob", device: SIGN_KEY, fromEpoch: 1 }),
+      makeEvent("KeyRotated", {
+        epoch: 1,
+        keyId: KEY_ID,
+        rotation: { epoch: 1, keyId: KEY_ID },
+        manifest: { epoch: 1, keyId: KEY_ID },
+      }),
       makeEvent("FactAdded", { text: "x", sources: [{ kind: "url", ref: "https://example.com" }] }),
       makeEvent("DecisionMade", { choice: "x", reason: "y" }),
       makeEvent("WorkItemOpened", { title: "x" }),
@@ -109,6 +122,48 @@ describe("parseEvent", () => {
       makeEvent("Retracted", { target: OTHER_ID, targetKind: "FactAdded", reason: "wrong" }),
     ];
     expect(events.map((event) => event.kind)).toEqual([...EVENT_KINDS]);
+  });
+
+  it("checks membership events: device keys, the adder, and the rotation's epoch and key ID", () => {
+    const added = makeEvent("MemberAdded", { member: "bob", name: "Bob", device: DEVICE });
+    expect(parseEvent(added).body).toEqual({ member: "bob", name: "Bob", device: DEVICE });
+    expect(
+      issuesOf(withBody(added, { member: "bob", name: "Bob", device: { ...DEVICE, box: "x" } })),
+    ).toEqual(["body.device.box: must be a 32-byte base64url public key"]);
+    // A 43-character key whose last character carries bits a 32-byte key cannot have.
+    expect(
+      issuesOf(
+        withBody(added, {
+          member: "bob",
+          name: "Bob",
+          device: { ...DEVICE, sign: `${SIGN_KEY.slice(0, 42)}B` },
+        }),
+      ),
+    ).toEqual(["body.device.sign: must be a 32-byte base64url public key"]);
+    const device = makeEvent("DeviceAdded", { member: TEST_CREATOR, device: DEVICE });
+    expect(issuesOf(withBody(device, { member: "bob", device: DEVICE }))).toEqual([
+      "body.member: a device is added by its own member",
+    ]);
+    const rotated = makeEvent("KeyRotated", {
+      epoch: 1,
+      keyId: KEY_ID,
+      rotation: { epoch: 1, keyId: KEY_ID },
+      manifest: { epoch: 1, keyId: KEY_ID },
+    });
+    expect(
+      issuesOf(
+        withBody(rotated, {
+          epoch: 1,
+          keyId: KEY_ID,
+          rotation: { epoch: 2, keyId: KEY_ID },
+          manifest: { epoch: 1, keyId: KEY_ID },
+        }),
+      ),
+    ).toEqual(["body: the rotation and manifest must name the event's epoch and key ID"]);
+    const removed = makeEvent("DeviceRemoved", { member: "bob", device: SIGN_KEY, fromEpoch: 1 });
+    expect(issuesOf(withBody(removed, { member: "bob", device: SIGN_KEY, fromEpoch: 0 }))).toEqual([
+      "body.fromEpoch: Too small: expected number to be >0",
+    ]);
   });
 
   it("returns the event unchanged", () => {
