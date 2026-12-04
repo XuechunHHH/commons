@@ -1,0 +1,274 @@
+// The rendering model of one agent session: what the terminal and the web
+// app's live view show (HLD section 7, "Watching an agent work"). ACP session
+// updates go in; view events come out, and the state keeps the whole view so
+// a web app that connects later gets a snapshot.
+
+import type {
+  PlanEntry,
+  SessionUpdate,
+  ToolCall,
+  ToolCallContent,
+  ToolCallUpdate,
+} from "@agentclientprotocol/sdk";
+import { MCP_SERVER_NAME } from "../mcp.js";
+
+/** The prefix Claude Code and Codex give the tools of the Commons MCP server. */
+export const COMMONS_TOOL_PREFIX = `mcp__${MCP_SERVER_NAME}__`;
+
+/** The longest command output kept for one tool row. */
+export const MAX_TOOL_OUTPUT_CHARS = 4_000;
+
+/** One tool call row. */
+export type ToolRow = {
+  id: string;
+  title: string;
+  kind: string;
+  status: string;
+  /** Whether this is a call to Commons' own tools. */
+  memory: boolean;
+  locations: { path: string; line: number | null }[];
+  diffs: { path: string; added: number; removed: number }[];
+  output: string;
+};
+
+/** A permission card, and how it was answered. */
+export type PermissionCard = {
+  id: string;
+  title: string;
+  options: { id: string; name: string; kind: string }[];
+  answer?: { optionId: string | null; by: "rule" | "person" | "cancelled"; rule?: string };
+};
+
+/** What the view shows, sent to the terminal and the live view. */
+export type ViewEvent =
+  | { type: "prompt"; text: string }
+  | { type: "message_chunk"; text: string }
+  | { type: "thought_chunk"; text: string }
+  | { type: "tool"; row: ToolRow; isNew: boolean }
+  | { type: "plan"; entries: PlanEntry[] }
+  | { type: "memory"; id: string; kind: string; text: string }
+  | { type: "permission"; card: PermissionCard }
+  | { type: "notice"; text: string }
+  | { type: "stop"; reason: string }
+  | {
+      type: "handoff_draft";
+      task: string | null;
+      done: string;
+      remaining: string;
+      recorded: boolean;
+    }
+  | { type: "digest"; facts: number; decisions: number; tasksFinished: number; text: string };
+
+/** The whole view of one session. */
+export type ViewState = {
+  agent: string;
+  project: string;
+  plan: PlanEntry[];
+  /** The agent's messages, in order; a new one starts after each tool call or prompt. */
+  messages: string[];
+  /** The thinking of the current turn, shown collapsed. */
+  thinking: string;
+  tools: ToolRow[];
+  memory: { id: string; kind: string; text: string }[];
+  permissions: PermissionCard[];
+  stopReason: string | null;
+};
+
+export class SessionView {
+  readonly state: ViewState;
+  readonly #listeners = new Set<(event: ViewEvent) => void>();
+  #messageOpen = false;
+
+  constructor(agent: string, project: string) {
+    this.state = {
+      agent,
+      project,
+      plan: [],
+      messages: [],
+      thinking: "",
+      tools: [],
+      memory: [],
+      permissions: [],
+      stopReason: null,
+    };
+  }
+
+  /** Registers a listener for every view event. Returns a function that removes it. */
+  subscribe(listener: (event: ViewEvent) => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  /** Applies one ACP session update. Unknown update types are ignored. */
+  apply(update: SessionUpdate): void {
+    switch (update.sessionUpdate) {
+      case "agent_message_chunk": {
+        const text = contentText(update.content);
+        if (text === "") {
+          return;
+        }
+        if (!this.#messageOpen) {
+          this.state.messages.push("");
+          this.#messageOpen = true;
+        }
+        const last = this.state.messages.length - 1;
+        this.state.messages[last] = `${this.state.messages[last] ?? ""}${text}`;
+        this.#emit({ type: "message_chunk", text });
+        return;
+      }
+      case "agent_thought_chunk": {
+        const text = contentText(update.content);
+        this.state.thinking += text;
+        this.#emit({ type: "thought_chunk", text });
+        return;
+      }
+      case "tool_call":
+        this.#messageOpen = false;
+        this.#upsertTool(update, true);
+        return;
+      case "tool_call_update":
+        this.#upsertTool(update, false);
+        return;
+      case "plan":
+        // The agent sends the whole plan on every change, and the view replaces it.
+        this.state.plan = update.entries.map((entry) => ({
+          content: entry.content,
+          priority: entry.priority,
+          status: entry.status,
+        }));
+        this.#emit({ type: "plan", entries: this.state.plan });
+        return;
+      default:
+        return;
+    }
+  }
+
+  /** Starts a turn with the person's prompt. */
+  prompt(text: string): void {
+    this.state.thinking = "";
+    this.state.stopReason = null;
+    this.#messageOpen = false;
+    this.#emit({ type: "prompt", text });
+  }
+
+  /** Records a write to the project's memory. */
+  memoryAction(id: string, kind: string, text: string): void {
+    const row = { id, kind, text };
+    this.state.memory.push(row);
+    this.#emit({ type: "memory", ...row });
+  }
+
+  /** Shows a permission card, or its answer. */
+  permission(card: PermissionCard): void {
+    const index = this.state.permissions.findIndex((existing) => existing.id === card.id);
+    if (index === -1) {
+      this.state.permissions.push(card);
+    } else {
+      this.state.permissions[index] = card;
+    }
+    this.#emit({ type: "permission", card });
+  }
+
+  notice(text: string): void {
+    this.#emit({ type: "notice", text });
+  }
+
+  stop(reason: string): void {
+    this.state.stopReason = reason;
+    this.#messageOpen = false;
+    this.#emit({ type: "stop", reason });
+  }
+
+  emit(event: ViewEvent): void {
+    this.#emit(event);
+  }
+
+  /** The tool row with this id, if any. */
+  tool(id: string): ToolRow | undefined {
+    return this.state.tools.find((row) => row.id === id);
+  }
+
+  #upsertTool(update: ToolCall | ToolCallUpdate, created: boolean): void {
+    let row = this.tool(update.toolCallId);
+    const isNew = row === undefined;
+    if (row === undefined) {
+      row = {
+        id: update.toolCallId,
+        title: "",
+        kind: "other",
+        status: "pending",
+        memory: false,
+        locations: [],
+        diffs: [],
+        output: "",
+      };
+      this.state.tools.push(row);
+    }
+    if (update.title !== undefined && update.title !== null) {
+      row.title = update.title;
+    }
+    if (update.kind !== undefined && update.kind !== null) {
+      row.kind = update.kind;
+    }
+    if (update.status !== undefined && update.status !== null) {
+      row.status = update.status;
+    } else if (created) {
+      row.status = "pending";
+    }
+    const name = update.name ?? undefined;
+    if (name?.startsWith(COMMONS_TOOL_PREFIX) || row.title.startsWith(COMMONS_TOOL_PREFIX)) {
+      row.memory = true;
+    }
+    if (update.locations !== undefined && update.locations !== null) {
+      row.locations = update.locations.map((location) => ({
+        path: location.path,
+        line: location.line ?? null,
+      }));
+    }
+    if (update.content !== undefined && update.content !== null) {
+      row.diffs = diffsOf(update.content);
+      const output = outputOf(update.content);
+      if (output !== "") {
+        row.output = output.slice(-MAX_TOOL_OUTPUT_CHARS);
+      }
+    }
+    this.#emit({ type: "tool", row: { ...row }, isNew });
+  }
+
+  #emit(event: ViewEvent): void {
+    for (const listener of this.#listeners) {
+      listener(event);
+    }
+  }
+}
+
+function contentText(content: { type: string; text?: string }): string {
+  return content.type === "text" && typeof content.text === "string" ? content.text : "";
+}
+
+function diffsOf(content: ToolCallContent[]): ToolRow["diffs"] {
+  return content.flatMap((item) => {
+    if (item.type !== "diff") {
+      return [];
+    }
+    const before =
+      item.oldText === undefined || item.oldText === null ? [] : item.oldText.split("\n");
+    const after = item.newText.split("\n");
+    const old = new Set(before);
+    const next = new Set(after);
+    return [
+      {
+        path: item.path,
+        added: after.filter((line) => !old.has(line)).length,
+        removed: before.filter((line) => !next.has(line)).length,
+      },
+    ];
+  });
+}
+
+function outputOf(content: ToolCallContent[]): string {
+  return content
+    .map((item) => (item.type === "content" ? contentText(item.content) : ""))
+    .filter((text) => text !== "")
+    .join("\n");
+}

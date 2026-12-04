@@ -30,6 +30,12 @@
     },
     {
       "path": "packages/storage-s3/tsconfig.test.json"
+    },
+    {
+      "path": "apps/daemon"
+    },
+    {
+      "path": "apps/daemon/tsconfig.test.json"
     }
   ]
 }

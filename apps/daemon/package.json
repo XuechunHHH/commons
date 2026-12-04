@@ -1,0 +1,21 @@
+{
+  "name": "@commons-memory/cli",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "bin": {
+    "commons": "./dist/cli.js"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "2.12.1",
+    "@commons/core": "*",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@relate/relate": "1.5.0",
+    "ws": "8.23.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.2"
+  }
+}

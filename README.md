@@ -29,11 +29,36 @@ Coming with the launch, in two ways:
 - **Try it in the browser:** open the website. No install and no sign-up.
 - **Run it from a clone:** install steps and one command that starts the same app locally.
 
+### Terminal agents
+
+The `commons` command connects Claude Code, Codex, and any other MCP agent to a project. It ships as the npm package `@commons-memory/cli`, which is not published yet. Until then, run it from a clone with Node.js 22.12 or later:
+
+```sh
+npm ci --registry=https://registry.npmjs.org/
+npx tsc -b
+node apps/daemon/dist/cli.js connect --new "Billing rewrite" --goal "Move invoicing to Stripe" --as Ana
+node apps/daemon/dist/cli.js run claude     # or: run codex
+```
+
+Once it is published, the same commands are `npx @commons-memory/cli connect …` and `commons run claude`. Any other MCP agent can use a project through `commons mcp --project <id>` over stdio.
+
+- `connect` sets up this device and creates a local project. Joining a teammate's project by invite link arrives with sync.
+- `run` starts the agent through its ACP adapter, already connected to the project's memory. It shows the agent's plan, tool calls, and memory actions in the terminal. The project's rules answer the agent's permission requests where they apply, and you answer the rest.
+- `run` fetches the agent's adapter with npx the first time, from the public npm registry. The Claude adapter includes Anthropic's Claude Agent SDK, which comes under Anthropic's own terms.
+
 The core product needs no API key. The optional built-in assistant uses your own key, and this section will name the provider, the model, and where you enter the key.
 
 ## Where the data lives
 
 The sample project's store will be committed at `data/billing-rewrite.rl`.
+
+On your machine, the `commons` command keeps everything in `~/.commons`. The folders are mode 0700 and the files 0600. `COMMONS_HOME` moves the folder.
+
+- `identity.json` is this device's member identity.
+- `projects/<id>.rl` is a project's store.
+- `projects/<id>.json` holds the project's name, goal, creator, and template.
+- `live.json` holds the token for the local live view.
+- `run/` holds the socket other local Commons processes use to reach a project that is already open.
 
 ## What Commons uses
 

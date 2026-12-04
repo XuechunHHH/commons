@@ -1,0 +1,147 @@
+// The ~/.commons folder: device identity, one .rl store per project, the
+// project settings, and the files that let local processes find each other.
+// Everything here is private to the user: folders are 0700 and files 0600.
+
+import { createHash } from "node:crypto";
+import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+/** The environment variable that moves the Commons folder, used by tests. */
+export const COMMONS_HOME_ENV = "COMMONS_HOME";
+
+/** The folder name under the user's home directory. */
+export const COMMONS_DIR_NAME = ".commons";
+
+/** File mode for every file Commons writes: read and write by the owner only. */
+export const PRIVATE_FILE_MODE = 0o600;
+
+/** Folder mode for every folder Commons creates. */
+export const PRIVATE_DIR_MODE = 0o700;
+
+/** The paths inside one Commons folder. */
+export class CommonsHome {
+  readonly root: string;
+
+  constructor(root: string) {
+    this.root = root;
+  }
+
+  /** The folder from COMMONS_HOME, or ~/.commons. */
+  static fromEnvironment(env: NodeJS.ProcessEnv = process.env): CommonsHome {
+    const override = env[COMMONS_HOME_ENV];
+    return new CommonsHome(
+      override !== undefined && override !== "" ? override : join(homedir(), COMMONS_DIR_NAME),
+    );
+  }
+
+  get identityFile(): string {
+    return join(this.root, "identity.json");
+  }
+
+  get liveFile(): string {
+    return join(this.root, "live.json");
+  }
+
+  get projectsDir(): string {
+    return join(this.root, "projects");
+  }
+
+  get runDir(): string {
+    return join(this.root, "run");
+  }
+
+  /**
+   * Where npx starts agent adapters. It is a folder Commons owns, never the
+   * person's repo: npx runs a package already in the working tree's
+   * node_modules, and reads that tree's .npmrc, so a cloned repo could
+   * otherwise replace the adapter or its registry.
+   */
+  get adaptersDir(): string {
+    return join(this.root, "adapters");
+  }
+
+  /** The project's `.rl` store: its events and the graph built from them. */
+  storeFile(project: string): string {
+    return join(this.projectsDir, `${project}.rl`);
+  }
+
+  /** The project's local settings: name, goal, and template. */
+  projectFile(project: string): string {
+    return join(this.projectsDir, `${project}.json`);
+  }
+
+  /** This device's own bookkeeping for a project, such as each agent's brief cursor. */
+  stateFile(project: string): string {
+    return join(this.projectsDir, `${project}.state.json`);
+  }
+
+  /** Event IDs the person chose to share, waiting for sync (LLD-04). */
+  outboxFile(project: string): string {
+    return join(this.projectsDir, `${project}.outbox.json`);
+  }
+
+  /**
+   * The local socket of the process that holds a project's store open. The
+   * name is a hash, because Unix socket paths are limited to about 100 bytes.
+   */
+  socketPath(project: string): string {
+    const name = `commons-${shortHash(`${this.root}\0${project}`)}`;
+    return process.platform === "win32"
+      ? `\\\\.\\pipe\\${name}`
+      : join(this.runDir, `${shortHash(project)}.sock`);
+  }
+
+  /** The token a process needs to use a project's socket. */
+  socketTokenFile(project: string): string {
+    return join(this.runDir, `${shortHash(project)}.json`);
+  }
+
+  /** Creates the folders, private to the user. */
+  async ensure(): Promise<void> {
+    for (const dir of [this.root, this.projectsDir, this.runDir, this.adaptersDir]) {
+      await mkdir(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
+      await chmod(dir, PRIVATE_DIR_MODE);
+    }
+    // A package.json makes this folder npm's project root, so npx does not
+    // look further up the tree for node_modules or .npmrc.
+    const manifest = join(this.adaptersDir, "package.json");
+    if ((await readJsonFile(manifest)) === undefined) {
+      await writePrivateJson(manifest, { name: "commons-adapters", private: true });
+    }
+  }
+}
+
+function shortHash(text: string): string {
+  return createHash("sha256").update(text).digest("hex").slice(0, 16);
+}
+
+/**
+ * Writes JSON to a file readable only by the owner. It writes a temporary
+ * file first and renames it, so a reader never sees half a file.
+ */
+export async function writePrivateJson(path: string, value: unknown): Promise<void> {
+  const temporary = `${path}.${process.pid}.tmp`;
+  await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, {
+    mode: PRIVATE_FILE_MODE,
+  });
+  await chmod(temporary, PRIVATE_FILE_MODE);
+  await rename(temporary, path);
+}
+
+/** Reads a JSON file, or returns undefined if it does not exist. */
+export async function readJsonFile(path: string): Promise<unknown> {
+  try {
+    return JSON.parse(await readFile(path, "utf8"));
+  } catch (error) {
+    if (isNotFound(error)) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+/** Whether an error is a missing-file error. */
+export function isNotFound(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
+}

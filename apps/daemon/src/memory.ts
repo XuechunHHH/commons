@@ -1,0 +1,741 @@
+// A project's memory as the tools see it. Each write is one event through
+// core's Projector. Each read uses core's read methods, or a Cypher query on
+// the project's store with core's visibility predicates.
+// Errors are ToolError, whose message says how to fix the call.
+
+import {
+  compareCodeUnits,
+  DEFAULT_FACT_SCOPE,
+  EVENT_ID_PATTERN,
+  type Event,
+  type EventBody,
+  type EventKind,
+  EventValidationError,
+  type FactScope,
+  formatHlc,
+  GRAPH_LABELS,
+  type GraphStore,
+  type LiveClaim,
+  liveClaim,
+  MAX_LIST_LENGTH,
+  type Projector,
+  parseHlc,
+  RELATIONSHIPS,
+  type SOURCE_KINDS,
+  type TASK_STATUSES,
+  visibleNode,
+} from "@commons/core";
+import { EventRejectedError, type EventWriter, type WrittenEvent } from "./event-writer.js";
+import type { ProjectSettings } from "./project.js";
+import { findSecret } from "./secrets.js";
+import { parseTime, parseUntil, showDate, showTime, TimeArgumentError } from "./time.js";
+
+/** The default number of rows a read returns. */
+export const DEFAULT_ROW_LIMIT = 20;
+
+/** The most rows a read returns. */
+export const MAX_ROW_LIMIT = 100;
+
+/** Thrown for a call that cannot be done. The message says how to fix it. */
+export class ToolError extends Error {
+  override readonly name = "ToolError";
+}
+
+/** Rows and whether more were left out. */
+export type Rows<T> = { rows: T[]; truncated: boolean };
+
+/** Where this device keeps each agent's brief cursor. */
+export interface BriefCursors {
+  get(agent: string): string | undefined;
+  set(agent: string, hlc: string): Promise<void>;
+}
+
+/** Called after each write, with a sentence that describes it. */
+export type WriteListener = (written: WrittenEvent, description: string) => void;
+
+export type SourceInput = { kind: (typeof SOURCE_KINDS)[number]; ref: string };
+
+export type TaskStatusFilter = (typeof TASK_STATUSES)[number] | "open" | "all";
+
+const L = GRAPH_LABELS;
+
+// The member id that sorts first, for the smallest clock value at a millisecond.
+const LOWEST_MEMBER_ID = "-";
+
+export class ProjectMemory {
+  readonly #store: GraphStore;
+  readonly #projector: Projector;
+  readonly #writer: EventWriter;
+  readonly #settings: ProjectSettings;
+  readonly #cursors: BriefCursors;
+  readonly #now: () => number;
+  readonly #listeners = new Set<WriteListener>();
+
+  constructor(options: {
+    store: GraphStore;
+    projector: Projector;
+    writer: EventWriter;
+    settings: ProjectSettings;
+    cursors: BriefCursors;
+    now?: () => number;
+  }) {
+    this.#store = options.store;
+    this.#projector = options.projector;
+    this.#writer = options.writer;
+    this.#settings = options.settings;
+    this.#cursors = options.cursors;
+    this.#now = options.now ?? Date.now;
+  }
+
+  get settings(): ProjectSettings {
+    return this.#settings;
+  }
+
+  /** This device's member id. */
+  get me(): string {
+    return this.#writer.author;
+  }
+
+  /** Registers a listener for every write. Returns a function that removes it. */
+  onWrite(listener: WriteListener): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  // ---- Writes ----
+
+  /** Adds this device's member to the project. */
+  async addMember(name: string): Promise<WrittenEvent> {
+    return this.#write("MemberAdded", { member: this.me, name }, undefined);
+  }
+
+  /** Records a fact. */
+  async remember(
+    agent: string | undefined,
+    input: {
+      text: string;
+      about?: string[];
+      source: SourceInput;
+      task?: string;
+      scope?: FactScope;
+    },
+  ): Promise<WrittenEvent> {
+    rejectSecrets({ text: input.text, source: input.source.ref });
+    if (input.task !== undefined) {
+      await this.#requireTask(input.task);
+    }
+    return this.#write(
+      "FactAdded",
+      {
+        text: input.text,
+        sources: [input.source],
+        ...(input.about === undefined || input.about.length === 0 ? {} : { about: input.about }),
+        ...(input.task === undefined ? {} : { task: input.task }),
+        // Facts are private to this member unless the agent says they are for the project.
+        scope: input.scope ?? DEFAULT_FACT_SCOPE,
+      },
+      agent,
+    );
+  }
+
+  /** Records a decision, optionally replacing one or more. */
+  async decide(
+    agent: string | undefined,
+    input: { choice: string; reason: string; supersedes?: string[]; basedOn?: string[] },
+  ): Promise<WrittenEvent> {
+    rejectSecrets({ choice: input.choice, reason: input.reason });
+    const supersedes = [...new Set(input.supersedes ?? [])];
+    if (supersedes.length > 0) {
+      for (const id of supersedes) {
+        requireId(id, "supersedes", "recall");
+      }
+      const known = new Set((await this.#projector.decisions()).map((decision) => decision.id));
+      const missing = supersedes.find((id) => !known.has(id));
+      if (missing !== undefined) {
+        throw new ToolError(
+          `No decision has id "${missing}". Call recall with words from that decision to find its id.`,
+        );
+      }
+    }
+    for (const fact of input.basedOn ?? []) {
+      requireId(fact, "based_on", "recall");
+    }
+    return this.#write(
+      "DecisionMade",
+      {
+        choice: input.choice,
+        reason: input.reason,
+        ...(supersedes.length === 0 ? {} : { supersedes }),
+        ...(input.basedOn === undefined || input.basedOn.length === 0
+          ? {}
+          : { basedOn: input.basedOn }),
+      },
+      agent,
+    );
+  }
+
+  /** Claims a task until a time or for a duration. */
+  async claim(
+    agent: string | undefined,
+    input: { task: string; until: string | number },
+  ): Promise<WrittenEvent> {
+    await this.#requireTask(input.task);
+    let until: number;
+    try {
+      until = parseUntil(input.until, this.#now());
+    } catch (error) {
+      throw asToolError(error);
+    }
+    return this.#write("Claimed", { task: input.task, until }, agent);
+  }
+
+  /** Releases this member's live claims on a task. */
+  async release(
+    agent: string | undefined,
+    input: { task: string },
+  ): Promise<{ claim: string; written: WrittenEvent }[]> {
+    await this.#requireTask(input.task);
+    const mine = (await this.liveClaims(input.task)).filter((claim) => claim.member === this.me);
+    if (mine.length === 0) {
+      throw new ToolError(
+        `You hold no live claim on task "${input.task}". Call tasks to see who holds which claim.`,
+      );
+    }
+    const released: { claim: string; written: WrittenEvent }[] = [];
+    for (const claim of mine) {
+      released.push({
+        claim: claim.claim,
+        written: await this.#write("Released", { claim: claim.claim }, agent),
+      });
+    }
+    return released;
+  }
+
+  /** Records what was done on a task and what remains. */
+  async handoff(
+    agent: string | undefined,
+    input: { task: string; done: string; remaining: string },
+  ): Promise<WrittenEvent> {
+    rejectSecrets({ done: input.done, remaining: input.remaining });
+    await this.#requireTask(input.task);
+    return this.#write(
+      "HandedOff",
+      { task: input.task, done: input.done, remaining: input.remaining },
+      agent,
+    );
+  }
+
+  /** Opens a work item. Used by tests and by `commons connect`; no MCP tool writes it yet. */
+  async openWorkItem(title: string, goal?: string): Promise<WrittenEvent> {
+    return this.#write(
+      "WorkItemOpened",
+      { title, ...(goal === undefined ? {} : { goal }) },
+      undefined,
+    );
+  }
+
+  /** Creates a task. Used by tests; no MCP tool writes it yet. */
+  async createTask(title: string, workItem?: string): Promise<WrittenEvent> {
+    return this.#write(
+      "TaskCreated",
+      { title, ...(workItem === undefined ? {} : { workItem }) },
+      undefined,
+    );
+  }
+
+  // ---- Reads ----
+  // Visibility (retractions, releases, references to events not yet arrived)
+  // comes from core: its read methods and its visibleNode and liveClaim
+  // predicates, so core's author and creator rules apply here too.
+
+  /** Member names by member id. */
+  async memberNames(): Promise<Map<string, string>> {
+    const rows = await this.#store.run(`MATCH (m:${L.member}) RETURN m.key AS key, m.name AS name`);
+    return new Map(rows.map((row) => [String(row.key), String(row.name ?? row.key)]));
+  }
+
+  /** What changed since this agent's last brief. The first brief covers everything. */
+  async brief(agent: string, limit = DEFAULT_ROW_LIMIT) {
+    const since = this.#cursors.get(agent);
+    const events = await this.#eventsAfter(since);
+    const latest = events.at(-1)?.event.hlc ?? since;
+    const names = await this.memberNames();
+    const hidden = await this.#hidden(events.map((item) => item.id));
+    const dates = await this.#decisionDates();
+    const changes = events
+      .filter(({ id, event }) => !hidden.has(id) && event.kind !== "Retracted")
+      .map((item) => this.#summary(item, names, dates));
+    const disagreements = await this.#projector.disagreements(this.#now());
+    if (latest !== undefined) {
+      await this.#cursors.set(agent, latest);
+    }
+    const counts: Record<string, number> = {};
+    for (const change of changes) {
+      counts[change.kind] = (counts[change.kind] ?? 0) + 1;
+    }
+    return {
+      since: since === undefined ? null : showTime(parseHlc(since).ms),
+      counts,
+      changes: limitRows(changes.reverse(), limit),
+      disagreements,
+    };
+  }
+
+  /**
+   * Facts and decisions whose text matches the query's words, optionally as
+   * of a time: only items recorded by then, and a decision is current as of
+   * then if no decision recorded by then supersedes it.
+   */
+  async recall(query: string, asOf?: string | number, limit = DEFAULT_ROW_LIMIT) {
+    const words = queryWords(query);
+    if (words.length === 0) {
+      throw new ToolError('"query" needs at least one word of two or more letters.');
+    }
+    let at: number;
+    try {
+      at = asOf === undefined ? this.#now() : parseTime(asOf, "as_of");
+    } catch (error) {
+      throw asToolError(error);
+    }
+    const names = await this.memberNames();
+    const facts = (await this.#projector.facts())
+      .filter((fact) => fact.at <= at)
+      .map((fact) => ({ fact, score: score(words, [fact.text, ...fact.about]) }))
+      .filter((item) => item.score > 0)
+      .sort(
+        (a, b) =>
+          b.score - a.score || b.fact.at - a.fact.at || compareCodeUnits(a.fact.id, b.fact.id),
+      )
+      .map(({ fact }) => ({
+        id: fact.id,
+        text: fact.text,
+        about: fact.about,
+        sources: fact.sources.map((source) => `${source.kind}: ${source.ref}`),
+        scope: fact.scope,
+        by: nameOf(names, fact.author),
+        date: showDate(fact.at),
+      }));
+    const known = (await this.#projector.decisions()).filter((decision) => decision.at <= at);
+    const supersededBy = new Map<string, string[]>();
+    for (const decision of known) {
+      for (const old of decision.supersedes) {
+        supersededBy.set(old, [...(supersededBy.get(old) ?? []), decision.id]);
+      }
+    }
+    const decisions = known
+      .map((decision) => ({ decision, score: score(words, [decision.choice, decision.reason]) }))
+      .filter((item) => item.score > 0)
+      .sort(
+        (a, b) =>
+          b.score - a.score ||
+          b.decision.at - a.decision.at ||
+          compareCodeUnits(a.decision.id, b.decision.id),
+      )
+      .map(({ decision }) => {
+        const newer = (supersededBy.get(decision.id) ?? []).sort(compareCodeUnits);
+        return {
+          id: decision.id,
+          choice: decision.choice,
+          reason: decision.reason,
+          by: nameOf(names, decision.author),
+          date: showDate(decision.at),
+          current: newer.length === 0,
+          supersedes: decision.supersedes,
+          superseded_by: newer,
+        };
+      });
+    return {
+      as_of: showTime(at),
+      facts: limitRows(facts, limit),
+      decisions: limitRows(decisions, limit),
+    };
+  }
+
+  /** Current decisions, newest first. */
+  async currentDecisions(limit = DEFAULT_ROW_LIMIT) {
+    const names = await this.memberNames();
+    const rows = (await this.#projector.decisions())
+      .filter((decision) => decision.current)
+      .sort((a, b) => b.at - a.at || compareCodeUnits(a.id, b.id))
+      .map((decision) => ({
+        id: decision.id,
+        choice: decision.choice,
+        reason: decision.reason,
+        by: nameOf(names, decision.author),
+        date: showDate(decision.at),
+      }));
+    return limitRows(rows, limit);
+  }
+
+  /** Work items, open ones by default. */
+  async work(filter: { status?: "open" | "closed" | "all"; text?: string; limit?: number } = {}) {
+    const status = filter.status ?? "open";
+    const text = lowerOrNull(filter.text);
+    const tasks = await this.#projector.tasks();
+    const rows = (await this.#projector.workItems())
+      .filter((item) => status === "all" || item.status === status)
+      .filter(
+        (item) =>
+          text === null ||
+          item.title.toLowerCase().includes(text) ||
+          (item.goal ?? "").toLowerCase().includes(text),
+      )
+      .sort((a, b) => b.opened - a.opened || compareCodeUnits(a.id, b.id))
+      .map((item) => {
+        const held = tasks.filter((task) => task.workItem === item.id);
+        return {
+          id: item.id,
+          title: item.title,
+          goal: item.goal,
+          status: item.status,
+          opened: showDate(item.opened),
+          closed: item.closed === null ? null : showDate(item.closed),
+          open_tasks: held.filter((task) => task.status !== "done").length,
+          done_tasks: held.filter((task) => task.status === "done").length,
+        };
+      });
+    return limitRows(rows, filter.limit ?? DEFAULT_ROW_LIMIT);
+  }
+
+  /** Tasks, open ones (not done) by default, with their live claims. */
+  async tasks(
+    filter: { status?: TaskStatusFilter; workItem?: string; text?: string; limit?: number } = {},
+  ) {
+    const status = filter.status ?? "open";
+    const text = lowerOrNull(filter.text);
+    if (filter.workItem !== undefined) {
+      requireId(filter.workItem, "work_item", "work");
+    }
+    const names = await this.memberNames();
+    const claims = await this.#liveClaimsByTask();
+    const order = await this.#createdOrder();
+    const rows = (await this.#projector.tasks())
+      .filter(
+        (task) =>
+          status === "all" || (status === "open" ? task.status !== "done" : task.status === status),
+      )
+      .filter((task) => text === null || task.title.toLowerCase().includes(text))
+      .filter((task) => filter.workItem === undefined || task.workItem === filter.workItem)
+      .sort(
+        (a, b) =>
+          compareCodeUnits(order.get(a.id) ?? "", order.get(b.id) ?? "") ||
+          compareCodeUnits(a.id, b.id),
+      )
+      .map((task) => ({
+        id: task.id,
+        title: task.title,
+        status: task.status,
+        note: task.statusNote,
+        work_items: task.workItem === null ? [] : [task.workItem],
+        claims: (claims.get(task.id) ?? []).map((claim) => ({
+          claim: claim.claim,
+          by: nameOf(names, claim.member),
+          mine: claim.member === this.me,
+          until: showTime(claim.until),
+        })),
+      }));
+    return limitRows(rows, filter.limit ?? DEFAULT_ROW_LIMIT);
+  }
+
+  /** Live claims on one task. */
+  async liveClaims(task: string): Promise<LiveClaim[]> {
+    return (await this.#liveClaimsByTask()).get(task) ?? [];
+  }
+
+  /**
+   * How something changed: the events that name an entity (an ID, or a name
+   * such as "billing"), or every event since a time, oldest first.
+   */
+  async timeline(input: { entity?: string; since?: string | number; limit?: number }) {
+    const limit = input.limit ?? DEFAULT_ROW_LIMIT;
+    if (input.entity === undefined && input.since === undefined) {
+      throw new ToolError('Pass "entity" (an ID or a name), "since" (a time), or both.');
+    }
+    let sinceMs = 0;
+    try {
+      sinceMs = input.since === undefined ? 0 : parseTime(input.since, "since");
+    } catch (error) {
+      throw asToolError(error);
+    }
+    const entity = input.entity?.trim();
+    if (entity === "") {
+      throw new ToolError('"entity" must not be blank.');
+    }
+    const byId = entity !== undefined && EVENT_ID_PATTERN.test(entity);
+    const rows = await this.#store.run(
+      `MATCH (e:${L.event}) WHERE e.hlc >= $since ` +
+        "AND ($entity IS NULL OR " +
+        (byId ? "e.id = $entity OR e.json CONTAINS $entity" : "toLower(e.json) CONTAINS $entity") +
+        ") RETURN e.id AS id, e.json AS json ORDER BY e.hlc, e.id LIMIT $limit",
+      {
+        // The smallest clock value at that millisecond.
+        since: formatHlc({ ms: sinceMs, counter: 0, member: LOWEST_MEMBER_ID }),
+        entity: entity === undefined ? null : byId ? entity : entity.toLowerCase(),
+        limit: limit + 1,
+      },
+    );
+    const items = rows.map((row) => ({
+      id: String(row.id),
+      event: JSON.parse(String(row.json)) as Event,
+    }));
+    const names = await this.memberNames();
+    const hidden = await this.#hidden(items.map((item) => item.id));
+    const dates = await this.#decisionDates();
+    return limitRows(
+      items.map((item) => ({
+        ...this.#summary(item, names, dates),
+        retracted: hidden.has(item.id),
+      })),
+      limit,
+    );
+  }
+
+  /** One sentence for an event, such as `Recorded a decision: use Stripe invoices`. */
+  async describe(written: WrittenEvent): Promise<string> {
+    return describeEvent(written.event, await this.memberNames(), await this.#decisionDates());
+  }
+
+  // ---- Helpers ----
+
+  async #write<K extends EventKind>(
+    kind: K,
+    body: EventBody<K>,
+    agent: string | undefined,
+  ): Promise<WrittenEvent> {
+    let written: WrittenEvent;
+    try {
+      written = await this.#writer.write(kind, body, agent);
+    } catch (error) {
+      if (error instanceof EventRejectedError) {
+        throw new ToolError(`Commons did not record this: ${error.message}.`);
+      }
+      if (error instanceof EventValidationError) {
+        throw new ToolError(
+          `The event was rejected: ${error.issues
+            .map((issue) => `${argumentName(issue.path)}: ${issue.message}`)
+            .join("; ")}. Fix the named argument and call again.`,
+        );
+      }
+      throw error;
+    }
+    if (this.#listeners.size > 0) {
+      const description = await this.describe(written);
+      for (const listener of this.#listeners) {
+        listener(written, description);
+      }
+    }
+    return written;
+  }
+
+  async #requireTask(task: string): Promise<void> {
+    requireId(task, "task", "tasks");
+    const rows = await this.#store.run(
+      `MATCH (t:${L.task} {id: $id}) WHERE ${visibleNode("t")} RETURN t.id AS id`,
+      { id: task },
+    );
+    if (rows.length === 0) {
+      throw new ToolError(`No task has id "${task}". Call tasks to list task ids.`);
+    }
+  }
+
+  // Live claims on every visible task, by task.
+  async #liveClaimsByTask(): Promise<Map<string, LiveClaim[]>> {
+    const rows = await this.#store.run(
+      `MATCH (t:${L.task})-[c:${RELATIONSHIPS.claimedBy}]->(m:${L.member}) ` +
+        `WHERE ${visibleNode("t")} AND ${liveClaim("c")} ` +
+        "RETURN t.id AS task, c.id AS claim, m.key AS member, c.until AS until",
+      { now: this.#now() },
+    );
+    const byTask = new Map<string, LiveClaim[]>();
+    for (const row of rows) {
+      const task = String(row.task);
+      byTask.set(task, [
+        ...(byTask.get(task) ?? []),
+        { claim: String(row.claim), member: String(row.member), until: Number(row.until) },
+      ]);
+    }
+    for (const list of byTask.values()) {
+      list.sort((a, b) => compareCodeUnits(a.claim, b.claim));
+    }
+    return byTask;
+  }
+
+  // The clock of each task's creating event, so tasks list in creation order.
+  async #createdOrder(): Promise<Map<string, string>> {
+    const rows = await this.#store.run(
+      `MATCH (e:${L.event}) WHERE e.kind = 'TaskCreated' RETURN e.id AS id, e.hlc AS hlc`,
+    );
+    return new Map(rows.map((row) => [String(row.id), String(row.hlc)]));
+  }
+
+  async #eventsAfter(since: string | undefined): Promise<{ id: string; event: Event }[]> {
+    const rows = await this.#store.run(
+      `MATCH (e:${L.event}) WHERE $since IS NULL OR e.hlc > $since ` +
+        "RETURN e.id AS id, e.json AS json ORDER BY e.hlc, e.id",
+      { since: since ?? null },
+    );
+    return rows.map((row) => ({
+      id: String(row.id),
+      event: JSON.parse(String(row.json)) as Event,
+    }));
+  }
+
+  // The IDs among `ids` whose node or claim is not visible (retracted).
+  async #hidden(ids: readonly string[]): Promise<Set<string>> {
+    if (ids.length === 0) {
+      return new Set();
+    }
+    const nodes = await this.#store.run(
+      `MATCH (n) WHERE n.id IN $ids AND n.author IS NOT NULL AND NOT ${visibleNode("n")} RETURN n.id AS id`,
+      { ids: [...ids] },
+    );
+    const claims = await this.#store.run(
+      `MATCH ()-[c:${RELATIONSHIPS.claimedBy}]->() WHERE c.id IN $ids AND c.retracted IS NOT NULL RETURN c.id AS id`,
+      { ids: [...ids] },
+    );
+    return new Set([...nodes, ...claims].map((row) => String(row.id)));
+  }
+
+  async #decisionDates(): Promise<Map<string, number>> {
+    const rows = await this.#store.run(
+      `MATCH (d:${L.decision}) WHERE d.at IS NOT NULL RETURN d.id AS id, d.at AS at`,
+    );
+    return new Map(rows.map((row) => [String(row.id), Number(row.at)]));
+  }
+
+  #summary(
+    item: { id: string; event: Event },
+    names: Map<string, string>,
+    decisionDates: Map<string, number>,
+  ) {
+    const { event } = item;
+    return {
+      id: item.id,
+      kind: event.kind,
+      date: showTime(parseHlc(event.hlc).ms),
+      by: nameOf(names, event.author),
+      ...(event.agent === undefined ? {} : { agent: event.agent }),
+      what: describeEvent(event, names, decisionDates),
+    };
+  }
+}
+
+/** One sentence for an event. `decisionDates` adds the date of a replaced decision. */
+export function describeEvent(
+  event: Event,
+  names: Map<string, string>,
+  decisionDates: Map<string, number>,
+): string {
+  switch (event.kind) {
+    case "MemberAdded":
+      return `Added member: ${event.body.name}`;
+    case "FactAdded":
+      return `Recorded a fact: ${event.body.text}`;
+    case "DecisionMade": {
+      const replaced = (event.body.supersedes ?? []).map((id) => {
+        const date = decisionDates.get(id);
+        return date === undefined ? id.slice(0, 8) : showDate(date);
+      });
+      const suffix = replaced.length === 0 ? "" : ` (replaces ${replaced.join(", ")})`;
+      return `Recorded a decision: ${event.body.choice}${suffix}`;
+    }
+    case "WorkItemOpened":
+      return `Opened work item: ${event.body.title}`;
+    case "WorkItemClosed":
+      return `Closed a work item, moving ${event.body.moves.length} open tasks`;
+    case "TaskCreated":
+      return `Created task: ${event.body.title}`;
+    case "TaskStatusChanged":
+      return `Set a task to ${event.body.status}`;
+    case "Claimed":
+      return `Claimed a task until ${showTime(event.body.until)}`;
+    case "Released":
+      return "Released a claim";
+    case "HandedOff":
+      return `Handed off: done ${event.body.done}`;
+    case "Retracted":
+      return `${nameOf(names, event.author)} retracted an item`;
+    default:
+      // A kind from a newer version of Commons, stored but not projected.
+      return `Recorded a ${(event as { kind: string }).kind} event`;
+  }
+}
+
+// Core's event fields by the tool argument that carries them.
+const ARGUMENT_NAMES: Record<string, string> = {
+  "body.text": "text",
+  "body.about": "about",
+  "body.sources": "source",
+  "body.choice": "choice",
+  "body.reason": "reason",
+  "body.supersedes": "supersedes",
+  "body.basedOn": "based_on",
+  "body.until": "until",
+  "body.done": "done",
+  "body.remaining": "remaining",
+  "body.scope": "scope",
+  "body.task": "task",
+  agent: "agent",
+};
+
+function argumentName(path: string): string {
+  for (const [field, name] of Object.entries(ARGUMENT_NAMES)) {
+    if (path === field || path.startsWith(`${field}.`)) {
+      return name + path.slice(field.length);
+    }
+  }
+  return path || "(event)";
+}
+
+function requireId(value: string, argument: string, listTool: string): void {
+  if (!EVENT_ID_PATTERN.test(value)) {
+    throw new ToolError(
+      `"${argument}" must be an ID of 64 lowercase hex characters. Call ${listTool} to find it.`,
+    );
+  }
+}
+
+function rejectSecrets(fields: Record<string, string>): void {
+  for (const [field, text] of Object.entries(fields)) {
+    const found = findSecret(text);
+    if (found !== undefined) {
+      throw new ToolError(
+        `"${field}" looks like it contains ${found}. Commons never stores secrets: remove it and call again.`,
+      );
+    }
+  }
+}
+
+function asToolError(error: unknown): unknown {
+  return error instanceof TimeArgumentError ? new ToolError(error.message) : error;
+}
+
+function queryWords(query: string): string[] {
+  const words = query
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((word) => word.length >= 2);
+  return [...new Set(words)].slice(0, MAX_LIST_LENGTH);
+}
+
+// How many of the query's words appear in any of the texts.
+function score(words: readonly string[], texts: readonly string[]): number {
+  const lower = texts.map((text) => text.toLowerCase());
+  return words.filter((word) => lower.some((text) => text.includes(word))).length;
+}
+
+function lowerOrNull(text: string | undefined): string | null {
+  const trimmed = text?.trim();
+  return trimmed === undefined || trimmed === "" ? null : trimmed.toLowerCase();
+}
+
+function nameOf(names: Map<string, string>, key: unknown): string | null {
+  if (key === null || key === undefined) {
+    return null;
+  }
+  return names.get(String(key)) ?? String(key);
+}
+
+function limitRows<T>(rows: T[], limit: number): Rows<T> {
+  return { rows: rows.slice(0, limit), truncated: rows.length > limit };
+}
