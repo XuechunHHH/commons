@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Commons: Relate benchmark (LLD-01)</title>
+  </head>
+  <body>
+    <p>This page runs the LLD-01 benchmark. Playwright drives it through <code>window.bench</code>.</p>
+    <script type="module">
+      // Each named worker is a dedicated module worker running dist/browser/web/worker.js.
+      const workers = new Map();
+
+      function start(name) {
+        const worker = new Worker("/dist/browser/web/worker.js", { type: "module" });
+        workers.set(name, worker);
+      }
+
+      // Sends one request and resolves with the worker's one reply.
+      function post(name, request) {
+        const worker = workers.get(name);
+        if (worker === undefined) {
+          return Promise.reject(new Error(`no worker named ${name}`));
+        }
+        const reply = new Promise((resolve, reject) => {
+          worker.onmessage = (event) => resolve(event.data);
+          worker.onerror = (event) => reject(new Error(event.message || "worker error"));
+        });
+        worker.postMessage(request);
+        return reply;
+      }
+
+      function terminate(name) {
+        workers.get(name)?.terminate();
+        workers.delete(name);
+      }
+
+      // OPFS on the page thread: Relate's docs say it must refuse.
+      async function pageThreadOpen() {
+        const module = await import("/vendor/relate-wasm/relate.js");
+        await module.default();
+        try {
+          await module.RelateDb.open("opfs://page-thread");
+          return { refused: false, error: null };
+        } catch (error) {
+          return { refused: true, error: String(error) };
+        }
+      }
+
+      window.bench = { start, post, terminate, pageThreadOpen };
+      window.benchReady = true;
+    </script>
+  </body>
+</html>
