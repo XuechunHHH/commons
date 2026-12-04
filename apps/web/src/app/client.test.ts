@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Reply, Request, WorkerMessage } from "../shared/protocol";
-import { connect } from "./client";
+import { PROTOCOL_VERSION } from "../shared/protocol";
+import { connect, VERSION_MISMATCH_MESSAGE } from "./client";
 
 // A fake worker that answers every request with its method name.
 function fakeWorker(): Worker {
@@ -135,10 +136,32 @@ describe("the tab client", () => {
       onOwner: () => new Promise<void>((resolve) => (finishBoot = resolve)),
     });
     const follower = connect({ createWorker: fakeWorker, locks, channel: b });
-    const write = follower.call("createProject", { name: "n", goal: "" });
+    const write = follower.call("createProject", { name: "n", goal: "", template: "" });
     await new Promise((resolve) => setTimeout(resolve, 20));
     finishBoot();
     expect(await settled(write)).toEqual({ state: "resolved", value: "createProject" });
+    a.close();
+    b.close();
+  });
+
+  it("refuses a request from a tab of another version, with a message the screen shows", async () => {
+    const [a, b] = channels();
+    connect({ createWorker: fakeWorker, locks: undefined, channel: a });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const reply = new Promise((resolve) => {
+      b.onmessage = (event) => resolve(event.data);
+    });
+    b.postMessage({
+      v: PROTOCOL_VERSION - 1,
+      type: "request",
+      from: "old-tab",
+      request: { id: 1, method: "hello", params: {} },
+    });
+    expect(await reply).toMatchObject({
+      type: "reply",
+      to: "old-tab",
+      reply: { ok: false, error: { code: "version-mismatch", message: VERSION_MISMATCH_MESSAGE } },
+    });
     a.close();
     b.close();
   });

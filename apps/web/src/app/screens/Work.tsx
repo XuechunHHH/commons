@@ -21,8 +21,8 @@ import {
 import styles from "./screens.module.css";
 import work from "./work.module.css";
 
-/** How long the Claim button claims a task for. */
-export const CLAIM_MS = 2 * 60 * 60 * 1000;
+/** How many hours the Claim button claims a task for. */
+export const CLAIM_HOURS = 2;
 
 // Typed against core's TaskStatus, so a new status fails the build until it
 // has a label. The page imports only types from core, which keeps zod and
@@ -63,6 +63,9 @@ function TaskRow({ project, task }: { project: string; task: TaskCard }) {
   const [why, setWhy] = useState("");
   const live = task.claims.filter((claim) => claim.live);
   const mine = live.find((claim) => claim.member.id === hello?.me.id);
+  // Someone else's live claim means "pick something else", so there is no Claim button.
+  const theirs = live.find((claim) => claim.member.id !== hello?.me.id);
+  const claimMs = CLAIM_HOURS * (hello?.hourMs ?? 0);
   const setStatus = (status: TaskStatus, note: string | null) =>
     run(() => client.call("setTaskStatus", { project, task: task.id, status, note }));
   return (
@@ -118,15 +121,15 @@ function TaskRow({ project, task }: { project: string; task: TaskCard }) {
             >
               Release
             </Button>
-          ) : (
+          ) : theirs ? null : (
             <Button
               size="small"
               variant="quiet"
-              disabled={busy}
-              aria-label={`Claim ${task.title} for 2 hours`}
+              disabled={busy || claimMs === 0}
+              aria-label={`Claim ${task.title} for ${CLAIM_HOURS} hours`}
               onClick={() =>
                 run(() =>
-                  client.call("claim", { project, task: task.id, until: Date.now() + CLAIM_MS }),
+                  client.call("claim", { project, task: task.id, until: Date.now() + claimMs }),
                 )
               }
             >
@@ -159,9 +162,6 @@ function TaskRow({ project, task }: { project: string; task: TaskCard }) {
             )}
           </Field>
           <div className={dialogActionsClass}>
-            <Button variant="quiet" onClick={() => setBlocking(false)}>
-              Cancel
-            </Button>
             <Button variant="primary" type="submit" disabled={busy || why.trim() === ""}>
               Mark blocked
             </Button>
@@ -174,6 +174,7 @@ function TaskRow({ project, task }: { project: string; task: TaskCard }) {
 
 function AddTask({ project, workItem }: { project: string; workItem: string }) {
   const client = useClient();
+  const hello = useHello();
   const [title, setTitle] = useState("");
   const { error, busy, run } = useAction();
   const submit = async (event: FormEvent) => {
@@ -193,7 +194,7 @@ function AddTask({ project, workItem }: { project: string; workItem: string }) {
         placeholder="Add a task"
         value={title}
         onChange={(event) => setTitle(event.target.value)}
-        maxLength={200}
+        maxLength={hello?.limits.name}
         aria-describedby={error ? `add-${workItem}-error` : undefined}
       />
       <Button type="submit" size="small" disabled={busy || title.trim() === ""}>
@@ -272,9 +273,6 @@ function CloseWorkItem({
         )}
         {error ? <Note tone="error">{error}</Note> : null}
         <div className={dialogActionsClass}>
-          <Button variant="quiet" onClick={onClose}>
-            Cancel
-          </Button>
           <Button
             variant="primary"
             type="submit"
@@ -381,18 +379,27 @@ function NewWorkItem({
   onClose: () => void;
 }) {
   const client = useClient();
+  const hello = useHello();
+  const header = useApi("header", open ? { project } : null);
   const [title, setTitle] = useState("");
   const [goal, setGoal] = useState("");
+  const [sections, setSections] = useState<Record<string, string>>({});
   const { error, busy, run } = useAction();
+  // The project's template sets the sections a work item asks for, such as Requirements.
+  const headings = header.state === "ready" ? (header.data.template?.sections ?? []) : [];
   return (
     <Dialog open={open} title="New work item" onClose={onClose}>
       <form
         className={styles.form}
         onSubmit={async (event) => {
           event.preventDefault();
-          if (await run(() => client.call("openWorkItem", { project, title, goal }))) {
+          const filled = headings.map((heading) => ({ heading, text: sections[heading] ?? "" }));
+          if (
+            await run(() => client.call("openWorkItem", { project, title, goal, sections: filled }))
+          ) {
             setTitle("");
             setGoal("");
+            setSections({});
             onClose();
           }
         }}
@@ -405,7 +412,7 @@ function NewWorkItem({
               value={title}
               onChange={(event) => setTitle(event.target.value)}
               required
-              maxLength={200}
+              maxLength={hello?.limits.name}
               data-autofocus=""
             />
           )}
@@ -417,13 +424,24 @@ function NewWorkItem({
               className={inputClass}
               value={goal}
               onChange={(event) => setGoal(event.target.value)}
+              maxLength={hello?.limits.text}
             />
           )}
         </Field>
+        {headings.map((heading) => (
+          <Field key={heading} label={heading} hint="Optional. You can fill it in later.">
+            {(props) => (
+              <textarea
+                {...props}
+                className={inputClass}
+                value={sections[heading] ?? ""}
+                onChange={(event) => setSections({ ...sections, [heading]: event.target.value })}
+                maxLength={hello?.limits.text}
+              />
+            )}
+          </Field>
+        ))}
         <div className={dialogActionsClass}>
-          <Button variant="quiet" onClick={onClose}>
-            Cancel
-          </Button>
           <Button variant="primary" type="submit" disabled={busy || title.trim() === ""}>
             Open work item
           </Button>

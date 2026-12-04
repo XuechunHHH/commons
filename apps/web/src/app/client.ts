@@ -4,14 +4,16 @@
 // owner forwards to its worker. When the owner closes, its lock is released,
 // and the next waiting tab starts a worker of its own.
 
-import type {
-  Method,
-  Notice,
-  Params,
-  Reply,
-  Request,
-  Result,
-  WorkerMessage,
+import {
+  METHOD_KINDS,
+  type Method,
+  type Notice,
+  type Params,
+  PROTOCOL_VERSION,
+  type Reply,
+  type Request,
+  type Result,
+  type WorkerMessage,
 } from "../shared/protocol";
 
 /** The Web Lock whose holder owns the worker. */
@@ -21,24 +23,16 @@ export const OWNER_LOCK = "commons-store-owner";
 export const TAB_CHANNEL = "commons-tabs";
 
 /**
- * Requests that change a project. A follower never resends these after the
- * owner changes, because the old owner may already have written them.
+ * Whether a method changes anything (METHOD_KINDS). A follower never resends
+ * a write after the owner changes, because the old owner may already have run it.
  */
-export const WRITE_METHODS: ReadonlySet<Method> = new Set<Method>([
-  "createProject",
-  "recordDecision",
-  "remember",
-  "openWorkItem",
-  "closeWorkItem",
-  "createTask",
-  "setTaskStatus",
-  "claim",
-  "release",
-  "importProject",
-  "renameMe",
-  "saveAssistant",
-  "clearAssistant",
-]);
+export function isWrite(method: Method): boolean {
+  return METHOD_KINDS[method] === "write";
+}
+
+/** What a tab shows when another open tab runs a different version of Commons. */
+export const VERSION_MISMATCH_MESSAGE =
+  "Commons was updated in another window. Reload every Commons window to use the new version.";
 
 /** An error the worker sent back. */
 export class ApiError extends Error {
@@ -64,12 +58,21 @@ type Pending = {
   reject: (error: Error) => void;
 };
 
-type TabMessage =
+/** Every message between tabs carries `v`, the PROTOCOL_VERSION of the tab that sent it. */
+type TabMessage = { v: number } & (
   | { type: "request"; from: string; request: Request }
   | { type: "reply"; to: string; reply: Reply }
   | { type: "notice"; notice: Notice }
   /** A new owner, and the requests from other tabs it took while it started. */
-  | { type: "owner-ready"; adopted: { tab: string; id: number }[] };
+  | { type: "owner-ready"; adopted: { tab: string; id: number }[] }
+);
+
+// A message to another tab, stamped with this tab's version.
+type Outgoing = TabMessage extends infer T
+  ? T extends { v: number }
+    ? Omit<T, "v">
+    : never
+  : never;
 
 /** What `connect` needs from the browser, so tests can pass fakes. */
 export type ConnectOptions = {
@@ -94,6 +97,10 @@ export function connect(options: ConnectOptions): Client {
   // worker does not exist yet, so they wait here instead of being dropped.
   let booting: { from: string; request: Request }[] | null = null;
 
+  const post = (message: Outgoing) => {
+    channel.postMessage({ ...message, v: PROTOCOL_VERSION });
+  };
+
   const forward = (from: string, request: Request) => {
     const id = nextId++;
     forwarded.set(id, { tab: from, id: request.id });
@@ -104,7 +111,7 @@ export function connect(options: ConnectOptions): Client {
   // is never resent. It fails with a message the screen can show.
   const rejectPendingWrites = (adopted: ReadonlySet<number> = new Set()) => {
     for (const [id, entry] of pending) {
-      if (WRITE_METHODS.has(entry.method) && !adopted.has(id)) {
+      if (isWrite(entry.method) && !adopted.has(id)) {
         pending.delete(id);
         entry.reject(
           new ApiError("unavailable", "The window that held your projects closed. Try again."),
@@ -137,7 +144,7 @@ export function connect(options: ConnectOptions): Client {
     if (worker !== undefined) {
       worker.postMessage(request);
     } else {
-      channel.postMessage({ type: "request", from: tab, request } satisfies TabMessage);
+      post({ type: "request", from: tab, request });
     }
   };
 
@@ -149,17 +156,13 @@ export function connect(options: ConnectOptions): Client {
       const message = event.data;
       if (message.type === "notice") {
         emit(message.notice);
-        channel.postMessage({ type: "notice", notice: message.notice } satisfies TabMessage);
+        post({ type: "notice", notice: message.notice });
         return;
       }
       const other = forwarded.get(message.reply.id);
       if (other !== undefined) {
         forwarded.delete(message.reply.id);
-        channel.postMessage({
-          type: "reply",
-          to: other.tab,
-          reply: { ...message.reply, id: other.id },
-        } satisfies TabMessage);
+        post({ type: "reply", to: other.tab, reply: { ...message.reply, id: other.id } });
         return;
       }
       settle(message.reply);
@@ -174,11 +177,34 @@ export function connect(options: ConnectOptions): Client {
       forward(from, request);
     }
     booting = null;
-    channel.postMessage({ type: "owner-ready", adopted } satisfies TabMessage);
+    post({ type: "owner-ready", adopted });
   };
 
   channel.onmessage = (event: MessageEvent<TabMessage>) => {
     const message = event.data;
+    if (message.v !== PROTOCOL_VERSION) {
+      // Another version of Commons in another window: never let its worker
+      // misread our requests, or ours misread its.
+      if (message.type === "request" && (worker !== undefined || booting !== null)) {
+        post({
+          type: "reply",
+          to: message.from,
+          reply: {
+            id: message.request.id,
+            ok: false,
+            error: { code: "version-mismatch", message: VERSION_MISMATCH_MESSAGE },
+          },
+        });
+      } else if (message.type === "reply" && message.to === tab) {
+        settle(message.reply);
+      } else if (message.type === "owner-ready") {
+        for (const [id, entry] of pending) {
+          pending.delete(id);
+          entry.reject(new ApiError("version-mismatch", VERSION_MISMATCH_MESSAGE));
+        }
+      }
+      return;
+    }
     if (message.type === "request" && worker !== undefined) {
       forward(message.from, message.request);
     } else if (message.type === "request" && booting !== null) {

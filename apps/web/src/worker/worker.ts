@@ -10,10 +10,13 @@ import type { Persistence, Reply, Request, WorkerMessage } from "../shared/proto
 import { browserEmbedder } from "./embedder";
 import { plainProjectFile } from "./projectFile";
 import { opfsRegistry, type RegistryDirectory } from "./registry";
-import { CommonsService, type SampleData, ServiceError } from "./service";
+import { CommonsService, isStorageLocked, type SampleData, ServiceError } from "./service";
 import { noSummaries, unavailableInvites, unavailableSync } from "./stubs";
 
 declare const self: DedicatedWorkerGlobalScope;
+
+/** The OPFS folder Relate's WebAssembly build keeps its stores in. */
+const RELATE_OPFS_FOLDER = "relate";
 
 function post(message: WorkerMessage, transfer: Transferable[] = []): void {
   self.postMessage(message, transfer);
@@ -32,12 +35,36 @@ async function boot(): Promise<CommonsService> {
   await initRelate({ module_or_path: relateWasmUrl });
   const root = await navigator.storage.getDirectory();
   return CommonsService.start({
-    openStore: async (name) => relateWasmStore(await RelateDb.open(`opfs://${name}`)),
-    memoryStore: () => relateWasmStore(new RelateDb()),
+    openStore: async (name) => {
+      const db = await RelateDb.open(`opfs://${name}`);
+      return { store: relateWasmStore(db), close: () => db.free() };
+    },
+    listStores: async () => {
+      try {
+        const folder = await root.getDirectoryHandle(RELATE_OPFS_FOLDER);
+        const names: string[] = [];
+        for await (const name of (folder as unknown as { keys(): AsyncIterable<string> }).keys()) {
+          names.push(name);
+        }
+        return names;
+      } catch {
+        return [];
+      }
+    },
+    memoryStore: () => {
+      const db = new RelateDb();
+      return { store: relateWasmStore(db), close: () => db.free() };
+    },
     registry: opfsRegistry(root as unknown as RegistryDirectory),
     secrets: new IndexedDbSecretStore(),
     embedder: browserEmbedder(),
-    loadSample: async () => (await (await fetch(sampleUrl)).json()) as SampleData,
+    loadSample: async () => {
+      const response = await fetch(sampleUrl);
+      if (!response.ok) {
+        throw new Error(`the sample project didn't load (HTTP ${response.status})`);
+      }
+      return (await response.json()) as SampleData;
+    },
     persist: persistence,
     notify: (notice) => post({ type: "notice", notice }),
     now: Date.now,
@@ -67,7 +94,7 @@ self.onmessage = async (message: MessageEvent<Request>) => {
       id,
       ok: false,
       error: {
-        code: known ? error.code : text.includes("locked") ? "storage-locked" : "internal",
+        code: known ? error.code : isStorageLocked(error) ? "storage-locked" : "internal",
         // Engine errors never carry parameters (see GraphStoreError), so the text is safe to show.
         message: known ? text : `Something went wrong in the worker: ${text}`,
       },

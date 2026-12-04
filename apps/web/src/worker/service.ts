@@ -5,21 +5,36 @@
 import {
   type EventBody,
   type EventKind,
+  EventValidationError,
   type GraphStore,
+  GraphStoreError,
   generateDeviceKeys,
   isClockPlausible,
   loadDeviceKeys,
+  MAX_NAME_LENGTH,
+  MAX_TEXT_LENGTH,
   memberIdOf,
   type Projector,
   parseHlc,
   type SecretStore,
+  SOURCE_KINDS,
   saveDeviceKeys,
   sha256Hex,
   TASK_STATUSES,
   type TaskStatus,
 } from "@commons/core";
 import { HOUR_MS } from "@commons/core/snapshots";
-import { readProjectView, sectionsOf, WEEK_MS } from "@commons/core/work";
+import {
+  BUILT_IN_TEMPLATES,
+  DECISIONS_SECTION,
+  readProjectView,
+  SECTION_ENTITY_PREFIX,
+  sectionsOf,
+  TASKS_SECTION,
+  type Template,
+  WEEK_MS,
+  WORK_ITEM_ENTITY_PREFIX,
+} from "@commons/core/work";
 import type {
   AssistantProvider,
   AssistantSettings,
@@ -39,19 +54,37 @@ import type {
   ProjectHeader,
   Result,
   TaskCard,
+  TemplateSummary,
   Timeline,
   WorkItemDetail,
 } from "../shared/protocol";
 import { ASSISTANT_PROVIDERS } from "../shared/protocol";
+import { localDayStart, localHourStart } from "../shared/time";
 import { askProject, embedMissing, VECTOR_INDEX_STATEMENTS } from "./ask";
 import { chainFromHead } from "./chain";
 import { changeLines } from "./changes";
 import type { Embedder } from "./embedder";
-import { claimView, type ProjectGraph, ProjectStore, personOf, readGraph } from "./project";
+import {
+  AT_CACHE_SIZE,
+  EVENT_WINDOW,
+  MAX_OPEN_STORES,
+  MAX_PROJECT_FILE_BYTES,
+  MAX_QUESTION_LENGTH,
+} from "./limits";
+import {
+  atTime,
+  claimView,
+  type ProjectGraph,
+  ProjectStore,
+  personOf,
+  readGraph,
+  WriteError,
+} from "./project";
 import { ProjectFileError, type ProjectFileFormat, projectFileName } from "./projectFile";
 import {
   emptyRegistry,
   type ProjectRecord,
+  RegistryCorruptError,
   type RegistryData,
   type RegistryStorage,
 } from "./registry";
@@ -66,11 +99,11 @@ export const ASSISTANT_KEY_SECRET = "assistant-api-key";
 /** The longest API key the settings accept. */
 export const MAX_API_KEY_LENGTH = 512;
 
-/** The longest project name. Event names have the same limit. */
-export const MAX_PROJECT_NAME_LENGTH = 200;
+/** The template a new project starts from when none is picked. */
+export const DEFAULT_TEMPLATE = "simple";
 
-/** How many past hours the time slider keeps built. */
-const AT_CACHE_SIZE = 12;
+/** The source of a section a person writes in a work item. */
+const SECTION_SOURCE_PREFIX = "Written in Commons by";
 
 /** The shape of `data/sample-events.json`, as far as the worker needs it. */
 export type SampleData = {
@@ -78,12 +111,17 @@ export type SampleData = {
   events: unknown[];
 };
 
+/** A store the service opened, and how to free it. */
+export type OpenedStore = { store: GraphStore; close(): void };
+
 /** What the service needs from its host. */
 export type ServiceDeps = {
   /** Opens (or creates) the durable store with this name: `opfs://<name>` in the browser. */
-  openStore(name: string): Promise<GraphStore>;
+  openStore(name: string): Promise<OpenedStore>;
+  /** The names of every durable store, so a lost project list can be rebuilt. */
+  listStores(): Promise<string[]>;
   /** A fresh, empty in-memory store, for past hours. */
-  memoryStore(): GraphStore;
+  memoryStore(): OpenedStore;
   registry: RegistryStorage;
   secrets: SecretStore;
   embedder: Embedder;
@@ -129,9 +167,29 @@ export function randomProjectId(): string {
   }
 }
 
+/** The prefix of every project store's name. */
+export const STORE_PREFIX = "p-";
+
+/** Whether an engine error means another worker holds the store. */
+export function isStorageLocked(error: unknown): boolean {
+  return (error instanceof Error ? error.message : String(error)).includes("locked");
+}
+
+/** A template as the screens need it. */
+export function templateSummary(template: Template): TemplateSummary {
+  return {
+    id: template.id,
+    name: template.name,
+    sections: template.workItemSections.filter(
+      (section) => section !== TASKS_SECTION && section !== DECISIONS_SECTION,
+    ),
+    rules: template.rules.map((rule) => (rule.kind === "guide" ? rule.text : rule.reason)),
+  };
+}
+
 /** The durable store name for a project: a hash, so any valid project id fits Relate's name rule. */
 export async function storeNameOf(project: string): Promise<string> {
-  return `p-${(await sha256Hex(project)).slice(0, 40)}`;
+  return `${STORE_PREFIX}${(await sha256Hex(project)).slice(0, 40)}`;
 }
 
 function requireText(value: unknown, field: string, max: number): string {
@@ -142,12 +200,6 @@ function requireText(value: unknown, field: string, max: number): string {
     throw new ServiceError("invalid", `${field} is longer than ${max} characters.`);
   }
   return value.trim();
-}
-
-function startOfLocalDay(ms: number): number {
-  const date = new Date(ms);
-  date.setHours(0, 0, 0, 0);
-  return date.getTime();
 }
 
 const STATUS_ORDER: Record<TaskStatus, number> = { doing: 0, blocked: 1, todo: 2, done: 3 };
@@ -165,6 +217,11 @@ export class CommonsService {
   // The visit each project's brief compares against in this worker's lifetime.
   readonly #briefSince = new Map<string, number | null>();
   readonly #atCache = new Map<string, ProjectAt>();
+  // Each project's change count in this worker, so cached home-page answers know when they're stale.
+  readonly #versions = new Map<string, number>();
+  readonly #overviewCache = new Map<string, { version: number; data: ProjectOverview }>();
+  // Requests running now. Stores close only between requests.
+  #inFlight = 0;
   #persistence: Persistence;
   // Loads the model and embeds what has no embedding yet. Ask waits for it.
   #modelTask: Promise<void> = Promise.resolve();
@@ -197,13 +254,23 @@ export class CommonsService {
       await saveDeviceKeys(deps.secrets, keys);
     }
     const me = { id: await memberIdOf(keys.sign.publicKey) };
-    const registry = (await deps.registry.load()) ?? emptyRegistry();
+    let registry: RegistryData;
+    try {
+      registry = (await deps.registry.load()) ?? emptyRegistry();
+    } catch (error) {
+      if (!(error instanceof RegistryCorruptError)) {
+        throw error;
+      }
+      await deps.registry.setAside?.();
+      registry = await recoverRegistry(deps);
+      await deps.registry.save(registry);
+    }
     const persistence = await deps.persist();
     const service = new CommonsService(deps, registry, me, persistence);
     if (!registry.sampleCreated) {
       await service.#createSample();
     }
-    service.#modelTask = service.#loadModel();
+    service.#modelTask = service.#track(() => service.#loadModel());
     return service;
   }
 
@@ -213,21 +280,66 @@ export class CommonsService {
 
   /** Runs one request. Throws ServiceError for anything the page should show. */
   async handle<M extends Method>(method: M, params: Params<M>): Promise<Result<M>> {
-    const handler = this.#handlers[method] as (params: Params<M>) => Promise<Result<M>>;
-    if (handler === undefined) {
+    if (!Object.hasOwn(this.#handlers, method)) {
       throw new ServiceError("invalid", "Unknown request.");
     }
-    return handler(params);
+    const handler = this.#handlers[method] as (params: Params<M>) => Promise<Result<M>>;
+    return this.#track(() => handler(params));
+  }
+
+  /** How many project stores are open now. */
+  get openStores(): number {
+    return this.#open.size;
+  }
+
+  // Runs `work` as one request. When the last running request ends, the least
+  // recently used stores close until at most MAX_OPEN_STORES stay open.
+  async #track<T>(work: () => Promise<T>): Promise<T> {
+    this.#inFlight++;
+    try {
+      return await work();
+    } finally {
+      this.#inFlight--;
+      if (this.#inFlight === 0) {
+        await this.#closeExtraStores();
+      }
+    }
+  }
+
+  async #closeExtraStores(): Promise<void> {
+    while (this.#open.size > MAX_OPEN_STORES) {
+      const [oldest, opened] = this.#open.entries().next().value as [string, Promise<ProjectStore>];
+      this.#open.delete(oldest);
+      try {
+        (await opened).close();
+      } catch {
+        // It failed to open, so there is nothing to close.
+      }
+    }
   }
 
   readonly #handlers: { [M in Method]: (params: Params<M>) => Promise<Result<M>> } = {
     hello: async () => this.#hello(),
     overview: async ({ now }) => this.#overview(now),
-    createProject: async ({ name, goal }) => this.#createProject(name, goal),
-    header: async ({ project }) => this.#header(project, this.#deps.now()),
+    // The default template comes first, so the page can preselect it without a copy of its id.
+    templates: async () =>
+      [...BUILT_IN_TEMPLATES]
+        .sort((a, b) => Number(b.id === DEFAULT_TEMPLATE) - Number(a.id === DEFAULT_TEMPLATE))
+        .map(templateSummary),
+    createProject: async ({ name, goal, template }) => this.#createProject(name, goal, template),
+    header: async ({ project }) => this.#header(project),
     brief: async ({ project, now }) => this.#brief(project, now),
+    visit: async ({ project, now }) => {
+      const record = this.#record(project);
+      if (!this.#briefSince.has(project)) {
+        this.#briefSince.set(project, record.lastVisit);
+      }
+      record.lastVisit = now;
+      await this.#saveRegistry();
+      return {};
+    },
     ask: async ({ project, question }) => {
-      const text = requireText(question, "A question", 1000);
+      const text = requireText(question, "A question", MAX_QUESTION_LENGTH);
       await this.#modelTask;
       const store = await this.#project(project);
       const graph = await store.graph(this.#deps.now());
@@ -245,13 +357,13 @@ export class CommonsService {
     recordDecision: async (params) => this.#recordDecision(params),
     remember: async ({ project, text, source, about, task, estimate }) => {
       const store = await this.#project(project);
-      const ref = requireText(source?.ref, "A source", 10_000);
-      if (!["file", "url", "command", "other"].includes(source?.kind)) {
+      const ref = requireText(source?.ref, "A source", MAX_TEXT_LENGTH);
+      if (!(SOURCE_KINDS as readonly string[]).includes(source?.kind)) {
         throw new ServiceError("invalid", "Pick the kind of source.");
       }
       const id = await this.#write(store, "FactAdded", {
-        text: requireText(text, "The fact", 10_000),
-        sources: [{ kind: source.kind as "file" | "url" | "command" | "other", ref }],
+        text: requireText(text, "The fact", MAX_TEXT_LENGTH),
+        sources: [{ kind: source.kind as (typeof SOURCE_KINDS)[number], ref }],
         ...(about.length > 0 ? { about } : {}),
         ...(task === null ? {} : { task }),
         ...(estimate ? { estimate: true } : {}),
@@ -260,13 +372,30 @@ export class CommonsService {
       return { id };
     },
     workItems: async ({ project, now }) => this.#workItems(project, now),
-    openWorkItem: async ({ project, title, goal }) => {
+    openWorkItem: async ({ project, title, goal, sections }) => {
       const store = await this.#project(project);
+      const allowed = new Set(this.#template(this.#record(project))?.sections ?? []);
+      const filled = (sections ?? []).filter((section) => section.text.trim() !== "");
+      for (const section of filled) {
+        if (!allowed.has(section.heading)) {
+          throw new ServiceError("invalid", "That section isn't in this project's template.");
+        }
+        requireText(section.text, section.heading, MAX_TEXT_LENGTH);
+      }
       const trimmedGoal = typeof goal === "string" ? goal.trim() : "";
       const id = await this.#write(store, "WorkItemOpened", {
-        title: requireText(title, "A title", 200),
-        ...(trimmedGoal === "" ? {} : { goal: requireText(goal, "The goal", 10_000) }),
+        title: requireText(title, "A title", MAX_NAME_LENGTH),
+        ...(trimmedGoal === "" ? {} : { goal: requireText(goal, "The goal", MAX_TEXT_LENGTH) }),
       });
+      // Each section is a fact about the work item, as LLD-08's sections are.
+      for (const section of filled) {
+        await this.#write(store, "FactAdded", {
+          text: section.text.trim(),
+          sources: [{ kind: "other", ref: `${SECTION_SOURCE_PREFIX} ${this.me.name}` }],
+          about: [`${WORK_ITEM_ENTITY_PREFIX}${id}`, `${SECTION_ENTITY_PREFIX}${section.heading}`],
+          scope: "project",
+        });
+      }
       return { id };
     },
     closeWorkItem: async ({ project, workItem, moves }) => {
@@ -276,7 +405,7 @@ export class CommonsService {
     createTask: async ({ project, title, workItem }) => {
       const store = await this.#project(project);
       const id = await this.#write(store, "TaskCreated", {
-        title: requireText(title, "A title", 200),
+        title: requireText(title, "A title", MAX_NAME_LENGTH),
         workItem,
       });
       return { id };
@@ -316,11 +445,12 @@ export class CommonsService {
       return {
         from: lo,
         to: hi,
+        // (lo, hi]: an event at `lo` is already in the project "as of" lo.
         changes: changeLines(
           await store.events(),
           graph,
           this.me,
-          { from: lo, to: hi },
+          { from: lo + 1, to: hi + 1 },
           {
             includeTaskCreated: true,
           },
@@ -339,7 +469,10 @@ export class CommonsService {
     },
     importProject: async ({ bytes }) => this.#import(bytes),
     renameMe: async ({ name }) => {
-      const next = requireText(name, "Your name", 200);
+      const next = requireText(name, "Your name", MAX_NAME_LENGTH);
+      if (next === this.#registry.myName) {
+        return this.me;
+      }
       this.#registry = { ...this.#registry, myName: next };
       await this.#saveRegistry();
       for (const record of this.#registry.projects) {
@@ -383,7 +516,19 @@ export class CommonsService {
       persistence: this.#persistence,
       model: this.#model,
       sync: this.#deps.sync.status(),
+      limits: {
+        text: MAX_TEXT_LENGTH,
+        name: MAX_NAME_LENGTH,
+        question: MAX_QUESTION_LENGTH,
+        fileBytes: MAX_PROJECT_FILE_BYTES,
+      },
+      hourMs: HOUR_MS,
     };
+  }
+
+  #template(record: ProjectRecord): TemplateSummary | null {
+    const template = BUILT_IN_TEMPLATES.find((item) => item.id === record.template);
+    return template === undefined ? null : templateSummary(template);
   }
 
   async #loadModel(): Promise<void> {
@@ -423,20 +568,21 @@ export class CommonsService {
     let opened = this.#open.get(project);
     if (opened === undefined) {
       opened = this.#openStore(record);
-      this.#open.set(project, opened);
       opened.catch(() => this.#open.delete(project));
     }
+    // Most recently used last, so the first entry is the one to close.
+    this.#open.delete(project);
+    this.#open.set(project, opened);
     return opened;
   }
 
   async #openStore(record: ProjectRecord): Promise<ProjectStore> {
     this.#deps.notify({ kind: "loading", project: record.id, phase: "opening" });
-    let store: GraphStore;
+    let opened: OpenedStore;
     try {
-      store = await this.#deps.openStore(await storeNameOf(record.id));
+      opened = await this.#deps.openStore(await storeNameOf(record.id));
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      if (message.includes("locked")) {
+      if (isStorageLocked(error)) {
         throw new ServiceError(
           "storage-locked",
           "Another Commons window holds this project's storage. Close it and reload.",
@@ -444,16 +590,34 @@ export class CommonsService {
       }
       throw error;
     }
-    for (const statement of VECTOR_INDEX_STATEMENTS) {
-      await store.run(statement);
+    const { store } = opened;
+    let project: ProjectStore;
+    try {
+      for (const statement of VECTOR_INDEX_STATEMENTS) {
+        await store.run(statement);
+      }
+      project = await ProjectStore.open({
+        id: record.id,
+        creator: record.creator,
+        store,
+        me: this.me,
+        now: this.#deps.now,
+        close: opened.close,
+      });
+      // The store keeps the project's name, so a lost project list can be rebuilt from it.
+      await store.run(
+        "MATCH (p:Project) SET p.name = $name, p.goal = $goal, p.sample = $sample, p.template = $template",
+        {
+          name: record.name,
+          goal: record.goal,
+          sample: record.sample,
+          template: record.template ?? null,
+        },
+      );
+    } catch (error) {
+      opened.close();
+      throw error;
     }
-    const project = await ProjectStore.open({
-      id: record.id,
-      creator: record.creator,
-      store,
-      me: this.me,
-      now: this.#deps.now,
-    });
     this.#deps.notify({ kind: "loading", project: record.id, phase: "ready" });
     return project;
   }
@@ -463,11 +627,17 @@ export class CommonsService {
     kind: K,
     body: EventBody<K>,
   ): Promise<string> {
+    if ((await store.counts()).events >= EVENT_WINDOW) {
+      throw new ServiceError(
+        "unavailable",
+        `This project has ${EVENT_WINDOW.toLocaleString("en-US")} events, the most this browser keeps.`,
+      );
+    }
     let id: string;
     try {
       id = await store.write(kind, body);
     } catch (error) {
-      throw new ServiceError("invalid", error instanceof Error ? error.message : String(error));
+      throw writeFailure(error);
     }
     this.#changed(store.id);
     // The event is stored. Embedding is best effort and never fails the write.
@@ -480,6 +650,7 @@ export class CommonsService {
   }
 
   #changed(project: string): void {
+    this.#versions.set(project, (this.#versions.get(project) ?? 0) + 1);
     for (const key of this.#atCache.keys()) {
       if (key.startsWith(`${project}@`)) {
         this.#atCache.delete(key);
@@ -507,34 +678,65 @@ export class CommonsService {
     await this.#saveRegistry();
   }
 
-  async #createProject(name: string, goal: string): Promise<{ id: string }> {
-    const projectName = requireText(name, "A name", MAX_PROJECT_NAME_LENGTH);
+  async #createProject(name: string, goal: string, template: string): Promise<{ id: string }> {
+    const projectName = requireText(name, "A name", MAX_NAME_LENGTH);
     const trimmedGoal = typeof goal === "string" ? goal.trim() : "";
-    if (trimmedGoal.length > 10_000) {
-      throw new ServiceError("invalid", "The goal is longer than 10000 characters.");
+    if (trimmedGoal.length > MAX_TEXT_LENGTH) {
+      throw new ServiceError("invalid", `The goal is longer than ${MAX_TEXT_LENGTH} characters.`);
+    }
+    const templateId = template === "" ? DEFAULT_TEMPLATE : template;
+    if (!BUILT_IN_TEMPLATES.some((item) => item.id === templateId)) {
+      throw new ServiceError("invalid", "Pick one of the templates.");
     }
     const id = randomProjectId();
-    this.#registry.projects.push({
-      id,
-      name: projectName,
-      goal: trimmedGoal === "" ? null : trimmedGoal,
-      creator: this.#me.id,
-      sample: false,
-      createdAt: this.#deps.now(),
-      lastVisit: null,
-    });
-    await this.#saveRegistry();
-    const store = await this.#project(id);
-    await this.#write(store, "MemberAdded", { member: this.#me.id, name: this.#registry.myName });
+    await this.#adding(
+      {
+        id,
+        name: projectName,
+        goal: trimmedGoal === "" ? null : trimmedGoal,
+        creator: this.#me.id,
+        sample: false,
+        template: templateId,
+        createdAt: this.#deps.now(),
+        lastVisit: null,
+      },
+      async (store) => {
+        await this.#write(store, "MemberAdded", {
+          member: this.#me.id,
+          name: this.#registry.myName,
+        });
+      },
+    );
     return { id };
   }
 
-  async #header(project: string, now: number): Promise<ProjectHeader> {
+  /**
+   * Adds a project to the registry and runs `fill` on its new store. If the
+   * store can't open or `fill` fails, the record comes off the list again,
+   * so no project is left on Home that can't be opened.
+   */
+  async #adding(
+    record: ProjectRecord,
+    fill: (store: ProjectStore) => Promise<void>,
+  ): Promise<void> {
+    this.#registry.projects.push(record);
+    try {
+      await fill(await this.#project(record.id));
+    } catch (error) {
+      this.#registry.projects = this.#registry.projects.filter((item) => item.id !== record.id);
+      const opened = this.#open.get(record.id);
+      this.#open.delete(record.id);
+      void opened?.then((store) => store.close()).catch(() => undefined);
+      throw error;
+    }
+    await this.#saveRegistry();
+  }
+
+  async #header(project: string): Promise<ProjectHeader> {
     const record = this.#record(project);
     const store = await this.#project(project);
-    const graph = await store.graph(now);
-    const events = await store.events();
-    const last = events.at(-1);
+    const graph = await store.graph(this.#deps.now());
+    const counts = await store.counts();
     const members = [...graph.names.keys()].map((id) => personOf(graph.names, id, this.me));
     return {
       id: record.id,
@@ -542,9 +744,10 @@ export class CommonsService {
       goal: record.goal,
       sample: record.sample,
       imported: record.imported === true,
+      template: this.#template(record),
       members: members.sort((a, b) => a.name.localeCompare(b.name)),
-      eventCount: events.length,
-      lastChange: last === undefined ? null : parseHlc(last.event.hlc).ms,
+      eventCount: counts.events,
+      lastChange: counts.last === null ? null : parseHlc(counts.last).ms,
     };
   }
 
@@ -584,6 +787,7 @@ export class CommonsService {
                 agent: null,
                 at: 0,
                 until: claim.until,
+                released: false,
                 ended: false,
               },
               person,
@@ -598,16 +802,15 @@ export class CommonsService {
   async #brief(project: string, now: number): Promise<Brief> {
     const record = this.#record(project);
     const store = await this.#project(project);
-    const header = await this.#header(project, now);
+    const header = await this.#header(project);
     const graph = await store.graph(now);
+    // The brief only reads. The page calls `visit` once it shows the brief,
+    // and this worker keeps comparing against the visit before that one.
     if (!this.#briefSince.has(project)) {
       this.#briefSince.set(project, record.lastVisit);
-      record.lastVisit = now;
-      await this.#saveRegistry();
     }
     const lastVisit = this.#briefSince.get(project) ?? null;
-    const latestDay =
-      header.lastChange === null ? now : startOfLocalDay(header.lastChange) - DAY_MS;
+    const latestDay = header.lastChange === null ? now : localDayStart(header.lastChange) - DAY_MS;
     const events = await store.events();
     let since = lastVisit ?? latestDay;
     let changes = changeLines(
@@ -708,8 +911,8 @@ export class CommonsService {
       }
     }
     const id = await this.#write(store, "DecisionMade", {
-      choice: requireText(params.choice, "The decision", 10_000),
-      reason: requireText(params.reason, "A reason", 10_000),
+      choice: requireText(params.choice, "The decision", MAX_TEXT_LENGTH),
+      reason: requireText(params.reason, "A reason", MAX_TEXT_LENGTH),
       ...(params.supersedes.length > 0 ? { supersedes: params.supersedes } : {}),
       ...(params.basedOn.length > 0 ? { basedOn: params.basedOn } : {}),
       ...(params.workItem === null ? {} : { workItem: params.workItem }),
@@ -752,77 +955,105 @@ export class CommonsService {
       );
   }
 
-  async #overview(now: number): Promise<Overview> {
-    const overview: Overview = {
-      projects: [],
-      blocked: [],
-      decisionsThisWeek: [],
-      leftBehind: [],
-      staleSummaries: [],
-      agents: [],
-    };
-    for (const record of this.#registry.projects) {
-      const store = await this.#project(record.id);
-      const graph = await store.graph(now);
-      const header = await this.#header(record.id, now);
-      const tasks = [...graph.tasks.values()];
-      const items = graph.workItems;
-      const inOpen = (task: TaskCard) =>
-        task.workItem !== null && items.get(task.workItem)?.status === "open";
-      const openTasks = tasks.filter((task) => task.status !== "done" && inOpen(task));
-      overview.projects.push({
+  /**
+   * One project's part of the home page, cached until the project changes,
+   * so the page never needs every store open. Nothing here depends on the
+   * time; "this week" is applied when the page asks.
+   */
+  async #projectOverview(record: ProjectRecord): Promise<ProjectOverview> {
+    const version = this.#versions.get(record.id) ?? 0;
+    const cached = this.#overviewCache.get(record.id);
+    if (cached !== undefined && cached.version === version) {
+      return cached.data;
+    }
+    const store = await this.#project(record.id);
+    const graph = await store.graph(this.#deps.now());
+    const header = await this.#header(record.id);
+    const tasks = [...graph.tasks.values()];
+    const items = graph.workItems;
+    const inOpen = (task: TaskCard) =>
+      task.workItem !== null && items.get(task.workItem)?.status === "open";
+    const openTasks = tasks.filter((task) => task.status !== "done" && inOpen(task));
+    // Which agents wrote, never how often (tenet 4), read from the graph's nodes and claims.
+    const agentRows = await store.store.run(
+      "MATCH (n) WHERE n.agent IS NOT NULL AND n.author IS NOT NULL " +
+        "RETURN DISTINCT n.author AS author, n.agent AS agent",
+    );
+    const claimAgentRows = await store.store.run(
+      "MATCH (:Task)-[c:CLAIMED_BY]->(m:Member) WHERE c.agent IS NOT NULL " +
+        "RETURN DISTINCT m.key AS author, c.agent AS agent",
+    );
+    const agents = new Map<string, { author: string; agent: string }>();
+    for (const row of [...agentRows, ...claimAgentRows]) {
+      const author = String(row.author);
+      const agent = String(row.agent);
+      agents.set(`${author}\u0000${agent}`, { author, agent });
+    }
+    const data: ProjectOverview = {
+      project: {
         ...header,
         openWorkItems: [...items.values()].filter((item) => item.status === "open").length,
         openTasks: openTasks.length,
         blocked: openTasks.filter((task) => task.status === "blocked").length,
-      });
-      for (const task of openTasks.filter((item) => item.status === "blocked")) {
-        overview.blocked.push({
+      },
+      blocked: openTasks
+        .filter((task) => task.status === "blocked")
+        .map((task) => ({
           project: record.id,
           task,
           workItemTitle: task.workItem === null ? null : (items.get(task.workItem)?.title ?? null),
-        });
-      }
-      for (const decision of graph.decisions.values()) {
-        if (decision.at >= now - WEEK_MS) {
-          overview.decisionsThisWeek.push({
-            project: record.id,
-            projectName: record.name,
-            decision,
-          });
-        }
-      }
-      for (const task of tasks) {
+        })),
+      decisions: [...graph.decisions.values()].map((decision) => ({
+        project: record.id,
+        projectName: record.name,
+        decision,
+      })),
+      leftBehind: tasks.flatMap((task) => {
         const item = task.workItem === null ? undefined : items.get(task.workItem);
-        if (task.status !== "done" && item?.status === "closed") {
-          overview.leftBehind.push({
-            project: record.id,
-            projectName: record.name,
-            workItemTitle: item.title,
-            task,
-          });
-        }
-      }
-      for (const stale of await this.#deps.summaries.stale(record.id)) {
-        overview.staleSummaries.push({ project: record.id, projectName: record.name, ...stale });
-      }
-      const seen = new Set<string>();
-      for (const { event } of await store.events()) {
-        const key = `${event.author}\u0000${event.agent ?? ""}`;
-        if (event.agent !== undefined && !seen.has(key)) {
-          seen.add(key);
-          overview.agents.push({
-            member: personOf(graph.names, event.author, this.me),
-            agent: event.agent,
-            project: record.id,
-            projectName: record.name,
-          });
-        }
-      }
+        return task.status !== "done" && item?.status === "closed"
+          ? [{ project: record.id, projectName: record.name, workItemTitle: item.title, task }]
+          : [];
+      }),
+      staleSummaries: (await this.#deps.summaries.stale(record.id)).map((stale) => ({
+        project: record.id,
+        projectName: record.name,
+        ...stale,
+      })),
+      agents: [...agents.values()]
+        .map(({ author, agent }) => ({
+          member: personOf(graph.names, author, this.me),
+          agent,
+          project: record.id,
+          projectName: record.name,
+        }))
+        .sort(
+          (a, b) => a.member.name.localeCompare(b.member.name) || a.agent.localeCompare(b.agent),
+        ),
+    };
+    this.#overviewCache.set(record.id, { version, data });
+    return data;
+  }
+
+  async #overview(now: number): Promise<Overview> {
+    const parts: ProjectOverview[] = [];
+    for (const record of this.#registry.projects) {
+      parts.push(await this.#projectOverview(record));
     }
-    overview.decisionsThisWeek.sort((a, b) => b.decision.at - a.decision.at);
-    overview.projects.sort((a, b) => (b.lastChange ?? 0) - (a.lastChange ?? 0));
-    return overview;
+    const decisions = parts
+      .flatMap((part) => part.decisions)
+      .sort((a, b) => b.decision.at - a.decision.at);
+    const thisWeek = decisions.filter((item) => item.decision.at >= now - WEEK_MS);
+    return {
+      projects: parts
+        .map((part) => part.project)
+        .sort((a, b) => (b.lastChange ?? 0) - (a.lastChange ?? 0)),
+      blocked: parts.flatMap((part) => part.blocked),
+      decisionsThisWeek: thisWeek.length > 0 ? thisWeek : decisions.slice(0, RECENT_DECISIONS),
+      decisionsWindow: thisWeek.length > 0 ? "week" : "recent",
+      leftBehind: parts.flatMap((part) => part.leftBehind),
+      staleSummaries: parts.flatMap((part) => part.staleSummaries),
+      agents: parts.flatMap((part) => part.agents),
+    };
   }
 
   async #timeline(project: string): Promise<Timeline> {
@@ -830,7 +1061,7 @@ export class CommonsService {
     const hours = new Set<number>();
     for (const { event } of events) {
       const ms = parseHlc(event.hlc).ms;
-      hours.add(ms - (ms % HOUR_MS));
+      hours.add(localHourStart(ms));
     }
     const first = events[0];
     const last = events.at(-1);
@@ -855,14 +1086,21 @@ export class CommonsService {
     const events = (await live.events())
       .filter(({ event }) => parseHlc(event.hlc).ms <= at)
       .map(({ event }) => event);
-    const past = await ProjectStore.open({
-      id: record.id,
-      creator: record.creator,
-      store: this.#deps.memoryStore(),
-      me: this.me,
-    });
-    await past.applyAll(events);
-    const graph = await readGraph(past.store, past.projector, this.me, at);
+    const memory = this.#deps.memoryStore();
+    let graph: ProjectGraph;
+    try {
+      const past = await ProjectStore.open({
+        id: record.id,
+        creator: record.creator,
+        store: memory.store,
+        me: this.me,
+      });
+      await past.applyAll(events);
+      graph = atTime(await readGraph(past.store, past.projector, this.me), at, this.me);
+    } finally {
+      // A past hour's store holds a whole copy of the graph, so free it at once.
+      memory.close();
+    }
     const result: ProjectAt = {
       at,
       eventCount: events.length,
@@ -919,25 +1157,105 @@ export class CommonsService {
         throw new ServiceError("invalid", "The file holds an event dated in the future.");
       }
     }
-    this.#registry.projects.push({
-      id: project.id,
-      name: project.name.trim(),
-      goal: project.goal,
-      creator: project.creator,
-      sample: false,
-      imported: true,
-      createdAt: now,
-      lastVisit: null,
-    });
-    await this.#saveRegistry();
-    const store = await this.#project(project.id);
-    const applied = await store.applyAll(contents.events);
+    let applied = 0;
+    let added: ProjectStore | undefined;
+    await this.#adding(
+      {
+        id: project.id,
+        name: project.name.trim(),
+        goal: project.goal,
+        creator: project.creator,
+        sample: false,
+        imported: true,
+        createdAt: now,
+        lastVisit: null,
+      },
+      async (store) => {
+        applied = await store.applyAll(contents.events);
+        added = store;
+      },
+    );
     this.#changed(project.id);
     try {
-      await embedMissing(store.store, this.#deps.embedder);
+      if (added !== undefined) {
+        await embedMissing(added.store, this.#deps.embedder);
+      }
     } catch {
       // Best effort, as after a write.
     }
     return { id: project.id, events: applied };
   }
+}
+
+/** One project's part of the home page. */
+type ProjectOverview = {
+  project: Overview["projects"][number];
+  blocked: Overview["blocked"];
+  decisions: Overview["decisionsThisWeek"];
+  leftBehind: Overview["leftBehind"];
+  staleSummaries: Overview["staleSummaries"];
+  agents: Overview["agents"];
+};
+
+/** How many decisions the home page shows when none are from this week. */
+export const RECENT_DECISIONS = 5;
+
+/**
+ * The error a failed write becomes. A refused event is the person's input;
+ * Relate's retryable conflict, still there after every retry, is a conflict;
+ * anything else is the engine's, so the page doesn't blame the input.
+ */
+export function writeFailure(error: unknown): ServiceError {
+  const message = error instanceof Error ? error.message : String(error);
+  if (error instanceof WriteError || error instanceof EventValidationError) {
+    return new ServiceError("invalid", message);
+  }
+  if (error instanceof GraphStoreError && message.includes("Outdated")) {
+    return new ServiceError(
+      "conflict",
+      "Another change to the same item got there first. Try again.",
+    );
+  }
+  return new ServiceError("internal", `The change couldn't be saved: ${message}`);
+}
+
+/**
+ * Rebuilds the project list from the stores themselves, after the list file
+ * turned out unreadable. Each store records its project's id, creator, name,
+ * and goal on its Project node.
+ */
+export async function recoverRegistry(deps: ServiceDeps): Promise<RegistryData> {
+  const registry = emptyRegistry();
+  for (const name of await deps.listStores()) {
+    if (!name.startsWith(STORE_PREFIX)) {
+      continue;
+    }
+    const opened = await deps.openStore(name);
+    try {
+      const rows = await opened.store.run(
+        "MATCH (p:Project) RETURN p.id AS id, p.creator AS creator, p.name AS name, " +
+          "p.goal AS goal, p.sample AS sample, p.template AS template",
+      );
+      const row = rows[0];
+      if (row === undefined || typeof row.id !== "string" || typeof row.creator !== "string") {
+        continue;
+      }
+      registry.projects.push({
+        id: row.id,
+        creator: row.creator,
+        name: typeof row.name === "string" ? row.name : "Recovered project",
+        goal: typeof row.goal === "string" ? row.goal : null,
+        sample: row.sample === true,
+        ...(typeof row.template === "string" ? { template: row.template } : {}),
+        createdAt: deps.now(),
+        lastVisit: null,
+      });
+      if (row.sample === true) {
+        registry.sampleCreated = true;
+      }
+    } finally {
+      opened.close();
+    }
+  }
+  return registry;
 }

@@ -1,0 +1,89 @@
+// L3: axe-core on every screen and the states that matter, at desktop and
+// phone widths, with no serious or critical violation allowed (LLD-07
+// section 3). Each screen is scanned after its data has loaded. axe-core is
+// MPL-2.0, a dev-only tool the owner approved.
+
+import AxeBuilder from "@axe-core/playwright";
+import { expect, type Page, test } from "@playwright/test";
+import { open, SAMPLE } from "./support";
+
+/** The rule sets the scan runs: WCAG 2.0 to 2.2 A and AA, and axe's best practices. */
+const AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"];
+
+/** The impacts that fail the scan. */
+const FAILING_IMPACTS = new Set(["serious", "critical"]);
+
+type Scan = { name: string; hash: string; prepare?: (page: Page) => Promise<void> };
+
+const SCANS: Scan[] = [
+  { name: "home", hash: "#/" },
+  {
+    name: "brief with an answer",
+    hash: `#/p/${SAMPLE}`,
+    prepare: async (page) => {
+      await page.getByRole("button", { name: "Why did we switch to Stripe invoices?" }).click();
+      await expect(page.getByRole("list", { name: "Decision chain" })).toBeVisible();
+    },
+  },
+  { name: "work", hash: `#/p/${SAMPLE}/work` },
+  { name: "decisions", hash: `#/p/${SAMPLE}/decisions` },
+  {
+    name: "one decision",
+    hash: `#/p/${SAMPLE}/decisions`,
+    prepare: async (page) => {
+      await page
+        .getByRole("link", { name: "Use Stripe invoices, not our own PDFs" })
+        .first()
+        .click();
+      await expect(page.getByRole("heading", { name: "Replaces" })).toBeVisible();
+    },
+  },
+  {
+    name: "time, comparing two hours",
+    hash: `#/p/${SAMPLE}/time`,
+    prepare: async (page) => {
+      await page.getByLabel("Compare with another hour").check();
+      await expect(page.getByRole("list", { name: "Differences" })).toBeVisible();
+    },
+  },
+  {
+    name: "agent session, finished",
+    hash: `#/p/${SAMPLE}/agent`,
+    prepare: async (page) => {
+      await page.getByRole("button", { name: "Play a recorded example" }).click();
+      await page.getByRole("button", { name: "Allow once" }).click();
+      await expect(page.getByText(/Share them with the project/)).toBeVisible();
+    },
+  },
+  { name: "settings", hash: `#/p/${SAMPLE}/settings` },
+  {
+    name: "new project dialog",
+    hash: "#/",
+    prepare: async (page) => {
+      await page.getByRole("button", { name: "New project" }).first().click();
+      await expect(page.getByRole("radio").first()).toBeVisible();
+    },
+  },
+];
+
+for (const width of [1280, 390]) {
+  for (const scan of SCANS) {
+    test(`axe: ${scan.name} at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await open(page, scan.hash);
+      await scan.prepare?.(page);
+      const result = await new AxeBuilder({ page }).withTags(AXE_TAGS).analyze();
+      const failing = result.violations
+        .filter((violation) => FAILING_IMPACTS.has(violation.impact ?? ""))
+        .map((violation) => `${violation.id}: ${violation.nodes.map((n) => n.target).join(", ")}`);
+      expect(failing).toEqual([]);
+    });
+  }
+}
+
+test("axe: the invite screen", async ({ page }) => {
+  await page.goto("/#join=example.not-a-secret");
+  await expect(page.getByText("Joining isn't available in this build")).toBeVisible();
+  const result = await new AxeBuilder({ page }).withTags(AXE_TAGS).analyze();
+  expect(result.violations.filter((v) => FAILING_IMPACTS.has(v.impact ?? ""))).toEqual([]);
+});

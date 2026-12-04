@@ -2,12 +2,15 @@
 // real service on in-memory Relate stores, or one that stays loading, or one
 // that fails.
 
+import { MAX_NAME_LENGTH, MAX_TEXT_LENGTH } from "@commons/core";
+import { HOUR_MS } from "@commons/core/snapshots";
 import { render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { ClientProvider } from "../app/api";
 import type { Client } from "../app/client";
 import { ApiError } from "../app/client";
 import type { Hello, Method, Notice, Params, Result } from "../shared/protocol";
+import { MAX_PROJECT_FILE_BYTES, MAX_QUESTION_LENGTH } from "../worker/limits";
 import type { CommonsService } from "../worker/service";
 import { RELAY_UNAVAILABLE } from "../worker/stubs";
 
@@ -47,6 +50,13 @@ export const TEST_HELLO: Hello = {
   persistence: "persisted",
   model: { available: true, note: null },
   sync: { state: "unavailable", reason: RELAY_UNAVAILABLE },
+  limits: {
+    text: MAX_TEXT_LENGTH,
+    name: MAX_NAME_LENGTH,
+    question: MAX_QUESTION_LENGTH,
+    fileBytes: MAX_PROJECT_FILE_BYTES,
+  },
+  hourMs: HOUR_MS,
 };
 
 /** Renders `ui` with `client`. */

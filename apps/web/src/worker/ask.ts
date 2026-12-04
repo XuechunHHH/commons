@@ -23,6 +23,15 @@ export const SEARCH_TOP_K = 8;
 /** A related fact is shown only above this cosine similarity. */
 export const MIN_FACT_SCORE = 0.3;
 
+/**
+ * A related fact is shown only within this cosine distance of the question's
+ * best match. With all-MiniLM-L6-v2, scores shift with the question: on the
+ * sample, an unrelated fact scores 0.525 for "Why did we switch to Stripe
+ * invoices?", while the right fact scores 0.43 for "Why do we store money as
+ * cents?". So the cutoff follows the best match rather than one number.
+ */
+export const RELATED_FACT_MARGIN = 0.15;
+
 /** A decision anchors the answer only above this cosine similarity. */
 export const MIN_DECISION_SCORE = 0.3;
 
@@ -170,16 +179,23 @@ export async function askProject(
   let anchor: string | undefined = decisionHits.find((hit) => hit.score >= minDecision)?.id;
   const topFact = factHits[0];
   const topDecision = decisionHits[0];
-  if (topFact !== undefined && (topDecision === undefined || topFact.score > topDecision.score)) {
+  if (
+    topFact !== undefined &&
+    topFact.score >= minFact &&
+    (topDecision === undefined || topFact.score > topDecision.score)
+  ) {
     // A fact matches better: answer with the decision based on it, if any.
     const based = [...graph.basedOn.entries()].find(([, facts]) => facts.includes(topFact.id));
     anchor = based?.[0] ?? anchor;
   }
   const chain =
     anchor === undefined ? [] : await chainFromHead(store, graph, await headOf(store, anchor));
+  // Only facts close to the best match count as related, in vector mode.
+  const relatedFloor =
+    vector === null ? minFact : Math.max(minFact, (factHits[0]?.score ?? 0) - RELATED_FACT_MARGIN);
   const inChain = new Set(chain.flatMap((step) => step.basedOn.map((fact) => fact.id)));
   const facts: (FactCard & { score: number })[] = factHits
-    .filter((hit) => hit.score >= minFact && !inChain.has(hit.id))
+    .filter((hit) => hit.score >= relatedFloor && !inChain.has(hit.id))
     .slice(0, 4)
     .flatMap((hit) => {
       const fact = graph.facts.get(hit.id);

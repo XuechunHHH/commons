@@ -45,7 +45,7 @@ Some changes are hard to undo or affect people outside the repo. Ask the owner, 
   2. Run `npm run check:history`. It checks everything that any ref reaches: the metadata of every commit, the text of every file in every commit (so a term added and later removed is found), every annotated tag message, and every branch, tag, and other ref name. It skips binary files. It reads the denylist the same way as the denylist check, fails when it finds none, and prints ref numbers, short commit and object SHAs, and denylist line numbers, never a term or a path. `git log --all --find-object=<sha>` finds the commits that hold an object.
   3. Fix every finding first. A finding in old history means rewriting history, which needs the owner's yes.
   4. Review by hand what the scan does not cover: binary files, pull request titles, bodies, and comments, issues, and releases;
-- adding a dependency that is not MIT, Apache-2.0, BSD, 0BSD, or ISC licensed;
+- adding a dependency that is not MIT, Apache-2.0, BSD, 0BSD, or ISC licensed. The owner has also approved two more: OFL-1.1 for fonts, and MPL-2.0 for dev-only tools such as axe-core, which never ship in a build;
 - adding a dependency that needs an install script, because `.npmrc` sets `ignore-scripts=true`. The owner has approved three exceptions: `protobufjs`, which `onnxruntime-web` pulls in, and `workerd` and `esbuild`, the dev dependencies that run and build the Worker relay in `apps/relay-worker`. Each declares an install script, which never runs because of that setting; workerd and esbuild take their binaries from their platform packages instead;
 - replacing Relate or adding a second database;
 - changing the encryption design;

@@ -4,7 +4,7 @@
 
 import { type FormEvent, useState } from "react";
 import type { Overview } from "../../shared/protocol";
-import { useApi, useClient, useNow } from "../api";
+import { useApi, useClient, useHello, useNow } from "../api";
 import { links, navigate } from "../router";
 import { Shell } from "../Shell";
 import { agentName, byline, count, formatDay } from "../ui/format";
@@ -21,10 +21,52 @@ import {
 import { ImportButton } from "./ImportButton";
 import styles from "./screens.module.css";
 
+/**
+ * The template picker: core's built-in templates, each with what it gives a
+ * project. An empty value means the worker's default, which it lists first.
+ */
+function TemplatePicker({ value, onChange }: { value: string; onChange: (id: string) => void }) {
+  const templates = useApi("templates", {});
+  if (templates.state === "loading") {
+    return <Skeleton lines={2} label="Loading the templates" />;
+  }
+  if (templates.state === "error") {
+    return <Note tone="error">{templates.error.message}</Note>;
+  }
+  const picked = value === "" ? templates.data[0]?.id : value;
+  return (
+    <fieldset className={styles.choices}>
+      <legend className={styles.choicesLegend}>Template</legend>
+      {templates.data.map((template) => (
+        <label key={template.id} className={styles.choice}>
+          <input
+            type="radio"
+            name="template"
+            value={template.id}
+            checked={picked === template.id}
+            onChange={() => onChange(template.id)}
+          />
+          <span className={styles.choiceBody}>
+            <span className={styles.choiceTitle}>{template.name}</span>
+            <span className={styles.muted}>
+              {template.sections.length > 0
+                ? `Work items have ${template.sections.join(", ")}.`
+                : "Tasks and decisions, nothing more."}{" "}
+              {count(template.rules.length, "working rule")}.
+            </span>
+          </span>
+        </label>
+      ))}
+    </fieldset>
+  );
+}
+
 function NewProject({ open, onClose }: { open: boolean; onClose: () => void }) {
   const client = useClient();
+  const hello = useHello();
   const [name, setName] = useState("");
   const [goal, setGoal] = useState("");
+  const [template, setTemplate] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const submit = async (event: FormEvent) => {
@@ -32,7 +74,7 @@ function NewProject({ open, onClose }: { open: boolean; onClose: () => void }) {
     setBusy(true);
     setError(null);
     try {
-      const { id } = await client.call("createProject", { name, goal });
+      const { id } = await client.call("createProject", { name, goal, template });
       onClose();
       navigate({ name: "project", project: id, tab: "brief" });
     } catch (failure) {
@@ -52,7 +94,7 @@ function NewProject({ open, onClose }: { open: boolean; onClose: () => void }) {
               value={name}
               onChange={(event) => setName(event.target.value)}
               required
-              maxLength={200}
+              maxLength={hello?.limits.name}
               autoComplete="off"
               data-autofocus=""
             />
@@ -65,14 +107,13 @@ function NewProject({ open, onClose }: { open: boolean; onClose: () => void }) {
               className={inputClass}
               value={goal}
               onChange={(event) => setGoal(event.target.value)}
+              maxLength={hello?.limits.text}
               autoComplete="off"
             />
           )}
         </Field>
+        {open ? <TemplatePicker value={template} onChange={setTemplate} /> : null}
         <div className={dialogActionsClass}>
-          <Button variant="quiet" onClick={onClose}>
-            Cancel
-          </Button>
           <Button variant="primary" type="submit" disabled={busy || name.trim() === ""}>
             Create project
           </Button>
@@ -82,30 +123,69 @@ function NewProject({ open, onClose }: { open: boolean; onClose: () => void }) {
   );
 }
 
+const NUMBER_WORDS = ["No", "One", "Two", "Three", "Four", "Five", "Six"];
+
+/** "Two", or the digits past the words this page needs. */
+export function numberWord(n: number): string {
+  return NUMBER_WORDS[n] ?? String(n);
+}
+
+type AgentGroup = {
+  member: Overview["agents"][number]["member"];
+  projectName: string;
+  agents: string[];
+};
+
+/**
+ * The person whose agents best show one shared memory: the one with the most
+ * agents writing to the same project. Ties go to the first in the list.
+ */
+export function agentGroup(overview: Overview): AgentGroup | null {
+  const groups = new Map<string, AgentGroup>();
+  for (const entry of overview.agents) {
+    const key = `${entry.member.id}\u0000${entry.project}`;
+    const group = groups.get(key) ?? {
+      member: entry.member,
+      projectName: entry.projectName,
+      agents: [],
+    };
+    group.agents.push(entry.agent);
+    groups.set(key, group);
+  }
+  let best: AgentGroup | null = null;
+  for (const group of groups.values()) {
+    if (best === null || group.agents.length > best.agents.length) {
+      best = group;
+    }
+  }
+  return best;
+}
+
+/** The first screen's proof: one person's agents writing to one memory. */
 function AgentsTogether({ overview }: { overview: Overview }) {
-  const agents = overview.agents.slice(0, 2);
-  if (agents.length === 0) {
+  const group = agentGroup(overview);
+  if (group === null) {
     return null;
   }
-  const project = agents[0]?.projectName ?? "";
+  const names = group.agents.map(agentName);
+  const many = names.length > 1;
   return (
-    <section className={styles.panel} aria-labelledby="agents-title">
+    <section className={`${styles.panel} ${styles.agentsCard}`} aria-labelledby="agents-title">
       <h2 id="agents-title" style={{ fontSize: "var(--t-lg)" }}>
-        Two agents, one memory
+        {many ? `${numberWord(names.length)} agents, one memory` : "An agent with a memory"}
       </h2>
       <ul className={styles.list}>
-        {agents.map((agent) => (
-          <li key={`${agent.member.id}-${agent.agent}-${agent.project}`} className={styles.row}>
-            <span>
-              <strong style={{ fontWeight: 550 }}>{byline(agent.member, agent.agent)}</strong>
-            </span>
-            <span className={styles.muted}>{agent.projectName}</span>
+        {group.agents.map((agent) => (
+          <li key={agent} className={styles.row}>
+            <strong style={{ fontWeight: 550 }}>{byline(group.member, agent)}</strong>
+            <span className={styles.muted}>{group.projectName}</span>
           </li>
         ))}
       </ul>
       <p className={styles.muted}>
-        {agents.map((agent) => agentName(agent.agent)).join(" and ")} read and write the same{" "}
-        {project} memory, so neither redoes what the other learned.
+        {many
+          ? `${group.member.name}'s ${names.slice(0, -1).join(", ")} and ${names.at(-1)} read and write the same ${group.projectName} memory, so neither redoes what the other learned.`
+          : `${group.member.name}'s ${names[0]} keeps what it learns in ${group.projectName}, where the next agent starts from it.`}
       </p>
     </section>
   );
@@ -117,13 +197,16 @@ export function HomeView({ overview, onNew }: { overview: Overview; onNew: () =>
   const attention = overview.blocked.length + overview.leftBehind.length;
   return (
     <div className={styles.stack}>
-      <section className={styles.section} style={{ gap: "var(--s-5)" }}>
-        <h1 className={styles.display}>One memory for your team and its agents.</h1>
-        <p className={styles.lede}>
-          Decisions, facts with their sources, and work, kept in this browser and shared only with
-          the people you invite. Nothing to install.
-        </p>
-      </section>
+      <div className={styles.hero}>
+        <section className={styles.section} style={{ gap: "var(--s-5)" }}>
+          <h1 className={styles.display}>One memory for your team and its agents.</h1>
+          <p className={styles.lede}>
+            Decisions, facts with their sources, and work, kept in this browser and shared only with
+            the people you invite. Nothing to install.
+          </p>
+        </section>
+        <AgentsTogether overview={overview} />
+      </div>
 
       <div className={styles.columns}>
         <div className={styles.stack} style={{ gap: "var(--s-7)" }}>
@@ -219,13 +302,15 @@ export function HomeView({ overview, onNew }: { overview: Overview; onNew: () =>
         </div>
 
         <aside className={styles.aside} aria-label="Across projects">
-          <AgentsTogether overview={overview} />
           <section className={styles.section} aria-labelledby="week-title">
             <h2 id="week-title" style={{ fontSize: "var(--t-lg)" }}>
-              Decisions this week
+              {overview.decisionsWindow === "week" ? "Decisions this week" : "Recent decisions"}
             </h2>
+            {overview.decisionsWindow === "recent" && decisions.length > 0 ? (
+              <p className={styles.muted}>None in the last 7 days. The latest:</p>
+            ) : null}
             {decisions.length === 0 ? (
-              <p className={styles.muted}>No decisions in the last 7 days.</p>
+              <p className={styles.muted}>No decisions yet.</p>
             ) : (
               <ul className={styles.list}>
                 {decisions.slice(0, 6).map(({ project, projectName, decision }) => (
