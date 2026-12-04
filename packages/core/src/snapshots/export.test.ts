@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EventIntegrityError, LABELS } from "../projector.js";
+import { EventIntegrityError, GRAPH_LABELS } from "../projector.js";
 import { openTestProjector, STORE_BUILDS } from "../test-support.js";
 import { importProject, readStoredEventIds, readStoredEvents } from "./export.js";
 import { sampleHistory } from "./test-support.js";
@@ -16,7 +16,7 @@ describe.each(STORE_BUILDS)("import on $name", ({ open }) => {
 
     const imported = await openTestProjector(open());
     const result = await importProject(source, imported);
-    expect(result.applied).toHaveLength(events.length);
+    expect(result.outcomes.filter((o) => o.status === "applied")).toHaveLength(events.length);
     expect(await imported.dump()).toBe(await live.dump());
     expect(await readStoredEventIds(source)).toEqual(events.map(({ id }) => id).sort());
     expect((await readStoredEvents(source)).filter((event) => event.sig === "sig-a")).toHaveLength(
@@ -29,7 +29,7 @@ describe.each(STORE_BUILDS)("import on $name", ({ open }) => {
     const live = await openTestProjector(source);
     const [[member]] = (await sampleHistory()) as [[{ event: unknown; id: string }]];
     await live.apply(member.event);
-    await source.run(`MATCH (e:${LABELS.event} {id: $id}) SET e.json = $json`, {
+    await source.run(`MATCH (e:${GRAPH_LABELS.event} {id: $id}) SET e.json = $json`, {
       id: member.id,
       json: JSON.stringify({ ...(member.event as object), body: { member: "ana", name: "Eve" } }),
     });

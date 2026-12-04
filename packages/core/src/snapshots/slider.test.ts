@@ -2,7 +2,13 @@ import { describe, expect, it } from "vitest";
 import type { Event } from "../events.js";
 import { memoryStorage } from "../storage/memory.js";
 import { envelopeKey, keyRecordKey, type SnapshotStorage } from "../storage/storage.js";
-import { openTestProjector, STORE_BUILDS, TEST_EPOCH_MS, TEST_PROJECT } from "../test-support.js";
+import {
+  openTestProjector,
+  STORE_BUILDS,
+  TEST_CREATOR,
+  TEST_EPOCH_MS,
+  TEST_PROJECT,
+} from "../test-support.js";
 import { SHA256 } from "./hash.js";
 import {
   HOUR_MS,
@@ -80,6 +86,7 @@ describe.each(STORE_BUILDS)("openSnapshot on $name", ({ open }) => {
         hash: SHA256,
         loadEvent: loaderFor(storage),
         store: open(),
+        creator: TEST_CREATOR,
       });
       const replay = await openTestProjector(open());
       const upTo: Event[] = hours.slice(0, index + 1).flatMap((h) => h.map((e) => e.event));
@@ -102,6 +109,7 @@ describe("openSnapshot", () => {
         hash: SHA256,
         loadEvent: loaderFor(storage),
         store: STORE_BUILDS[0].open(),
+        creator: TEST_CREATOR,
       });
       current.push(await projector.currentDecisions());
     }
@@ -123,6 +131,7 @@ describe("openSnapshot", () => {
       hash: SHA256,
       loadEvent: loaderFor(storage),
       store: STORE_BUILDS[0].open(),
+      creator: TEST_CREATOR,
     });
     expect(snapshot.unreadable).toEqual([fact.id]);
     expect(snapshot.applied).toHaveLength(2);
@@ -143,6 +152,7 @@ describe("openSnapshot", () => {
         hash: SHA256,
         loadEvent: loaderFor(storage),
         store: STORE_BUILDS[0].open(),
+        creator: TEST_CREATOR,
       }),
     ).rejects.toThrow(SnapshotIntegrityError);
   });

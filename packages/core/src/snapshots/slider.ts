@@ -41,6 +41,8 @@ export type OpenSnapshotOptions = {
   loadEvent: EventLoader;
   /** A fresh, empty graph store, such as an in-memory Relate database. */
   store: GraphStore;
+  /** The member who created the project, as `Projector.open` needs it. */
+  creator: string;
 };
 
 /** A project as of one snapshot. */
@@ -59,7 +61,7 @@ export type OpenedSnapshot = {
  * them to a new Projector on `store`.
  */
 export async function openSnapshot(options: OpenSnapshotOptions): Promise<OpenedSnapshot> {
-  const { storage, manifest, hash, loadEvent, store } = options;
+  const { storage, manifest, hash, loadEvent, store, creator } = options;
   const ids = await loadEventIds(storage, manifest.root, hash);
   const events: Event[] = [];
   const unreadable: string[] = [];
@@ -71,8 +73,9 @@ export async function openSnapshot(options: OpenSnapshotOptions): Promise<Opened
       events.push(event);
     }
   }
-  const projector = await Projector.open(store, manifest.project);
-  const { applied } = await projector.apply(events);
+  const projector = await Projector.open(store, { project: manifest.project, creator });
+  const { outcomes } = await projector.apply(events);
+  const applied = outcomes.flatMap((outcome) => (outcome.status === "applied" ? [outcome.id] : []));
   return { projector, applied, unreadable };
 }
 

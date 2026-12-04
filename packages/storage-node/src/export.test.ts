@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { exportRlFile } from "./export.js";
 
 const PROJECT = "billing-rewrite";
+const CREATOR = "ana";
 const START_MS = Date.UTC(2026, 11, 4);
 const folders: string[] = [];
 
@@ -46,18 +47,21 @@ describe("exportRlFile", () => {
     const exportPath = join(folder, "export.rl");
 
     const liveDb = Database.open(livePath);
-    const live = await Projector.open(relateNodeStore(liveDb.connect()), PROJECT);
+    const live = await Projector.open(relateNodeStore(liveDb.connect()), {
+      project: PROJECT,
+      creator: CREATOR,
+    });
     await live.apply(EVENTS);
     liveDb.checkpoint();
     await exportRlFile(livePath, exportPath);
 
     const exported = relateNodeStore(Database.open(exportPath).connect());
-    const imported = await Projector.open(
-      relateNodeStore(Database.open(":memory:").connect()),
-      PROJECT,
-    );
+    const imported = await Projector.open(relateNodeStore(Database.open(":memory:").connect()), {
+      project: PROJECT,
+      creator: CREATOR,
+    });
     const result = await importProject(exported, imported);
-    expect(result.applied).toHaveLength(EVENTS.length);
+    expect(result.outcomes.filter((o) => o.status === "applied")).toHaveLength(EVENTS.length);
     expect(await imported.dump()).toBe(await live.dump());
   });
 

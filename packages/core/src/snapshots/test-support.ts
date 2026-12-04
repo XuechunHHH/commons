@@ -70,7 +70,7 @@ export async function sampleHistory(): Promise<HistoryEvent[][]> {
   );
   const next = await makeEventWithId(
     "DecisionMade",
-    { choice: "Use Adyen", reason: "Better EU support", supersedes: decision.id },
+    { choice: "Use Adyen", reason: "Better EU support", supersedes: [decision.id] },
     { ms: TEST_EPOCH_MS + HOUR_MS + 1 },
   );
   const claim = await makeEventWithId(
@@ -80,7 +80,7 @@ export async function sampleHistory(): Promise<HistoryEvent[][]> {
   );
   const retraction = await makeEventWithId(
     "Retracted",
-    { target: fact.id, reason: "Wrong rate" },
+    { target: fact.id, targetKind: "FactAdded", reason: "Wrong rate" },
     { ms: TEST_EPOCH_MS + 2 * HOUR_MS + 1 },
   );
   return [

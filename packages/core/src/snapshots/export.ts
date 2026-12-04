@@ -6,7 +6,12 @@
 // code and a file from an older version still works.
 
 import { type Event, eventId, parseEvent } from "../events.js";
-import { type ApplyResult, EventIntegrityError, LABELS, type Projector } from "../projector.js";
+import {
+  type ApplyResult,
+  EventIntegrityError,
+  GRAPH_LABELS,
+  type Projector,
+} from "../projector.js";
 import type { GraphStore } from "../store.js";
 
 /**
@@ -16,7 +21,7 @@ import type { GraphStore } from "../store.js";
  */
 export async function readStoredEvents(store: GraphStore): Promise<Event[]> {
   const rows = await store.run(
-    `MATCH (e:${LABELS.event}) RETURN e.id AS id, e.json AS json, e.sig AS sig ORDER BY e.id`,
+    `MATCH (e:${GRAPH_LABELS.event}) RETURN e.id AS id, e.json AS json, e.sig AS sig ORDER BY e.id`,
   );
   const events: Event[] = [];
   for (const row of rows) {
@@ -33,7 +38,7 @@ export async function readStoredEvents(store: GraphStore): Promise<Event[]> {
 
 /** The IDs of every event stored in a graph store, sorted. */
 export async function readStoredEventIds(store: GraphStore): Promise<string[]> {
-  const rows = await store.run(`MATCH (e:${LABELS.event}) RETURN e.id AS id ORDER BY e.id`);
+  const rows = await store.run(`MATCH (e:${GRAPH_LABELS.event}) RETURN e.id AS id ORDER BY e.id`);
   return rows.map((row) => String(row.id));
 }
 
