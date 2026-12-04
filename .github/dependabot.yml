@@ -4,10 +4,20 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Wait a week after a release, so a compromised version has time to be caught.
+    cooldown:
+      default-days: 7
   - package-ecosystem: npm
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
+    ignore:
+      # The types must match the oldest Node.js release in engines.node (22),
+      # or code could use APIs that Node.js 22 lacks.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       # One pull request a week for all dev dependency updates. Each runtime
       # dependency update still gets its own pull request.
