@@ -19,6 +19,10 @@ export interface RelayLimits {
   readonly maxConnectionsPerProject: number;
   /** Connections per project that have not sent a valid hello yet. The oldest is closed first. */
   readonly maxUnjoinedPerProject: number;
+  /** Messages one connection may have waiting in the project's queue. */
+  readonly maxQueuedPerSession: number;
+  /** Text all connections of a project may have waiting, in UTF-16 code units. */
+  readonly maxQueuedLength: number;
   /** How long a connection may stay open without a valid `hello`, in ms. */
   readonly helloTimeoutMs: number;
   /** A project with no activity for this long is deleted, in ms. */
@@ -41,6 +45,8 @@ export const DEFAULT_LIMITS: RelayLimits = {
   maxStrikes: 50,
   maxConnectionsPerProject: 64,
   maxUnjoinedPerProject: 16,
+  maxQueuedPerSession: 1_024,
+  maxQueuedLength: 4 * 1024 * 1024,
   helloTimeoutMs: 10_000,
   idleExpiryMs: IDLE_EXPIRY_MS,
   touchEveryMs: 60 * 60 * 1000,

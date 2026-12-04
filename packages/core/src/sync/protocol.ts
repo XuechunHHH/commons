@@ -61,6 +61,8 @@ export const REJECT_REASONS = [
   "bundle refused",
   "invite key may not do this",
   "too many connections",
+  "relay project limit reached",
+  "relay busy",
   "relay error",
 ] as const;
 
@@ -146,6 +148,8 @@ const relayMessage = z.discriminatedUnion("type", [
     eventId: eventId.nullable(),
     reason: z.enum(REJECT_REASONS),
     manifestVersion: version.optional(),
+    /** With "relay busy": how long to wait before trying again, in ms. */
+    retryAfterMs: z.int().nonnegative().optional(),
   }),
   manifest,
   z.strictObject({ type: z.literal("invite"), id: base64Url, bundle: object.nullable() }),

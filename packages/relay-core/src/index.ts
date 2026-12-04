@@ -5,6 +5,7 @@
 export { DEFAULT_LIMITS, IDLE_EXPIRY_MS, type RelayLimits, TokenBucket } from "./limits.js";
 export {
   CLOSE_CODES,
+  type RelayBudget,
   RelayProject,
   type RelayProjectOptions,
   Session,

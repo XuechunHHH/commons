@@ -3,6 +3,7 @@
 
 import { handleRequest, type RelayEnv } from "./routes.js";
 
+export { RelayRegistry } from "./registry.js";
 export { RelayProjectObject } from "./relay-object.js";
 
 // biome-ignore lint/style/noDefaultExport: the Workers runtime reads the handler from the default export.

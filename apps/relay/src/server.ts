@@ -32,6 +32,8 @@ export const EXPIRY_SWEEP_MS = 60 * 60 * 1000;
 export const PING_EVERY_MS = 30_000;
 /** Projects one relay holds, so first manifests cannot fill its disk without bound. */
 export const DEFAULT_MAX_PROJECTS = 10_000;
+/** Messages a connection may send before its session exists. */
+export const MAX_EARLY_MESSAGES = 8;
 /** Open connections across all projects. */
 export const DEFAULT_MAX_CONNECTIONS = 2_048;
 
@@ -101,9 +103,15 @@ export async function startRelay(options: RelayServerOptions = {}): Promise<Runn
       const relay = RelayProject.open(project, storageFor(project), {
         ...(options.limits === undefined ? {} : { limits: options.limits }),
         now,
-        allowNewProject: () => projectCount < maxProjects,
-        onProjectCreated: () => {
+        reserveProject: () => {
+          if (projectCount >= maxProjects) {
+            return false;
+          }
           projectCount += 1;
+          return true;
+        },
+        releaseProject: () => {
+          projectCount = Math.max(0, projectCount - 1);
         },
       });
       entry = { relay, refs: 0 };
@@ -179,13 +187,21 @@ export async function startRelay(options: RelayServerOptions = {}): Promise<Runn
       done();
       return;
     }
-    // Messages that arrive before the session exists wait for it.
+    // Messages that arrive before the session exists wait for it, up to a
+    // few: a client that sends more before the challenge is closed.
     const early: string[] = [];
+    let earlyLength = 0;
     let session: Session | undefined;
     let helloTimer: ReturnType<typeof setTimeout> | undefined;
     ws.on("message", (data, isBinary) => {
       const text = isBinary ? "" : data.toString();
       if (session === undefined) {
+        earlyLength += text.length;
+        if (early.length >= MAX_EARLY_MESSAGES || earlyLength > MAX_MESSAGE_LENGTH) {
+          early.length = 0;
+          ws.close(CLOSE_CODES.policy, "too many messages before the challenge");
+          return;
+        }
         early.push(text);
       } else {
         void relay.message(session, text);
@@ -211,6 +227,7 @@ export async function startRelay(options: RelayServerOptions = {}): Promise<Runn
       }
     }, relay.limits.helloTimeoutMs);
     if (session === undefined) {
+      early.length = 0;
       return;
     }
     for (const text of early.splice(0)) {
@@ -241,7 +258,6 @@ export async function startRelay(options: RelayServerOptions = {}): Promise<Runn
         if (relay.isExpired(now())) {
           await relay.expire();
           memory.delete(id);
-          projectCount = Math.max(0, projectCount - 1);
           expired += 1;
         }
       } catch {

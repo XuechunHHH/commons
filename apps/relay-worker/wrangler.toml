@@ -18,14 +18,31 @@ rules = [{ type = "CompiledWasm", globs = ["**/*.wasm"], fallthrough = false }]
 workers_dev = true
 preview_urls = false
 
+# One object per project, and one registry for the whole relay: the project
+# cap, per-IP connection limits, and the daily budgets.
 [[durable_objects.bindings]]
 name = "RELAY"
 class_name = "RelayProjectObject"
 
+[[durable_objects.bindings]]
+name = "REGISTRY"
+class_name = "RelayRegistry"
+
 # SQLite-backed Durable Objects are the ones the free plan offers.
 [[migrations]]
 tag = "v1"
-new_sqlite_classes = ["RelayProjectObject"]
+new_sqlite_classes = ["RelayProjectObject", "RelayRegistry"]
+
+# Abuse limits (apps/relay-worker/src/config.ts). The defaults keep one
+# account inside the free plan's daily quotas; DEPLOY.md shows the numbers.
+[vars]
+MAX_PROJECTS = "200"
+MAX_PROJECT_BYTES = "20971520"
+CONNECTIONS_PER_MINUTE_PER_IP = "30"
+MESSAGES_PER_MINUTE_PER_CONNECTION = "600"
+DAILY_CONNECTIONS = "10000"
+DAILY_MESSAGES = "600000"
+DAILY_ENVELOPES = "15000"
 
 # The relay logs nothing itself. Keep Workers Logs off so request metadata is
 # not stored either.

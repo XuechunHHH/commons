@@ -116,9 +116,12 @@ describe("joining", () => {
     let created = 0;
     const cap = 1;
     relay = await RelayProject.open(team.project, storage, {
-      allowNewProject: () => created < cap,
-      onProjectCreated: () => {
+      reserveProject: () => {
+        if (created >= cap) {
+          return false;
+        }
         created += 1;
+        return true;
       },
     });
     const client = await rawClient(relay);
@@ -130,6 +133,43 @@ describe("joining", () => {
     await client.send({ type: "manifest", signed: { ...team.genesis } });
     expect(created).toBe(1);
     expect(relay.manifestVersion).toBe(1);
+    // Past the cap, a new project is refused with its own reason.
+    const full = await RelayProject.open(other.project, new MemoryProjectStorage(), {
+      reserveProject: () => false,
+    });
+    const late = await rawClient(full);
+    await late.send({ type: "manifest", signed: { ...other.genesis } });
+    expect(rejects(late)).toEqual(["relay project limit reached"]);
+  });
+
+  it("refuses with a retry time once a relay-wide budget is spent, before queueing", async () => {
+    let messages = 2;
+    relay = await RelayProject.open(team.project, storage, {
+      budget: {
+        takeMessage: () => (messages-- > 0 ? true : 60_000),
+        takeEnvelopes: () => true,
+      },
+    });
+    const ana = await joined();
+    await ana.send({ type: "want", eventIds: [] });
+    expect(ana.of("reject").at(-1)).toEqual({
+      type: "reject",
+      eventId: null,
+      reason: "relay busy",
+      retryAfterMs: 60_000,
+    });
+    expect(ana.closed).toBeUndefined();
+  });
+
+  it("refuses messages beyond the queue bound instead of holding them", async () => {
+    relay = await openRelay({ maxQueuedPerSession: 2 });
+    const ana = await joined();
+    const sends = [];
+    for (let i = 0; i < 10; i += 1) {
+      sends.push(ana.send({ type: "want", eventIds: [] }));
+    }
+    await Promise.all(sends);
+    expect(rejects(ana).filter((r) => r === "rate limited").length).toBeGreaterThanOrEqual(8);
   });
 
   it("never lets silent connections lock members out", async () => {

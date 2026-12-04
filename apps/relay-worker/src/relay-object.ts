@@ -8,8 +8,17 @@
 // its next message, on the next wake, or when a newer connection needs its
 // place: silent connections have their own small limit, oldest out first.
 
-import { DEFAULT_LIMITS, RelayProject, type Session, type SessionState } from "@commons/relay-core";
-import { PROJECT_HEADER } from "./routes.js";
+import {
+  CLOSE_CODES,
+  DEFAULT_LIMITS,
+  RelayProject,
+  type Session,
+  type SessionState,
+} from "@commons/relay-core";
+import { WorkerBudget } from "./budget.js";
+import { projectLimits, type RelayWorkerConfig, readConfig } from "./config.js";
+import { askRegistry } from "./registry.js";
+import { PROJECT_HEADER, type RelayEnv } from "./routes.js";
 import { releaseSodium } from "./sodium-shim.js";
 import { DurableProjectStorage } from "./storage.js";
 
@@ -24,10 +33,16 @@ export class RelayProjectObject implements DurableObject {
   readonly #ctx: DurableObjectState;
   readonly #storage: DurableProjectStorage;
   readonly #sessions = new WeakMap<WebSocket, Session>();
+  readonly #env: RelayEnv;
+  readonly #config: RelayWorkerConfig;
+  readonly #budget: WorkerBudget;
   #relay: Promise<RelayProject> | undefined;
 
-  constructor(ctx: DurableObjectState, _env: unknown) {
+  constructor(ctx: DurableObjectState, env: RelayEnv) {
     this.#ctx = ctx;
+    this.#env = env;
+    this.#config = readConfig(env);
+    this.#budget = new WorkerBudget(env.REGISTRY);
     this.#storage = new DurableProjectStorage(ctx.storage, DEFAULT_LIMITS.idleExpiryMs);
   }
 
@@ -35,7 +50,16 @@ export class RelayProjectObject implements DurableObject {
   #open(project: string): Promise<RelayProject> {
     releaseSodium();
     this.#relay ??= this.#ctx.blockConcurrencyWhile(async () => {
-      const relay = await RelayProject.open(project, this.#storage);
+      await this.#budget.start();
+      const registry = this.#env.REGISTRY;
+      const relay = await RelayProject.open(project, this.#storage, {
+        limits: projectLimits(this.#config),
+        budget: this.#budget,
+        reserveProject: async () => (await askRegistry(registry, "reserve")).ok,
+        releaseProject: async () => {
+          await askRegistry(registry, "release");
+        },
+      });
       for (const ws of this.#ctx.getWebSockets()) {
         const attachment = ws.deserializeAttachment() as Attachment | null;
         if (attachment !== null) {
@@ -74,13 +98,13 @@ export class RelayProjectObject implements DurableObject {
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const attachment = ws.deserializeAttachment() as Attachment | null;
     if (attachment === null) {
-      ws.close(1011, "relay error");
+      ws.close(CLOSE_CODES.error, "relay error");
       return;
     }
     const relay = await this.#open(attachment.project);
     const session = this.#sessions.get(ws);
     if (session === undefined) {
-      ws.close(1011, "relay error");
+      ws.close(CLOSE_CODES.error, "relay error");
       return;
     }
     if (!session.joined && Date.now() - attachment.openedAt > relay.limits.helloTimeoutMs) {

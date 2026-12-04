@@ -56,6 +56,9 @@ async function freePort(): Promise<number> {
   });
 }
 
+/** wrangler.toml-style variables for one workerd run. */
+let vars: Record<string, string> = {};
+
 function config(): string {
   return `using Workerd = import "/workerd/workerd.capnp";
 
@@ -73,9 +76,16 @@ const relay :Workerd.Worker = (
     (name = "libsodium.wasm", wasm = embed "libsodium.wasm"),
   ],
   compatibilityDate = "${COMPATIBILITY_DATE}",
-  bindings = [(name = "RELAY", durableObjectNamespace = "RelayProjectObject")],
+  bindings = [
+    (name = "RELAY", durableObjectNamespace = "RelayProjectObject"),
+    (name = "REGISTRY", durableObjectNamespace = "RelayRegistry"),
+${Object.entries(vars)
+  .map(([name, value]) => `    (name = "${name}", text = "${value}"),`)
+  .join("\n")}
+  ],
   durableObjectNamespaces = [
     (className = "RelayProjectObject", uniqueKey = "commons-relay-local-test", enableSql = true),
+    (className = "RelayRegistry", uniqueKey = "commons-relay-local-registry", enableSql = true),
   ],
   durableObjectStorage = (localDisk = "do-disk"),
 );
@@ -159,7 +169,12 @@ async function connect(project = team.project): Promise<Client> {
     ws.onopen = () => resolve();
     ws.onerror = () => reject(new Error("could not connect"));
   });
-  await waitFor(() => received.some((m) => m.type === "challenge"), 10_000, "challenge");
+  // A refused connection gets a reject instead of a challenge.
+  await waitFor(
+    () => received.some((m) => m.type === "challenge" || m.type === "reject"),
+    10_000,
+    "challenge",
+  );
   return {
     received,
     send: (message) => ws.send(encodeMessage(message)),
@@ -267,5 +282,59 @@ describe("Cloudflare Worker adapter in local workerd", () => {
     expect((await fetch(`http://127.0.0.1:${port}/v1/projects`)).status).toBe(404);
     expect((await fetch(`http://127.0.0.1:${port}${projectPath(team.project)}`)).status).toBe(426);
     expect(await (await fetch(`http://127.0.0.1:${port}/`)).text()).toBe("Commons relay\n");
+  });
+});
+
+/** Restarts workerd with these variables and empty storage. */
+async function restartWith(next: Record<string, string>): Promise<void> {
+  await stopWorkerd();
+  await rm(join(dir, "do"), { recursive: true, force: true });
+  await mkdir(join(dir, "do"));
+  vars = next;
+  await writeFile(join(dir, "config.capnp"), config());
+  await startWorkerd();
+}
+
+describe("the hosted relay's abuse limits, in local workerd", () => {
+  it("limits new connections per IP address, and says when to try again", async () => {
+    await restartWith({ CONNECTIONS_PER_MINUTE_PER_IP: "2" });
+    const first = await connect();
+    const second = await connect();
+    const third = await connect();
+    const reject = third.of("reject")[0];
+    expect(reject?.reason).toBe("relay busy");
+    expect(reject?.retryAfterMs).toBeGreaterThan(0);
+    expect(reject?.retryAfterMs).toBeLessThanOrEqual(60_000);
+    expect(await third.closed).toBe(1013);
+    expect(first.of("challenge")).toHaveLength(1);
+    expect(second.of("challenge")).toHaveLength(1);
+    first.close();
+    second.close();
+  });
+
+  it("refuses new projects past the project cap with a clear reason", async () => {
+    await restartWith({ MAX_PROJECTS: "1" });
+    const ana = await connect();
+    await joinProject(ana, team.devices[0]);
+    expect(ana.of("need")).toHaveLength(1);
+    const other = await newTeam();
+    const ws = await connect(other.project);
+    ws.send({ type: "manifest", signed: { ...other.genesis } });
+    await waitFor(() => ws.of("reject").length > 0, 10_000, "project cap");
+    expect(ws.of("reject").map((r) => r.reason)).toEqual(["relay project limit reached"]);
+    ana.close();
+    ws.close();
+  });
+
+  it("fails closed once the daily message budget is spent, with the time until it resets", async () => {
+    await restartWith({ DAILY_MESSAGES: "150" });
+    const ana = await connect();
+    ana.send({ type: "manifest", signed: { ...team.genesis } });
+    await waitFor(() => ana.of("reject").length > 0, 10_000, "budget");
+    const reject = ana.of("reject")[0];
+    expect(reject?.reason).toBe("relay busy");
+    expect(reject?.retryAfterMs).toBeGreaterThan(60_000);
+    expect(reject?.retryAfterMs).toBeLessThanOrEqual(24 * 60 * 60 * 1000);
+    ana.close();
   });
 });

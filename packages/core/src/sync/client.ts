@@ -117,6 +117,8 @@ export class SyncClient {
   readonly #ackTimes: number[] = [];
   /** Callers waiting for the relay's answer about an invite bundle, by bundle ID. */
   readonly #inviteWaiters = new Map<string, ((bundle: Record<string, unknown> | null) => void)[]>();
+  /** ms since the Unix epoch before which the relay asked not to be tried again. */
+  #retryAfterUntil = 0;
   /** Retracts sent on the current connection and not yet answered. */
   readonly #retractsInFlight = new Set<string>();
   #socket: SyncSocket | undefined;
@@ -415,13 +417,14 @@ export class SyncClient {
       this.#options.reconnectMaxMs,
     );
     this.#attempt += 1;
+    const wait = Math.max(delay, this.#retryAfterUntil - this.#now());
     this.#timer = setTimeout(() => {
       this.#timer = undefined;
       if (this.#state === "idle") {
         this.#reconnects += 1;
         this.#connect();
       }
-    }, delay);
+    }, wait);
   }
 
   #send(message: ClientMessage): void {
@@ -589,6 +592,13 @@ export class SyncClient {
 
   async #onReject(message: Extract<RelayMessage, { type: "reject" }>): Promise<void> {
     const { eventId, reason } = message;
+    if (reason === "relay busy") {
+      // The relay's budget is spent: wait as long as it says before trying again.
+      this.#retryAfterUntil = Math.max(
+        this.#retryAfterUntil,
+        this.#now() + (message.retryAfterMs ?? OUTBOX_RETRY_MS),
+      );
+    }
     if (reason === "manifest gap" && message.manifestVersion !== undefined) {
       for (const manifest of this.#options.chain.after(message.manifestVersion)) {
         this.#send({ type: "manifest", signed: { ...manifest } });
@@ -607,7 +617,11 @@ export class SyncClient {
     }
     if (eventId === null) {
       this.#options.onReject?.(null, reason);
-      if (reason === "hello refused" || reason === "too many connections") {
+      if (
+        reason === "hello refused" ||
+        reason === "too many connections" ||
+        reason === "relay busy"
+      ) {
         this.#socket?.close(CLOSE_NORMAL, "refused");
       }
     }
@@ -617,12 +631,13 @@ export class SyncClient {
     if (this.#retryTimer !== undefined) {
       return;
     }
+    const wait = Math.max(OUTBOX_RETRY_MS, this.#retryAfterUntil - this.#now());
     this.#retryTimer = setTimeout(() => {
       this.#retryTimer = undefined;
       if (this.#state === "live") {
         void this.#serial(() => this.#flushOutbox());
       }
-    }, OUTBOX_RETRY_MS);
+    }, wait);
   }
 
   async #flushOutbox(): Promise<void> {

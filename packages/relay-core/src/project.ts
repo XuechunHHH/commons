@@ -75,6 +75,8 @@ export interface SessionState {
 export class Session {
   state: SessionState;
   strikes = 0;
+  /** Messages of this connection waiting in the project's queue. */
+  queued = 0;
   readonly bucket: TokenBucket;
 
   constructor(
@@ -115,15 +117,30 @@ export interface RelayProjectOptions {
   /** ms since the Unix epoch. Date.now by default. */
   readonly now?: () => number;
   /**
-   * Whether the relay may start a new project now, called after a first
-   * manifest passed its checks and before it is stored. An adapter caps the
-   * number of projects with it. It must not count anything itself.
+   * Takes a slot for a new project, called after a first manifest passed its
+   * checks and before it is stored. Resolves false when the relay holds as
+   * many projects as it allows. An adapter caps the number of projects with
+   * it: the Node relay counts in memory, the Worker in one coordinating
+   * Durable Object.
    */
-  readonly allowNewProject?: () => boolean;
-  /** Called once a new project's first manifest is stored, so the adapter can count it. */
-  readonly onProjectCreated?: () => void;
+  readonly reserveProject?: () => boolean | Promise<boolean>;
+  /** Gives a slot back: when storing a reserved project failed, or the project expired. */
+  readonly releaseProject?: () => void | Promise<void>;
+  /** A relay-wide budget, so one client cannot use up a hosting plan's daily quotas. */
+  readonly budget?: RelayBudget;
   /** Counters for operators. Never receives keys, IDs, or envelope contents. */
   readonly onReject?: (reason: RejectReason) => void;
+}
+
+/**
+ * What a relay-wide budget answers: true to go ahead, or how many ms to
+ * wait. It must answer at once; an adapter refills it in the background.
+ */
+export interface RelayBudget {
+  /** One message from a device. */
+  takeMessage(now: number): true | number;
+  /** Envelopes about to be stored, which cost storage writes. */
+  takeEnvelopes(count: number, now: number): true | number;
 }
 
 export class RelayProject {
@@ -141,6 +158,8 @@ export class RelayProject {
   /** Whether storage holds an activity time yet. */
   #touchStored = false;
   #queue: Promise<void> = Promise.resolve();
+  /** Text waiting in the queue, in UTF-16 code units. */
+  #queuedLength = 0;
   #destroyed = false;
 
   private constructor(project: string, storage: ProjectStorage, options: RelayProjectOptions) {
@@ -285,12 +304,56 @@ export class RelayProject {
     this.#sessions.delete(session);
   }
 
-  /** Handles one message from a connection. Never throws. */
+  /**
+   * Handles one message from a connection. Never throws. The rate limit,
+   * the relay-wide budget, and the queue bounds are checked here, before the
+   * message waits in the project's queue, so a flood is refused without
+   * being held in memory.
+   */
   message(session: Session, data: unknown): Promise<void> {
+    if (!this.#sessions.has(session) || this.#destroyed) {
+      return Promise.resolve();
+    }
+    const now = this.#now();
+    if (!session.bucket.take(1, now)) {
+      this.#reject(session, null, "rate limited");
+      return Promise.resolve();
+    }
+    const budget = this.#options.budget?.takeMessage(now) ?? true;
+    if (budget !== true) {
+      this.#busy(session, null, budget);
+      return Promise.resolve();
+    }
+    const length = typeof data === "string" ? data.length : 0;
+    if (
+      session.queued >= this.limits.maxQueuedPerSession ||
+      this.#queuedLength + length > this.limits.maxQueuedLength
+    ) {
+      this.#reject(session, null, "rate limited");
+      return Promise.resolve();
+    }
+    session.queued += 1;
+    this.#queuedLength += length;
     const run = this.#queue.then(() => this.#handle(session, data));
     this.#queue = run.catch(() => undefined);
-    return run.catch(() => {
-      session.send({ type: "reject", eventId: null, reason: "relay error" });
+    return run
+      .catch(() => {
+        session.send({ type: "reject", eventId: null, reason: "relay error" });
+      })
+      .finally(() => {
+        session.queued -= 1;
+        this.#queuedLength -= length;
+      });
+  }
+
+  /** Refuses for now: the relay-wide budget is spent. Not a strike. */
+  #busy(session: Session, eventId: string | null, retryAfterMs: number): void {
+    this.#options.onReject?.("relay busy");
+    session.send({
+      type: "reject",
+      eventId,
+      reason: "relay busy",
+      retryAfterMs: Math.max(0, Math.ceil(retryAfterMs)),
     });
   }
 
@@ -305,12 +368,16 @@ export class RelayProject {
   /** Deletes everything stored for the project and closes its connections. */
   async expire(): Promise<void> {
     const run = this.#queue.then(async () => {
+      const held = this.#gate !== undefined;
       this.#destroyed = true;
       for (const session of this.#sessions) {
         session.close(CLOSE_CODES.expired, "project expired");
       }
       this.#sessions.clear();
       await this.#storage.destroy();
+      if (held) {
+        await this.#options.releaseProject?.();
+      }
     });
     this.#queue = run.catch(() => undefined);
     return run;
@@ -333,10 +400,6 @@ export class RelayProject {
       return;
     }
     const now = this.#now();
-    if (!session.bucket.take(1, now)) {
-      this.#reject(session, null, "rate limited");
-      return;
-    }
     let message: ClientMessage;
     try {
       message = parseClientMessage(data);
@@ -430,17 +493,28 @@ export class RelayProject {
       }
       // The project cap is checked only for a first manifest that verified,
       // and counted only once it is stored, so refused ones never use a slot.
-      if (
-        this.#gate !== undefined ||
-        (this.#options.allowNewProject !== undefined && !this.#options.allowNewProject())
-      ) {
+      if (this.#gate !== undefined) {
         this.#reject(session, null, "manifest refused");
         return;
       }
-      await this.#storage.appendManifest(1, created.manifest);
+      const reserve = this.#options.reserveProject;
+      if (reserve !== undefined && !(await reserve())) {
+        this.#reject(session, null, "relay project limit reached");
+        return;
+      }
+      if (this.#gate !== undefined) {
+        await this.#options.releaseProject?.();
+        this.#reject(session, null, "manifest refused");
+        return;
+      }
+      try {
+        await this.#storage.appendManifest(1, created.manifest);
+      } catch (error) {
+        await this.#options.releaseProject?.();
+        throw error;
+      }
       this.#gate = created;
       this.#usage += JSON.stringify(created.manifest).length;
-      this.#options.onProjectCreated?.();
       await this.#touch(now);
       return;
     }
@@ -602,6 +676,13 @@ export class RelayProject {
     const gate = this.#gate;
     if (gate === undefined) {
       this.#reject(session, null, "unknown project");
+      return;
+    }
+    const budget = this.#options.budget?.takeEnvelopes(put.envelopes.length, now) ?? true;
+    if (budget !== true) {
+      for (const envelope of put.envelopes) {
+        this.#busy(session, idOf(envelope), budget);
+      }
       return;
     }
     if (!this.#projectBucket.take(put.envelopes.length, now)) {
