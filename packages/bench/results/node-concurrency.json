@@ -1,0 +1,108 @@
+{
+  "lld": "LLD-01",
+  "measuredAt": "2026-12-04T19:51:09.972Z",
+  "machine": {
+    "platform": "darwin",
+    "osRelease": "25.6.0",
+    "arch": "arm64",
+    "cpu": "Apple M4 Pro",
+    "cores": 14,
+    "memoryGiB": 48,
+    "node": "v22.22.2"
+  },
+  "versions": {
+    "relate": "1.5.0",
+    "relateWasm": "1.5.0"
+  },
+  "writesPerWriter": 10000,
+  "twoConnectionsOneProcess": {
+    "status": "ok",
+    "elapsedMs": 13935,
+    "result": {
+      "autoCommitAsync": {
+        "writers": 2,
+        "writesPerWriter": 10000,
+        "elapsedMs": 6660.97,
+        "tallies": [
+          {
+            "attempted": 10000,
+            "acknowledged": 10000,
+            "retries": 0,
+            "errors": {}
+          },
+          {
+            "attempted": 10000,
+            "acknowledged": 10000,
+            "retries": 0,
+            "errors": {}
+          }
+        ],
+        "nodesFound": 20000,
+        "distinctFound": 20000,
+        "lostWrites": 0
+      },
+      "overlappingTransactions": {
+        "writers": 2,
+        "writesPerWriter": 10000,
+        "tallies": [
+          {
+            "attempted": 10000,
+            "acknowledged": 10000,
+            "retries": 0,
+            "errors": {}
+          },
+          {
+            "attempted": 10000,
+            "acknowledged": 10000,
+            "retries": 0,
+            "errors": {}
+          }
+        ],
+        "nodesFound": 20000,
+        "lostWrites": 0
+      }
+    }
+  },
+  "twoProcesses": {
+    "writers": [
+      {
+        "status": "ok",
+        "elapsedMs": 3692,
+        "result": {
+          "writer": 0,
+          "opened": true,
+          "waitedForLeaseMs": 2.33,
+          "refusals": {},
+          "firstRefusal": null,
+          "tally": {
+            "attempted": 10000,
+            "acknowledged": 10000,
+            "retries": 0,
+            "errors": {}
+          }
+        }
+      },
+      {
+        "status": "ok",
+        "elapsedMs": 10021,
+        "result": {
+          "writer": 1,
+          "opened": true,
+          "waitedForLeaseMs": 3741.16,
+          "refusals": {
+            "Neo.DatabaseError.General.UnknownError": 70
+          },
+          "firstRefusal": "internal error",
+          "tally": {
+            "attempted": 10000,
+            "acknowledged": 10000,
+            "retries": 0,
+            "errors": {}
+          }
+        }
+      }
+    ],
+    "nodesFound": 20000,
+    "lostWrites": 0
+  }
+}

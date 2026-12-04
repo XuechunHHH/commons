@@ -1,0 +1,165 @@
+{
+  "lld": "LLD-01",
+  "measuredAt": "2026-12-04T19:50:05.490Z",
+  "machine": {
+    "platform": "darwin",
+    "osRelease": "25.6.0",
+    "arch": "arm64",
+    "cpu": "Apple M4 Pro",
+    "cores": 14,
+    "memoryGiB": 48,
+    "node": "v22.22.2"
+  },
+  "versions": {
+    "relate": "1.5.0",
+    "relateWasm": "1.5.0"
+  },
+  "events": 100000,
+  "seed": 20261204,
+  "write": {
+    "status": "ok",
+    "elapsedMs": 21405,
+    "result": {
+      "events": 100000,
+      "batches": 100,
+      "writeMs": 17420.91,
+      "eventsPerSecond": 5740,
+      "summary": {
+        "events": 100000,
+        "counts": {
+          "MemberJoined": 4,
+          "FactAdded": 60348,
+          "DecisionMade": 14824,
+          "WorkItemOpened": 2025,
+          "WorkItemClosed": 979,
+          "TaskCreated": 7857,
+          "TaskStatusChanged": 10058,
+          "Claimed": 3905
+        },
+        "longChainHead": "d100",
+        "longChainDecisions": 51,
+        "midpointAt": 1794991200000
+      },
+      "checkpointMs": 3918.56,
+      "peakRssMiB": 951,
+      "storeBytes": 937680896,
+      "graph": {
+        "nodes": 245606,
+        "relationships": 251840
+      }
+    }
+  },
+  "writeProgress": [
+    {
+      "written": 50000,
+      "elapsedMs": 7732,
+      "rssMiB": 694,
+      "storeBytes": 421310464
+    },
+    {
+      "written": 100000,
+      "elapsedMs": 17433,
+      "rssMiB": 887,
+      "storeBytes": 937680896
+    }
+  ],
+  "open": {
+    "status": "ok",
+    "elapsedMs": 10777,
+    "result": {
+      "openMs": 1569.74,
+      "rssBeforeMiB": 57,
+      "rssAfterOpenMiB": 1014,
+      "rssAfterQueriesMiB": 627,
+      "graph": {
+        "nodes": 245606,
+        "relationships": 251840
+      },
+      "queries": {
+        "supersedesChain": {
+          "description": "Follow SUPERSEDES from the newest decision to the first (50 hops), with each decision's facts",
+          "rows": 51,
+          "timing": {
+            "coldMs": 1.91,
+            "medianMs": 0.87,
+            "p95Ms": 1.11,
+            "runs": 20
+          }
+        },
+        "decisionsAsOf": {
+          "description": "Decisions that were current at the project's midpoint (the time slider), with OPTIONAL MATCH",
+          "rows": 1,
+          "timing": {
+            "coldMs": 18.48,
+            "medianMs": 16.36,
+            "p95Ms": 18.26,
+            "runs": 20
+          }
+        },
+        "decisionsAsOfNotExists": {
+          "description": "The same time-slider query written with NOT EXISTS, for comparison",
+          "rows": 1,
+          "timing": {
+            "coldMs": 411.88,
+            "medianMs": 402.85,
+            "p95Ms": 413.24,
+            "runs": 20
+          }
+        },
+        "factsAboutAsOf": {
+          "description": "The 20 newest facts about one entity as of the midpoint",
+          "rows": 20,
+          "timing": {
+            "coldMs": 1.02,
+            "medianMs": 0.17,
+            "p95Ms": 0.23,
+            "runs": 20
+          }
+        },
+        "vectorSearchWithTraversal": {
+          "description": "Top 10 facts by vector similarity, then each fact's author and the decisions based on it",
+          "rows": 10,
+          "timing": {
+            "coldMs": 80.69,
+            "medianMs": 9.79,
+            "p95Ms": 10.02,
+            "runs": 20
+          }
+        }
+      }
+    }
+  },
+  "directoryWrite": {
+    "status": "ok",
+    "elapsedMs": 23114,
+    "result": {
+      "events": 100000,
+      "batches": 100,
+      "writeMs": 17381.12,
+      "eventsPerSecond": 5753,
+      "summary": {
+        "events": 100000,
+        "counts": {
+          "MemberJoined": 4,
+          "FactAdded": 60348,
+          "DecisionMade": 14824,
+          "WorkItemOpened": 2025,
+          "WorkItemClosed": 979,
+          "TaskCreated": 7857,
+          "TaskStatusChanged": 10058,
+          "Claimed": 3905
+        },
+        "longChainHead": "d100",
+        "longChainDecisions": 51,
+        "midpointAt": 1794991200000
+      },
+      "checkpointMs": 5645.94,
+      "peakRssMiB": 929,
+      "storeBytes": 416890489,
+      "graph": {
+        "nodes": 245606,
+        "relationships": 251840
+      }
+    }
+  }
+}

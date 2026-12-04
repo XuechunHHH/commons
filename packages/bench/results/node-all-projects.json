@@ -1,0 +1,42 @@
+{
+  "lld": "LLD-01",
+  "measuredAt": "2026-12-04T19:50:45.919Z",
+  "machine": {
+    "platform": "darwin",
+    "osRelease": "25.6.0",
+    "arch": "arm64",
+    "cpu": "Apple M4 Pro",
+    "cores": 14,
+    "memoryGiB": 48,
+    "node": "v22.22.2"
+  },
+  "versions": {
+    "relate": "1.5.0",
+    "relateWasm": "1.5.0"
+  },
+  "projects": 20,
+  "eventsPerProject": 10000,
+  "page": {
+    "status": "ok",
+    "elapsedMs": 3711,
+    "result": {
+      "stores": 20,
+      "openAllMs": 2940.02,
+      "slowestOpenMs": 155.62,
+      "rssBeforeMiB": 58,
+      "rssAfterOpenMiB": 1347,
+      "page": {
+        "coldMs": 50.4,
+        "medianMs": 32.89,
+        "p95Ms": 34.58,
+        "runs": 20
+      },
+      "firstProject": {
+        "workItems": 222,
+        "openWorkItems": 125,
+        "leftBehind": 259,
+        "currentDecisions": 700
+      }
+    }
+  }
+}
