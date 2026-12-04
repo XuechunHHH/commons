@@ -12,6 +12,9 @@ import {
 import { importProject, readStoredEventIds, readStoredEvents } from "./export.js";
 import { sampleHistory } from "./test-support.js";
 
+// Importing 1,200 events takes about 6 seconds on CI runners, past vitest's 5-second default.
+const LARGE_IMPORT_TIMEOUT_MS = 30_000;
+
 describe.each(STORE_BUILDS)("import on $name", ({ open }) => {
   it("export then import gives an identical dump", async () => {
     const source = open();
@@ -46,22 +49,26 @@ describe.each(STORE_BUILDS)("import on $name", ({ open }) => {
     );
   });
 
-  it("imports more events than one apply call may hold", async () => {
-    const source = open();
-    const live = await openTestProjector(source);
-    const events = Array.from({ length: 1200 }, (_, index) =>
-      makeEvent("TaskCreated", { title: `Task ${index}` }, { ms: TEST_EPOCH_MS + index }),
-    );
-    for (let start = 0; start < events.length; start += 500) {
-      await live.apply(events.slice(start, start + 500));
-    }
+  it(
+    "imports more events than one apply call may hold",
+    async () => {
+      const source = open();
+      const live = await openTestProjector(source);
+      const events = Array.from({ length: 1200 }, (_, index) =>
+        makeEvent("TaskCreated", { title: `Task ${index}` }, { ms: TEST_EPOCH_MS + index }),
+      );
+      for (let start = 0; start < events.length; start += 500) {
+        await live.apply(events.slice(start, start + 500));
+      }
 
-    const imported = await openTestProjector(open());
-    const result = await importProject(source, imported);
-    expect(result.outcomes).toHaveLength(events.length);
-    expect(result.outcomes.every((outcome) => outcome.status === "applied")).toBe(true);
-    expect(await imported.dump()).toBe(await live.dump());
-  });
+      const imported = await openTestProjector(open());
+      const result = await importProject(source, imported);
+      expect(result.outcomes).toHaveLength(events.length);
+      expect(result.outcomes.every((outcome) => outcome.status === "applied")).toBe(true);
+      expect(await imported.dump()).toBe(await live.dump());
+    },
+    LARGE_IMPORT_TIMEOUT_MS,
+  );
 
   it("keeps an event of a newer version through export and import", async () => {
     const source = open();
