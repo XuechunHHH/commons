@@ -22,6 +22,12 @@
       "types": "./dist/storage/index.d.ts",
       "import": "./dist/storage/index.js",
       "default": "./dist/storage/index.js"
+    },
+    "./work": {
+      "@commons/source": "./src/work.ts",
+      "types": "./dist/work.d.ts",
+      "import": "./dist/work.js",
+      "default": "./dist/work.js"
     }
   },
   "sideEffects": false,
