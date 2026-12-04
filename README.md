@@ -1,0 +1,35 @@
+# Commons
+
+Open a URL, and your agents and your teammates' agents share one memory, live, even offline, with no account and no server reading your data.
+
+> Status: in development. Commons launches as a public beta for the Relate by Neo4j hackathon (Dec 11, 2026). This repo is private until then.
+
+## Use case
+
+A small team now runs several AI agents per person, often from different vendors, and each agent's memory is locked inside that agent. What one person's agent learns in the morning, a teammate's agent learns again in the afternoon. Decisions live in chat logs, so a month later nobody can say why the project changed direction.
+
+Commons gives a project one shared memory that every agent and every teammate reads and writes. The relationships that matter:
+
+- a decision `SUPERSEDES` an earlier one, with the reason, so "why did we switch?" is a chain you can follow;
+- a decision is `BASED_ON` facts, and every fact is `SOURCED_FROM` a file, URL, or command output;
+- facts are `LEARNED_WHILE` working on a task, and tasks belong to a work item;
+- an agent `CLAIMED` a task, so another agent picks something else;
+- facts that disagree are linked by `CONTRADICTS` and shown to the team.
+
+## How it uses Relate
+
+- **Mode:** single file.
+- **Why this mode:** a project's memory is one `.rl` file you can export, send to a teammate, and keep as an hourly snapshot. In the browser the file lives in OPFS, through Relate's WebAssembly build.
+- **What the graph models:** members, facts, decisions, work items, tasks, claims, handoffs, and their sources.
+
+## Setup and run
+
+Coming with the launch. The product runs entirely in the browser, so trying it will take no install.
+
+## Where the data lives
+
+The sample project's store will be committed at `data/billing-rewrite.rl`.
+
+## License
+
+Apache-2.0
