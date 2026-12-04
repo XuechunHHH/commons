@@ -1,0 +1,18 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "noEmit": true,
+    "lib": ["ES2022", "WebWorker"],
+    "types": ["vite/client"],
+    "tsBuildInfoFile": "dist/.tsbuildinfo.worker"
+  },
+  "include": ["src/worker", "src/shared", "src/vite-env.d.ts"],
+  "exclude": ["src/**/*.test.ts", "src/**/*.test.tsx", "src/**/test-support.ts"],
+  "references": [
+    {
+      "path": "../../packages/core"
+    }
+  ]
+}

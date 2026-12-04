@@ -54,6 +54,21 @@
     },
     {
       "path": "apps/relay-worker/tsconfig.test.json"
+    },
+    {
+      "path": "apps/web"
+    },
+    {
+      "path": "apps/web/tsconfig.worker.json"
+    },
+    {
+      "path": "apps/web/tsconfig.test.json"
+    },
+    {
+      "path": "apps/web/tsconfig.node.json"
+    },
+    {
+      "path": "apps/web/tsconfig.tools.json"
     }
   ]
 }

@@ -1,0 +1,132 @@
+.item {
+  display: grid;
+  gap: var(--s-5);
+  padding: var(--s-6);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+}
+
+.itemHead {
+  display: flex;
+  justify-content: space-between;
+  align-items: start;
+  gap: var(--s-4);
+}
+
+.goal {
+  color: var(--ink-2);
+  max-width: 62ch;
+}
+
+.block {
+  display: grid;
+  gap: var(--s-3);
+}
+
+.sectionText {
+  max-width: 62ch;
+  color: var(--ink);
+}
+
+.blockTitle {
+  font-family: var(--font-text);
+  font-size: var(--t-xs);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+
+.tasks {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--line);
+}
+
+.task {
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr) auto;
+  gap: var(--s-4);
+  align-items: center;
+  padding: var(--s-3) 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.taskBody {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.taskTitle {
+  font-weight: 550;
+}
+
+.taskActions {
+  display: flex;
+  gap: var(--s-2);
+  align-items: center;
+}
+
+.select {
+  min-height: 34px;
+  width: auto;
+  padding: 2px var(--s-2);
+  font-size: var(--t-sm);
+}
+
+.status {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px var(--ink-3);
+}
+
+.status_doing {
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+  background: linear-gradient(90deg, var(--accent) 50%, transparent 50%);
+}
+
+.status_blocked {
+  background: var(--accent);
+  box-shadow: none;
+  border-radius: 2px;
+}
+
+.status_done {
+  background: var(--ink-3);
+  box-shadow: none;
+}
+
+.addTask {
+  display: flex;
+  gap: var(--s-2);
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.addTask input {
+  flex: 1;
+  min-width: 180px;
+  min-height: 38px;
+}
+
+.closedTitle {
+  color: var(--ink-3);
+}
+
+@media (max-width: 640px) {
+  .item {
+    padding: var(--s-5);
+  }
+  .task {
+    grid-template-columns: 10px minmax(0, 1fr);
+  }
+  .taskActions {
+    grid-column: 2;
+  }
+}

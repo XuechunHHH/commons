@@ -7,7 +7,7 @@
   },
   "files": {
     "ignoreUnknown": true,
-    "includes": ["**", "!**/*.md", "!packages/bench/results"]
+    "includes": ["**", "!**/*.md", "!packages/bench/results", "!data"]
   },
   "formatter": {
     "enabled": true,
@@ -100,6 +100,26 @@
         "!apps/relay-worker/**/*.test.ts",
         "!apps/relay-worker/scripts/**",
         "!apps/relay-worker/*.config.ts"
+      ],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "noNodejsModules": "error"
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "apps/web/**",
+        "!apps/web/**/*.test.ts",
+        "!apps/web/**/*.test.tsx",
+        "!apps/web/**/test-support.ts",
+        "!apps/web/src/test/**",
+        "!apps/web/src/test-setup.ts",
+        "!apps/web/scripts/**",
+        "!apps/web/e2e/**",
+        "!apps/web/*.config.ts"
       ],
       "linter": {
         "rules": {

@@ -4,3 +4,7 @@ dist/
 *.log
 .env
 .env.*
+dist-node/
+apps/web/public/models/
+apps/web/test-results/
+apps/web/playwright-report/

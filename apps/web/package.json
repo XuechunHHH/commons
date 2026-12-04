@@ -1,0 +1,36 @@
+{
+  "name": "@commons/web",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "description": "LLD-07: the Commons web app and its browser worker.",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "assets": "tsc -b tsconfig.node.json && node dist-node/scripts/fetch-assets.js",
+    "sample": "tsc -b tsconfig.node.json && node dist-node/scripts/build-sample.js",
+    "test:e2e": "playwright test"
+  },
+  "dependencies": {
+    "@commons/core": "*",
+    "@fontsource-variable/newsreader": "5.3.0",
+    "@huggingface/tokenizers": "0.2.0",
+    "@relate/relate-wasm": "1.5.0",
+    "onnxruntime-web": "1.31.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "@relate/relate": "1.5.0",
+    "@testing-library/react": "16.3.3",
+    "@testing-library/user-event": "14.6.14",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "happy-dom": "21.0.4",
+    "vite": "8.4.1"
+  }
+}

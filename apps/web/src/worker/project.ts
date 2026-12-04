@@ -1,0 +1,401 @@
+// One open project: its graph store, its Projector, this device's clock for
+// it, and the reads every screen needs. Only the worker that owns the stores
+// creates these.
+
+import {
+  compareCodeUnits,
+  EVENT_SCHEMA_VERSION,
+  type Event,
+  type EventBody,
+  type EventKind,
+  eventId,
+  type GraphStore,
+  GraphStoreError,
+  HybridClock,
+  MAX_EVENTS_PER_CALL,
+  Projector,
+  parseEvent,
+  parseHlc,
+  type UnknownEvent,
+} from "@commons/core";
+import { readStoredEvents } from "@commons/core/snapshots";
+import type {
+  ClaimView,
+  DecisionCard,
+  FactCard,
+  HandoffView,
+  Person,
+  TaskCard,
+} from "../shared/protocol";
+
+/** How many times a write is tried when Relate reports a retryable conflict. */
+export const WRITE_ATTEMPTS = 4;
+
+// Relate's retryable conflict when two connections update one node.
+const OUTDATED = "Outdated";
+
+/** Thrown when a write is refused. The message says why, without event content. */
+export class WriteError extends Error {
+  override readonly name = "WriteError";
+}
+
+/** Runs `work`, and runs it again on Relate's retryable `Outdated` conflict. */
+export async function retryOutdated<T>(work: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await work();
+    } catch (error) {
+      const retryable = error instanceof GraphStoreError && error.message.includes(OUTDATED);
+      if (!retryable || attempt >= WRITE_ATTEMPTS) {
+        throw error;
+      }
+    }
+  }
+}
+
+/** A stored event and its ID. */
+export type StoredEvent = { event: Event | UnknownEvent; id: string };
+
+/** A claim, as the graph holds it. */
+export type ClaimRow = {
+  id: string;
+  task: string;
+  member: string;
+  agent: string | null;
+  at: number;
+  until: number;
+  ended: boolean;
+};
+
+/** Everything the screens read from one project's graph, loaded in a few queries. */
+export type ProjectGraph = {
+  names: Map<string, string>;
+  facts: Map<string, FactCard>;
+  decisions: Map<string, DecisionCard>;
+  /** decision -> the decisions it supersedes (visible only) */
+  supersedes: Map<string, string[]>;
+  basedOn: Map<string, string[]>;
+  decidedIn: Map<string, string>;
+  tasks: Map<string, TaskCard>;
+  workItems: Map<
+    string,
+    {
+      id: string;
+      title: string;
+      goal: string | null;
+      status: "open" | "closed";
+      opened: number;
+      closed: number | null;
+    }
+  >;
+  continuedIn: Map<string, string[]>;
+  claims: ClaimRow[];
+  handoffs: HandoffView[];
+  contradictions: { fact: string; contradicts: string }[];
+};
+
+function text(value: unknown): string {
+  return String(value);
+}
+
+function maybeText(value: unknown): string | null {
+  return value === null || value === undefined ? null : String(value);
+}
+
+function list(value: unknown): string[] {
+  return Array.isArray(value) ? value.map(String) : [];
+}
+
+/** A Person for a member id, named from the graph or the fallback. */
+export function personOf(names: Map<string, string>, id: string, me: Person): Person {
+  if (id === me.id) {
+    return { id, name: names.get(id) ?? me.name };
+  }
+  return { id, name: names.get(id) ?? "A teammate" };
+}
+
+/** An open project. Create it with `ProjectStore.open`. */
+export class ProjectStore {
+  readonly id: string;
+  readonly creator: string;
+  readonly store: GraphStore;
+  readonly projector: Projector;
+  readonly #clock: HybridClock;
+  readonly #me: Person;
+  #graph: Promise<ProjectGraph> | undefined;
+  #events: Promise<StoredEvent[]> | undefined;
+
+  private constructor(
+    id: string,
+    creator: string,
+    store: GraphStore,
+    projector: Projector,
+    clock: HybridClock,
+    me: Person,
+  ) {
+    this.id = id;
+    this.creator = creator;
+    this.store = store;
+    this.projector = projector;
+    this.#clock = clock;
+    this.#me = me;
+  }
+
+  /** Opens a project on `store`, and starts this member's clock after their last event. */
+  static async open(options: {
+    id: string;
+    creator: string;
+    store: GraphStore;
+    me: Person;
+    now?: () => number;
+  }): Promise<ProjectStore> {
+    const projector = await Projector.open(options.store, {
+      project: options.id,
+      creator: options.creator,
+    });
+    const clock = new HybridClock(options.me.id, options.now ? { wallClock: options.now } : {});
+    const rows = await options.store.run(
+      "MATCH (e:Event) WHERE e.hlc ENDS WITH $suffix RETURN max(e.hlc) AS last",
+      { suffix: `-${options.me.id}` },
+    );
+    const last = maybeText(rows[0]?.last);
+    if (last !== null && parseHlc(last).member === options.me.id) {
+      clock.restore(last);
+    }
+    return new ProjectStore(
+      options.id,
+      options.creator,
+      options.store,
+      projector,
+      clock,
+      options.me,
+    );
+  }
+
+  /** Forgets cached reads, after any change. */
+  invalidate(): void {
+    this.#graph = undefined;
+    this.#events = undefined;
+  }
+
+  /** Applies events from elsewhere (the sample, an import), in batches. Returns how many were applied. */
+  async applyAll(events: readonly unknown[]): Promise<number> {
+    let applied = 0;
+    for (let start = 0; start < events.length; start += MAX_EVENTS_PER_CALL) {
+      const batch = events.slice(start, start + MAX_EVENTS_PER_CALL);
+      const { outcomes } = await retryOutdated(() => this.projector.apply(batch));
+      applied += outcomes.filter((outcome) => outcome.status === "applied").length;
+    }
+    this.invalidate();
+    return applied;
+  }
+
+  /** Writes one event by this device's member, and returns its ID. */
+  async write<K extends EventKind>(
+    kind: K,
+    body: EventBody<K>,
+    options: { agent?: string } = {},
+  ): Promise<string> {
+    const event = parseEvent({
+      v: EVENT_SCHEMA_VERSION,
+      kind,
+      project: this.id,
+      author: this.#me.id,
+      ...(options.agent === undefined ? {} : { agent: options.agent }),
+      hlc: this.#clock.tick(),
+      body,
+    });
+    const { outcomes } = await retryOutdated(() => this.projector.apply(event));
+    const outcome = outcomes[0];
+    this.invalidate();
+    if (outcome === undefined || outcome.status !== "applied") {
+      throw new WriteError(
+        outcome !== undefined && "reason" in outcome ? outcome.reason : "the write was not applied",
+      );
+    }
+    return outcome.id;
+  }
+
+  /** Every stored event with its ID, in clock order. Cached until the next change. */
+  events(): Promise<StoredEvent[]> {
+    this.#events ??= readStoredEvents(this.store).then(async (events) => {
+      const withIds = await Promise.all(
+        events.map(async (event) => ({ event, id: await eventId(event) })),
+      );
+      return withIds.sort(
+        (a, b) => compareCodeUnits(a.event.hlc, b.event.hlc) || compareCodeUnits(a.id, b.id),
+      );
+    });
+    return this.#events;
+  }
+
+  /** The graph, read once and cached until the next change. */
+  graph(now: number): Promise<ProjectGraph> {
+    this.#graph ??= readGraph(this.store, this.projector, this.#me, now);
+    return this.#graph;
+  }
+}
+
+/** Reads the graph from any store holding a projected project. Used for the live store and past hours. */
+export async function readGraph(
+  store: GraphStore,
+  projector: Projector,
+  me: Person,
+  now: number,
+): Promise<ProjectGraph> {
+  const memberRows = await store.run("MATCH (m:Member) RETURN m.key AS id, m.name AS name");
+  const names = new Map<string, string>();
+  for (const row of memberRows) {
+    const name = maybeText(row.name);
+    if (name !== null) {
+      names.set(text(row.id), name);
+    }
+  }
+  const person = (id: string) => personOf(names, id, me);
+
+  const facts = new Map<string, FactCard>();
+  for (const fact of await projector.facts()) {
+    facts.set(fact.id, {
+      id: fact.id,
+      text: fact.text,
+      author: person(fact.author),
+      agent: fact.agent,
+      at: fact.at,
+      estimate: fact.estimate,
+      sources: fact.sources,
+      about: fact.about,
+    });
+  }
+
+  const agentRows = await store.run(
+    "MATCH (d:Decision) WHERE d.author IS NOT NULL AND d.retracted IS NULL " +
+      "OPTIONAL MATCH (d)-[:BASED_ON]->(f:Fact) " +
+      "OPTIONAL MATCH (w:WorkItem)-[:DECIDED]->(d) " +
+      "RETURN d.id AS id, d.agent AS agent, collect(DISTINCT f.id) AS facts, collect(DISTINCT w.id) AS workItems",
+  );
+  const decisionAgents = new Map<string, string | null>();
+  const basedOn = new Map<string, string[]>();
+  const decidedIn = new Map<string, string>();
+  for (const row of agentRows) {
+    const id = text(row.id);
+    decisionAgents.set(id, maybeText(row.agent));
+    basedOn.set(
+      id,
+      list(row.facts).filter((factId) => facts.has(factId)),
+    );
+    const workItem = list(row.workItems)[0];
+    if (workItem !== undefined) {
+      decidedIn.set(id, workItem);
+    }
+  }
+
+  const decisions = new Map<string, DecisionCard>();
+  const supersedes = new Map<string, string[]>();
+  for (const decision of await projector.decisions()) {
+    decisions.set(decision.id, {
+      id: decision.id,
+      choice: decision.choice,
+      reason: decision.reason,
+      author: person(decision.author),
+      agent: decisionAgents.get(decision.id) ?? null,
+      at: decision.at,
+      current: decision.current,
+    });
+    supersedes.set(decision.id, decision.supersedes);
+  }
+
+  const claimRows = await store.run(
+    "MATCH (t:Task)-[c:CLAIMED_BY]->(m:Member) WHERE c.retracted IS NULL " +
+      "RETURN c.id AS id, t.id AS task, m.key AS member, c.agent AS agent, c.at AS at, " +
+      "c.until AS until, c.released AS released",
+  );
+  const claims: ClaimRow[] = claimRows.map((row) => ({
+    id: text(row.id),
+    task: text(row.task),
+    member: text(row.member),
+    agent: maybeText(row.agent),
+    at: Number(row.at),
+    until: Number(row.until),
+    ended: row.released === true || Number(row.until) <= now,
+  }));
+
+  const learnedRows = await store.run(
+    "MATCH (f:Fact)-[:LEARNED_WHILE]->(t:Task) WHERE f.author IS NOT NULL AND f.retracted IS NULL " +
+      "RETURN t.id AS task, count(f) AS n",
+  );
+  const learned = new Map(learnedRows.map((row) => [text(row.task), Number(row.n)]));
+
+  const tasks = new Map<string, TaskCard>();
+  for (const task of await projector.tasks()) {
+    tasks.set(task.id, {
+      id: task.id,
+      title: task.title,
+      status: task.status,
+      statusNote: task.statusNote,
+      workItem: task.workItem,
+      claims: claims
+        .filter((claim) => claim.task === task.id)
+        .map((claim) => claimView(claim, person)),
+      factsLearned: learned.get(task.id) ?? 0,
+    });
+  }
+
+  const workItems: ProjectGraph["workItems"] = new Map();
+  for (const workItem of await projector.workItems()) {
+    workItems.set(workItem.id, workItem);
+  }
+  const continuedRows = await store.run(
+    "MATCH (a:WorkItem)-[:CONTINUED_IN]->(b:WorkItem) RETURN a.id AS from, b.id AS to",
+  );
+  const continuedIn = new Map<string, string[]>();
+  for (const row of continuedRows) {
+    const from = text(row.from);
+    continuedIn.set(from, [...(continuedIn.get(from) ?? []), text(row.to)]);
+  }
+
+  const handoffRows = await store.run(
+    "MATCH (h:Handoff)-[:FOR]->(t:Task) WHERE h.retracted IS NULL AND h.author IS NOT NULL " +
+      "RETURN h.id AS id, t.id AS task, h.done AS done, h.remaining AS remaining, " +
+      "h.author AS author, h.agent AS agent, h.at AS at",
+  );
+  const handoffs: HandoffView[] = handoffRows
+    .filter((row) => tasks.has(text(row.task)))
+    .map((row) => ({
+      id: text(row.id),
+      task: { id: text(row.task), title: tasks.get(text(row.task))?.title ?? "" },
+      done: text(row.done),
+      remaining: text(row.remaining),
+      author: person(text(row.author)),
+      agent: maybeText(row.agent),
+      at: Number(row.at),
+    }));
+
+  const { contradictions } = await projector.disagreements(now);
+
+  return {
+    names,
+    facts,
+    decisions,
+    supersedes,
+    basedOn,
+    decidedIn,
+    tasks,
+    workItems,
+    continuedIn,
+    claims,
+    handoffs,
+    contradictions,
+  };
+}
+
+/** A claim as the screens show it. */
+export function claimView(claim: ClaimRow, person: (id: string) => Person): ClaimView {
+  return {
+    id: claim.id,
+    member: person(claim.member),
+    agent: claim.agent,
+    at: claim.at,
+    until: claim.until,
+    live: !claim.ended,
+  };
+}
