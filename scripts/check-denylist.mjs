@@ -1,15 +1,17 @@
-// Fails if a tracked file's path or content, or the metadata of a commit in
-// the branch range, contains a denylisted term. See scripts/lib/denylist.mjs
-// for where the terms come from and what this check cannot catch.
+// Fails if a tracked path or file, a commit in the range, the branch name, or
+// the pull request title or body contains a denylisted term. See
+// scripts/lib/denylist.mjs for where the terms come from, what is scanned,
+// and what this check cannot catch.
 //
-// It prints the file, line, or commit and the denylist line number, never the
-// term itself, because CI logs become public with the repo.
+// It prints locations and denylist line numbers, never a term, because CI
+// logs become public with the repo.
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  commitRange,
   DENYLIST_ENV,
   DENYLIST_FILE,
   decideWhenMissing,
@@ -22,11 +24,18 @@ import {
 const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const COMMIT_FORMAT = "--format=%H%x00%an %ae %cn %ce %s %b%x1e";
 
-const git = (...args) => execFileSync("git", args, { cwd: REPO_ROOT, encoding: "utf8" });
+const git = (...args) =>
+  execFileSync("git", args, {
+    cwd: REPO_ROOT,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
 
 function loadDenylistText() {
+  // A missing secret reaches the job as an empty string, so treat "" as unset.
+  // Any other value, even whitespace, is parsed, so a bad secret is reported.
   const fromEnv = process.env[DENYLIST_ENV];
-  if (fromEnv !== undefined && fromEnv.trim() !== "") {
+  if (fromEnv !== undefined && fromEnv !== "") {
     return fromEnv;
   }
   const commonDir = git("rev-parse", "--git-common-dir").trim();
@@ -39,6 +48,37 @@ function readEvent() {
   return path && existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : undefined;
 }
 
+function commitExists(sha) {
+  try {
+    git("rev-parse", "--verify", "--quiet", `${sha}^{commit}`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolveRange() {
+  const range = commitRange(process.env);
+  const [from] = range.split("..");
+  // A force push can name a `before` commit that this clone does not have.
+  return from === "HEAD~1" || commitExists(from) ? range : "HEAD~1..HEAD";
+}
+
+function collectTexts() {
+  const branch = process.env.GITHUB_HEAD_REF || git("rev-parse", "--abbrev-ref", "HEAD").trim();
+  const texts = [{ name: "branch name", text: branch }];
+  for (const [name, key] of [
+    ["pull request title", "PR_TITLE"],
+    ["pull request body", "PR_BODY"],
+  ]) {
+    const text = process.env[key];
+    if (text) {
+      texts.push({ name, text });
+    }
+  }
+  return texts;
+}
+
 function main() {
   const text = loadDenylistText();
   if (text === undefined) {
@@ -46,8 +86,8 @@ function main() {
       console.error(`Denylist check failed: the ${DENYLIST_ENV} secret is not set.`);
       return 1;
     }
-    console.log(
-      `Denylist check skipped: no ${DENYLIST_ENV} variable and no .git/${DENYLIST_FILE} file.`,
+    console.warn(
+      `Denylist check SKIPPED, nothing was scanned: no ${DENYLIST_ENV} variable and no .git/${DENYLIST_FILE} file.`,
     );
     return 0;
   }
@@ -62,10 +102,11 @@ function main() {
     .split("\0")
     .filter((path) => path.length > 0);
   const files = readTrackedFiles(paths, (path) => readFileSync(join(REPO_ROOT, path), "utf8"));
-  const baseRef = `origin/${process.env.GITHUB_BASE_REF || "main"}`;
-  const commits = parseCommitLog(git("log", COMMIT_FORMAT, `${baseRef}..HEAD`));
+  const range = resolveRange();
+  const commits = parseCommitLog(git("log", COMMIT_FORMAT, range));
+  const texts = collectTexts();
 
-  const findings = findDenylistMatches({ terms, files, paths, commits });
+  const findings = findDenylistMatches({ terms, files, paths, commits, texts });
   if (findings.length > 0) {
     console.error("Denylisted terms found:");
     for (const finding of findings) {
@@ -73,8 +114,9 @@ function main() {
     }
     return 1;
   }
+  const commitWord = commits.length === 1 ? "commit" : "commits";
   console.log(
-    `Denylist check passed: ${paths.length} paths, ${commits.length} commits since ${baseRef}, ${terms.length} terms.`,
+    `Denylist check passed: ${paths.length} paths, ${commits.length} ${commitWord} in ${range}, ${texts.length} other texts, ${terms.length} terms.`,
   );
   return 0;
 }

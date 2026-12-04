@@ -16,7 +16,7 @@ LLD tasks completed: <!-- the LLD tasks this change finishes -->
 
 ## Testing
 
-<!-- The commands you ran and their results. Paste the evidence, not a summary. -->
+<!-- List each command you ran and the result it printed, such as the exit code and the counts. -->
 <!-- Highest test level reached: L1 unit, L2 integration (several peers in one process), or L3 browser. -->
 
 Highest test level reached:

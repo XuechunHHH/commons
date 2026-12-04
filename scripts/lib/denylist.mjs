@@ -2,9 +2,18 @@
 // from the DENYLIST environment variable (a CI secret) or from an untracked
 // file in the git directory, one plain-text term per line.
 //
+// What it scans: tracked paths and file contents, the author, committer,
+// subject, and body of each commit in the range, the branch name, and, on
+// pull requests, the title and body.
+//
 // Limits: matching is case-insensitive substring search, line by line, on
-// files read as UTF-8. A term split across lines, or hidden in another
-// encoding, is not found. The check catches accidents, not adversaries.
+// text read as UTF-8. A term split across lines, or in a file that is not
+// UTF-8 text (UTF-16, PDF, images), is not found. Git notes, tags, and
+// commits outside the range are not scanned. The check catches accidents,
+// not adversaries.
+//
+// Findings name a location and a denylist line number, never a term. A path
+// that itself matches is shown only by its index in `git ls-files`.
 
 export const DENYLIST_ENV = "DENYLIST";
 export const DENYLIST_FILE = "info/denylist";
@@ -39,40 +48,77 @@ export function decideWhenMissing(env, event) {
   }
   if (env.GITHUB_EVENT_NAME === "pull_request") {
     const headRepo = event?.pull_request?.head?.repo?.full_name;
-    if (headRepo !== env.GITHUB_REPOSITORY) {
+    // Without the event payload the source of the pull request is unknown, so fail closed.
+    if (headRepo !== undefined && headRepo !== env.GITHUB_REPOSITORY) {
       return "skip";
     }
   }
   return "fail";
 }
 
+export const ZERO_SHA_PATTERN = /^0+$/;
+
+// The commits to scan. On a push it is the pushed range, so the commit that
+// lands on the branch (such as a squash merge) is scanned. Otherwise it is
+// everything on the branch since the base branch.
+export function commitRange(env) {
+  if (env.GITHUB_EVENT_NAME === "push") {
+    const before = env.PUSH_BEFORE ?? "";
+    return before !== "" && !ZERO_SHA_PATTERN.test(before) ? `${before}..HEAD` : "HEAD~1..HEAD";
+  }
+  return `origin/${env.GITHUB_BASE_REF || "main"}..HEAD`;
+}
+
 function matchingLines(text, terms) {
+  const lower = text.toLowerCase();
   const hits = [];
   for (const { line, term } of terms) {
-    if (text.toLowerCase().includes(term)) {
+    if (lower.includes(term)) {
       hits.push(line);
     }
   }
   return hits;
 }
 
-export function findContentMatches(files, terms) {
+// Returns a function that names a path in findings without revealing a term.
+export function pathLabeler(paths, terms) {
+  const hidden = new Map();
+  paths.forEach((path, index) => {
+    if (matchingLines(path, terms).length > 0) {
+      hidden.set(path, `tracked path #${index + 1}`);
+    }
+  });
+  return (path) => hidden.get(path) ?? path;
+}
+
+export function findContentMatches(files, terms, label = (path) => path) {
   const findings = [];
   for (const { path, content } of files) {
     content.split("\n").forEach((text, index) => {
       for (const line of matchingLines(text, terms)) {
-        findings.push(`${path}:${index + 1} matches denylist line ${line}`);
+        findings.push(`${label(path)}:${index + 1} matches denylist line ${line}`);
       }
     });
   }
   return findings;
 }
 
-export function findPathMatches(paths, terms) {
+export function findPathMatches(paths, terms, label = (path) => path) {
   const findings = [];
   for (const path of paths) {
     for (const line of matchingLines(path, terms)) {
-      findings.push(`${path} path matches denylist line ${line}`);
+      findings.push(`${label(path)} path matches denylist line ${line}`);
+    }
+  }
+  return findings;
+}
+
+// Scans named pieces of text, such as the branch name or a pull request title.
+export function findTextMatches(texts, terms) {
+  const findings = [];
+  for (const { name, text } of texts) {
+    for (const line of matchingLines(text.replace(/\n/g, " "), terms)) {
+      findings.push(`${name} matches denylist line ${line}`);
     }
   }
   return findings;
@@ -88,11 +134,13 @@ export function findCommitMatches(commits, terms) {
   return findings;
 }
 
-export function findDenylistMatches({ terms, files = [], paths = [], commits = [] }) {
+export function findDenylistMatches({ terms, files = [], paths = [], commits = [], texts = [] }) {
+  const label = pathLabeler(paths, terms);
   return [
-    ...findPathMatches(paths, terms),
-    ...findContentMatches(files, terms),
+    ...findPathMatches(paths, terms, label),
+    ...findContentMatches(files, terms, label),
     ...findCommitMatches(commits, terms),
+    ...findTextMatches(texts, terms),
   ];
 }
 

@@ -27,7 +27,7 @@ describe("findLockfileViolations", () => {
       "node_modules/x": { ...good, resolved: "https://npm.example.test/x/-/x-1.0.0.tgz" },
     });
     expect(findLockfileViolations(lockfile)).toEqual([
-      "node_modules/x: resolves from https://npm.example.test/x/-/x-1.0.0.tgz, not https://registry.npmjs.org/",
+      "node_modules/x: resolves from outside https://registry.npmjs.org/",
     ]);
   });
 
@@ -78,6 +78,7 @@ describe("findLockfileViolations", () => {
       "node_modules/c": { resolved: "packages/../../c", link: true },
       "node_modules/d": { resolved: "vendor/d", link: true },
       "node_modules/e": { link: true },
+      "node_modules/f": { resolved: "packages\\f", link: true },
     });
     expect(findLockfileViolations(lockfile)).toEqual([
       "node_modules/a: links to /tmp/a, which is not a relative path",
@@ -85,6 +86,7 @@ describe("findLockfileViolations", () => {
       "node_modules/c: links to packages/../../c, which has a .. segment",
       "node_modules/d: links to vendor/d, which is outside packages/ and apps/",
       "node_modules/e: is a link without a string resolved",
+      "node_modules/f: links to packages\\f, which is not a relative path",
     ]);
   });
 });

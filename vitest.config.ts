@@ -1,16 +1,11 @@
 import { defineConfig } from "vitest/config";
-import { sourceResolve } from "./vitest.shared.ts";
 
+// Each package's vitest.config.ts sets its own resolve conditions. The scripts
+// project tests plain Node scripts and imports no workspace package.
 export default defineConfig({
-  resolve: sourceResolve,
-  ssr: { resolve: sourceResolve },
   test: {
     projects: [
-      {
-        resolve: sourceResolve,
-        ssr: { resolve: sourceResolve },
-        test: { name: "scripts", include: ["scripts/test/**/*.test.mjs"] },
-      },
+      { test: { name: "scripts", include: ["scripts/test/**/*.test.mjs"] } },
       "packages/*/vitest.config.ts",
       "apps/*/vitest.config.ts",
     ],

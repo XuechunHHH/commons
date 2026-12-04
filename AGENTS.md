@@ -26,14 +26,12 @@ The product has one high-level design (HLD) and one low-level design (LLD) per p
 2. Branch from `main` and name the branch `lld-NN-short-name`, where `NN` is the LLD number.
 3. Write the code and its tests together.
 4. Run `npm run check` locally and make it pass.
-5. Open a pull request that is ready for review, not a draft. Its description has four parts:
-   - Problem.
-   - Decisions.
-   - Testing, with the evidence. List the commands you ran and their results.
-   - Safety and rollback.
+5. Open a pull request from the template, ready for review, not a draft. Fill in every field: the LLD, its requirements, the tasks it completes, Problem, Decisions (including the license of each new dependency), Testing with evidence (each command and the result it printed), the highest test level, and Safety and rollback.
 6. Four AI reviewer agents, each starting with fresh context, review the pull request: a line-by-line reviewer, a senior design reviewer, a security reviewer, and a product and docs reviewer. Fix blocking findings before merge. Put non-blocking findings into the next pull request.
 7. The lead agent squash-merges once CI is green and nothing blocks. The owner can stop any merge.
-8. List the LLD tasks the change completes in the pull request, so the maintainer can mark them done.
+8. After the merge, the maintainer marks the LLD tasks done.
+
+The lead agent is the agent the owner assigned to the pull request.
 
 A small fix with no design impact does not need a new LLD. Name its branch `fix-short-name`, and cite the LLD it touches in the pull request.
 
@@ -59,14 +57,14 @@ Some changes are hard to undo or affect people outside the repo. Ask the owner, 
 - Put each named constant in the module that owns it, and import it everywhere else. Do not copy the literal value.
 - Keep `packages/core` free of Node.js modules, because the browser runs it too. Biome fails on a Node.js import there, and its build has no Node types.
 - Do not commit secrets or API keys.
-- Do not commit hostnames, links, or names from any private system. `npm run check` fails if a tracked path, a tracked file, or a commit message on the branch contains a term from the denylist. The denylist itself is a CI secret and is never in the repo.
+- Do not commit hostnames, links, or names from any private system. The denylist check fails if a term from the denylist is in a tracked path or file, a commit on the branch or pushed to `main`, the branch name, or the pull request title or body. The denylist itself is a CI secret and is never in the repo.
 - Install packages only from the public npm registry. The lockfile check fails on any other registry.
 
 ## Security rules
 
 - Every listener binds to `127.0.0.1` by default. Any other address needs an explicit flag from the user and prints a warning. Never default to `0.0.0.0`.
 - Never log tokens, keys, or decrypted project data.
-- Every new dependency, dev dependencies included, gets a license check. Add each new runtime dependency to `THIRD_PARTY_NOTICES.md` in the same pull request.
+- Every new dependency, dev dependencies included, gets a license check. State each new dependency's license in the pull request's Decisions section. Add each new runtime dependency to `THIRD_PARTY_NOTICES.md` in the same pull request.
 - Workflows never use `pull_request_target`, and never use `workflow_run` with code from a pull request.
 - Workflows set `permissions: contents: read` at the top. A job that needs more asks for it in that job only.
 - Pin every action to a full commit SHA, with the version in a comment.
@@ -91,12 +89,13 @@ Every pull request states the highest level it reached.
 
 ## Commands
 
-- `npm run check` runs the lockfile check, the references check, `tsc -b`, `biome check .`, `vitest run`, and the denylist check.
-- `npm run check:lockfile` checks that every package in `package-lock.json` resolves from `https://registry.npmjs.org/` with a sha512 integrity hash. CI runs it before `npm ci`.
+- `npm run check` runs `npm run check:code` and then the denylist check.
+- `npm run check:code` runs the lockfile check, the references check, `tsc -b`, `biome check .`, and `vitest run`.
+- `npm run check:lockfile` checks that the lockfile is version 2 or later, that every package resolves from `https://registry.npmjs.org/` with a sha512 integrity hash, and that every workspace link points under `packages/` or `apps/`. CI runs it before `npm ci`.
 - `npm run check:references` checks that the root `tsconfig.json` references every package tsconfig.
-- `npm run check:denylist` reads the terms from the `DENYLIST` environment variable, or from the untracked file `.git/info/denylist`. Without either, it fails in CI and skips locally and on pull requests from forks.
+- `npm run check:denylist` reads the terms from the `DENYLIST` environment variable, or from the untracked file `.git/info/denylist`. Without either, it skips with exit 0 locally and on pull requests from forks, and fails on every other CI run. A local skip scans nothing and prints a warning, so ask the owner for `.git/info/denylist` before you push.
 
-CI runs on Node 22 and Node 24, on every pull request and on every push to `main`.
+CI runs on Node 22 and Node 24, on every pull request and on every push to `main`. It runs the denylist check as its own step, so only that step sees the secret.
 
 ## Decisions
 

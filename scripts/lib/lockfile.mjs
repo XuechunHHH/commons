@@ -68,7 +68,8 @@ export function findLockfileViolations(lockfile) {
       continue;
     }
     if (hasResolved && !entry.resolved.startsWith(PUBLIC_REGISTRY)) {
-      violations.push(`${key}: resolves from ${entry.resolved}, not ${PUBLIC_REGISTRY}`);
+      // Do not print the URL: a private registry host would land in public CI logs.
+      violations.push(`${key}: resolves from outside ${PUBLIC_REGISTRY}`);
     }
     if (isInstalledPackage(key)) {
       if (!hasResolved) {

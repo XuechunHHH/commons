@@ -11,7 +11,8 @@
     "node": "^22.12.0 || >=24"
   },
   "scripts": {
-    "check": "npm run check:lockfile && npm run check:references && tsc -b && biome check . && vitest run && npm run check:denylist",
+    "check": "npm run check:code && npm run check:denylist",
+    "check:code": "npm run check:lockfile && npm run check:references && tsc -b && biome check . && vitest run",
     "check:lockfile": "node scripts/check-lockfile.mjs",
     "check:references": "node scripts/check-references.mjs",
     "check:denylist": "node scripts/check-denylist.mjs"
