@@ -1,0 +1,392 @@
+// How a device takes in envelopes from sync, and seals its own writes.
+//
+// Every received envelope is verified before its event touches the graph:
+// `openEnvelope` checks the signature, the signer's right to write for the
+// author in that epoch (with the epoch rule in membership.ts), the key
+// record, and the event ID. Then the event itself must name the envelope's
+// author and this project, must not be a private fact, and must have a
+// plausible clock; an event whose clock is too far ahead is held back and
+// tried again later. Only then is it applied.
+
+import { isClockPlausible } from "../clock.js";
+import { fromUtf8, utf8 } from "../crypto/bytes.js";
+import {
+  type Envelope,
+  type KeyRecord,
+  openEnvelope,
+  parseEnvelope,
+  parseKeyRecord,
+  type SealedEnvelope,
+  type SignerKind,
+  sealEnvelope,
+} from "../crypto/envelope.js";
+import type { SigningKeyPair } from "../crypto/keys.js";
+import { isInviteMemberAdded } from "../crypto/membership-log.js";
+import {
+  DEFAULT_FACT_SCOPE,
+  type Event,
+  eventId as eventIdOf,
+  eventIdText,
+  readEvent,
+} from "../events.js";
+import { sha256Hex } from "../hash.js";
+import type { ApplyResult } from "../projector.js";
+import { InviteLedger, MEMBERSHIP_EVENT_KINDS, type SyncMembership } from "./membership.js";
+import type { StoredEnvelope, SyncStore } from "./store.js";
+
+/** The part of `Projector` the intake needs. */
+export interface EventSink {
+  apply(input: unknown): Promise<ApplyResult>;
+}
+
+export interface IntakeOptions {
+  readonly project: string;
+  /** The project's creator, who may retract any event (LLD-02). */
+  readonly creator: string;
+  readonly sink: EventSink;
+  readonly store: SyncStore;
+  /**
+   * Membership rebuilt from the event log, and the project keys this device
+   * holds. When given, it decides who may sign, supplies the keys, and gets
+   * every applied membership event; `projectKeyFor` and `authorize` are
+   * then not used.
+   */
+  readonly membership?: SyncMembership;
+  /** The project key with this key ID in this epoch, if this device holds it. */
+  readonly projectKeyFor?: (epoch: number, keyId: string) => Uint8Array | undefined;
+  /** `membershipAuthorizer`, or any function with its contract. */
+  readonly authorize?: (
+    author: string,
+    device: string,
+    epoch: number,
+  ) => SignerKind | false | Promise<SignerKind | false>;
+  /** ms since the Unix epoch. Date.now by default. */
+  readonly now?: () => number;
+  readonly ledger?: InviteLedger;
+}
+
+export type IntakeStatus =
+  /** Verified and applied to the graph. */
+  | "applied"
+  /** Already held. Nothing changed. */
+  | "duplicate"
+  /** Stored, but not applied yet: the clock is too far ahead, or the key is missing. */
+  | "held"
+  /** Stored for sync, but never applied: retracted, or an invite's losing `MemberAdded`. */
+  | "stored"
+  /** Not stored: it failed a check. */
+  | "refused";
+
+export interface IntakeOutcome {
+  readonly eventId: string | null;
+  readonly status: IntakeStatus;
+  /** Why, for "held", "stored", and "refused". Never holds event content. */
+  readonly reason?: string;
+}
+
+/** One envelope as it arrives, with the key record that came with it, if any. */
+export interface Incoming {
+  readonly envelope: unknown;
+  readonly keyRecord?: unknown;
+}
+
+/** Thrown when a local write must not be synced, such as a private fact. */
+export class NotSyncableError extends Error {
+  override readonly name = "NotSyncableError";
+}
+
+/** Whether an event may leave this device: private facts never do. */
+export function isSyncable(event: Event): boolean {
+  return !(event.kind === "FactAdded" && (event.body.scope ?? DEFAULT_FACT_SCOPE) === "private");
+}
+
+export interface SealForSyncInput {
+  readonly project: string;
+  readonly epoch: number;
+  readonly projectKey: Uint8Array;
+  readonly signer: SigningKeyPair;
+}
+
+/**
+ * Seals a local event for sync. Refuses a private fact, and an event whose
+ * project is not `project`, with `NotSyncableError`.
+ */
+export async function sealForSync(event: Event, input: SealForSyncInput): Promise<SealedEnvelope> {
+  if (!isSyncable(event)) {
+    throw new NotSyncableError("private facts are never synced");
+  }
+  if (event.project !== input.project) {
+    throw new NotSyncableError("the event is for another project");
+  }
+  return sealEnvelope({
+    eventBytes: utf8(eventIdText(event)),
+    eventId: await eventIdOf(event),
+    project: input.project,
+    epoch: input.epoch,
+    author: event.author,
+    signer: input.signer,
+    projectKey: input.projectKey,
+  });
+}
+
+export class EventIntake {
+  readonly #options: IntakeOptions;
+  readonly #ledger: InviteLedger;
+  readonly #now: () => number;
+  readonly #projectKeyFor: (epoch: number, keyId: string) => Uint8Array | undefined;
+  readonly #authorize: (
+    author: string,
+    device: string,
+    epoch: number,
+  ) => SignerKind | false | Promise<SignerKind | false>;
+  /** Whether membership or keys changed since held events were last tried. */
+  #changed = false;
+
+  constructor(options: IntakeOptions) {
+    this.#options = options;
+    this.#ledger = options.ledger ?? new InviteLedger();
+    this.#now = options.now ?? Date.now;
+    const { membership } = options;
+    if (membership !== undefined) {
+      this.#projectKeyFor = (epoch, keyId) => membership.projectKeyFor(epoch, keyId);
+      this.#authorize = (author, device, epoch) => membership.authorize(author, device, epoch);
+    } else if (options.projectKeyFor !== undefined && options.authorize !== undefined) {
+      this.#projectKeyFor = options.projectKeyFor;
+      this.#authorize = options.authorize;
+    } else {
+      throw new TypeError("EventIntake needs membership, or projectKeyFor and authorize");
+    }
+  }
+
+  /**
+   * Call after the client appended verified manifests to the chain: brings
+   * membership up to date and tries held events again.
+   */
+  async manifestsChanged(): Promise<IntakeOutcome[]> {
+    if (
+      this.#options.membership !== undefined &&
+      (await this.#options.membership.syncManifests())
+    ) {
+      return this.retryHeld();
+    }
+    return [];
+  }
+
+  get ledger(): InviteLedger {
+    return this.#ledger;
+  }
+
+  /** Applies a local event and stores its envelope. The caller then queues it in the outbox. */
+  async local(event: Event, sealed: SealedEnvelope, via: SignerKind = "device"): Promise<void> {
+    await this.#options.sink.apply(event);
+    await this.#options.store.put({ envelope: sealed.envelope, keyRecord: sealed.keyRecord });
+    await this.#applyMembership(sealed.envelope.eventId, event, sealed.envelope, via);
+  }
+
+  async #applyMembership(
+    id: string,
+    event: Event,
+    envelope: Envelope,
+    via: SignerKind,
+  ): Promise<void> {
+    const membership = this.#options.membership;
+    if (membership === undefined || !MEMBERSHIP_EVENT_KINDS.has(event.kind)) {
+      return;
+    }
+    const record = { id, event, device: envelope.device, epoch: envelope.epoch, via };
+    if (await membership.apply(record)) {
+      this.#changed = true;
+    }
+  }
+
+  /** Takes in envelopes from sync, in order. One bad envelope never stops the others. */
+  async receive(items: readonly Incoming[]): Promise<IntakeOutcome[]> {
+    const outcomes: IntakeOutcome[] = [];
+    for (const item of items) {
+      outcomes.push(await this.#receiveOne(item));
+    }
+    // A membership event or a new key may let held events through now.
+    if (this.#changed) {
+      outcomes.push(...(await this.retryHeld()));
+    }
+    return outcomes;
+  }
+
+  /** Tries the held events again, such as after the clock moved on or a key arrived. */
+  async retryHeld(): Promise<IntakeOutcome[]> {
+    const outcomes: IntakeOutcome[] = [];
+    // Repeats while a pass changed membership, which may release more.
+    do {
+      this.#changed = false;
+      for (const id of await this.#options.store.held()) {
+        const item = await this.#options.store.get(id);
+        if (item === undefined) {
+          await this.#options.store.release(id);
+          continue;
+        }
+        const outcome = await this.#open(item, true);
+        if (outcome.status !== "held") {
+          await this.#options.store.release(id);
+        }
+        outcomes.push(outcome);
+      }
+    } while (this.#changed);
+    return outcomes;
+  }
+
+  async #receiveOne(item: Incoming): Promise<IntakeOutcome> {
+    let envelope: Envelope;
+    let keyRecord: KeyRecord | undefined;
+    try {
+      envelope = await parseEnvelope(item.envelope);
+      keyRecord = item.keyRecord === undefined ? undefined : await parseKeyRecord(item.keyRecord);
+    } catch {
+      return { eventId: null, status: "refused", reason: "malformed" };
+    }
+    if (envelope.project !== this.#options.project) {
+      return { eventId: envelope.eventId, status: "refused", reason: "another project" };
+    }
+    const store = this.#options.store;
+    const existing = await store.get(envelope.eventId);
+    if (existing !== undefined) {
+      // A key record may arrive after its envelope. Store it only if it opens the held copy.
+      if (existing.keyRecord === undefined && keyRecord !== undefined) {
+        const outcome = await this.#open({ envelope: existing.envelope, keyRecord }, false);
+        if (outcome.status === "applied" || outcome.status === "held") {
+          await store.putKeyRecord(envelope.eventId, keyRecord);
+        }
+        return outcome.status === "refused" ? { ...outcome, status: "duplicate" } : outcome;
+      }
+      return { eventId: envelope.eventId, status: "duplicate" };
+    }
+    if (await store.isRetracted(envelope.eventId)) {
+      await store.put({ envelope });
+      return { eventId: envelope.eventId, status: "stored", reason: "retracted" };
+    }
+    if (keyRecord === undefined) {
+      return { eventId: envelope.eventId, status: "refused", reason: "no key record" };
+    }
+    const outcome = await this.#open({ envelope, keyRecord }, false);
+    if (outcome.status !== "refused") {
+      await store.put({ envelope, keyRecord });
+      if (outcome.status === "held") {
+        await store.hold(envelope.eventId);
+      }
+    }
+    return outcome;
+  }
+
+  /** Verifies, decrypts, checks, and applies one envelope. Stores nothing itself. */
+  async #open(item: StoredEnvelope, retry: boolean): Promise<IntakeOutcome> {
+    const { envelope, keyRecord } = item;
+    const id = envelope.eventId;
+    const options = this.#options;
+    if (keyRecord === undefined) {
+      return { eventId: id, status: "stored", reason: "retracted" };
+    }
+    if (this.#projectKeyFor(envelope.epoch, envelope.keyId) === undefined) {
+      return { eventId: id, status: "held", reason: "no project key for this epoch" };
+    }
+    let event: Event | undefined;
+    let other: { author: string; project: string } | undefined;
+    let via: SignerKind;
+    let unknownSigner = false;
+    try {
+      const opened = await openEnvelope({
+        envelope,
+        keyRecord,
+        project: options.project,
+        projectKeyFor: this.#projectKeyFor,
+        isAuthorDevice: async (author, device, epoch) => {
+          const kind = await this.#authorize(author, device, epoch);
+          unknownSigner = kind === false;
+          return kind;
+        },
+        isMemberAdded: (bytes, signer) => {
+          if (options.membership !== undefined) {
+            return isInviteMemberAdded(bytes, signer);
+          }
+          const read = readEvent(JSON.parse(fromUtf8(bytes)));
+          return (
+            read.known &&
+            read.event.kind === "MemberAdded" &&
+            read.event.author === signer.author &&
+            read.event.body.member === signer.author
+          );
+        },
+        eventIdOf: (bytes) => sha256Hex(fromUtf8(bytes)),
+        isRetracted: (eventId) => options.store.isRetracted(eventId),
+      });
+      via = opened.via;
+      const read = readEvent(JSON.parse(fromUtf8(opened.eventBytes)));
+      if (read.known) {
+        event = read.event;
+      } else {
+        other = read.event;
+      }
+    } catch {
+      // A signer this device does not know yet, such as a device whose
+      // DeviceAdded has not arrived, is held and tried again when
+      // membership changes.
+      return unknownSigner
+        ? { eventId: id, status: "held", reason: "signer not known yet" }
+        : { eventId: id, status: "refused", reason: "does not verify" };
+    }
+    const named = event ?? other;
+    if (named?.author !== envelope.author || named?.project !== options.project) {
+      return { eventId: id, status: "refused", reason: "event does not match its envelope" };
+    }
+    if (event === undefined) {
+      // A newer version or kind: apply it anyway, so every peer keeps the same events.
+      return this.#apply(id, other);
+    }
+    if (!isSyncable(event)) {
+      return { eventId: id, status: "refused", reason: "private facts are never synced" };
+    }
+    if (!isClockPlausible(event.hlc, this.#now())) {
+      return {
+        eventId: id,
+        status: "held",
+        reason: retry ? "clock still too far ahead" : "clock too far ahead",
+      };
+    }
+    if (via === "invite") {
+      const spend = this.#ledger.record(envelope.device, id);
+      if (spend.winner !== id) {
+        return { eventId: id, status: "stored", reason: "another MemberAdded spent this invite" };
+      }
+    }
+    const outcome = await this.#apply(id, event);
+    if (outcome.status === "applied" && event.kind === "Retracted") {
+      await this.#retractTarget(event);
+    }
+    if (outcome.status === "applied" || outcome.status === "duplicate") {
+      await this.#applyMembership(id, event, envelope, via);
+    }
+    return outcome;
+  }
+
+  async #apply(id: string, event: unknown): Promise<IntakeOutcome> {
+    const result = await this.#options.sink.apply(event);
+    const outcome = result.outcomes[0];
+    if (outcome?.status === "rejected") {
+      return { eventId: id, status: "refused", reason: "the graph rejected the event" };
+    }
+    return { eventId: id, status: outcome?.status === "duplicate" ? "duplicate" : "applied" };
+  }
+
+  /**
+   * A `Retracted` from the target's author or the project's creator deletes
+   * the target's key record here too (LLD-05), so this device never serves
+   * or opens it again. The projector purges the text itself.
+   */
+  async #retractTarget(event: Extract<Event, { kind: "Retracted" }>): Promise<void> {
+    const target = await this.#options.store.get(event.body.target);
+    const allowed =
+      event.author === this.#options.creator ||
+      (target !== undefined && target.envelope.author === event.author);
+    if (allowed) {
+      await this.#options.store.retract(event.body.target);
+    }
+  }
+}

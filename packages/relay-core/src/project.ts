@@ -1,0 +1,1001 @@
+// One project on the relay: its manifest gate, its stored envelopes, and its
+// connections. The Node adapter keeps one `RelayProject` per project in
+// memory; the Worker adapter keeps one per Durable Object.
+//
+// Every message of a project is handled in one queue, one at a time, so a
+// manifest update never interleaves with an envelope check, and two
+// envelopes signed by one invite key cannot both pass. After each await in a
+// check, the device and invite lists are read again from the gate before
+// anything is stored.
+//
+// The relay never lists projects, never logs envelope contents, and stores
+// nothing readable besides manifests (public keys) and one activity time.
+
+import {
+  type Envelope,
+  EVENT_ID_PATTERN,
+  envelopeHash,
+  type KeyRecord,
+  manifestHash,
+  parseEnvelope,
+  parseKeyRecord,
+  parseManifest,
+  RelayGate,
+  type RelayManifest,
+  verifyEnvelopeSignature,
+  verifyKeyRecord,
+  verifyManifest,
+} from "@commons/core";
+import {
+  BucketIndex,
+  type ClientMessage,
+  differingBuckets,
+  encodeMessage,
+  MAX_BUNDLE_LENGTH,
+  MAX_IDS_PER_MESSAGE,
+  MAX_MESSAGE_LENGTH,
+  MAX_PUT_ENVELOPES,
+  newChallenge,
+  ProtocolError,
+  parseClientMessage,
+  type RejectReason,
+  type RelayMessage,
+  verifyHello,
+} from "@commons/core/sync";
+import { DEFAULT_LIMITS, type RelayLimits, TokenBucket } from "./limits.js";
+import type { ProjectStorage } from "./storage.js";
+
+/** WebSocket close codes the relay uses. 4000 to 4999 are free for applications. */
+export const CLOSE_CODES = {
+  normal: 1000,
+  policy: 1008,
+  tooBig: 1009,
+  error: 1011,
+  removed: 4003,
+  helloTimeout: 4008,
+  tooManyConnections: 4029,
+  expired: 4040,
+} as const;
+
+/** How an adapter sends to and closes one connection. */
+export interface SessionTransport {
+  send(text: string): void;
+  close(code: number, reason: string): void;
+  /** Saves the session's state, so an adapter that hibernates can restore it. */
+  save?(state: SessionState): void;
+}
+
+/** What the relay knows about a connection. Small and JSON-safe, for hibernation. */
+export interface SessionState {
+  readonly nonce: string;
+  readonly device?: string | undefined;
+  readonly via?: "device" | "invite" | undefined;
+}
+
+export class Session {
+  state: SessionState;
+  strikes = 0;
+  /** Messages of this connection waiting in the project's queue. */
+  queued = 0;
+  readonly bucket: TokenBucket;
+
+  constructor(
+    readonly transport: SessionTransport,
+    state: SessionState,
+    limits: RelayLimits,
+    now: number,
+    /** When the connection opened, ms since the Unix epoch, for the hello timeout. */
+    readonly openedAt: number = now,
+  ) {
+    this.state = state;
+    this.bucket = new TokenBucket(limits.connectionBurst, limits.connectionPerSecond, now);
+  }
+
+  get joined(): boolean {
+    return this.state.via !== undefined;
+  }
+
+  send(message: RelayMessage): void {
+    try {
+      this.transport.send(encodeMessage(message));
+    } catch {
+      // The connection is closing. Its close handler removes it.
+    }
+  }
+
+  close(code: number, reason: string): void {
+    try {
+      this.transport.close(code, reason);
+    } catch {
+      // Already closed.
+    }
+  }
+}
+
+export interface RelayProjectOptions {
+  readonly limits?: Partial<RelayLimits>;
+  /** ms since the Unix epoch. Date.now by default. */
+  readonly now?: () => number;
+  /**
+   * Takes a slot for a new project, called after a first manifest passed its
+   * checks and before it is stored. Resolves false when the relay holds as
+   * many projects as it allows. An adapter caps the number of projects with
+   * it: the Node relay counts in memory, the Worker in one coordinating
+   * Durable Object.
+   */
+  readonly reserveProject?: () => boolean | Promise<boolean>;
+  /** Gives a slot back: when storing a reserved project failed, or the project expired. */
+  readonly releaseProject?: () => void | Promise<void>;
+  /** A relay-wide budget, so one client cannot use up a hosting plan's daily quotas. */
+  readonly budget?: RelayBudget;
+  /** Counters for operators. Never receives keys, IDs, or envelope contents. */
+  readonly onReject?: (reason: RejectReason) => void;
+}
+
+/**
+ * What a relay-wide budget answers: true to go ahead, or how many ms to
+ * wait. It must answer at once; an adapter refills it in the background.
+ */
+export interface RelayBudget {
+  /** One message from a device. */
+  takeMessage(now: number): true | number;
+  /** Envelopes about to be stored, which cost storage writes. */
+  takeEnvelopes(count: number, now: number): true | number;
+}
+
+export class RelayProject {
+  readonly project: string;
+  readonly limits: RelayLimits;
+  readonly #storage: ProjectStorage;
+  readonly #now: () => number;
+  readonly #options: RelayProjectOptions;
+  readonly #sessions = new Set<Session>();
+  readonly #index = new BucketIndex();
+  readonly #projectBucket: TokenBucket;
+  #gate: RelayGate | undefined;
+  #usage = 0;
+  #lastTouch: number | undefined;
+  /** Whether storage holds an activity time yet. */
+  #touchStored = false;
+  #queue: Promise<void> = Promise.resolve();
+  /** Text waiting in the queue, in UTF-16 code units. */
+  #queuedLength = 0;
+  #destroyed = false;
+
+  private constructor(project: string, storage: ProjectStorage, options: RelayProjectOptions) {
+    this.project = project;
+    this.#storage = storage;
+    this.#options = options;
+    this.limits = { ...DEFAULT_LIMITS, ...options.limits };
+    this.#now = options.now ?? Date.now;
+    this.#projectBucket = new TokenBucket(
+      this.limits.projectBurst,
+      this.limits.projectPerSecond,
+      this.#now(),
+    );
+  }
+
+  /**
+   * Opens a project from its storage. A stored manifest chain is verified
+   * again from its first manifest with `RelayGate.resume`, so storage that
+   * swapped or forged a manifest stops the project from opening.
+   */
+  static async open(
+    project: string,
+    storage: ProjectStorage,
+    options: RelayProjectOptions = {},
+  ): Promise<RelayProject> {
+    const relay = new RelayProject(project, storage, options);
+    const snapshot = await storage.load();
+    if (snapshot.manifests.length > 0) {
+      relay.#gate = await RelayGate.resume(project, snapshot.manifests, snapshot.spentInvites);
+    }
+    for (const { eventId, author } of snapshot.events) {
+      relay.#index.add(author, eventId);
+    }
+    // Manifests count toward the project's storage too.
+    relay.#usage =
+      snapshot.usage +
+      snapshot.manifests.reduce(
+        (sum: number, manifest) => sum + JSON.stringify(manifest).length,
+        0,
+      );
+    // A project with no recorded activity counts as active from now, so it still expires.
+    relay.#lastTouch = snapshot.lastActive ?? relay.#now();
+    relay.#touchStored = snapshot.lastActive !== undefined;
+    return relay;
+  }
+
+  /** The current manifest version, or 0 before the first manifest. */
+  get manifestVersion(): number {
+    return this.#gate?.manifest.version ?? 0;
+  }
+
+  get connections(): number {
+    return this.#sessions.size;
+  }
+
+  get eventCount(): number {
+    return this.#index.size;
+  }
+
+  /** The relay's bucket summary, for tests. */
+  bucketHashes(): Promise<Record<string, string>> {
+    return this.#index.hashes();
+  }
+
+  /** Whether the project has been idle for longer than the expiry, at `now`. */
+  isExpired(now: number): boolean {
+    return now - (this.#lastTouch ?? now) >= this.limits.idleExpiryMs;
+  }
+
+  /**
+   * A new connection. Sends the challenge. Connections that have not sent a
+   * valid hello have their own small limit, and the oldest of them is closed
+   * to make room, so silent connections can never lock members out. Only
+   * joined connections count toward `maxConnectionsPerProject`, checked at
+   * hello.
+   */
+  async connect(transport: SessionTransport): Promise<Session | undefined> {
+    const now = this.#now();
+    const session = new Session(transport, { nonce: await newChallenge() }, this.limits, now);
+    if (this.#destroyed) {
+      session.send({ type: "reject", eventId: null, reason: "too many connections" });
+      session.close(CLOSE_CODES.tooManyConnections, "too many connections");
+      return undefined;
+    }
+    this.#pruneUnjoined(now, this.limits.maxUnjoinedPerProject - 1);
+    this.#sessions.add(session);
+    transport.save?.(session.state);
+    session.send({
+      type: "challenge",
+      nonce: session.state.nonce,
+      manifestVersion: this.manifestVersion,
+    });
+    return session;
+  }
+
+  /**
+   * Rebuilds a connection's session after the adapter woke from hibernation.
+   * A connection that never sent a valid hello and is past the timeout is
+   * closed instead, and undefined returned.
+   */
+  restore(transport: SessionTransport, state: SessionState, openedAt: number): Session | undefined {
+    const now = this.#now();
+    const session = new Session(transport, state, this.limits, now, openedAt);
+    if (this.#destroyed || (!session.joined && now - openedAt >= this.limits.helloTimeoutMs)) {
+      session.close(CLOSE_CODES.helloTimeout, "no hello");
+      return undefined;
+    }
+    this.#sessions.add(session);
+    this.#pruneUnjoined(now, this.limits.maxUnjoinedPerProject);
+    return session;
+  }
+
+  /**
+   * Closes unjoined connections past the hello timeout, then the oldest
+   * unjoined ones until at most `keep` remain.
+   */
+  #pruneUnjoined(now: number, keep: number): void {
+    const unjoined = [...this.#sessions]
+      .filter((session) => !session.joined)
+      .sort((a, b) => a.openedAt - b.openedAt);
+    let remaining = unjoined.length;
+    for (const session of unjoined) {
+      if (now - session.openedAt >= this.limits.helloTimeoutMs || remaining > keep) {
+        session.close(CLOSE_CODES.helloTimeout, "no hello");
+        this.#sessions.delete(session);
+        remaining -= 1;
+      }
+    }
+  }
+
+  #joinedCount(): number {
+    let count = 0;
+    for (const session of this.#sessions) {
+      if (session.joined) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  disconnect(session: Session): void {
+    this.#sessions.delete(session);
+  }
+
+  /**
+   * Handles one message from a connection. Never throws. The rate limit,
+   * the relay-wide budget, and the queue bounds are checked here, before the
+   * message waits in the project's queue, so a flood is refused without
+   * being held in memory.
+   */
+  message(session: Session, data: unknown): Promise<void> {
+    if (!this.#sessions.has(session) || this.#destroyed) {
+      return Promise.resolve();
+    }
+    const now = this.#now();
+    if (!session.bucket.take(1, now)) {
+      this.#reject(session, null, "rate limited");
+      return Promise.resolve();
+    }
+    const budget = this.#options.budget?.takeMessage(now) ?? true;
+    if (budget !== true) {
+      this.#busy(session, null, budget);
+      return Promise.resolve();
+    }
+    const length = typeof data === "string" ? data.length : 0;
+    if (
+      session.queued >= this.limits.maxQueuedPerSession ||
+      this.#queuedLength + length > this.limits.maxQueuedLength
+    ) {
+      this.#reject(session, null, "rate limited");
+      return Promise.resolve();
+    }
+    session.queued += 1;
+    this.#queuedLength += length;
+    const run = this.#queue.then(() => this.#handle(session, data));
+    this.#queue = run.catch(() => undefined);
+    return run
+      .catch(() => {
+        session.send({ type: "reject", eventId: null, reason: "relay error" });
+      })
+      .finally(() => {
+        session.queued -= 1;
+        this.#queuedLength -= length;
+      });
+  }
+
+  /** Refuses for now: the relay-wide budget is spent. Not a strike. */
+  #busy(session: Session, eventId: string | null, retryAfterMs: number): void {
+    this.#options.onReject?.("relay busy");
+    session.send({
+      type: "reject",
+      eventId,
+      reason: "relay busy",
+      retryAfterMs: Math.max(0, Math.ceil(retryAfterMs)),
+    });
+  }
+
+  /** Closes the connections that never sent a valid `hello`. Adapters call it on a timer. */
+  closeUnjoined(session: Session): void {
+    if (!session.joined && this.#sessions.has(session)) {
+      session.close(CLOSE_CODES.helloTimeout, "no hello");
+      this.#sessions.delete(session);
+    }
+  }
+
+  /** Deletes everything stored for the project and closes its connections. */
+  async expire(): Promise<void> {
+    const run = this.#queue.then(async () => {
+      const held = this.#gate !== undefined;
+      this.#destroyed = true;
+      for (const session of this.#sessions) {
+        session.close(CLOSE_CODES.expired, "project expired");
+      }
+      this.#sessions.clear();
+      await this.#storage.destroy();
+      if (held) {
+        await this.#options.releaseProject?.();
+      }
+    });
+    this.#queue = run.catch(() => undefined);
+    return run;
+  }
+
+  #reject(session: Session, eventId: string | null, reason: RejectReason, strike = true): void {
+    this.#options.onReject?.(reason);
+    session.send({ type: "reject", eventId, reason });
+    if (strike) {
+      session.strikes += 1;
+      if (session.strikes >= this.limits.maxStrikes) {
+        session.close(CLOSE_CODES.policy, "too many refused messages");
+        this.#sessions.delete(session);
+      }
+    }
+  }
+
+  async #handle(session: Session, data: unknown): Promise<void> {
+    if (!this.#sessions.has(session) || this.#destroyed) {
+      return;
+    }
+    const now = this.#now();
+    let message: ClientMessage;
+    try {
+      message = parseClientMessage(data);
+    } catch (error) {
+      if (error instanceof ProtocolError) {
+        this.#reject(session, null, "malformed");
+        return;
+      }
+      throw error;
+    }
+    if (message.type === "manifest") {
+      return this.#onManifest(session, message.signed, now);
+    }
+    if (message.type === "invite.get") {
+      return this.#onInviteGet(session, message.id, now);
+    }
+    if (message.type === "hello") {
+      return this.#onHello(session, message, now);
+    }
+    if (!session.joined) {
+      this.#reject(session, null, "not joined");
+      return;
+    }
+    await this.#touch(now);
+    switch (message.type) {
+      case "put":
+        return this.#onPut(session, message, now);
+      case "ids":
+        return this.#onIds(session, message.eventIds);
+      case "want":
+        return this.#onWant(session, message.eventIds);
+      case "invite.put":
+        return this.#onInvitePut(session, message.bundle, now);
+      case "retract":
+        return this.#onRetract(session, message.eventIds);
+    }
+  }
+
+  async #touch(now: number): Promise<void> {
+    if (
+      !this.#touchStored ||
+      this.#lastTouch === undefined ||
+      now - this.#lastTouch >= this.limits.touchEveryMs
+    ) {
+      this.#lastTouch = now;
+      this.#touchStored = true;
+      await this.#storage.touch(now);
+    }
+  }
+
+  /** Whether a joined session's key may still use the project at `now`. */
+  #mayStay(session: Session, now: number): boolean {
+    const gate = this.#gate;
+    const device = session.state.device;
+    if (gate === undefined || device === undefined) {
+      return false;
+    }
+    if (gate.manifest.devices.includes(device)) {
+      return session.state.via === "device";
+    }
+    // An invite connection stays until its invite leaves the manifest or
+    // expires, so the new member can finish joining after spending it.
+    const invite = gate.manifest.invites.find((entry) => entry.key === device);
+    return session.state.via === "invite" && invite !== undefined && now < invite.expiresAt;
+  }
+
+  async #onManifest(session: Session, signed: unknown, now: number): Promise<void> {
+    let manifest: RelayManifest;
+    try {
+      manifest = await parseManifest(signed);
+    } catch {
+      this.#reject(session, null, "manifest refused");
+      return;
+    }
+    if (manifest.project !== this.project) {
+      this.#reject(session, null, "another project");
+      return;
+    }
+    const gate = this.#gate;
+    if (gate === undefined) {
+      if (manifest.version !== 1) {
+        session.send({ type: "reject", eventId: null, reason: "manifest gap", manifestVersion: 0 });
+        return;
+      }
+      let created: RelayGate;
+      try {
+        created = await RelayGate.create(this.project, manifest);
+      } catch {
+        this.#reject(session, null, "manifest refused");
+        return;
+      }
+      // The project cap is checked only for a first manifest that verified,
+      // and counted only once it is stored, so refused ones never use a slot.
+      if (this.#gate !== undefined) {
+        this.#reject(session, null, "manifest refused");
+        return;
+      }
+      const reserve = this.#options.reserveProject;
+      if (reserve !== undefined && !(await reserve())) {
+        this.#reject(session, null, "relay project limit reached");
+        return;
+      }
+      if (this.#gate !== undefined) {
+        await this.#options.releaseProject?.();
+        this.#reject(session, null, "manifest refused");
+        return;
+      }
+      try {
+        await this.#storage.appendManifest(1, created.manifest);
+      } catch (error) {
+        await this.#options.releaseProject?.();
+        throw error;
+      }
+      this.#gate = created;
+      this.#usage += JSON.stringify(created.manifest).length;
+      await this.#touch(now);
+      return;
+    }
+    const current = gate.manifest;
+    if (manifest.version <= current.version) {
+      // A copy of a manifest the relay holds is fine; a different one is a fork.
+      const held = current.version === manifest.version ? current : undefined;
+      if (held !== undefined && (await manifestHash(held)) === (await manifestHash(manifest))) {
+        return;
+      }
+      if (held === undefined) {
+        return;
+      }
+      this.#reject(session, null, "manifest refused");
+      return;
+    }
+    if (manifest.version > current.version + 1) {
+      session.send({
+        type: "reject",
+        eventId: null,
+        reason: "manifest gap",
+        manifestVersion: current.version,
+      });
+      return;
+    }
+    try {
+      await verifyManifest(manifest, current);
+    } catch {
+      this.#reject(session, null, "manifest refused");
+      return;
+    }
+    if (this.#gate?.manifest !== current) {
+      this.#reject(session, null, "manifest refused");
+      return;
+    }
+    const length = JSON.stringify(manifest).length;
+    if (this.#usage + length > this.limits.maxProjectBytes) {
+      this.#reject(session, null, "project storage full");
+      return;
+    }
+    // Durable first: a manifest the relay acts on is never lost by a restart.
+    await this.#storage.appendManifest(manifest.version, manifest);
+    this.#usage += length;
+    await gate.update(manifest);
+    await this.#afterManifest(now);
+    for (const other of this.#sessions) {
+      if (other !== session && other.joined) {
+        other.send({ type: "manifest", signed: { ...manifest } });
+      }
+    }
+  }
+
+  /** Closes connections whose key left the manifest, and deletes closed invites' bundles. */
+  async #afterManifest(now: number): Promise<void> {
+    const gate = this.#gate;
+    if (gate === undefined) {
+      return;
+    }
+    for (const session of [...this.#sessions]) {
+      if (session.joined && !this.#mayStay(session, now)) {
+        session.close(CLOSE_CODES.removed, "removed from the manifest");
+        this.#sessions.delete(session);
+      }
+    }
+    for (const invite of gate.closedInvites(now)) {
+      await this.#storage.deleteBundle(invite.bundle);
+    }
+    gate.pruneSpentInvites(now);
+    await this.#storage.writeSpentInvites(gate.spentInvites);
+  }
+
+  async #onHello(
+    session: Session,
+    hello: Extract<ClientMessage, { type: "hello" }>,
+    now: number,
+  ): Promise<void> {
+    if (session.joined) {
+      this.#reject(session, null, "hello refused");
+      return;
+    }
+    if (hello.project !== this.project) {
+      this.#reject(session, null, "another project");
+      return;
+    }
+    if (this.#gate === undefined) {
+      this.#reject(session, null, "unknown project");
+      return;
+    }
+    const verified = await verifyHello(this.project, session.state.nonce, hello.device, hello.sig);
+    // Read the manifest again after the await.
+    const via = this.#keyKind(hello.device, now);
+    if (!verified || via === undefined) {
+      this.#reject(session, null, "hello refused");
+      return;
+    }
+    if (this.#joinedCount() >= this.limits.maxConnectionsPerProject) {
+      this.#reject(session, null, "too many connections", false);
+      session.close(CLOSE_CODES.tooManyConnections, "too many connections");
+      this.#sessions.delete(session);
+      return;
+    }
+    session.state = { nonce: session.state.nonce, device: hello.device, via };
+    session.transport.save?.(session.state);
+    await this.#touch(now);
+    const gate = this.#gate;
+    for (const manifest of await this.#chainAfter(hello.manifestVersion, gate)) {
+      session.send({ type: "manifest", signed: { ...manifest } });
+    }
+    const mine = await this.#index.hashes();
+    const buckets = differingBuckets(mine, hello.buckets);
+    // The catch-up this need starts costs the device up to one ids and one
+    // want per bucket. Grant that once, so a large project never trips the
+    // rate limit while a device catches up.
+    session.bucket.credit(2 * buckets.length);
+    session.send({ type: "need", buckets, via });
+    for (const bucket of buckets) {
+      const ids = this.#index.ids(bucket);
+      for (let start = 0; start < ids.length; start += MAX_IDS_PER_MESSAGE) {
+        session.send({
+          type: "ids",
+          bucket,
+          eventIds: ids.slice(start, start + MAX_IDS_PER_MESSAGE),
+        });
+      }
+    }
+  }
+
+  /** Whether `key` is a device, or an open and unspent invite, in the current manifest. */
+  #keyKind(key: string, now: number): "device" | "invite" | undefined {
+    const gate = this.#gate;
+    if (gate === undefined) {
+      return undefined;
+    }
+    if (gate.manifest.devices.includes(key)) {
+      return "device";
+    }
+    const invite = gate.manifest.invites.find((entry) => entry.key === key);
+    const spent = gate.spentInvites.some((entry) => entry.key === key);
+    return invite !== undefined && !spent && now < invite.expiresAt ? "invite" : undefined;
+  }
+
+  async #chainAfter(version: number, gate: RelayGate | undefined): Promise<RelayManifest[]> {
+    if (gate === undefined || version >= gate.manifest.version) {
+      return [];
+    }
+    const snapshot = await this.#storage.load();
+    const chain: RelayManifest[] = [];
+    for (const manifest of snapshot.manifests.slice(version)) {
+      chain.push(await parseManifest(manifest));
+    }
+    return chain;
+  }
+
+  async #onPut(
+    session: Session,
+    put: Extract<ClientMessage, { type: "put" }>,
+    now: number,
+  ): Promise<void> {
+    const gate = this.#gate;
+    if (gate === undefined) {
+      this.#reject(session, null, "unknown project");
+      return;
+    }
+    const budget = this.#options.budget?.takeEnvelopes(put.envelopes.length, now) ?? true;
+    if (budget !== true) {
+      for (const envelope of put.envelopes) {
+        this.#busy(session, idOf(envelope), budget);
+      }
+      return;
+    }
+    if (!this.#projectBucket.take(put.envelopes.length, now)) {
+      for (const envelope of put.envelopes) {
+        this.#reject(session, idOf(envelope), "rate limited", false);
+      }
+      session.strikes += 1;
+      return;
+    }
+    const accepted: string[] = [];
+    const forwarded: { envelope: Envelope; keyRecord?: KeyRecord }[] = [];
+    const records = new Map<string, unknown[]>();
+    for (const record of put.keyRecords) {
+      const id = idOf(record);
+      if (id !== null) {
+        records.set(id, [...(records.get(id) ?? []), record]);
+      }
+    }
+    for (const value of put.envelopes) {
+      const result = await this.#acceptEnvelope(session, value, records, now);
+      if (typeof result === "string") {
+        this.#reject(session, idOf(value), result);
+        continue;
+      }
+      const { envelope, keyRecord, stored } = result;
+      accepted.push(envelope.eventId);
+      if (stored) {
+        forwarded.push(keyRecord === undefined ? { envelope } : { envelope, keyRecord });
+      }
+    }
+    if (accepted.length > 0) {
+      session.send({ type: "ack", eventIds: accepted });
+    }
+    if (forwarded.length > 0) {
+      const message: RelayMessage = {
+        type: "put",
+        envelopes: forwarded.map((item) => ({ ...item.envelope })),
+        keyRecords: forwarded.flatMap((item) =>
+          item.keyRecord === undefined ? [] : [{ ...item.keyRecord }],
+        ),
+      };
+      for (const other of this.#sessions) {
+        if (other !== session && other.joined) {
+          other.send(message);
+        }
+      }
+    }
+  }
+
+  /**
+   * The checks on one envelope (LLD-04): its size, its shape, an event ID not
+   * already stored, a valid key record with it, the project's storage limit,
+   * and `RelayGate.check`: a valid signature by a device or open invite key
+   * in the current manifest. The envelope and its key record are stored
+   * together or not at all, so the relay never acknowledges an event that
+   * no one could decrypt. Returns the reason on refusal. `stored` is true
+   * when this call stored something new, which is then forwarded.
+   */
+  async #acceptEnvelope(
+    session: Session,
+    value: unknown,
+    records: ReadonlyMap<string, readonly unknown[]>,
+    now: number,
+  ): Promise<{ envelope: Envelope; keyRecord?: KeyRecord; stored: boolean } | RejectReason> {
+    const length = JSON.stringify(value).length;
+    if (length > this.limits.maxEnvelopeLength) {
+      return "envelope too large";
+    }
+    let envelope: Envelope;
+    try {
+      envelope = await parseEnvelope(value);
+    } catch {
+      return "malformed";
+    }
+    if (envelope.project !== this.project) {
+      return "another project";
+    }
+    if (session.state.via === "invite" && envelope.device !== session.state.device) {
+      return "invite key may not do this";
+    }
+    const candidates = records.get(envelope.eventId) ?? [];
+    const hash = await envelopeHash(envelope);
+    const existing = await this.#storage.getEnvelope(envelope.eventId);
+    if (existing !== undefined) {
+      if (existing.hash !== hash) {
+        return "event already stored";
+      }
+      // The same envelope again, such as after a lost ack, is acknowledged.
+      // A key record the relay lacks for it is stored now.
+      const missing =
+        !(await this.#storage.isRetracted(envelope.eventId)) &&
+        (await this.#storage.getKeyRecord(hash)) === undefined;
+      const selected = missing ? await this.#selectKeyRecord(envelope, candidates) : undefined;
+      const record =
+        selected !== undefined &&
+        (await (this.#gate as RelayGate).checkKeyRecord(selected.record, existing.envelope))
+          ? selected
+          : undefined;
+      if (record === undefined || this.#usage + record.length > this.limits.maxProjectBytes) {
+        return { envelope: existing.envelope, stored: false };
+      }
+      await this.#storage.putKeyRecord(hash, record.record, record.length);
+      this.#usage += record.length;
+      return { envelope: existing.envelope, keyRecord: record.record, stored: true };
+    }
+    // Name the signer's problem before the key record's: neither check spends an invite.
+    const gate = this.#gate as RelayGate;
+    const listed =
+      gate.manifest.devices.includes(envelope.device) ||
+      gate.manifest.invites.some((entry) => entry.key === envelope.device);
+    if (!listed) {
+      return "signer is not in the manifest";
+    }
+    if (!(await verifyEnvelopeSignature(envelope))) {
+      return "signature does not verify";
+    }
+    const retracted = await this.#storage.isRetracted(envelope.eventId);
+    const record = retracted ? undefined : await this.#selectKeyRecord(envelope, candidates);
+    if (!retracted && record === undefined) {
+      return "key record refused";
+    }
+    if (this.#usage + length + (record?.length ?? 0) > this.limits.maxProjectBytes) {
+      return "project storage full";
+    }
+    const result = await gate.check(envelope, now);
+    if (!result.accepted) {
+      return result.reason;
+    }
+    if (record !== undefined && !(await gate.checkKeyRecord(record.record, envelope))) {
+      return "key record refused";
+    }
+    // Read the lists again after the await, before storing anything.
+    const devices = gate.manifest.devices;
+    if (result.via === "device" && !devices.includes(envelope.device)) {
+      return "signer is not in the manifest";
+    }
+    if (result.via === "invite") {
+      // Durable before the envelope is stored or forwarded, so a crash
+      // between the two can never let the invite work again.
+      await this.#storage.writeSpentInvites(gate.spentInvites);
+      await this.#storage.deleteBundle(result.bundle);
+    }
+    if ((await this.#storage.getEnvelope(envelope.eventId)) !== undefined) {
+      return "event already stored";
+    }
+    await this.#storage.putEnvelope({ envelope, hash }, length);
+    this.#usage += length;
+    if (record !== undefined && !(await this.#storage.isRetracted(envelope.eventId))) {
+      await this.#storage.putKeyRecord(hash, record.record, record.length);
+      this.#usage += record.length;
+    }
+    this.#index.add(envelope.author, envelope.eventId);
+    return record === undefined
+      ? { envelope, stored: true }
+      : { envelope, keyRecord: record.record, stored: true };
+  }
+
+  /**
+   * The first valid key record for an envelope: signed by the envelope's
+   * device, a device or invite key in the manifest, and matching its event,
+   * epoch, and key ID. Checks only; stores nothing.
+   */
+  async #selectKeyRecord(
+    envelope: Envelope,
+    candidates: readonly unknown[],
+  ): Promise<{ record: KeyRecord; length: number } | undefined> {
+    for (const value of candidates) {
+      let record: KeyRecord;
+      try {
+        record = await parseKeyRecord(value);
+      } catch {
+        continue;
+      }
+      const matches =
+        record.eventId === envelope.eventId &&
+        record.epoch === envelope.epoch &&
+        record.keyId === envelope.keyId &&
+        record.device === envelope.device;
+      const length = JSON.stringify(record).length;
+      if (!matches || length > this.limits.maxEnvelopeLength) {
+        continue;
+      }
+      // The gate's own check needs the accepted envelope and, for an invite,
+      // the spend; `#acceptEnvelope` runs it again once the envelope passed.
+      if (await verifyKeyRecord(record, this.project)) {
+        return { record, length };
+      }
+    }
+    return undefined;
+  }
+
+  async #onIds(session: Session, eventIds: readonly string[]): Promise<void> {
+    const missing: string[] = [];
+    for (const id of eventIds) {
+      if ((await this.#storage.getEnvelope(id)) === undefined) {
+        missing.push(id);
+      }
+    }
+    if (missing.length > 0) {
+      session.send({ type: "want", eventIds: missing });
+    }
+  }
+
+  async #onWant(session: Session, eventIds: readonly string[]): Promise<void> {
+    let envelopes: Record<string, unknown>[] = [];
+    let keyRecords: Record<string, unknown>[] = [];
+    let length = 0;
+    const flush = () => {
+      if (envelopes.length > 0) {
+        session.send({ type: "put", envelopes, keyRecords });
+      }
+      envelopes = [];
+      keyRecords = [];
+      length = 0;
+    };
+    for (const id of eventIds) {
+      const stored = await this.#storage.getEnvelope(id);
+      if (stored === undefined) {
+        continue;
+      }
+      const record = (await this.#storage.isRetracted(id))
+        ? undefined
+        : await this.#storage.getKeyRecord(stored.hash);
+      const size =
+        JSON.stringify(stored.envelope).length +
+        (record === undefined ? 0 : JSON.stringify(record).length);
+      if (envelopes.length >= MAX_PUT_ENVELOPES || length + size > MAX_MESSAGE_LENGTH / 2) {
+        flush();
+      }
+      envelopes.push({ ...stored.envelope });
+      if (record !== undefined) {
+        keyRecords.push({ ...record });
+      }
+      length += size;
+    }
+    flush();
+  }
+
+  async #onInvitePut(
+    session: Session,
+    bundle: Record<string, unknown>,
+    now: number,
+  ): Promise<void> {
+    const gate = this.#gate;
+    const id = typeof bundle.id === "string" ? bundle.id : undefined;
+    const length = JSON.stringify(bundle).length;
+    if (session.state.via !== "device") {
+      this.#reject(session, null, "invite key may not do this");
+      return;
+    }
+    const open = gate?.manifest.invites.find(
+      (entry) =>
+        entry.bundle === id &&
+        now < entry.expiresAt &&
+        !gate.spentInvites.some((spent) => spent.key === entry.key),
+    );
+    if (id === undefined || open === undefined || length > MAX_BUNDLE_LENGTH) {
+      this.#reject(session, null, "bundle refused");
+      return;
+    }
+    if (this.#usage + length > this.limits.maxProjectBytes) {
+      this.#reject(session, null, "project storage full");
+      return;
+    }
+    if ((await this.#storage.getBundle(id)) === undefined) {
+      await this.#storage.putBundle(id, bundle, length);
+      this.#usage += length;
+    }
+    session.send({ type: "invite", id, bundle });
+  }
+
+  async #onInviteGet(session: Session, id: string, now: number): Promise<void> {
+    const gate = this.#gate;
+    const open = gate?.manifest.invites.find(
+      (entry) =>
+        entry.bundle === id &&
+        now < entry.expiresAt &&
+        !gate.spentInvites.some((spent) => spent.key === entry.key),
+    );
+    const bundle = open === undefined ? undefined : await this.#storage.getBundle(id);
+    session.send({
+      type: "invite",
+      id,
+      bundle: bundle === undefined ? null : (bundle as Record<string, unknown>),
+    });
+  }
+
+  /**
+   * Deletes key records, for envelopes this relay stores that the session's
+   * own device signed. Other IDs are skipped, so a retract can never grow
+   * storage or delete another device's records. A retraction by the project
+   * creator of someone else's event reaches the relay when the author's
+   * device applies the `Retracted` event and sends its own retract.
+   */
+  async #onRetract(session: Session, eventIds: readonly string[]): Promise<void> {
+    if (session.state.via !== "device") {
+      this.#reject(session, null, "invite key may not do this");
+      return;
+    }
+    const done: string[] = [];
+    for (const id of eventIds) {
+      const stored = await this.#storage.getEnvelope(id);
+      if (stored !== undefined && stored.envelope.device === session.state.device) {
+        await this.#storage.retract(id);
+        done.push(id);
+      }
+    }
+    session.send({ type: "retracted", eventIds: done });
+  }
+}
+
+/** The event ID an untrusted envelope or key record claims, if it looks like one. */
+function idOf(value: Record<string, unknown>): string | null {
+  const id = value.eventId;
+  return typeof id === "string" && EVENT_ID_PATTERN.test(id) ? id : null;
+}

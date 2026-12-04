@@ -1,0 +1,270 @@
+// The sync protocol between a device and the relay (LLD-04): JSON messages
+// over one WebSocket per device, with binary fields as unpadded base64url.
+// Both sides parse every message with these schemas, so a malformed message
+// is refused before any of its fields is used.
+//
+// One connection serves one project, named in the URL path
+// (`/v1/projects/<project>`). The relay opens with a `challenge`; the device
+// signs it in `hello`, which proves it holds a key in the project's
+// manifest. After `hello`, the relay answers `need`, and the two exchange
+// `ids`, `want`, and `put` until each has every event; then the relay pushes
+// each accepted `put` to the project's other connections.
+
+import { z } from "zod";
+import { blake2b256, encodeFields, fromBase64Url, toBase64Url } from "../crypto/bytes.js";
+import { SIGN_PUBLIC_KEY_BYTES, SIGNATURE_BYTES, type SigningKeyPair } from "../crypto/keys.js";
+import { getSodium } from "../crypto/sodium.js";
+import { EVENT_ID_PATTERN, PROJECT_ID_PATTERN } from "../ids.js";
+import { BUCKET_PATTERN } from "./buckets.js";
+
+/** The URL path prefix of a project's connection. The project ID follows it. */
+export const PROJECT_PATH_PREFIX = "/v1/projects/";
+
+/** The largest message either side sends or accepts, in UTF-16 code units of JSON text. */
+export const MAX_MESSAGE_LENGTH = 1024 * 1024;
+/** The largest envelope the relay accepts, as JSON text. */
+export const MAX_ENVELOPE_LENGTH = 64 * 1024;
+/** The largest invite bundle the relay accepts, as JSON text. */
+export const MAX_BUNDLE_LENGTH = 64 * 1024;
+/** The most envelopes, or key records, in one `put`. */
+export const MAX_PUT_ENVELOPES = 100;
+/** The most event IDs in one `ids`, `want`, `ack`, or `retract`. */
+export const MAX_IDS_PER_MESSAGE = 5_000;
+/** The most buckets in one `hello` or `need`: 16 per author for 256 authors. */
+export const MAX_BUCKETS = 4_096;
+/** Random bytes in a challenge. */
+export const CHALLENGE_BYTES = 32;
+
+const HELLO_SIG_TAG = "commons/relay-hello/v1";
+
+/** Why the relay refused something. Shown to the person, so each one is plain words. */
+export const REJECT_REASONS = [
+  // From RelayGate (LLD-05).
+  "malformed",
+  "another project",
+  "signer is not in the manifest",
+  "invite already used",
+  "invite expired",
+  "invite is for another epoch",
+  "signature does not verify",
+  // From the relay.
+  "event already stored",
+  "envelope too large",
+  "project storage full",
+  "rate limited",
+  "key record refused",
+  "not joined",
+  "hello refused",
+  "unknown project",
+  "manifest refused",
+  "manifest gap",
+  "bundle refused",
+  "invite key may not do this",
+  "too many connections",
+  "relay project limit reached",
+  "relay busy",
+  "relay error",
+] as const;
+
+export type RejectReason = (typeof REJECT_REASONS)[number];
+
+/**
+ * Reasons that will not change if the device sends the same envelope again.
+ * The sync client drops such an envelope from its outbox; it keeps the
+ * others and sends them again later.
+ */
+export const PERMANENT_REJECTS: ReadonlySet<RejectReason> = new Set<RejectReason>([
+  "malformed",
+  "another project",
+  "signer is not in the manifest",
+  "invite already used",
+  "invite expired",
+  "invite is for another epoch",
+  "signature does not verify",
+  "event already stored",
+  "envelope too large",
+  "invite key may not do this",
+]);
+
+const eventId = z.string().regex(EVENT_ID_PATTERN);
+const eventIds = z.array(eventId).max(MAX_IDS_PER_MESSAGE);
+const projectId = z.string().regex(PROJECT_ID_PATTERN);
+const base64Url = z.string().regex(/^[A-Za-z0-9_-]+$/);
+const bucket = z.string().regex(BUCKET_PATTERN);
+const version = z.int().nonnegative();
+// Envelopes, key records, manifests, and bundles are checked by the crypto
+// module (LLD-05); here they only need to be objects.
+const object = z.record(z.string(), z.unknown());
+const buckets = z
+  .record(bucket, base64Url)
+  .refine((value) => Object.keys(value).length <= MAX_BUCKETS, "too many buckets");
+
+const put = z.strictObject({
+  type: z.literal("put"),
+  envelopes: z.array(object).max(MAX_PUT_ENVELOPES),
+  keyRecords: z.array(object).max(MAX_PUT_ENVELOPES),
+});
+const ids = z.strictObject({ type: z.literal("ids"), bucket, eventIds });
+const want = z.strictObject({ type: z.literal("want"), eventIds });
+const manifest = z.strictObject({ type: z.literal("manifest"), signed: object });
+
+const clientMessage = z.discriminatedUnion("type", [
+  z.strictObject({
+    type: z.literal("hello"),
+    project: projectId,
+    device: base64Url,
+    manifestVersion: version,
+    buckets,
+    sig: base64Url,
+  }),
+  ids,
+  want,
+  put,
+  manifest,
+  z.strictObject({ type: z.literal("invite.put"), bundle: object }),
+  z.strictObject({ type: z.literal("invite.get"), id: base64Url }),
+  z.strictObject({ type: z.literal("retract"), eventIds }),
+]);
+
+const relayMessage = z.discriminatedUnion("type", [
+  z.strictObject({
+    type: z.literal("challenge"),
+    nonce: base64Url,
+    manifestVersion: version,
+  }),
+  z.strictObject({
+    type: z.literal("need"),
+    buckets: z.array(bucket).max(MAX_BUCKETS),
+    via: z.enum(["device", "invite"]),
+  }),
+  ids,
+  want,
+  put,
+  z.strictObject({ type: z.literal("ack"), eventIds }),
+  // The answer to `retract`: the IDs whose key records the relay deleted.
+  z.strictObject({ type: z.literal("retracted"), eventIds }),
+  z.strictObject({
+    type: z.literal("reject"),
+    eventId: eventId.nullable(),
+    reason: z.enum(REJECT_REASONS),
+    manifestVersion: version.optional(),
+    /** With "relay busy": how long to wait before trying again, in ms. */
+    retryAfterMs: z.int().nonnegative().optional(),
+  }),
+  manifest,
+  z.strictObject({ type: z.literal("invite"), id: base64Url, bundle: object.nullable() }),
+]);
+
+export type ClientMessage = z.infer<typeof clientMessage>;
+export type RelayMessage = z.infer<typeof relayMessage>;
+export type HelloMessage = Extract<ClientMessage, { type: "hello" }>;
+export type PutMessage = z.infer<typeof put>;
+
+/** Thrown when a message is not JSON, too long, or does not match its schema. */
+export class ProtocolError extends Error {
+  override readonly name = "ProtocolError";
+}
+
+function parseWith<T>(schema: z.ZodType<T>, text: unknown): T {
+  if (typeof text !== "string") {
+    throw new ProtocolError("message must be text");
+  }
+  if (text.length > MAX_MESSAGE_LENGTH) {
+    throw new ProtocolError("message is too long");
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new ProtocolError("message is not JSON");
+  }
+  const result = schema.safeParse(value);
+  if (!result.success) {
+    // Names the first bad field's path only, never a value from the sender.
+    const path = result.error.issues[0]?.path.map(String).join(".") ?? "";
+    throw new ProtocolError(`message does not match the protocol at "${path}"`);
+  }
+  return result.data;
+}
+
+/** Parses a message a device sent. The relay calls this. */
+export function parseClientMessage(text: unknown): ClientMessage {
+  return parseWith(clientMessage, text);
+}
+
+/** Parses a message the relay sent. A device calls this. */
+export function parseRelayMessage(text: unknown): RelayMessage {
+  return parseWith(relayMessage, text);
+}
+
+/** Encodes a message. Both sides send only what this returns. */
+export function encodeMessage(message: ClientMessage | RelayMessage): string {
+  return JSON.stringify(message);
+}
+
+/** The WebSocket path of a project. */
+export function projectPath(project: string): string {
+  if (!PROJECT_ID_PATTERN.test(project)) {
+    throw new TypeError("not a project ID");
+  }
+  return `${PROJECT_PATH_PREFIX}${project}`;
+}
+
+/** The project ID in a request path, or undefined if the path is not a project's. */
+export function projectFromPath(path: string): string | undefined {
+  if (!path.startsWith(PROJECT_PATH_PREFIX)) {
+    return undefined;
+  }
+  const project = path.slice(PROJECT_PATH_PREFIX.length);
+  return PROJECT_ID_PATTERN.test(project) ? project : undefined;
+}
+
+/** A fresh random challenge nonce, base64url. */
+export async function newChallenge(): Promise<string> {
+  const sodium = await getSodium();
+  return toBase64Url(sodium.randombytes_buf(CHALLENGE_BYTES));
+}
+
+function helloDigest(project: string, device: string, nonce: string): Promise<Uint8Array> {
+  return blake2b256(encodeFields(HELLO_SIG_TAG, [project, device, nonce]));
+}
+
+/**
+ * Signs a challenge for `hello`, with the device key (or an invite key while
+ * joining). The signature binds the project and the relay's random nonce, so
+ * it is good for this connection only.
+ */
+export async function signHello(
+  project: string,
+  nonce: string,
+  signer: SigningKeyPair,
+): Promise<{ device: string; sig: string }> {
+  const sodium = await getSodium();
+  const device = await toBase64Url(signer.publicKey);
+  const sig = sodium.crypto_sign_detached(
+    await helloDigest(project, device, nonce),
+    signer.secretKey,
+  );
+  return { device, sig: await toBase64Url(sig) };
+}
+
+/** Whether `sig` is `device`'s signature over this project and nonce. Never throws. */
+export async function verifyHello(
+  project: string,
+  nonce: string,
+  device: string,
+  sig: string,
+): Promise<boolean> {
+  try {
+    const sodium = await getSodium();
+    const key = await fromBase64Url(device, "device", SIGN_PUBLIC_KEY_BYTES);
+    const signature = await fromBase64Url(sig, "sig", SIGNATURE_BYTES);
+    return sodium.crypto_sign_verify_detached(
+      signature,
+      await helloDigest(project, device, nonce),
+      key,
+    );
+  } catch {
+    return false;
+  }
+}

@@ -81,6 +81,36 @@
     },
     {
       "includes": [
+        "packages/relay-core/**",
+        "!packages/relay-core/**/*.test.ts",
+        "!packages/relay-core/**/test-support.ts",
+        "!packages/relay-core/*.config.ts"
+      ],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "noNodejsModules": "error"
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "apps/relay-worker/**",
+        "!apps/relay-worker/**/*.test.ts",
+        "!apps/relay-worker/scripts/**",
+        "!apps/relay-worker/*.config.ts"
+      ],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "noNodejsModules": "error"
+          }
+        }
+      }
+    },
+    {
+      "includes": [
         "apps/web/**",
         "!apps/web/**/*.test.ts",
         "!apps/web/**/*.test.tsx",
