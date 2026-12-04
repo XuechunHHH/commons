@@ -37,6 +37,18 @@ describe("canonicalJson", () => {
     expect(() => canonicalJson(value)).toThrow(CanonicalJsonError);
   });
 
+  it.each([
+    ["a lone high surrogate", "x\ud800"],
+    ["a lone low surrogate", "\udc00x"],
+    ["a lone surrogate in a key", { "k\ud800": 1 }],
+  ])("rejects %s, which is not valid Unicode", (_name, value) => {
+    expect(() => canonicalJson(value)).toThrow(CanonicalJsonError);
+  });
+
+  it("accepts a surrogate pair", () => {
+    expect(canonicalJson("\u{1F600}")).toBe(JSON.stringify("\u{1F600}"));
+  });
+
   it("names the path of a value it rejects", () => {
     expect(() => canonicalJson({ body: { items: [1, Number.NaN] } })).toThrow(
       "$.body.items[1]: NaN has no JSON form",

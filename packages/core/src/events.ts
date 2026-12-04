@@ -2,7 +2,7 @@
 // of these immutable events, and the graph is computed from them.
 
 import { z } from "zod";
-import { canonicalJson } from "./canonical.js";
+import { canonicalJson, isWellFormedString } from "./canonical.js";
 import { compareHlc, HLC_PATTERN, parseHlc } from "./clock.js";
 import { sha256Hex } from "./hash.js";
 import {
@@ -55,8 +55,11 @@ const memberId = z.string().regex(MEMBER_ID_PATTERN, "must be a member id");
 const entityId = z
   .string()
   .regex(EVENT_ID_PATTERN, "must be an event ID (64 lowercase hex digits)");
-const name = z.string().min(1).max(MAX_NAME_LENGTH);
-const text = z.string().min(1).max(MAX_TEXT_LENGTH);
+// Every free-text field must be valid Unicode, so both Relate builds store
+// it, and store it the same way.
+const unicode = z.string().refine(isWellFormedString, "must be valid Unicode (no lone surrogate)");
+const name = unicode.min(1).max(MAX_NAME_LENGTH);
+const text = unicode.min(1).max(MAX_TEXT_LENGTH);
 // Validation never transforms a value, because the event ID hashes exactly
 // what was received. So "not blank" is a check, not a trim.
 const nonBlankText = text.refine((value) => value.trim().length > 0, "must not be blank");
@@ -78,8 +81,7 @@ const bodies = {
   }),
   DecisionMade: z.strictObject({
     choice: nonBlankText,
-    reason: z
-      .string()
+    reason: unicode
       .max(MAX_TEXT_LENGTH)
       .refine((value) => value.trim().length > 0, "a decision needs a non-empty reason"),
     supersedes: entityId.optional(),
@@ -118,7 +120,7 @@ function variant<K extends keyof typeof bodies>(kind: K) {
     agent: z.string().regex(AGENT_ID_PATTERN, "must be an agent name").optional(),
     hlc: z.string().regex(HLC_PATTERN, "must be a hybrid logical clock value"),
     body: bodies[kind],
-    sig: z.string().min(1).max(MAX_SIG_LENGTH).optional(),
+    sig: unicode.min(1).max(MAX_SIG_LENGTH).optional(),
   });
 }
 

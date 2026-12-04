@@ -329,6 +329,22 @@ describe.each(STORE_BUILDS)("Projector on the $name build", ({ open }) => {
     ]);
   });
 
+  it("stores text outside the Basic Multilingual Plane, and refuses a lone surrogate", async () => {
+    const { store, projector } = await setup(open);
+    const fact = makeEvent("FactAdded", {
+      text: "Ship it \u{1F680}",
+      sources: [{ kind: "file", ref: "notes/\u{1F4DD}.md" }],
+    });
+    await projector.apply(fact);
+    expect(await store.run("MATCH (s:Source) RETURN s.ref AS ref")).toEqual([
+      { ref: "notes/\u{1F4DD}.md" },
+    ]);
+    const before = await projector.dump();
+    const broken = { ...fact, body: { ...fact.body, text: "broken \ud800" } };
+    await expect(projector.apply(broken)).rejects.toThrow(/body\.text: must be valid Unicode/);
+    expect(await projector.dump()).toBe(before);
+  });
+
   it("rebuilds the same graph from the Event nodes", async () => {
     const { store, projector } = await setup(open);
     const task = await makeEventWithId("TaskCreated", { title: "Parser speed" });

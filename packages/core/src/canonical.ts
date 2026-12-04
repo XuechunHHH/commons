@@ -13,6 +13,16 @@ export type JsonValue =
   | JsonValue[]
   | { [key: string]: JsonValue };
 
+// A UTF-16 surrogate without its pair. Such a string is not valid Unicode,
+// I-JSON (which RFC 8785 requires) forbids it, and the Relate builds disagree
+// on it: Node.js stores U+FFFD, WebAssembly rejects the statement.
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+/** Whether a string is well-formed UTF-16, with no lone surrogate. */
+export function isWellFormedString(value: string): boolean {
+  return !LONE_SURROGATE.test(value);
+}
+
 /** Thrown when a value has no canonical JSON form. */
 export class CanonicalJsonError extends Error {
   override readonly name = "CanonicalJsonError";
@@ -37,7 +47,7 @@ function encode(value: unknown, path: string): string {
     case "boolean":
       return value ? "true" : "false";
     case "string":
-      return JSON.stringify(value);
+      return encodeString(value, path);
     case "number":
       if (!Number.isFinite(value)) {
         throw new CanonicalJsonError(`${path}: ${value} has no JSON form`);
@@ -48,6 +58,13 @@ function encode(value: unknown, path: string): string {
     default:
       throw new CanonicalJsonError(`${path}: a ${typeof value} has no JSON form`);
   }
+}
+
+function encodeString(value: string, path: string): string {
+  if (!isWellFormedString(value)) {
+    throw new CanonicalJsonError(`${path}: a string with a lone surrogate has no canonical form`);
+  }
+  return JSON.stringify(value);
 }
 
 function encodeArray(items: readonly unknown[], path: string): string {
@@ -71,7 +88,7 @@ function encodeObject(value: object, path: string): string {
   for (const key of Object.keys(record).sort()) {
     const member = record[key];
     if (member !== undefined) {
-      parts.push(`${JSON.stringify(key)}:${encode(member, `${path}.${key}`)}`);
+      parts.push(`${encodeString(key, path)}:${encode(member, `${path}.${key}`)}`);
     }
   }
   return `{${parts.join(",")}}`;

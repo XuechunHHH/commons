@@ -158,6 +158,13 @@ describe("parseEvent", () => {
     ]);
   });
 
+  it("refuses text with a lone surrogate", () => {
+    const event = makeEvent("FactAdded", { text: "x", sources: [{ kind: "file", ref: "a" }] });
+    expect(
+      issuesOf(withBody(event, { text: "x", sources: [{ kind: "file", ref: "r\ud800" }] })),
+    ).toEqual(["body.sources.0.ref: must be valid Unicode (no lone surrogate)"]);
+  });
+
   it("names each wrong field", () => {
     const event = makeEvent("TaskCreated", { title: "x" });
     expect(issuesOf({ ...event, v: 2, project: "has space", hlc: "now" })).toEqual([
