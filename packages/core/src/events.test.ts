@@ -147,6 +147,17 @@ describe("parseEvent", () => {
     ]);
   });
 
+  it("reports a malformed clock as a field issue, with the other issues", () => {
+    const event = makeEvent("TaskCreated", { title: "x" });
+    expect(issuesOf({ ...event, hlc: "now" })).toEqual([
+      "hlc: must be a hybrid logical clock value",
+    ]);
+    expect(issuesOf({ ...event, hlc: "now", body: { title: "" } })).toEqual([
+      "hlc: must be a hybrid logical clock value",
+      "body.title: Too small: expected string to have >=1 characters",
+    ]);
+  });
+
   it("names each wrong field", () => {
     const event = makeEvent("TaskCreated", { title: "x" });
     expect(issuesOf({ ...event, v: 2, project: "has space", hlc: "now" })).toEqual([

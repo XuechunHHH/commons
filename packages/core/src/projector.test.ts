@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { eventId } from "./events.js";
+import { eventId, eventIdText } from "./events.js";
 import { EventIntegrityError, ProjectMismatchError, Projector } from "./projector.js";
 import type { GraphStore } from "./store.js";
 import {
@@ -312,6 +312,21 @@ describe.each(STORE_BUILDS)("Projector on the $name build", ({ open }) => {
     const before = await projector.dump();
     expect(await projector.apply(task.event)).toEqual({ applied: [], skipped: [task.id] });
     expect(await projector.dump()).toBe(before);
+  });
+
+  it("builds the same graph from copies of one event with different signatures", async () => {
+    const event = makeEvent("TaskCreated", { title: "Parser speed" });
+    const first = await setup(open);
+    const second = await setup(open);
+    await first.projector.apply({ ...event, sig: "sig-b" });
+    await first.projector.apply({ ...event, sig: "sig-a" });
+    await second.projector.apply({ ...event, sig: "sig-a" });
+    await second.projector.apply(event);
+    await second.projector.apply({ ...event, sig: "sig-b" });
+    expect(await second.projector.dump()).toBe(await first.projector.dump());
+    expect(await first.store.run("MATCH (e:Event) RETURN e.sig AS sig, e.json AS json")).toEqual([
+      { sig: "sig-a", json: eventIdText(event) },
+    ]);
   });
 
   it("rebuilds the same graph from the Event nodes", async () => {

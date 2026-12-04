@@ -29,6 +29,9 @@ const operation = fc.record({
   ms: fc.nat({ max: 20 }),
   counter: fc.nat({ max: 2 }),
   agent: fc.option(fc.constantFrom("claude", "codex"), { nil: undefined }),
+  // Extra copies of the event with these signatures. The ID leaves out sig,
+  // so the copies are the same event, and must not change the graph.
+  sigs: fc.uniqueArray(fc.constantFrom("sig-a", "sig-b", "sig-c"), { maxLength: 2 }),
   op: fc.oneof(
     fc.record({
       k: fc.constant("member"),
@@ -96,7 +99,7 @@ function withoutUndefined<T extends object>(value: T): T {
 async function materialize(operations: Operation[]): Promise<Event[]> {
   const pools: Pools = { fact: [], decision: [], workItem: [], task: [], claim: [], any: [] };
   const events: Event[] = [];
-  for (const { author, ms, counter, agent, op } of operations) {
+  for (const { author, ms, counter, agent, sigs, op } of operations) {
     const options = { author, ms: TEST_EPOCH_MS + ms, counter, agent };
     let made: { event: Event; id: string };
     let pool: keyof Pools | undefined;
@@ -207,6 +210,9 @@ async function materialize(operations: Operation[]): Promise<Event[]> {
     }
     pools.any.push(made.id);
     events.push(made.event);
+    for (const sig of sigs) {
+      events.push({ ...made.event, sig });
+    }
   }
   return events;
 }

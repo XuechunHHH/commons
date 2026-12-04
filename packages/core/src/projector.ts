@@ -10,6 +10,7 @@ import {
   type Event,
   type EventOf,
   eventId,
+  eventIdText,
   INITIAL_TASK_STATUS,
   parseEvent,
 } from "./events.js";
@@ -129,6 +130,11 @@ export class Projector {
    * are applied in clock order, in one transaction. An event the store
    * already holds is skipped.
    *
+   * The Event node's `json` is the text the ID hashes, without `sig`. Copies
+   * of one event can carry different signatures, so the node keeps the
+   * smallest `sig` seen, which is the same whatever order copies arrive in.
+   * LLD-05 decides which signatures are valid.
+   *
    * Each event's effects are written before its Event node, so on a store
    * without transactions, a call that fails halfway is finished by applying
    * the same events again.
@@ -144,6 +150,7 @@ export class Projector {
             id,
           });
           if (Number(seen[0]?.n ?? 0) > 0) {
+            await keepSmallestSig(run, event, id);
             result.skipped.push(id);
             continue;
           }
@@ -152,8 +159,9 @@ export class Projector {
             id,
             kind: event.kind,
             hlc: event.hlc,
-            json: canonicalJson(event),
+            json: eventIdText(event),
           });
+          await keepSmallestSig(run, event, id);
           result.applied.push(id);
         }
         return result;
@@ -300,7 +308,12 @@ export class Projector {
     const byId = new Map<string, StoredEvent>();
     for (const event of events) {
       const id = await eventId(event);
-      byId.set(id, { event, id });
+      const earlier = byId.get(id);
+      // Copies of one event in one call: keep the smallest signature, as the
+      // store does across calls.
+      if (earlier === undefined || isSmallerSig(event.sig, earlier.event.sig)) {
+        byId.set(id, { event, id });
+      }
     }
     return [...byId.values()].sort((a, b) =>
       compareEventOrder({ hlc: a.event.hlc, id: a.id }, { hlc: b.event.hlc, id: b.id }),
@@ -341,6 +354,23 @@ function sortCanonical<T>(items: T[]): T[] {
     .map((item) => ({ item, text: canonicalJson(item) }))
     .sort((a, b) => compareStrings(a.text, b.text))
     .map(({ item }) => item);
+}
+
+// Whether signature `a` should replace `b`: any signature beats none.
+function isSmallerSig(a: string | undefined, b: string | undefined): boolean {
+  return a !== undefined && (b === undefined || a < b);
+}
+
+// Keeps the smallest signature among the copies of one event, so the stored
+// value does not depend on which copy arrived first.
+async function keepSmallestSig(run: GraphRun, event: Event, id: string): Promise<void> {
+  if (event.sig === undefined) {
+    return;
+  }
+  await run(
+    `MATCH (e:${LABELS.event} {id: $id}) WHERE e.sig IS NULL OR $sig < e.sig SET e.sig = $sig`,
+    { id, sig: event.sig },
+  );
 }
 
 // Writes the graph effects of one event. Every statement is safe to repeat.

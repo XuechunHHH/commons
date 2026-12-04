@@ -138,6 +138,11 @@ export const eventSchema = z
     variant("Retracted"),
   ])
   .superRefine((event, context) => {
+    // zod runs this even when the hlc regex already failed. That issue is
+    // reported, so there is nothing more to check here.
+    if (!HLC_PATTERN.test(event.hlc)) {
+      return;
+    }
     const clock = parseHlc(event.hlc);
     if (clock.member !== event.author) {
       context.addIssue({
