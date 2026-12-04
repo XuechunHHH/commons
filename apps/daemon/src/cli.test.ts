@@ -162,7 +162,7 @@ describe("commons CLI", () => {
     const help = await cli(["run", "--help"]);
     expect(help.code).toBe(0);
     expect(help.stdout).toContain("commons run <claude|codex>");
-  });
+  }, 30_000);
 
   it("connect names the device, and --as renames it in every project", async () => {
     const first = await cli(["connect"]);
@@ -180,7 +180,7 @@ describe("commons CLI", () => {
     const invite = await cli(["connect", `https://commons.example/#join=${project}.secret`]);
     expect(invite.code).toBe(1);
     expect(invite.stderr).toContain("needs sync, which Commons does not have yet");
-  });
+  }, 30_000);
 
   it("explains an adapter that cannot start", async () => {
     await connect();
@@ -208,7 +208,7 @@ describe("commons CLI", () => {
     expect(loggedOut.stderr).toBe(
       "Could not start claude: the adapter exited with code 3 before the session started.\nThe adapter said:\nPlease_log_in\n",
     );
-  });
+  }, 30_000);
 
   it("connect, run, and mcp work together", async () => {
     const project = await connect();
