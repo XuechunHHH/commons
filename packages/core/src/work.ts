@@ -38,7 +38,11 @@ export {
 } from "./templates/builtin.js";
 export { TEMPLATE_LINK_PARAM, templateFromLink, templateLink } from "./templates/link.js";
 export {
+  DEFAULT_PERMISSION_BUDGET_MS,
+  type DecideOptions,
   decidePermission,
+  type FailClosedReason,
+  MAX_REQUEST_PATH_LENGTH,
   MAX_REQUEST_PATHS,
   MAX_REQUEST_TEXT_LENGTH,
   type PermissionDecision,

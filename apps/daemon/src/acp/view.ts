@@ -29,12 +29,17 @@ export type ToolRow = {
   locations: { path: string; line: number | null }[];
   diffs: { path: string; added: number; removed: number }[];
   output: string;
+  /** The tool's raw input, as the agent last sent it. */
+  input?: unknown;
 };
 
 /** A permission card, and how it was answered. */
 export type PermissionCard = {
   id: string;
   title: string;
+  /** The command the agent wants to run, from its raw input, not its title. */
+  command?: string;
+  paths?: string[];
   options: { id: string; name: string; kind: string }[];
   answer?: { optionId: string | null; by: "rule" | "person" | "cancelled"; rule?: string };
 };
@@ -218,6 +223,9 @@ export class SessionView {
     const name = update.name ?? undefined;
     if (name?.startsWith(COMMONS_TOOL_PREFIX) || row.title.startsWith(COMMONS_TOOL_PREFIX)) {
       row.memory = true;
+    }
+    if (update.rawInput !== undefined) {
+      row.input = update.rawInput;
     }
     if (update.locations !== undefined && update.locations !== null) {
       row.locations = update.locations.map((location) => ({

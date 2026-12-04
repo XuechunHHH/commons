@@ -45,8 +45,8 @@ Some changes are hard to undo or affect people outside the repo. Ask the owner, 
   2. Run `npm run check:history`. It checks everything that any ref reaches: the metadata of every commit, the text of every file in every commit (so a term added and later removed is found), every annotated tag message, and every branch, tag, and other ref name. It skips binary files. It reads the denylist the same way as the denylist check, fails when it finds none, and prints ref numbers, short commit and object SHAs, and denylist line numbers, never a term or a path. `git log --all --find-object=<sha>` finds the commits that hold an object.
   3. Fix every finding first. A finding in old history means rewriting history, which needs the owner's yes.
   4. Review by hand what the scan does not cover: binary files, pull request titles, bodies, and comments, issues, and releases;
-- adding a dependency that is not MIT, Apache-2.0, BSD, or ISC licensed;
-- adding a dependency that needs an install script, because `.npmrc` sets `ignore-scripts=true`;
+- adding a dependency that is not MIT, Apache-2.0, BSD, 0BSD, or ISC licensed;
+- adding a dependency that needs an install script, because `.npmrc` sets `ignore-scripts=true`. The owner has approved one exception: `protobufjs`, which `onnxruntime-web` pulls in. It declares an install script, which never runs because of that setting;
 - replacing Relate or adding a second database;
 - changing the encryption design;
 - changing a tenet;
@@ -106,4 +106,6 @@ Every pull request states the highest level it reached.
 
 ## Decisions
 
+- 0BSD is an allowed license, like MIT (owner decision). `tslib`, which the AWS SDK uses, is 0BSD.
+- `protobufjs` may declare an install script, as the one exception to the rule above (owner decision). `.npmrc` keeps `ignore-scripts=true`, so the script never runs.
 - TypeScript 7 ships only the native compiler, without the JavaScript compiler API. A tool that needs that API gets an aliased `typescript5` dev dependency.

@@ -8,12 +8,21 @@ import { EventWriter } from "./event-writer.js";
 import { type CommonsHome, readJsonFile, writePrivateJson } from "./home.js";
 import type { DeviceIdentity } from "./identity.js";
 import { type BriefCursors, ProjectMemory } from "./memory.js";
+import { isRunning } from "./processes.js";
 import type { ProjectSettings } from "./project.js";
 
 /** Thrown when another process holds the project's store open. */
 export class StoreBusyError extends Error {
   override readonly name = "StoreBusyError";
 }
+
+/** Thrown when the store cannot be opened for another reason, such as a damaged file. */
+export class StoreOpenError extends Error {
+  override readonly name = "StoreOpenError";
+}
+
+// The message Relate 1.5.0 gives when another process holds the file.
+const RELATE_LOCKED_MESSAGE = "internal error";
 
 /** An open project: its memory, and a way to flush the store to disk. */
 export type OpenProject = {
@@ -32,16 +41,32 @@ export async function openProject(options: {
 }): Promise<OpenProject> {
   const file = options.file ?? options.home.storeFile(options.settings.id);
   let database: Database;
+  let connection: ReturnType<Database["connect"]>;
   try {
     database = Database.open(file);
+    connection = database.connect();
     // The open is lazy; the first statement fails if another process holds the file.
-    database.connect().query("RETURN 1 AS ok");
+    connection.query("RETURN 1 AS ok");
   } catch (error) {
-    throw new StoreBusyError(
-      `Could not open ${file}. Another Commons process may hold it open: ${(error as Error).message}`,
+    const message = (error as Error).message;
+    const host = await readJsonFile(options.home.socketTokenFile(options.settings.id)).catch(
+      () => undefined,
     );
+    const hostPid = (host as { pid?: unknown } | undefined)?.pid;
+    // Relate 1.5.0 reports a held file, a damaged file, and an unreadable
+    // file all as "internal error", so the message names every cause unless
+    // a running host shows the file is held.
+    if (typeof hostPid === "number" && isRunning(hostPid)) {
+      throw new StoreBusyError(`Another Commons process (pid ${hostPid}) holds ${file} open.`);
+    }
+    if (message === RELATE_LOCKED_MESSAGE) {
+      throw new StoreBusyError(
+        `Could not open ${file}. Another Commons process may be opening it, or the file is damaged or unreadable.`,
+      );
+    }
+    throw new StoreOpenError(`Could not open ${file}: ${message}`);
   }
-  const store = relateNodeStore(database.connect());
+  const store = relateNodeStore(connection);
   const projector = await Projector.open(store, {
     project: options.settings.id,
     creator: options.settings.creator,

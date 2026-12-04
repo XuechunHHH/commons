@@ -14,12 +14,13 @@
 // - Preflights get `Access-Control-Allow-Private-Network: true` for the
 //   allowed origins only (Private Network Access).
 
-import { randomBytes, randomInt } from "node:crypto";
+import { randomInt } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { type WebSocket, WebSocketServer } from "ws";
 import { type CommonsHome, readJsonFile, writePrivateJson } from "./home.js";
-import { sameSecret } from "./host.js";
+import { isRunning } from "./processes.js";
+import { randomToken, sameSecret } from "./tokens.js";
 
 /** The only address the live view binds. */
 export const LIVE_HOST = "127.0.0.1";
@@ -30,16 +31,24 @@ export const WEB_ORIGIN_ENV = "COMMONS_WEB_ORIGIN";
 /** How long a new connection has to authenticate. */
 export const AUTH_TIMEOUT_MS = 5_000;
 
-/** Wrong pairing codes allowed before the code is replaced. */
+/** Wrong pairing codes allowed before pairing pauses. */
 export const MAX_PAIRING_ATTEMPTS = 5;
 
+/** How long pairing pauses the first time; each later pause is twice as long. */
+export const PAIRING_LOCKOUT_MS = 30_000;
+
+/** The longest pairing pause. */
+export const MAX_PAIRING_LOCKOUT_MS = 60 * 60 * 1000;
+
+/** Connections allowed at once that have not authenticated yet. */
+export const MAX_PENDING_CONNECTIONS = 8;
+
 /** WebSocket close codes the server uses. */
-export const CLOSE_CODES = { unauthorized: 4401, badMessage: 4400 } as const;
+export const CLOSE_CODES = { unauthorized: 4401, badMessage: 4400, tooMany: 4429 } as const;
 
 /** The longest message a client may send. */
 const MAX_CLIENT_MESSAGE_BYTES = 16 * 1024;
 
-const TOKEN_BYTES = 32;
 // No 0, O, 1, I, or L, so a code read off a terminal is typed correctly.
 const PAIRING_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const PAIRING_LENGTH = 8;
@@ -55,8 +64,12 @@ export type LiveServerOptions = {
   home: CommonsHome;
   /** Allowed browser origins besides http://127.0.0.1 on any port. */
   webOrigins?: readonly string[];
-  /** Called with each new pairing code, to show it in the terminal. */
-  onPairingCode: (code: string) => void;
+  /** Called with each new pairing code and the port, to show them in the terminal. */
+  onPairingCode: (code: string, port: number) => void;
+  /** Called once when wrong pairing codes pause pairing, with the pause in milliseconds. */
+  onPairingPaused?: (ms: number) => void;
+  /** The clock, for tests. */
+  now?: () => number;
   /** Messages a paired client sends after authenticating. */
   onMessage?: (message: LiveClientMessage) => void;
   /** The first messages a newly authenticated client gets, such as the view so far. */
@@ -81,6 +94,9 @@ export class LiveServer {
   readonly #options: LiveServerOptions;
   #pairingCode = "";
   #pairingAttempts = 0;
+  #pairingPausedUntil = 0;
+  #lockouts = 0;
+  #pending = 0;
 
   private constructor(
     port: number,
@@ -98,7 +114,7 @@ export class LiveServer {
 
   /** Starts the server on 127.0.0.1 and a random port, and writes live.json. */
   static async start(options: LiveServerOptions): Promise<LiveServer> {
-    const token = randomBytes(TOKEN_BYTES).toString("base64url");
+    const token = randomToken();
     const http = createServer();
     const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_CLIENT_MESSAGE_BYTES });
     await new Promise<void>((resolve, reject) => {
@@ -190,13 +206,27 @@ export class LiveServer {
   }
 
   #onConnection(ws: WebSocket): void {
+    // Unauthenticated connections are capped, so a flood cannot crowd out the web app.
+    if (this.#pending >= MAX_PENDING_CONNECTIONS) {
+      ws.close(CLOSE_CODES.tooMany, "too many connections");
+      return;
+    }
+    this.#pending += 1;
     let authenticated = false;
+    let counted = true;
+    const uncount = () => {
+      if (counted) {
+        counted = false;
+        this.#pending -= 1;
+      }
+    };
     const timer = setTimeout(
       () => ws.close(CLOSE_CODES.unauthorized, "unauthorized"),
       AUTH_TIMEOUT_MS,
     );
     ws.on("close", () => {
       clearTimeout(timer);
+      uncount();
       this.#clients.delete(ws);
     });
     ws.on("error", () => ws.terminate());
@@ -220,7 +250,7 @@ export class LiveServer {
       } else if (message.type === "pair") {
         authenticated = this.#tryPairingCode(message.code);
         if (authenticated) {
-          sessionToken = randomBytes(TOKEN_BYTES).toString("base64url");
+          sessionToken = randomToken();
           this.#sessionTokens.add(sessionToken);
         }
       }
@@ -229,6 +259,7 @@ export class LiveServer {
         return;
       }
       clearTimeout(timer);
+      uncount();
       this.#clients.add(ws);
       ws.send(
         JSON.stringify({
@@ -242,14 +273,25 @@ export class LiveServer {
     });
   }
 
+  // After MAX_PAIRING_ATTEMPTS wrong codes, pairing pauses, for twice as long
+  // each time. The code stays the same, so wrong guesses never print a new one.
   #tryPairingCode(code: string): boolean {
+    const now = (this.#options.now ?? Date.now)();
+    if (now < this.#pairingPausedUntil) {
+      return false;
+    }
     if (sameSecret(code.toUpperCase(), this.#pairingCode)) {
+      this.#lockouts = 0;
       this.#newPairingCode();
       return true;
     }
     this.#pairingAttempts += 1;
     if (this.#pairingAttempts >= MAX_PAIRING_ATTEMPTS) {
-      this.#newPairingCode();
+      const pause = Math.min(PAIRING_LOCKOUT_MS * 2 ** this.#lockouts, MAX_PAIRING_LOCKOUT_MS);
+      this.#lockouts += 1;
+      this.#pairingAttempts = 0;
+      this.#pairingPausedUntil = now + pause;
+      this.#options.onPairingPaused?.(pause);
     }
     return false;
   }
@@ -261,7 +303,7 @@ export class LiveServer {
     }
     this.#pairingCode = code;
     this.#pairingAttempts = 0;
-    this.#options.onPairingCode(code);
+    this.#options.onPairingCode(code, this.port);
   }
 
   async #writeLiveFile(): Promise<void> {
@@ -284,15 +326,6 @@ async function updateLiveFile(
   const value = (await readJsonFile(home.liveFile)) as { sessions?: LiveFileEntry[] } | undefined;
   const sessions = Array.isArray(value?.sessions) ? value.sessions : [];
   await writePrivateJson(home.liveFile, { sessions: change(sessions) });
-}
-
-function isRunning(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 function parseClientMessage(text: string): LiveClientMessage | undefined {

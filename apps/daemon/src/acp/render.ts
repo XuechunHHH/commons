@@ -1,7 +1,8 @@
 // Renders view events as terminal text. Thinking stays collapsed to one line
 // per turn, unless the person asked to see it.
 
-import type { ToolRow, ViewEvent } from "./view.js";
+import { MCP_SERVER_NAME } from "../mcp.js";
+import { COMMONS_TOOL_PREFIX, type ToolRow, type ViewEvent } from "./view.js";
 
 const STATUS_MARKS: Record<string, string> = {
   pending: "...",
@@ -16,6 +17,74 @@ const PLAN_MARKS: Record<string, string> = {
   completed: "[x]",
 };
 
+const ESC = 0x1b;
+const BEL = 0x07;
+const C1_CSI = 0x9b;
+
+// The index after a CSI sequence's final byte (0x40 to 0x7e), from `start`.
+function endOfCsi(text: string, start: number): number {
+  let index = start;
+  while (index < text.length) {
+    const code = text.charCodeAt(index);
+    index += 1;
+    if (code >= 0x40 && code <= 0x7e) {
+      break;
+    }
+  }
+  return index;
+}
+
+// The index after an OSC sequence, which ends with BEL or ESC \.
+function endOfOsc(text: string, start: number): number {
+  let index = start;
+  while (index < text.length) {
+    const code = text.charCodeAt(index);
+    if (code === BEL) {
+      return index + 1;
+    }
+    if (code === ESC) {
+      return text[index + 1] === "\\" ? index + 2 : index;
+    }
+    index += 1;
+  }
+  return index;
+}
+
+/**
+ * Text from the agent made safe for a terminal. An agent controls tool
+ * titles, commands, and messages, so escape sequences in them could hide or
+ * rewrite what a permission card shows, or write to the clipboard. Escape
+ * sequences are removed, and other control characters (carriage return
+ * included, which could overwrite a line) are shown as `?`. Newlines and
+ * tabs stay.
+ */
+export function terminalSafe(text: string): string {
+  let result = "";
+  let index = 0;
+  while (index < text.length) {
+    const code = text.charCodeAt(index);
+    if (code === ESC) {
+      const next = text[index + 1];
+      index =
+        next === "["
+          ? endOfCsi(text, index + 2)
+          : next === "]"
+            ? endOfOsc(text, index + 2)
+            : index + 2;
+      continue;
+    }
+    if (code === C1_CSI) {
+      index = endOfCsi(text, index + 1);
+      continue;
+    }
+    const control =
+      (code < 0x20 && code !== 0x0a && code !== 0x09) || (code >= 0x7f && code <= 0x9f);
+    result += control ? "?" : text.charAt(index);
+    index += 1;
+  }
+  return result;
+}
+
 export class TerminalRenderer {
   readonly #write: (text: string) => void;
   readonly #showThinking: boolean;
@@ -25,7 +94,7 @@ export class TerminalRenderer {
   readonly #toolLines = new Map<string, string>();
 
   constructor(write: (text: string) => void, options: { showThinking?: boolean } = {}) {
-    this.#write = write;
+    this.#write = (text) => write(terminalSafe(text));
     this.#showThinking = options.showThinking ?? false;
   }
 
@@ -77,8 +146,12 @@ export class TerminalRenderer {
           return;
         }
         const option = event.card.options.find((candidate) => candidate.id === answer.optionId);
+        if (answer.by === "cancelled") {
+          this.#line(`  Permission for ${event.card.title}: cancelled`);
+          return;
+        }
         const by = answer.by === "rule" ? `rule "${answer.rule}"` : answer.by;
-        this.#line(`  Permission for ${event.card.title}: ${option?.name ?? "cancelled"} (${by})`);
+        this.#line(`  Permission for ${event.card.title}: ${option?.name ?? "no option"} (${by})`);
         return;
       }
       case "notice":
@@ -112,10 +185,14 @@ export class TerminalRenderer {
 export function toolLine(row: ToolRow): string {
   const mark = STATUS_MARKS[row.status] ?? "?  ";
   const kind = row.memory ? "memory" : row.kind;
+  // A Commons tool shows as "commons decide", not its raw MCP name.
+  const title = row.title.startsWith(COMMONS_TOOL_PREFIX)
+    ? `${MCP_SERVER_NAME} ${row.title.slice(COMMONS_TOOL_PREFIX.length)}`
+    : row.title;
   const location = row.locations[0];
   const where =
     location === undefined
       ? ""
       : `  ${location.path}${location.line === null ? "" : `:${location.line}`}`;
-  return `  ${mark} [${kind}] ${row.title}${where}`;
+  return `  ${mark} [${kind}] ${title}${where}`;
 }
