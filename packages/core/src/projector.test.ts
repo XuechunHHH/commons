@@ -1,17 +1,20 @@
 import { describe, expect, it } from "vitest";
 import { eventId, eventIdText } from "./events.js";
-import { EventIntegrityError, ProjectMismatchError, Projector } from "./projector.js";
+import { EventIntegrityError, Projector, TooManyEventsError } from "./projector.js";
 import type { GraphStore } from "./store.js";
 import {
   makeEvent,
   makeEventWithId,
   nodeMemoryStore,
   STORE_BUILDS,
+  TEST_CREATOR,
   TEST_EPOCH_MS,
   TEST_PROJECT,
+  wasmMemoryStore,
 } from "./test-support.js";
 
 const HOUR_MS = 60 * 60 * 1000;
+const OTHER_ID = "a".repeat(64);
 
 function source(ref: string) {
   return [{ kind: "file" as const, ref }];
@@ -19,23 +22,52 @@ function source(ref: string) {
 
 async function setup(open: () => GraphStore = nodeMemoryStore) {
   const store = open();
-  const projector = await Projector.open(store, TEST_PROJECT);
+  const projector = await Projector.open(store, { project: TEST_PROJECT, creator: TEST_CREATOR });
   return { store, projector };
 }
 
 describe.each(STORE_BUILDS)("Projector on the $name build", ({ open }) => {
-  it("adds a member, and the latest name wins", async () => {
+  it("keeps the member name with the latest clock, even when it arrives first", async () => {
     const { store, projector } = await setup(open);
-    await projector.apply([
-      makeEvent("MemberAdded", { member: "bob", name: "Robert" }, { ms: TEST_EPOCH_MS + 1 }),
-      makeEvent("MemberAdded", { member: "bob", name: "Bob" }, { ms: TEST_EPOCH_MS }),
+    await projector.apply(
+      makeEvent(
+        "MemberAdded",
+        { member: "bob", name: "Robert" },
+        { author: "bob", ms: TEST_EPOCH_MS + 1 },
+      ),
+    );
+    await projector.apply(
+      makeEvent("MemberAdded", { member: "bob", name: "Bob" }, { author: "bob" }),
+    );
+    expect(await store.run("MATCH (m:Member {key: 'bob'}) RETURN m.name AS name")).toEqual([
+      { name: "Robert" },
     ]);
-    const rows = await store.run("MATCH (m:Member {key: 'bob'}) RETURN m.name AS name");
-    expect(rows).toEqual([{ name: "Robert" }]);
   });
 
-  it("adds a fact with its author, sources, entities, task, and contradiction", async () => {
+  it("lets only the member or the project creator name a member", async () => {
     const { store, projector } = await setup(open);
+    const byCreator = makeEvent("MemberAdded", { member: "bob", name: "Bob" });
+    const byOther = makeEvent(
+      "MemberAdded",
+      { member: TEST_CREATOR, name: "renamed" },
+      { author: "mallory", ms: TEST_EPOCH_MS + 1 },
+    );
+    const result = await projector.apply([byCreator, byOther]);
+    expect(result.outcomes).toEqual([
+      { status: "applied", id: await eventId(byCreator) },
+      {
+        status: "rejected",
+        id: await eventId(byOther),
+        reason: "only the member or the project creator may name a member",
+      },
+    ]);
+    expect(
+      await store.run("MATCH (m:Member) WHERE m.name IS NOT NULL RETURN m.key AS key"),
+    ).toEqual([{ key: "bob" }]);
+  });
+
+  it("adds a fact with its sources, entities, task, contradiction, scope, and estimate", async () => {
+    const { projector } = await setup(open);
     const task = await makeEventWithId("TaskCreated", { title: "Parser speed" });
     const other = await makeEventWithId("FactAdded", {
       text: "Rounding is per line",
@@ -52,33 +84,38 @@ describe.each(STORE_BUILDS)("Projector on the $name build", ({ open }) => {
         about: ["tax", "rounding"],
         task: task.id,
         contradicts: [other.id],
+        scope: "project",
+        estimate: true,
       },
       { agent: "claude" },
     );
     await projector.apply([task.event, other.event, fact.event]);
-    const [row] = await store.run(
-      "MATCH (f:Fact {id: $id})-[:BY]->(m:Member) " +
-        "MATCH (f)-[:LEARNED_WHILE]->(t:Task) " +
-        "MATCH (f)-[:CONTRADICTS]->(o:Fact) " +
-        "RETURN f.text AS text, f.agent AS agent, f.at AS at, m.key AS author, " +
-        "t.id AS task, o.id AS other, " +
-        "COUNT { (f)-[:SOURCED_FROM]->(:Source) } AS sources, " +
-        "COUNT { (f)-[:ABOUT]->(:Entity) } AS entities",
-      { id: fact.id },
-    );
-    expect(row).toEqual({
+    const facts = await projector.facts();
+    expect(facts.find((view) => view.id === fact.id)).toEqual({
+      id: fact.id,
       text: "Rounding is per invoice",
+      author: TEST_CREATOR,
       agent: "claude",
       at: TEST_EPOCH_MS,
-      author: "ana",
-      task: task.id,
-      other: other.id,
-      sources: 2,
-      entities: 2,
+      scope: "project",
+      estimate: true,
+      sources: [
+        { kind: "command", ref: "npm test" },
+        { kind: "url", ref: "https://example.com/tax" },
+      ],
+      about: ["rounding", "tax"],
     });
+    expect(facts.find((view) => view.id === other.id)).toMatchObject({
+      scope: "private",
+      estimate: false,
+      agent: null,
+    });
+    expect((await projector.disagreements(TEST_EPOCH_MS)).contradictions).toEqual([
+      { fact: fact.id, contradicts: other.id },
+    ]);
   });
 
-  it("records a decision that supersedes another, based on a fact, in a work item", async () => {
+  it("records a decision that supersedes others, based on a fact, in a work item", async () => {
     const { store, projector } = await setup(open);
     const work = await makeEventWithId("WorkItemOpened", { title: "Invoices" });
     const fact = await makeEventWithId("FactAdded", {
@@ -94,25 +131,35 @@ describe.each(STORE_BUILDS)("Projector on the $name build", ({ open }) => {
       {
         choice: "Use Stripe invoices",
         reason: "Stripe has it",
-        supersedes: old.id,
+        supersedes: [old.id],
         basedOn: [fact.id],
         workItem: work.id,
       },
       { ms: TEST_EPOCH_MS + HOUR_MS },
     );
     await projector.apply([work.event, fact.event, old.event, next.event]);
-    const rows = await store.run(
-      "MATCH (w:WorkItem)-[:DECIDED]->(d:Decision)-[:SUPERSEDES]->(o:Decision) " +
-        "MATCH (d)-[:BASED_ON]->(f:Fact) MATCH (d)-[:BY]->(m:Member) " +
-        "RETURN w.id AS work, d.reason AS reason, o.id AS old, f.id AS fact, m.key AS author",
-    );
-    expect(rows).toEqual([
-      { work: work.id, reason: "Stripe has it", old: old.id, fact: fact.id, author: "ana" },
-    ]);
+    expect(
+      await store.run(
+        "MATCH (w:WorkItem)-[:DECIDED]->(d:Decision)-[:SUPERSEDES]->(o:Decision) " +
+          "MATCH (d)-[:BASED_ON]->(f:Fact) MATCH (d)-[:BY]->(m:Member) " +
+          "RETURN w.id AS work, o.id AS old, f.id AS fact, m.key AS author",
+      ),
+    ).toEqual([{ work: work.id, old: old.id, fact: fact.id, author: TEST_CREATOR }]);
     expect(await projector.currentDecisions()).toEqual([next.id]);
+    const decisions = await projector.decisions();
+    expect(decisions.find((view) => view.id === next.id)).toEqual({
+      id: next.id,
+      choice: "Use Stripe invoices",
+      reason: "Stripe has it",
+      author: TEST_CREATOR,
+      at: TEST_EPOCH_MS + HOUR_MS,
+      supersedes: [old.id],
+      current: true,
+    });
+    expect(decisions.find((view) => view.id === old.id)?.current).toBe(false);
   });
 
-  it("opens and closes a work item, moving its open task", async () => {
+  it("closes a work item, moving its open task, even when the close arrives first", async () => {
     const { store, projector } = await setup(open);
     const first = await makeEventWithId("WorkItemOpened", { title: "Billing v1", goal: "Ship" });
     const second = await makeEventWithId("WorkItemOpened", { title: "Billing v2" });
@@ -122,82 +169,97 @@ describe.each(STORE_BUILDS)("Projector on the $name build", ({ open }) => {
       { workItem: first.id, moves: [{ task: task.id, to: second.id }] },
       { ms: TEST_EPOCH_MS + HOUR_MS },
     );
-    // The close arrives first: the result must not depend on it.
     await projector.apply(close);
     await projector.apply([first.event, second.event, task.event]);
-    const rows = await store.run(
-      "MATCH (w:WorkItem) RETURN w.id AS id, w.status AS status, w.goal AS goal, " +
-        "w.opened AS opened, w.closed AS closed ORDER BY w.title",
+    expect(await projector.workItems()).toEqual(
+      [
+        {
+          id: first.id,
+          title: "Billing v1",
+          goal: "Ship",
+          status: "closed",
+          opened: TEST_EPOCH_MS,
+          closed: TEST_EPOCH_MS + HOUR_MS,
+        },
+        {
+          id: second.id,
+          title: "Billing v2",
+          goal: null,
+          status: "open",
+          opened: TEST_EPOCH_MS,
+          closed: null,
+        },
+      ].sort((a, b) => (a.id < b.id ? -1 : 1)),
     );
-    expect(rows).toEqual([
-      {
-        id: first.id,
-        status: "closed",
-        goal: "Ship",
-        opened: TEST_EPOCH_MS,
-        closed: TEST_EPOCH_MS + HOUR_MS,
-      },
-      { id: second.id, status: "open", goal: null, opened: TEST_EPOCH_MS, closed: null },
-    ]);
-    const links = await store.run(
-      "MATCH (a:WorkItem {id: $first})-[:CONTINUED_IN]->(b:WorkItem)-[:HAS]->(t:Task) " +
-        "RETURN b.id AS next, t.id AS task, EXISTS { (a)-[:HAS]->(t) } AS kept",
-      { first: first.id },
+    // The task left the closed work item; CONTINUED_IN keeps where it went.
+    expect((await projector.tasks()).map((view) => view.workItem)).toEqual([second.id]);
+    expect(
+      await store.run(
+        "MATCH (a:WorkItem {id: $first}) RETURN EXISTS { (a)-[:HAS]->(:Task) } AS has, " +
+          "[(a)-[:CONTINUED_IN]->(b) | b.id] AS next",
+        { first: first.id },
+      ),
+    ).toEqual([{ has: false, next: [second.id] }]);
+  });
+
+  it("keeps the earlier time when a work item is closed twice", async () => {
+    const { projector } = await setup(open);
+    const work = await makeEventWithId("WorkItemOpened", { title: "Billing" });
+    await projector.apply(work.event);
+    await projector.apply(
+      makeEvent(
+        "WorkItemClosed",
+        { workItem: work.id, moves: [] },
+        { author: "bob", ms: TEST_EPOCH_MS + 2 },
+      ),
     );
-    expect(links).toEqual([{ next: second.id, task: task.id, kept: true }]);
+    await projector.apply(
+      makeEvent("WorkItemClosed", { workItem: work.id, moves: [] }, { ms: TEST_EPOCH_MS + 1 }),
+    );
+    expect((await projector.workItems())[0]?.closed).toBe(TEST_EPOCH_MS + 1);
   });
 
   it("keeps the task status with the latest clock, whatever the arrival order", async () => {
-    const { store, projector } = await setup(open);
+    const { projector } = await setup(open);
     const task = await makeEventWithId("TaskCreated", { title: "Parser speed" });
-    const later = makeEvent(
-      "TaskStatusChanged",
-      { task: task.id, status: "done" },
-      { author: "bob", ms: TEST_EPOCH_MS + 2 },
-    );
-    const earlier = makeEvent(
-      "TaskStatusChanged",
-      { task: task.id, status: "blocked", note: "waiting on keys" },
-      { ms: TEST_EPOCH_MS + 1 },
-    );
-    const status = async () =>
-      store.run("MATCH (t:Task {id: $id}) RETURN t.status AS status", { id: task.id });
     await projector.apply(task.event);
-    expect(await status()).toEqual([{ status: "todo" }]);
-    await projector.apply(later);
-    await projector.apply(earlier);
-    expect(await status()).toEqual([{ status: "done" }]);
-    const events = await store.run(
-      "MATCH (e:Event {kind: 'TaskStatusChanged'}) RETURN count(e) AS n",
+    expect((await projector.tasks())[0]?.status).toBe("todo");
+    await projector.apply(
+      makeEvent(
+        "TaskStatusChanged",
+        { task: task.id, status: "done" },
+        { author: "bob", ms: TEST_EPOCH_MS + 2 },
+      ),
     );
-    expect(events).toEqual([{ n: 2 }]);
+    await projector.apply(
+      makeEvent(
+        "TaskStatusChanged",
+        { task: task.id, status: "blocked", note: "waiting on keys" },
+        { ms: TEST_EPOCH_MS + 1 },
+      ),
+    );
+    expect((await projector.tasks())[0]).toMatchObject({ status: "done", statusNote: null });
   });
 
-  it("breaks a tie between equal clocks by event ID", async () => {
-    const { store, projector } = await setup(open);
+  it("breaks a tie between equal clocks by event ID, whatever the arrival order", async () => {
+    const { projector } = await setup(open);
     const task = await makeEventWithId("TaskCreated", { title: "Parser speed" });
-    const a = await makeEventWithId(
-      "TaskStatusChanged",
-      { task: task.id, status: "done" },
-      {
-        ms: TEST_EPOCH_MS + 5,
-      },
+    const changes = await Promise.all(
+      (["done", "doing"] as const).map((status) =>
+        makeEventWithId("TaskStatusChanged", { task: task.id, status }, { ms: TEST_EPOCH_MS + 5 }),
+      ),
     );
-    const b = await makeEventWithId(
-      "TaskStatusChanged",
-      { task: task.id, status: "doing" },
-      {
-        ms: TEST_EPOCH_MS + 5,
-      },
-    );
-    await projector.apply([b.event, task.event, a.event]);
-    const winner = a.id > b.id ? "done" : "doing";
-    expect(
-      await store.run("MATCH (t:Task {id: $id}) RETURN t.status AS status", { id: task.id }),
-    ).toEqual([{ status: winner }]);
+    const [low, high] = changes.sort((a, b) => (a.id < b.id ? -1 : 1)) as [
+      (typeof changes)[number],
+      (typeof changes)[number],
+    ];
+    // The winner arrives first, in its own call.
+    await projector.apply(high.event);
+    await projector.apply([task.event, low.event]);
+    expect((await projector.tasks())[0]?.status).toBe(high.event.body.status);
   });
 
-  it("records claims, releases, and handoffs", async () => {
+  it("records claims, a release that arrives before its claim, and handoffs", async () => {
     const { store, projector } = await setup(open);
     const task = await makeEventWithId("TaskCreated", { title: "Parser speed" });
     const claim = await makeEventWithId(
@@ -205,113 +267,245 @@ describe.each(STORE_BUILDS)("Projector on the $name build", ({ open }) => {
       { task: task.id, until: TEST_EPOCH_MS + HOUR_MS },
       { agent: "codex" },
     );
-    const release = makeEvent("Released", { claim: claim.id }, { ms: TEST_EPOCH_MS + 10 });
-    const handoff = makeEvent(
-      "HandedOff",
-      { task: task.id, done: "Profiled the lexer", left: "Rewrite the hot loop", to: "bob" },
-      { ms: TEST_EPOCH_MS + 20 },
+    await projector.apply(makeEvent("Released", { claim: claim.id }, { ms: TEST_EPOCH_MS + 10 }));
+    await projector.apply([task.event, claim.event]);
+    await projector.apply(
+      makeEvent(
+        "HandedOff",
+        { task: task.id, done: "Profiled the lexer", remaining: "Rewrite the hot loop", to: "bob" },
+        { ms: TEST_EPOCH_MS + 20 },
+      ),
     );
-    await projector.apply([release, task.event, claim.event, handoff]);
     expect(
       await store.run(
-        "MATCH (t:Task)-[c:CLAIMED_BY]->(m:Member) RETURN c.id AS id, c.until AS until, " +
-          "c.agent AS agent, m.key AS member",
+        "MATCH (t:Task)-[c:CLAIMED_BY]->(m:Member) RETURN c.id AS id, c.agent AS agent, " +
+          "c.released AS released, m.key AS member",
       ),
-    ).toEqual([{ id: claim.id, until: TEST_EPOCH_MS + HOUR_MS, agent: "codex", member: "ana" }]);
-    expect(await store.run("MATCH (r:Release) RETURN r.claim AS claim")).toEqual([
-      { claim: claim.id },
-    ]);
+    ).toEqual([{ id: claim.id, agent: "codex", released: true, member: TEST_CREATOR }]);
     expect(
       await store.run(
         "MATCH (h:Handoff)-[:FOR]->(t:Task) MATCH (h)-[:TO]->(m:Member) " +
-          "RETURN h.left AS left, t.id AS task, m.key AS to",
+          "RETURN h.remaining AS remaining, t.id AS task, m.key AS to",
       ),
-    ).toEqual([{ left: "Rewrite the hot loop", task: task.id, to: "bob" }]);
+    ).toEqual([{ remaining: "Rewrite the hot loop", task: task.id, to: "bob" }]);
   });
 
-  it("flags two current decisions that supersede the same decision", async () => {
+  it("flags a fork of decisions, and clears it when a decision supersedes both", async () => {
     const { projector } = await setup(open);
     const old = await makeEventWithId("DecisionMade", { choice: "Postgres", reason: "Known" });
     const a = await makeEventWithId("DecisionMade", {
       choice: "SQLite",
       reason: "Local first",
-      supersedes: old.id,
+      supersedes: [old.id],
     });
     const b = await makeEventWithId(
       "DecisionMade",
-      { choice: "Relate", reason: "Graph queries", supersedes: old.id },
+      { choice: "Relate", reason: "Graph queries", supersedes: [old.id] },
       { author: "bob" },
     );
     await projector.apply([old.event, a.event, b.event]);
-    const flags = await projector.flags(TEST_EPOCH_MS);
-    expect(flags.supersessionConflicts).toEqual([
+    expect((await projector.disagreements(TEST_EPOCH_MS)).supersessionConflicts).toEqual([
       { decision: old.id, supersededBy: [a.id, b.id].sort() },
     ]);
     expect(await projector.currentDecisions()).toEqual([a.id, b.id].sort());
 
-    // Retracting one of them settles the disagreement, and keeps its history.
-    await projector.apply(
-      makeEvent(
-        "Retracted",
-        { target: b.id, reason: "Agreed on SQLite" },
-        { author: "bob", ms: TEST_EPOCH_MS + 1 },
-      ),
+    const merged = await makeEventWithId(
+      "DecisionMade",
+      { choice: "Relate, embedded", reason: "Both points hold", supersedes: [a.id, b.id] },
+      { ms: TEST_EPOCH_MS + 1 },
     );
-    expect((await projector.flags(TEST_EPOCH_MS)).supersessionConflicts).toEqual([]);
-    expect(await projector.currentDecisions()).toEqual([a.id]);
+    await projector.apply(merged.event);
+    expect((await projector.disagreements(TEST_EPOCH_MS)).supersessionConflicts).toEqual([]);
+    expect(await projector.currentDecisions()).toEqual([merged.id]);
   });
 
-  it("flags overlapping live claims, but not released or expired ones", async () => {
+  it("flags live claims from two members, but not one member's two claims", async () => {
     const { projector } = await setup(open);
     const task = await makeEventWithId("TaskCreated", { title: "Parser speed" });
     const ana = await makeEventWithId("Claimed", { task: task.id, until: TEST_EPOCH_MS + HOUR_MS });
+    const anaAgain = await makeEventWithId(
+      "Claimed",
+      { task: task.id, until: TEST_EPOCH_MS + 2 * HOUR_MS },
+      { counter: 1 },
+    );
+    await projector.apply([task.event, ana.event, anaAgain.event]);
+    expect((await projector.disagreements(TEST_EPOCH_MS + 1)).claimOverlaps).toEqual([]);
+
     const bob = await makeEventWithId(
       "Claimed",
       { task: task.id, until: TEST_EPOCH_MS + 2 * HOUR_MS },
       { author: "bob" },
     );
-    await projector.apply([task.event, ana.event, bob.event]);
-    expect((await projector.flags(TEST_EPOCH_MS + 1)).claimOverlaps).toEqual([
-      {
-        task: task.id,
-        claims: [
-          { claim: ana.id, member: "ana", until: TEST_EPOCH_MS + HOUR_MS },
-          { claim: bob.id, member: "bob", until: TEST_EPOCH_MS + 2 * HOUR_MS },
-        ].sort((x, y) => (x.claim < y.claim ? -1 : 1)),
-      },
+    await projector.apply(bob.event);
+    const overlaps = (await projector.disagreements(TEST_EPOCH_MS + 1)).claimOverlaps;
+    expect(overlaps.map((overlap) => overlap.claims.map((claim) => claim.claim))).toEqual([
+      [ana.id, anaAgain.id, bob.id].sort(),
     ]);
-    // After Ana's claim ends, only Bob's is live.
-    expect((await projector.flags(TEST_EPOCH_MS + HOUR_MS)).claimOverlaps).toEqual([]);
-    await projector.apply(
-      makeEvent("Released", { claim: bob.id }, { author: "bob", ms: TEST_EPOCH_MS + 5 }),
-    );
-    expect((await projector.flags(TEST_EPOCH_MS + 1)).claimOverlaps).toEqual([]);
+    // Once every claim has ended, nothing overlaps.
+    expect((await projector.disagreements(TEST_EPOCH_MS + 2 * HOUR_MS)).claimOverlaps).toEqual([]);
   });
 
-  it("flags facts linked by CONTRADICTS", async () => {
-    const { projector } = await setup(open);
-    const a = await makeEventWithId("FactAdded", { text: "Per line", sources: source("a.md") });
-    const b = await makeEventWithId("FactAdded", {
-      text: "Per invoice",
-      sources: source("b.md"),
-      contradicts: [a.id],
-    });
-    await projector.apply([b.event, a.event]);
-    expect((await projector.flags(TEST_EPOCH_MS)).contradictions).toEqual([
-      { fact: b.id, contradicts: a.id },
-    ]);
-  });
-
-  it("skips an event it already holds", async () => {
+  it("lets only the claim's member or the project creator release or retract it", async () => {
     const { projector } = await setup(open);
     const task = await makeEventWithId("TaskCreated", { title: "Parser speed" });
-    expect(await projector.apply([task.event, task.event])).toEqual({
-      applied: [task.id],
-      skipped: [],
+    const anaClaim = await makeEventWithId("Claimed", {
+      task: task.id,
+      until: TEST_EPOCH_MS + HOUR_MS,
     });
-    const before = await projector.dump();
-    expect(await projector.apply(task.event)).toEqual({ applied: [], skipped: [task.id] });
-    expect(await projector.dump()).toBe(before);
+    const bobClaim = await makeEventWithId(
+      "Claimed",
+      { task: task.id, until: TEST_EPOCH_MS + HOUR_MS },
+      { author: "bob" },
+    );
+    await projector.apply([task.event, anaClaim.event, bobClaim.event]);
+    const overlapCount = async () =>
+      (await projector.disagreements(TEST_EPOCH_MS + 1)).claimOverlaps.length;
+
+    // Mallory can neither release nor retract Bob's claim.
+    await projector.apply([
+      makeEvent("Released", { claim: bobClaim.id }, { author: "mallory", ms: TEST_EPOCH_MS + 2 }),
+      makeEvent(
+        "Retracted",
+        { target: bobClaim.id, targetKind: "Claimed", reason: "mine" },
+        { author: "mallory", ms: TEST_EPOCH_MS + 3 },
+      ),
+    ]);
+    expect(await overlapCount()).toBe(1);
+
+    // Bob retracts his own claim.
+    await projector.apply(
+      makeEvent(
+        "Retracted",
+        { target: bobClaim.id, targetKind: "Claimed", reason: "claimed by mistake" },
+        { author: "bob", ms: TEST_EPOCH_MS + 4 },
+      ),
+    );
+    expect(await overlapCount()).toBe(0);
+  });
+
+  it("purges a retracted fact's text and hides it, in either arrival order", async () => {
+    const first = await setup(open);
+    const second = await setup(open);
+    const fact = await makeEventWithId("FactAdded", {
+      text: "The API key is in notes.md",
+      sources: source("notes.md"),
+    });
+    const other = await makeEventWithId("FactAdded", {
+      text: "Keys live in the vault",
+      sources: source("vault.md"),
+      contradicts: [fact.id],
+    });
+    const retraction = makeEvent(
+      "Retracted",
+      { target: fact.id, targetKind: "FactAdded", reason: "Should never have been shared" },
+      { ms: TEST_EPOCH_MS + 1 },
+    );
+    await first.projector.apply([fact.event, other.event]);
+    await first.projector.apply(retraction);
+    await second.projector.apply(retraction);
+    await second.projector.apply([other.event, fact.event]);
+
+    for (const { store, projector } of [first, second]) {
+      expect((await projector.facts()).map((view) => view.id)).toEqual([other.id]);
+      expect((await projector.disagreements(TEST_EPOCH_MS)).contradictions).toEqual([]);
+      expect(
+        await store.run(
+          "MATCH (f:Fact {id: $id}) RETURN f.text AS text, f.retracted AS retracted",
+          {
+            id: fact.id,
+          },
+        ),
+      ).toEqual([{ text: null, retracted: true }]);
+    }
+    expect(await second.projector.dump()).toBe(await first.projector.dump());
+  });
+
+  it("ignores a retraction by someone who neither wrote the target nor created the project", async () => {
+    const { projector } = await setup(open);
+    const decision = await makeEventWithId(
+      "DecisionMade",
+      { choice: "Relate", reason: "Graphs" },
+      { author: "bob" },
+    );
+    await projector.apply([
+      decision.event,
+      makeEvent(
+        "Retracted",
+        { target: decision.id, targetKind: "DecisionMade", reason: "no" },
+        { author: "mallory" },
+      ),
+    ]);
+    expect(await projector.currentDecisions()).toEqual([decision.id]);
+  });
+
+  it("hides nodes made only by a reference to an event that has not arrived", async () => {
+    const { projector } = await setup(open);
+    await projector.apply([
+      makeEvent("FactAdded", {
+        text: "Per invoice",
+        sources: source("a.md"),
+        contradicts: [OTHER_ID],
+        task: "b".repeat(64),
+      }),
+      makeEvent("DecisionMade", { choice: "x", reason: "y", supersedes: ["c".repeat(64)] }),
+      makeEvent("Claimed", { task: "d".repeat(64), until: TEST_EPOCH_MS + 1 }, { author: "bob" }),
+      makeEvent("Claimed", { task: "d".repeat(64), until: TEST_EPOCH_MS + 1 }),
+    ]);
+    expect(await projector.facts()).toHaveLength(1);
+    expect(await projector.tasks()).toEqual([]);
+    expect((await projector.decisions())[0]?.supersedes).toEqual([]);
+    expect(await projector.disagreements(TEST_EPOCH_MS)).toEqual({
+      supersessionConflicts: [],
+      claimOverlaps: [],
+      contradictions: [],
+    });
+  });
+
+  it("reports an outcome for each event, and applies the good ones", async () => {
+    const { projector } = await setup(open);
+    const good = await makeEventWithId("TaskCreated", { title: "Parser speed" });
+    const otherProject = makeEvent("TaskCreated", { title: "x" }, { project: "other" });
+    const invalid = { ...good.event, body: { title: "" } };
+    const result = await projector.apply([invalid, good.event, otherProject, good.event]);
+    expect(result.outcomes).toEqual([
+      {
+        status: "rejected",
+        id: null,
+        reason: "invalid event: body.title: must not be blank",
+      },
+      { status: "applied", id: good.id },
+      {
+        status: "rejected",
+        id: await eventId(otherProject),
+        reason: "the event belongs to another project",
+      },
+      { status: "duplicate", id: good.id },
+    ]);
+    expect((await projector.apply(good.event)).outcomes).toEqual([
+      { status: "duplicate", id: good.id },
+    ]);
+  });
+
+  it("stores an event of a newer version or unknown kind without projecting it", async () => {
+    const { store, projector } = await setup(open);
+    const base = makeEvent("TaskCreated", { title: "Parser speed" });
+    const newer = { ...base, v: 2, extra: "a v2 field" };
+    const unknownKind = { ...base, kind: "TaskEstimated", body: { hours: 3 } };
+    const result = await projector.apply([newer, unknownKind]);
+    expect(result.outcomes.map((outcome) => outcome.status)).toEqual(["skipped", "skipped"]);
+    expect(result.outcomes.map((outcome) => "reason" in outcome && outcome.reason)).toEqual([
+      "schema version 2 is newer than this code",
+      "event kind TaskEstimated is unknown to this code",
+    ]);
+    expect(await store.run("MATCH (e:Event) RETURN count(e) AS n")).toEqual([{ n: 2 }]);
+    expect(await projector.tasks()).toEqual([]);
+    expect((await projector.apply(newer)).outcomes[0]?.status).toBe("duplicate");
+    const rebuilt = await projector.rebuild();
+    expect(rebuilt.projected).toBe(0);
+    expect(rebuilt.skipped.map((item) => item.reason).sort()).toEqual([
+      "event kind TaskEstimated is unknown to this code",
+      "schema version 2 is newer than this code",
+    ]);
   });
 
   it("builds the same graph from copies of one event with different signatures", async () => {
@@ -320,8 +514,7 @@ describe.each(STORE_BUILDS)("Projector on the $name build", ({ open }) => {
     const second = await setup(open);
     await first.projector.apply({ ...event, sig: "sig-b" });
     await first.projector.apply({ ...event, sig: "sig-a" });
-    await second.projector.apply({ ...event, sig: "sig-a" });
-    await second.projector.apply(event);
+    await second.projector.apply([{ ...event, sig: "sig-a" }, event]);
     await second.projector.apply({ ...event, sig: "sig-b" });
     expect(await second.projector.dump()).toBe(await first.projector.dump());
     expect(await first.store.run("MATCH (e:Event) RETURN e.sig AS sig, e.json AS json")).toEqual([
@@ -341,39 +534,48 @@ describe.each(STORE_BUILDS)("Projector on the $name build", ({ open }) => {
     ]);
     const before = await projector.dump();
     const broken = { ...fact, body: { ...fact.body, text: "broken \ud800" } };
-    await expect(projector.apply(broken)).rejects.toThrow(/body\.text: must be valid Unicode/);
+    const [outcome] = (await projector.apply(broken)).outcomes;
+    expect(outcome).toMatchObject({ status: "rejected" });
     expect(await projector.dump()).toBe(before);
   });
 
   it("rebuilds the same graph from the Event nodes", async () => {
     const { store, projector } = await setup(open);
     const task = await makeEventWithId("TaskCreated", { title: "Parser speed" });
+    const fact = await makeEventWithId("FactAdded", {
+      text: "Lexer is hot",
+      sources: source("profile.txt"),
+    });
     await projector.apply([
       task.event,
       makeEvent("TaskStatusChanged", { task: task.id, status: "doing" }, { ms: TEST_EPOCH_MS + 1 }),
-      makeEvent("FactAdded", { text: "Lexer is hot", sources: source("profile.txt") }),
+      fact.event,
+      makeEvent(
+        "Retracted",
+        { target: fact.id, targetKind: "FactAdded", reason: "Wrong file" },
+        { ms: TEST_EPOCH_MS + 2 },
+      ),
     ]);
     const before = await projector.dump();
     await store.run("MATCH (t:Task) SET t.status = 'tampered'");
-    await projector.rebuild();
+    expect(await projector.rebuild()).toEqual({ projected: 4, skipped: [] });
     expect(await projector.dump()).toBe(before);
   });
 });
 
 describe("Projector.apply", () => {
-  it("rejects the whole call, writing nothing, if one event is invalid", async () => {
-    const { projector } = await setup();
-    const valid = makeEvent("TaskCreated", { title: "Parser speed" });
-    const before = await projector.dump();
-    const invalid = { ...valid, body: { title: "" } };
-    await expect(projector.apply([valid, invalid])).rejects.toThrow(/body\.title/);
-    expect(await projector.dump()).toBe(before);
-  });
-
-  it("rejects an event from another project", async () => {
-    const { projector } = await setup();
-    const event = makeEvent("TaskCreated", { title: "Parser speed" }, { project: "other" });
-    await expect(projector.apply(event)).rejects.toBeInstanceOf(ProjectMismatchError);
+  it("refuses a call with more events than the limit", async () => {
+    const store = nodeMemoryStore();
+    const projector = await Projector.open(store, {
+      project: TEST_PROJECT,
+      creator: TEST_CREATOR,
+      maxEventsPerCall: 2,
+    });
+    const events = [1, 2, 3].map((counter) =>
+      makeEvent("TaskCreated", { title: "x" }, { counter }),
+    );
+    await expect(projector.apply(events)).rejects.toBeInstanceOf(TooManyEventsError);
+    expect((await projector.apply(events.slice(0, 2))).outcomes).toHaveLength(2);
   });
 
   it("rolls back a failed call on the Node.js build", async () => {
@@ -383,30 +585,104 @@ describe("Projector.apply", () => {
         run: store.run,
         transaction: (work) =>
           store.transaction(async (run) => {
-            const result = await work(run);
-            throw new Error(`fail after ${JSON.stringify(result)}`);
+            await work(run);
+            throw new Error("fail after the work");
           }),
       },
-      TEST_PROJECT,
+      { project: TEST_PROJECT, creator: TEST_CREATOR },
     );
     await expect(
       projector.apply(makeEvent("TaskCreated", { title: "Parser speed" })),
-    ).rejects.toThrow(/fail after/);
+    ).rejects.toThrow("fail after the work");
     expect(await store.run("MATCH (n) RETURN count(n) AS n")).toEqual([{ n: 0 }]);
   });
 
-  it("serializes concurrent calls on one Projector", async () => {
-    const { store, projector } = await setup();
+  it("finishes a call that failed halfway on the WebAssembly build when applied again", async () => {
+    const events = [];
+    const task = await makeEventWithId("TaskCreated", { title: "Parser speed" });
+    events.push(
+      task.event,
+      makeEvent("FactAdded", {
+        text: "Lexer is hot",
+        sources: [
+          { kind: "file", ref: "a.txt" },
+          { kind: "file", ref: "b.txt" },
+        ],
+        about: ["parser"],
+        task: task.id,
+      }),
+      makeEvent("TaskStatusChanged", { task: task.id, status: "doing" }, { ms: TEST_EPOCH_MS + 1 }),
+    );
+    const clean = await setup(wasmMemoryStore);
+    await clean.projector.apply(events);
+    const expected = await clean.projector.dump();
+
+    // Fail after a number of statements, for every cut point of the call.
+    for (let failAfter = 1; failAfter < 25; failAfter++) {
+      const store = wasmMemoryStore();
+      let statements = 0;
+      const failing: GraphStore = {
+        run: store.run,
+        transaction: (work) =>
+          store.transaction((run) =>
+            work(async (cypher, params) => {
+              statements += 1;
+              if (statements > failAfter) {
+                throw new Error("the worker stopped");
+              }
+              return run(cypher, params);
+            }),
+          ),
+      };
+      const projector = await Projector.open(failing, {
+        project: TEST_PROJECT,
+        creator: TEST_CREATOR,
+      });
+      await projector.apply(events).catch(() => undefined);
+      const recovered = await Projector.open(store, {
+        project: TEST_PROJECT,
+        creator: TEST_CREATOR,
+      });
+      await recovered.apply(events);
+      expect(await recovered.dump()).toBe(expected);
+    }
+  });
+
+  it("serializes concurrent calls from two Projectors on one store", async () => {
+    const store = nodeMemoryStore();
+    const [one, two] = await Promise.all([setup(() => store), setup(() => store)]);
     const events = await Promise.all(
       Array.from({ length: 20 }, (_, index) =>
         makeEventWithId("TaskCreated", { title: `Task ${index}` }, { counter: index }),
       ),
     );
-    const results = await Promise.all(events.map(({ event }) => projector.apply(event)));
-    expect(results.flatMap((result) => result.applied).sort()).toEqual(
-      events.map(({ id }) => id).sort(),
+    const results = await Promise.all(
+      events.map(({ event }, index) => (index % 2 === 0 ? one : two).projector.apply(event)),
+    );
+    expect(results.flatMap((result) => result.outcomes.map((outcome) => outcome.status))).toEqual(
+      events.map(() => "applied"),
     );
     expect(await store.run("MATCH (e:Event) RETURN count(e) AS n")).toEqual([{ n: 20 }]);
+  });
+
+  it("works with a GraphStore written as a class", async () => {
+    const inner = nodeMemoryStore();
+    class ClassStore implements GraphStore {
+      readonly #inner = inner;
+      run(cypher: string, params?: Parameters<GraphStore["run"]>[1]) {
+        return this.#inner.run(cypher, params);
+      }
+      transaction<T>(work: Parameters<GraphStore["transaction"]>[0]) {
+        return this.#inner.transaction(work) as Promise<T>;
+      }
+    }
+    const projector = await Projector.open(new ClassStore(), {
+      project: TEST_PROJECT,
+      creator: TEST_CREATOR,
+    });
+    await projector.apply(makeEvent("TaskCreated", { title: "Parser speed" }));
+    expect(await projector.disagreements(TEST_EPOCH_MS)).toMatchObject({ claimOverlaps: [] });
+    expect(await projector.currentDecisions()).toEqual([]);
   });
 });
 

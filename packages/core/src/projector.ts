@@ -1,23 +1,28 @@
 // Builds a project's graph from its events. Every effect is a MERGE on a
-// stable ID, or a write that keeps the value of the latest clock, so the
-// graph depends only on the set of events applied, never on their order, and
-// applying an event twice changes nothing.
+// stable ID, a write that keeps the value of the latest clock, or a value
+// recomputed from all the events it depends on, so the graph depends only on
+// the set of events applied, never on their order, and applying an event
+// twice changes nothing. The Projector never reads local time.
 
-import { canonicalJson } from "./canonical.js";
+import { canonicalJson, compareCodeUnits } from "./canonical.js";
 import { parseHlc } from "./clock.js";
 import {
   compareEventOrder,
+  DEFAULT_FACT_SCOPE,
   type Event,
   type EventOf,
   eventId,
   eventIdText,
   INITIAL_TASK_STATUS,
-  parseEvent,
+  type ReadEvent,
+  type RetractableKind,
+  readEvent,
+  type TaskStatus,
 } from "./events.js";
-import type { GraphParams, GraphRun, GraphStore } from "./store.js";
+import type { GraphRun, GraphStore } from "./store.js";
 
 /** Graph labels the Projector writes. */
-export const LABELS = {
+export const GRAPH_LABELS = {
   event: "Event",
   member: "Member",
   fact: "Fact",
@@ -26,35 +31,100 @@ export const LABELS = {
   decision: "Decision",
   workItem: "WorkItem",
   task: "Task",
+  move: "Move",
   handoff: "Handoff",
   release: "Release",
   retraction: "Retraction",
 } as const;
 
+/** Relationship types the Projector writes. */
+export const RELATIONSHIPS = {
+  by: "BY",
+  about: "ABOUT",
+  sourcedFrom: "SOURCED_FROM",
+  contradicts: "CONTRADICTS",
+  supersedes: "SUPERSEDES",
+  basedOn: "BASED_ON",
+  has: "HAS",
+  decided: "DECIDED",
+  continuedIn: "CONTINUED_IN",
+  claimedBy: "CLAIMED_BY",
+  learnedWhile: "LEARNED_WHILE",
+  for: "FOR",
+  to: "TO",
+} as const;
+
+/** How many events one `apply` call may hold, unless `Projector.open` sets another limit. */
+export const MAX_EVENTS_PER_CALL = 500;
+
+const L = GRAPH_LABELS;
+const R = RELATIONSHIPS;
+
+// The label of the node each retractable kind creates. A claim is a
+// CLAIMED_BY relationship, not a node.
+const RETRACTABLE_NODE_LABELS = {
+  FactAdded: L.fact,
+  DecisionMade: L.decision,
+  WorkItemOpened: L.workItem,
+  TaskCreated: L.task,
+  HandedOff: L.handoff,
+} as const satisfies Partial<Record<RetractableKind, string>>;
+
+// The properties a retraction removes from a node: the text people wrote.
+// The ID, the links, and the `retracted` marker stay.
+const PURGED_PROPERTIES: Partial<Record<string, readonly string[]>> = {
+  [L.fact]: ["text"],
+  [L.decision]: ["choice", "reason"],
+};
+
 // The properties that identify a node of each label in a dump. A label not
 // listed is identified by `id`.
-const IDENTITY_PROPERTIES: Record<string, readonly string[]> = {
-  [LABELS.member]: ["key"],
-  [LABELS.entity]: ["name"],
-  [LABELS.source]: ["kind", "ref"],
+const IDENTITY_PROPERTIES: Partial<Record<string, readonly string[]>> = {
+  [L.member]: ["key"],
+  [L.entity]: ["name"],
 };
 const DEFAULT_IDENTITY = ["id"] as const;
 
-// Labels whose nodes are looked up by `id`, so they get an index.
-const ID_INDEXED_LABELS = [
-  LABELS.event,
-  LABELS.fact,
-  LABELS.decision,
-  LABELS.workItem,
-  LABELS.task,
-  LABELS.handoff,
-  LABELS.release,
-  LABELS.retraction,
+// Indexes Projector.open creates: [label, property].
+const INDEXES = [
+  [L.event, "id"],
+  [L.fact, "id"],
+  [L.decision, "id"],
+  [L.workItem, "id"],
+  [L.task, "id"],
+  [L.handoff, "id"],
+  [L.release, "id"],
+  [L.release, "claim"],
+  [L.retraction, "id"],
+  [L.retraction, "target"],
+  [L.move, "id"],
+  [L.move, "task"],
+  [L.member, "key"],
+  [L.entity, "name"],
+  [L.source, "id"],
 ] as const;
 
-/** Thrown when an event belongs to another project. */
-export class ProjectMismatchError extends Error {
-  override readonly name = "ProjectMismatchError";
+/**
+ * A Cypher condition that is true when the node `alias` is visible: its own
+ * event has arrived (a node made only by a reference has no `author`), and it
+ * was not retracted. Every read method and disagreement uses it.
+ */
+export function visibleNode(alias: string): string {
+  return `(${alias}.author IS NOT NULL AND ${alias}.retracted IS NULL)`;
+}
+
+/**
+ * A Cypher condition that is true when the CLAIMED_BY relationship `alias` is
+ * live at the time in parameter `$now`: not retracted, not released, and not
+ * yet ended.
+ */
+export function liveClaim(alias: string): string {
+  return `(${alias}.until > $now AND ${alias}.retracted IS NULL AND ${alias}.released IS NULL)`;
+}
+
+/** Thrown when one `apply` call holds more events than the Projector's limit. */
+export class TooManyEventsError extends Error {
+  override readonly name = "TooManyEventsError";
 }
 
 /** Thrown by `rebuild` when a stored event no longer hashes to its ID. */
@@ -62,12 +132,26 @@ export class EventIntegrityError extends Error {
   override readonly name = "EventIntegrityError";
 }
 
-/** What one `apply` call did. IDs are in the order the events were applied. */
-export type ApplyResult = {
-  /** Events new to this store, now applied. */
-  applied: string[];
-  /** Events the store already held, left unchanged. */
-  skipped: string[];
+/** What `apply` did with one event. */
+export type EventOutcome =
+  /** New to this store, and projected into the graph. */
+  | { status: "applied"; id: string }
+  /** Already in this store, or an earlier copy in the same call. Nothing changed. */
+  | { status: "duplicate"; id: string }
+  /** Stored, but not projected: a newer schema version or a kind this code does not know. */
+  | { status: "skipped"; id: string; reason: string }
+  /** Not stored. `id` is null when the event is too malformed to have one. */
+  | { status: "rejected"; id: string | null; reason: string };
+
+/** What one `apply` call did: one outcome per event, in the order they were given. */
+export type ApplyResult = { outcomes: EventOutcome[] };
+
+/** What `rebuild` did. */
+export type RebuildResult = {
+  /** How many stored events were projected. */
+  projected: number;
+  /** Stored events this code does not project, with the reason. */
+  skipped: { id: string; reason: string }[];
 };
 
 /** A decision that more than one current decision supersedes. */
@@ -76,23 +160,92 @@ export type SupersessionConflict = { decision: string; supersededBy: string[] };
 /** A live claim on a task. */
 export type LiveClaim = { claim: string; member: string; until: number };
 
-/** A task with more than one live claim. */
+/** A task with live claims from more than one member. */
 export type ClaimOverlap = { task: string; claims: LiveClaim[] };
 
 /** A fact that contradicts another. */
 export type Contradiction = { fact: string; contradicts: string };
 
 /** The disagreements the graph shows, derived by query each time. */
-export type Flags = {
+export type Disagreements = {
   supersessionConflicts: SupersessionConflict[];
   claimOverlaps: ClaimOverlap[];
   contradictions: Contradiction[];
 };
 
-type StoredEvent = { event: Event; id: string };
+/** A visible fact. */
+export type FactView = {
+  id: string;
+  text: string;
+  author: string;
+  agent: string | null;
+  at: number;
+  scope: string;
+  estimate: boolean;
+  sources: { kind: string; ref: string }[];
+  about: string[];
+};
 
-const NOT_RETRACTED = (alias: string) =>
-  `NOT EXISTS { MATCH (retraction:${LABELS.retraction}) WHERE retraction.target = ${alias}.id }`;
+/** A visible decision. */
+export type DecisionView = {
+  id: string;
+  choice: string;
+  reason: string;
+  author: string;
+  at: number;
+  supersedes: string[];
+  current: boolean;
+};
+
+/** A visible task. */
+export type TaskView = {
+  id: string;
+  title: string;
+  status: TaskStatus;
+  statusNote: string | null;
+  author: string;
+  workItem: string | null;
+};
+
+/** A visible work item. */
+export type WorkItemView = {
+  id: string;
+  title: string;
+  goal: string | null;
+  status: "open" | "closed";
+  opened: number;
+  closed: number | null;
+};
+
+/** Options for `Projector.open`. */
+export type ProjectorOptions = {
+  /** The project's id. Events of any other project are rejected. */
+  project: string;
+  /**
+   * The member who created the project. Besides a member themselves, only
+   * the creator may name a member, and retract or release anything.
+   */
+  creator: string;
+  /** How many events one `apply` call may hold. MAX_EVENTS_PER_CALL by default. */
+  maxEventsPerCall?: number;
+};
+
+type Prepared = {
+  id: string;
+  read: ReadEvent;
+  hlc: string;
+  sig: string | undefined;
+};
+
+// The parameters every effect statement uses.
+type Base = {
+  id: string;
+  hlc: string;
+  at: number;
+  author: string;
+  agent: string | null;
+  creator: string;
+};
 
 // Keeps the value written by the latest clock, with ties broken by event ID.
 // `prefix` names the bookkeeping properties, such as statusHlc and statusEvent.
@@ -100,97 +253,140 @@ const LATEST_WINS = (alias: string, prefix: string) =>
   `${alias}.${prefix}Hlc IS NULL OR $hlc > ${alias}.${prefix}Hlc OR ` +
   `($hlc = ${alias}.${prefix}Hlc AND $id > ${alias}.${prefix}Event)`;
 
+// True when a Retraction of the node or claim `alias` exists and its author
+// may retract it: the target's author, or the project creator.
+const RETRACTION_EXISTS = (alias: string, kind: RetractableKind, targetAuthor: string) =>
+  `EXISTS { MATCH (retraction:${L.retraction}) WHERE retraction.target = ${alias}.id ` +
+  `AND retraction.targetKind = '${kind}' ` +
+  `AND (retraction.author = ${targetAuthor} OR retraction.author = $creator) }`;
+
 /**
- * Applies events to one project's graph in a GraphStore. Calls on one
- * Projector run one at a time. Create it with `Projector.open`.
+ * Applies events to one project's graph in a GraphStore, and reads the graph
+ * back. Create it with `Projector.open`. A member's `key` in the graph is
+ * their member id.
  */
 export class Projector {
   readonly #store: GraphStore;
   readonly #project: string;
-  #tail: Promise<unknown> = Promise.resolve();
+  readonly #creator: string;
+  readonly #maxEventsPerCall: number;
 
-  private constructor(store: GraphStore, project: string) {
+  private constructor(store: GraphStore, options: ProjectorOptions) {
     this.#store = store;
-    this.#project = project;
+    this.#project = options.project;
+    this.#creator = options.creator;
+    this.#maxEventsPerCall = options.maxEventsPerCall ?? MAX_EVENTS_PER_CALL;
   }
 
-  /** Opens a Projector for `project` on `store`, creating the indexes it needs. */
-  static async open(store: GraphStore, project: string): Promise<Projector> {
-    for (const label of ID_INDEXED_LABELS) {
+  /** Opens a Projector on `store`, creating the indexes it needs. */
+  static async open(store: GraphStore, options: ProjectorOptions): Promise<Projector> {
+    for (const [label, property] of INDEXES) {
       await store.run(
-        `CREATE INDEX ${label.toLowerCase()}_id IF NOT EXISTS FOR (n:${label}) ON (n.id)`,
+        `CREATE INDEX ${label.toLowerCase()}_${property} IF NOT EXISTS FOR (n:${label}) ON (n.${property})`,
       );
     }
-    return new Projector(store, project);
+    return new Projector(store, options);
   }
 
   /**
-   * Validates and applies events. The whole call is rejected, with nothing
-   * written, if any event is invalid or belongs to another project. Events
-   * are applied in clock order, in one transaction. An event the store
-   * already holds is skipped.
+   * Validates and applies events, and reports what happened to each one in
+   * its outcome. One bad event is rejected on its own and does not stop the
+   * others. Events are applied in clock order, in one transaction.
+   *
+   * This method does not check signatures: the sync layer (LLD-04) and the
+   * key layer (LLD-05) verify `sig` before they call `apply`.
    *
    * The Event node's `json` is the text the ID hashes, without `sig`. Copies
    * of one event can carry different signatures, so the node keeps the
    * smallest `sig` seen, which is the same whatever order copies arrive in.
-   * LLD-05 decides which signatures are valid.
    *
    * Each event's effects are written before its Event node, so on a store
    * without transactions, a call that fails halfway is finished by applying
    * the same events again.
+   *
+   * @param input one event, or an array of at most `maxEventsPerCall` events
+   * @throws TooManyEventsError if the array is longer than the limit
    */
-  apply(input: unknown | readonly unknown[]): Promise<ApplyResult> {
-    const inputs = Array.isArray(input) ? input : [input];
-    return this.#exclusive(async () => {
-      const batch = await this.#prepare(inputs);
-      return this.#store.transaction(async (run) => {
-        const result: ApplyResult = { applied: [], skipped: [] };
-        for (const { event, id } of batch) {
-          const seen = await run(`MATCH (e:${LABELS.event} {id: $id}) RETURN count(e) AS n`, {
-            id,
-          });
-          if (Number(seen[0]?.n ?? 0) > 0) {
-            await keepSmallestSig(run, event, id);
-            result.skipped.push(id);
-            continue;
-          }
-          await project(run, event, id);
-          await run(`CREATE (:${LABELS.event} {id: $id, kind: $kind, hlc: $hlc, json: $json})`, {
-            id,
-            kind: event.kind,
-            hlc: event.hlc,
-            json: eventIdText(event),
-          });
-          await keepSmallestSig(run, event, id);
-          result.applied.push(id);
+  async apply(input: unknown): Promise<ApplyResult> {
+    const inputs: unknown[] = Array.isArray(input) ? input : [input];
+    if (inputs.length > this.#maxEventsPerCall) {
+      throw new TooManyEventsError(
+        `one call may apply at most ${this.#maxEventsPerCall} events, not ${inputs.length}`,
+      );
+    }
+    const outcomes: (EventOutcome | undefined)[] = inputs.map(() => undefined);
+    const byId = new Map<string, { prepared: Prepared; indexes: number[] }>();
+    for (const [index, item] of inputs.entries()) {
+      const prepared = await this.#prepare(item);
+      if ("reason" in prepared) {
+        outcomes[index] = { status: "rejected", id: prepared.id, reason: prepared.reason };
+        continue;
+      }
+      const group = byId.get(prepared.id);
+      if (group === undefined) {
+        byId.set(prepared.id, { prepared, indexes: [index] });
+      } else {
+        // A copy within one call: keep the smallest signature, as the store does across calls.
+        group.indexes.push(index);
+        if (isSmallerSig(prepared.sig, group.prepared.sig)) {
+          group.prepared = { ...group.prepared, sig: prepared.sig };
         }
-        return result;
-      });
+      }
+    }
+    const batch = [...byId.values()].sort((a, b) => compareEventOrder(a.prepared, b.prepared));
+    await this.#store.transaction(async (run) => {
+      for (const { prepared, indexes } of batch) {
+        const [first, ...copies] = indexes as [number, ...number[]];
+        for (const copy of copies) {
+          outcomes[copy] = { status: "duplicate", id: prepared.id };
+        }
+        outcomes[first] = await this.#applyOne(run, prepared);
+      }
     });
+    return { outcomes: outcomes.map((outcome) => outcome as EventOutcome) };
   }
 
-  /** Deletes everything except the Event nodes, and replays them in clock order. */
-  rebuild(): Promise<void> {
-    return this.#exclusive(() =>
-      this.#store.transaction(async (run) => {
-        const rows = await run(
-          `MATCH (e:${LABELS.event}) RETURN e.id AS id, e.json AS json ORDER BY e.hlc, e.id`,
-        );
-        const stored: StoredEvent[] = [];
-        for (const row of rows) {
-          const event = parseEvent(JSON.parse(String(row.json)));
-          const id = await eventId(event);
-          if (id !== row.id) {
-            throw new EventIntegrityError(`stored event ${String(row.id)} hashes to ${id}`);
-          }
-          stored.push({ event, id });
+  /**
+   * Deletes everything except the Event nodes, and projects them again:
+   * Retracted and Released events first, so a rebuild that stops partway
+   * never shows something retracted or released; then the rest in clock
+   * order. Events this code does not know are reported as skipped. On a
+   * store without transactions, run `rebuild` again after any failure.
+   */
+  rebuild(): Promise<RebuildResult> {
+    return this.#store.transaction(async (run) => {
+      const rows = await run(
+        `MATCH (e:${L.event}) RETURN e.id AS id, e.json AS json ORDER BY e.hlc, e.id`,
+      );
+      const known: { event: Event; id: string }[] = [];
+      const skipped: RebuildResult["skipped"] = [];
+      for (const row of rows) {
+        const storedId = String(row.id);
+        let read: ReadEvent;
+        try {
+          read = readEvent(JSON.parse(String(row.json)));
+        } catch (error) {
+          skipped.push({ id: storedId, reason: (error as Error).message });
+          continue;
         }
-        await run(`MATCH (n) WHERE NOT n:${LABELS.event} DETACH DELETE n`);
-        for (const { event, id } of stored) {
-          await project(run, event, id);
+        const id = await eventId(read.event);
+        if (id !== storedId) {
+          throw new EventIntegrityError(`stored event ${storedId} hashes to ${id}`);
         }
-      }),
-    );
+        if (read.known) {
+          known.push({ event: read.event, id });
+        } else {
+          skipped.push({ id, reason: read.reason });
+        }
+      }
+      await run(`MATCH (n) WHERE NOT n:${L.event} DETACH DELETE n`);
+      const first = known.filter(({ event }) => isRetractionOrRelease(event));
+      const rest = known.filter(({ event }) => !isRetractionOrRelease(event));
+      for (const { event, id } of [...first, ...rest]) {
+        await project(run, event, this.#base(event, id));
+      }
+      return { projected: known.length, skipped };
+    });
   }
 
   /**
@@ -199,11 +395,11 @@ export class Projector {
    * the same string.
    */
   dump(): Promise<string> {
-    return this.#exclusive(async () => {
-      const nodeRows = await this.#store.run(
+    return this.#store.transaction(async (run) => {
+      const nodeRows = await run(
         "MATCH (n) RETURN labels(n) AS labels, properties(n) AS properties",
       );
-      const relationshipRows = await this.#store.run(
+      const relationshipRows = await run(
         "MATCH (a)-[r]->(b) RETURN type(r) AS type, properties(r) AS properties, " +
           "labels(a) AS fromLabels, properties(a) AS fromProperties, " +
           "labels(b) AS toLabels, properties(b) AS toProperties",
@@ -227,39 +423,38 @@ export class Projector {
 
   /**
    * The disagreements in the graph: decisions superseded by more than one
-   * current decision, tasks with more than one live claim at `now` (epoch
-   * milliseconds), and facts that contradict each other. Retracted facts,
-   * decisions, and claims are left out.
+   * current decision, tasks with live claims from more than one member at
+   * `now` (epoch milliseconds), and facts that contradict each other. Only
+   * visible facts, decisions, tasks, and live claims count.
    */
-  flags(now: number): Promise<Flags> {
-    return this.#exclusive(async () => {
-      const run = this.#store.run;
+  disagreements(now: number): Promise<Disagreements> {
+    return this.#store.transaction(async (run) => {
       const supersessions = await run(
-        `MATCH (old:${LABELS.decision})<-[:SUPERSEDES]-(newer:${LABELS.decision}) ` +
-          `WHERE ${NOT_RETRACTED("newer")} ` +
+        `MATCH (old:${L.decision})<-[:${R.supersedes}]-(newer:${L.decision}) ` +
+          `WHERE ${visibleNode("old")} AND ${visibleNode("newer")} AND ${NOT_SUPERSEDED("newer")} ` +
           "WITH old, collect(newer.id) AS by WHERE size(by) > 1 " +
           "RETURN old.id AS decision, by",
       );
       const claims = await run(
-        `MATCH (t:${LABELS.task})-[c:CLAIMED_BY]->(m:${LABELS.member}) ` +
-          `WHERE c.until > $now AND ${NOT_RETRACTED("c")} ` +
-          `AND NOT EXISTS { MATCH (r:${LABELS.release}) WHERE r.claim = c.id } ` +
-          "WITH t, collect({claim: c.id, member: m.key, until: c.until}) AS claims " +
-          "WHERE size(claims) > 1 RETURN t.id AS task, claims",
+        `MATCH (t:${L.task})-[c:${R.claimedBy}]->(m:${L.member}) ` +
+          `WHERE ${visibleNode("t")} AND ${liveClaim("c")} ` +
+          "WITH t, collect({claim: c.id, member: m.key, until: c.until}) AS claims, " +
+          "count(DISTINCT m.key) AS members WHERE members > 1 " +
+          "RETURN t.id AS task, claims",
         { now },
       );
       const contradictions = await run(
-        `MATCH (a:${LABELS.fact})-[:CONTRADICTS]->(b:${LABELS.fact}) ` +
-          `WHERE ${NOT_RETRACTED("a")} AND ${NOT_RETRACTED("b")} ` +
+        `MATCH (a:${L.fact})-[:${R.contradicts}]->(b:${L.fact}) ` +
+          `WHERE ${visibleNode("a")} AND ${visibleNode("b")} ` +
           "RETURN a.id AS fact, b.id AS contradicts",
       );
       return {
         supersessionConflicts: supersessions
           .map((row) => ({
             decision: String(row.decision),
-            supersededBy: (row.by as unknown[]).map(String).sort(),
+            supersededBy: strings(row.by).sort(compareCodeUnits),
           }))
-          .sort((a, b) => compareStrings(a.decision, b.decision)),
+          .sort((a, b) => compareCodeUnits(a.decision, b.decision)),
         claimOverlaps: claims
           .map((row) => ({
             task: String(row.task),
@@ -269,73 +464,189 @@ export class Projector {
                 member: String(claim.member),
                 until: Number(claim.until),
               }))
-              .sort((a, b) => compareStrings(a.claim, b.claim)),
+              .sort((a, b) => compareCodeUnits(a.claim, b.claim)),
           }))
-          .sort((a, b) => compareStrings(a.task, b.task)),
+          .sort((a, b) => compareCodeUnits(a.task, b.task)),
         contradictions: contradictions
           .map((row) => ({ fact: String(row.fact), contradicts: String(row.contradicts) }))
           .sort(
             (a, b) =>
-              compareStrings(a.fact, b.fact) || compareStrings(a.contradicts, b.contradicts),
+              compareCodeUnits(a.fact, b.fact) || compareCodeUnits(a.contradicts, b.contradicts),
           ),
       };
     });
   }
 
   /**
-   * The IDs of current decisions: recorded, not retracted, and not
-   * superseded by a decision that is itself not retracted. Two decisions
-   * that supersede the same one are both current.
+   * The IDs of current decisions: visible, and not superseded by a visible
+   * decision. Two decisions that supersede the same one are both current.
    */
-  currentDecisions(): Promise<string[]> {
-    return this.#exclusive(async () => {
-      const rows = await this.#store.run(
-        `MATCH (d:${LABELS.decision}) WHERE d.choice IS NOT NULL AND ${NOT_RETRACTED("d")} ` +
-          `AND NOT EXISTS { MATCH (d)<-[:SUPERSEDES]-(newer:${LABELS.decision}) ` +
-          `WHERE ${NOT_RETRACTED("newer")} } RETURN d.id AS id`,
-      );
-      return rows.map((row) => String(row.id)).sort();
-    });
-  }
-
-  async #prepare(inputs: readonly unknown[]): Promise<StoredEvent[]> {
-    const events = inputs.map((input) => parseEvent(input));
-    for (const event of events) {
-      if (event.project !== this.#project) {
-        throw new ProjectMismatchError("an event belongs to another project");
-      }
-    }
-    const byId = new Map<string, StoredEvent>();
-    for (const event of events) {
-      const id = await eventId(event);
-      const earlier = byId.get(id);
-      // Copies of one event in one call: keep the smallest signature, as the
-      // store does across calls.
-      if (earlier === undefined || isSmallerSig(event.sig, earlier.event.sig)) {
-        byId.set(id, { event, id });
-      }
-    }
-    return [...byId.values()].sort((a, b) =>
-      compareEventOrder({ hlc: a.event.hlc, id: a.id }, { hlc: b.event.hlc, id: b.id }),
+  async currentDecisions(): Promise<string[]> {
+    const rows = await this.#store.run(
+      `MATCH (d:${L.decision}) WHERE ${visibleNode("d")} AND ${NOT_SUPERSEDED("d")} RETURN d.id AS id`,
     );
+    return rows.map((row) => String(row.id)).sort(compareCodeUnits);
   }
 
-  #exclusive<T>(work: () => Promise<T>): Promise<T> {
-    const result = this.#tail.then(work);
-    this.#tail = result.catch(() => undefined);
-    return result;
+  /** Every visible fact, sorted by ID. */
+  async facts(): Promise<FactView[]> {
+    const rows = await this.#store.run(
+      `MATCH (f:${L.fact}) WHERE ${visibleNode("f")} ` +
+        "RETURN f.id AS id, f.text AS text, f.author AS author, f.agent AS agent, f.at AS at, " +
+        "f.scope AS scope, f.estimate AS estimate, " +
+        `[(f)-[:${R.sourcedFrom}]->(s:${L.source}) | {kind: s.kind, ref: s.ref}] AS sources, ` +
+        `[(f)-[:${R.about}]->(e:${L.entity}) | e.name] AS about`,
+    );
+    return rows
+      .map((row) => ({
+        id: String(row.id),
+        text: String(row.text),
+        author: String(row.author),
+        agent: nullableString(row.agent),
+        at: Number(row.at),
+        scope: String(row.scope),
+        estimate: row.estimate === true,
+        sources: (row.sources as { kind: unknown; ref: unknown }[])
+          .map((source) => ({ kind: String(source.kind), ref: String(source.ref) }))
+          .sort((a, b) => compareCodeUnits(a.kind, b.kind) || compareCodeUnits(a.ref, b.ref)),
+        about: strings(row.about).sort(compareCodeUnits),
+      }))
+      .sort((a, b) => compareCodeUnits(a.id, b.id));
+  }
+
+  /** Every visible decision, sorted by ID. `supersedes` lists only visible decisions. */
+  async decisions(): Promise<DecisionView[]> {
+    const rows = await this.#store.run(
+      `MATCH (d:${L.decision}) WHERE ${visibleNode("d")} ` +
+        "RETURN d.id AS id, d.choice AS choice, d.reason AS reason, d.author AS author, d.at AS at, " +
+        `[(d)-[:${R.supersedes}]->(old:${L.decision}) WHERE ${visibleNode("old")} | old.id] AS supersedes, ` +
+        `${NOT_SUPERSEDED("d")} AS current`,
+    );
+    return rows
+      .map((row) => ({
+        id: String(row.id),
+        choice: String(row.choice),
+        reason: String(row.reason),
+        author: String(row.author),
+        at: Number(row.at),
+        supersedes: strings(row.supersedes).sort(compareCodeUnits),
+        current: row.current === true,
+      }))
+      .sort((a, b) => compareCodeUnits(a.id, b.id));
+  }
+
+  /** Every visible task, with the visible work item that holds it, sorted by ID. */
+  async tasks(): Promise<TaskView[]> {
+    const rows = await this.#store.run(
+      `MATCH (t:${L.task}) WHERE ${visibleNode("t")} ` +
+        "RETURN t.id AS id, t.title AS title, t.status AS status, t.statusNote AS statusNote, " +
+        "t.author AS author, " +
+        `[(w:${L.workItem})-[:${R.has}]->(t) WHERE ${visibleNode("w")} | w.id] AS workItems`,
+    );
+    return rows
+      .map((row) => ({
+        id: String(row.id),
+        title: String(row.title),
+        status: String(row.status) as TaskStatus,
+        statusNote: nullableString(row.statusNote),
+        author: String(row.author),
+        workItem: nullableString(strings(row.workItems)[0]),
+      }))
+      .sort((a, b) => compareCodeUnits(a.id, b.id));
+  }
+
+  /** Every visible work item, sorted by ID. */
+  async workItems(): Promise<WorkItemView[]> {
+    const rows = await this.#store.run(
+      `MATCH (w:${L.workItem}) WHERE ${visibleNode("w")} ` +
+        "RETURN w.id AS id, w.title AS title, w.goal AS goal, w.status AS status, " +
+        "w.opened AS opened, w.closed AS closed",
+    );
+    return rows
+      .map((row) => ({
+        id: String(row.id),
+        title: String(row.title),
+        goal: nullableString(row.goal),
+        status: row.status === "closed" ? ("closed" as const) : ("open" as const),
+        opened: Number(row.opened),
+        closed: row.closed === null || row.closed === undefined ? null : Number(row.closed),
+      }))
+      .sort((a, b) => compareCodeUnits(a.id, b.id));
+  }
+
+  async #prepare(input: unknown): Promise<Prepared | { id: string | null; reason: string }> {
+    let read: ReadEvent;
+    try {
+      read = readEvent(input);
+    } catch (error) {
+      return { id: null, reason: (error as Error).message };
+    }
+    const id = await eventId(read.event);
+    if (read.event.project !== this.#project) {
+      return { id, reason: "the event belongs to another project" };
+    }
+    if (
+      read.known &&
+      read.event.kind === "MemberAdded" &&
+      read.event.author !== read.event.body.member &&
+      read.event.author !== this.#creator
+    ) {
+      return { id, reason: "only the member or the project creator may name a member" };
+    }
+    return { id, read, hlc: read.event.hlc, sig: read.event.sig };
+  }
+
+  async #applyOne(run: GraphRun, prepared: Prepared): Promise<EventOutcome> {
+    const { id, read } = prepared;
+    const seen = await run(`MATCH (e:${L.event} {id: $id}) RETURN count(e) AS n`, { id });
+    if (Number(seen[0]?.n ?? 0) > 0) {
+      await keepSmallestSig(run, id, prepared.sig);
+      return { status: "duplicate", id };
+    }
+    if (read.known) {
+      await project(run, read.event, this.#base(read.event, id));
+    }
+    await run(`CREATE (:${L.event} {id: $id, v: $v, kind: $kind, hlc: $hlc, json: $json})`, {
+      id,
+      v: read.event.v,
+      kind: read.event.kind,
+      hlc: read.event.hlc,
+      json: eventIdText(read.event),
+    });
+    await keepSmallestSig(run, id, prepared.sig);
+    return read.known ? { status: "applied", id } : { status: "skipped", id, reason: read.reason };
+  }
+
+  #base(event: Event, id: string): Base {
+    return {
+      id,
+      hlc: event.hlc,
+      at: parseHlc(event.hlc).ms,
+      author: event.author,
+      agent: event.agent ?? null,
+      creator: this.#creator,
+    };
   }
 }
 
-function compareStrings(a: string, b: string): number {
-  if (a < b) {
-    return -1;
-  }
-  return a > b ? 1 : 0;
+// True when no visible decision supersedes the decision `alias`.
+const NOT_SUPERSEDED = (alias: string) =>
+  `NOT EXISTS { MATCH (${alias})<-[:${R.supersedes}]-(newest:${L.decision}) WHERE ${visibleNode("newest")} }`;
+
+function isRetractionOrRelease(event: Event): boolean {
+  return event.kind === "Retracted" || event.kind === "Released";
+}
+
+function strings(value: unknown): string[] {
+  return Array.isArray(value) ? value.map(String) : [];
+}
+
+function nullableString(value: unknown): string | null {
+  return value === null || value === undefined ? null : String(value);
 }
 
 function sortedLabels(labels: unknown): string[] {
-  return (labels as unknown[]).map(String).sort();
+  return strings(labels).sort(compareCodeUnits);
 }
 
 function identity(labels: unknown, properties: unknown): Record<string, unknown> {
@@ -352,7 +663,7 @@ function identity(labels: unknown, properties: unknown): Record<string, unknown>
 function sortCanonical<T>(items: T[]): T[] {
   return items
     .map((item) => ({ item, text: canonicalJson(item) }))
-    .sort((a, b) => compareStrings(a.text, b.text))
+    .sort((a, b) => compareCodeUnits(a.text, b.text))
     .map(({ item }) => item);
 }
 
@@ -363,25 +674,18 @@ function isSmallerSig(a: string | undefined, b: string | undefined): boolean {
 
 // Keeps the smallest signature among the copies of one event, so the stored
 // value does not depend on which copy arrived first.
-async function keepSmallestSig(run: GraphRun, event: Event, id: string): Promise<void> {
-  if (event.sig === undefined) {
+async function keepSmallestSig(run: GraphRun, id: string, sig: string | undefined): Promise<void> {
+  if (sig === undefined) {
     return;
   }
-  await run(
-    `MATCH (e:${LABELS.event} {id: $id}) WHERE e.sig IS NULL OR $sig < e.sig SET e.sig = $sig`,
-    { id, sig: event.sig },
-  );
+  await run(`MATCH (e:${L.event} {id: $id}) WHERE e.sig IS NULL OR $sig < e.sig SET e.sig = $sig`, {
+    id,
+    sig,
+  });
 }
 
 // Writes the graph effects of one event. Every statement is safe to repeat.
-async function project(run: GraphRun, event: Event, id: string): Promise<void> {
-  const base: GraphParams = {
-    id,
-    hlc: event.hlc,
-    at: parseHlc(event.hlc).ms,
-    author: event.author,
-    agent: event.agent ?? null,
-  };
+async function project(run: GraphRun, event: Event, base: Base): Promise<void> {
   switch (event.kind) {
     case "MemberAdded":
       return memberAdded(run, event, base);
@@ -405,129 +709,208 @@ async function project(run: GraphRun, event: Event, id: string): Promise<void> {
       return handedOff(run, event, base);
     case "Retracted":
       return retracted(run, event, base);
+    default: {
+      const unhandled: never = event;
+      throw new Error(`no projection for event kind ${(unhandled as Event).kind}`);
+    }
   }
 }
 
 const AUTHORED_BY = (alias: string) =>
-  `WITH ${alias} MERGE (author:${LABELS.member} {key: $author}) MERGE (${alias})-[:BY]->(author)`;
+  `WITH ${alias} MERGE (author:${L.member} {key: $author}) MERGE (${alias})-[:${R.by}]->(author)`;
 
-async function memberAdded(run: GraphRun, event: EventOf<"MemberAdded">, base: GraphParams) {
+// Applies a retraction that arrived before the node it targets.
+async function applyEarlierRetraction(
+  run: GraphRun,
+  kind: keyof typeof RETRACTABLE_NODE_LABELS,
+  base: Base,
+): Promise<void> {
+  const label = RETRACTABLE_NODE_LABELS[kind];
   await run(
-    `MERGE (m:${LABELS.member} {key: $member}) WITH m WHERE ${LATEST_WINS("m", "name")} ` +
+    `MATCH (n:${label} {id: $id}) WHERE ${RETRACTION_EXISTS("n", kind, "n.author")} ` +
+      `SET n.retracted = true${purgeClause("n", label)}`,
+    { id: base.id, creator: base.creator },
+  );
+}
+
+function purgeClause(alias: string, label: string): string {
+  const properties = PURGED_PROPERTIES[label] ?? [];
+  return properties.length === 0
+    ? ""
+    : ` REMOVE ${properties.map((property) => `${alias}.${property}`).join(", ")}`;
+}
+
+async function memberAdded(run: GraphRun, event: EventOf<"MemberAdded">, base: Base) {
+  // Projector.apply already checked that the author may name this member.
+  await run(
+    `MERGE (m:${L.member} {key: $member}) WITH m WHERE ${LATEST_WINS("m", "name")} ` +
       "SET m.name = $name, m.nameHlc = $hlc, m.nameEvent = $id",
     { ...base, member: event.body.member, name: event.body.name },
   );
 }
 
-async function factAdded(run: GraphRun, event: EventOf<"FactAdded">, base: GraphParams) {
+async function factAdded(run: GraphRun, event: EventOf<"FactAdded">, base: Base) {
   const { body } = event;
   await run(
-    `MERGE (f:${LABELS.fact} {id: $id}) SET f.text = $text, f.at = $at, f.agent = $agent ` +
+    `MERGE (f:${L.fact} {id: $id}) SET f.text = $text, f.at = $at, f.author = $author, ` +
+      "f.agent = $agent, f.scope = $scope, f.estimate = $estimate " +
       AUTHORED_BY("f"),
-    { ...base, text: body.text },
+    {
+      ...base,
+      text: body.text,
+      scope: body.scope ?? DEFAULT_FACT_SCOPE,
+      estimate: body.estimate ?? false,
+    },
   );
   await run(
-    `MATCH (f:${LABELS.fact} {id: $id}) UNWIND $sources AS s ` +
-      `MERGE (source:${LABELS.source} {kind: s.kind, ref: s.ref}) MERGE (f)-[:SOURCED_FROM]->(source)`,
-    { id: base.id ?? null, sources: body.sources },
+    `MATCH (f:${L.fact} {id: $id}) UNWIND $sources AS s ` +
+      // One key property, so the MERGE uses the Source.id index. A MERGE on
+      // {kind, ref} scans every Source node, and apply time grew with the graph.
+      `MERGE (source:${L.source} {id: s.kind + ':' + s.ref}) ` +
+      "ON CREATE SET source.kind = s.kind, source.ref = s.ref " +
+      `MERGE (f)-[:${R.sourcedFrom}]->(source)`,
+    { id: base.id, sources: body.sources },
   );
   if (body.about !== undefined) {
     await run(
-      `MATCH (f:${LABELS.fact} {id: $id}) UNWIND $names AS name ` +
-        `MERGE (e:${LABELS.entity} {name: name}) MERGE (f)-[:ABOUT]->(e)`,
-      { id: base.id ?? null, names: body.about },
+      `MATCH (f:${L.fact} {id: $id}) UNWIND $names AS name ` +
+        `MERGE (e:${L.entity} {name: name}) MERGE (f)-[:${R.about}]->(e)`,
+      { id: base.id, names: body.about },
     );
   }
   if (body.task !== undefined) {
     await run(
-      `MATCH (f:${LABELS.fact} {id: $id}) MERGE (t:${LABELS.task} {id: $task}) ` +
-        "MERGE (f)-[:LEARNED_WHILE]->(t)",
-      { id: base.id ?? null, task: body.task },
+      `MATCH (f:${L.fact} {id: $id}) MERGE (t:${L.task} {id: $task}) ` +
+        `MERGE (f)-[:${R.learnedWhile}]->(t)`,
+      { id: base.id, task: body.task },
     );
   }
   if (body.contradicts !== undefined) {
     await run(
-      `MATCH (f:${LABELS.fact} {id: $id}) UNWIND $others AS other ` +
-        `MERGE (o:${LABELS.fact} {id: other}) MERGE (f)-[:CONTRADICTS]->(o)`,
-      { id: base.id ?? null, others: body.contradicts },
+      `MATCH (f:${L.fact} {id: $id}) UNWIND $others AS other ` +
+        `MERGE (o:${L.fact} {id: other}) MERGE (f)-[:${R.contradicts}]->(o)`,
+      { id: base.id, others: body.contradicts },
     );
   }
+  await applyEarlierRetraction(run, "FactAdded", base);
 }
 
-async function decisionMade(run: GraphRun, event: EventOf<"DecisionMade">, base: GraphParams) {
+async function decisionMade(run: GraphRun, event: EventOf<"DecisionMade">, base: Base) {
   const { body } = event;
   await run(
-    `MERGE (d:${LABELS.decision} {id: $id}) ` +
-      "SET d.choice = $choice, d.reason = $reason, d.at = $at, d.agent = $agent " +
+    `MERGE (d:${L.decision} {id: $id}) ` +
+      "SET d.choice = $choice, d.reason = $reason, d.at = $at, d.author = $author, d.agent = $agent " +
       AUTHORED_BY("d"),
     { ...base, choice: body.choice, reason: body.reason },
   );
   if (body.supersedes !== undefined) {
     await run(
-      `MATCH (d:${LABELS.decision} {id: $id}) MERGE (old:${LABELS.decision} {id: $old}) ` +
-        "MERGE (d)-[:SUPERSEDES]->(old)",
-      { id: base.id ?? null, old: body.supersedes },
+      `MATCH (d:${L.decision} {id: $id}) UNWIND $old AS oldId ` +
+        `MERGE (old:${L.decision} {id: oldId}) MERGE (d)-[:${R.supersedes}]->(old)`,
+      { id: base.id, old: body.supersedes },
     );
   }
   if (body.basedOn !== undefined) {
     await run(
-      `MATCH (d:${LABELS.decision} {id: $id}) UNWIND $facts AS fact ` +
-        `MERGE (f:${LABELS.fact} {id: fact}) MERGE (d)-[:BASED_ON]->(f)`,
-      { id: base.id ?? null, facts: body.basedOn },
+      `MATCH (d:${L.decision} {id: $id}) UNWIND $facts AS fact ` +
+        `MERGE (f:${L.fact} {id: fact}) MERGE (d)-[:${R.basedOn}]->(f)`,
+      { id: base.id, facts: body.basedOn },
     );
   }
   if (body.workItem !== undefined) {
     await run(
-      `MATCH (d:${LABELS.decision} {id: $id}) MERGE (w:${LABELS.workItem} {id: $workItem}) ` +
-        "MERGE (w)-[:DECIDED]->(d)",
-      { id: base.id ?? null, workItem: body.workItem },
+      `MATCH (d:${L.decision} {id: $id}) MERGE (w:${L.workItem} {id: $workItem}) ` +
+        `MERGE (w)-[:${R.decided}]->(d)`,
+      { id: base.id, workItem: body.workItem },
     );
   }
+  await applyEarlierRetraction(run, "DecisionMade", base);
 }
 
-async function workItemOpened(run: GraphRun, event: EventOf<"WorkItemOpened">, base: GraphParams) {
+async function workItemOpened(run: GraphRun, event: EventOf<"WorkItemOpened">, base: Base) {
   // A WorkItemClosed may already have been applied, so `open` never overwrites `closed`.
   await run(
-    `MERGE (w:${LABELS.workItem} {id: $id}) ` +
-      "SET w.title = $title, w.goal = $goal, w.opened = $at, w.status = coalesce(w.status, 'open') " +
+    `MERGE (w:${L.workItem} {id: $id}) ` +
+      "SET w.title = $title, w.goal = $goal, w.opened = $at, w.author = $author, " +
+      "w.status = coalesce(w.status, 'open') " +
       AUTHORED_BY("w"),
     { ...base, title: event.body.title, goal: event.body.goal ?? null },
   );
+  await applyEarlierRetraction(run, "WorkItemOpened", base);
 }
 
-async function workItemClosed(run: GraphRun, event: EventOf<"WorkItemClosed">, base: GraphParams) {
+async function workItemClosed(run: GraphRun, event: EventOf<"WorkItemClosed">, base: Base) {
   const { body } = event;
   // If two members close the same work item, the earlier close time is kept.
   await run(
-    `MERGE (w:${LABELS.workItem} {id: $workItem}) ` +
+    `MERGE (w:${L.workItem} {id: $workItem}) ` +
       "SET w.status = 'closed', " +
       "w.closed = CASE WHEN w.closed IS NULL OR $at < w.closed THEN $at ELSE w.closed END",
     { ...base, workItem: body.workItem },
   );
-  // A moved task keeps its old HAS link as history and gains one from its new work item.
+  // Each move is a Move node, and CONTINUED_IN keeps where the work went.
   await run(
-    `MATCH (w:${LABELS.workItem} {id: $workItem}) UNWIND $moves AS move ` +
-      `MERGE (next:${LABELS.workItem} {id: move.to}) MERGE (t:${LABELS.task} {id: move.task}) ` +
-      "MERGE (w)-[:CONTINUED_IN]->(next) MERGE (next)-[:HAS]->(t)",
-    { workItem: body.workItem, moves: body.moves },
+    `MATCH (w:${L.workItem} {id: $workItem}) UNWIND $moves AS move ` +
+      `MERGE (next:${L.workItem} {id: move.to}) MERGE (w)-[:${R.continuedIn}]->(next) ` +
+      `MERGE (m:${L.move} {id: $id + ':' + move.task}) ` +
+      "SET m.task = move.task, m.from = $workItem, m.to = move.to, m.hlc = $hlc, m.event = $id",
+    { id: base.id, hlc: base.hlc, workItem: body.workItem, moves: body.moves },
   );
+  for (const move of body.moves) {
+    await placeTask(run, move.task);
+  }
 }
 
-async function taskCreated(run: GraphRun, event: EventOf<"TaskCreated">, base: GraphParams) {
-  await run(
-    `MERGE (t:${LABELS.task} {id: $id}) SET t.title = $title, t.at = $at, t.agent = $agent ` +
-      AUTHORED_BY("t"),
-    { ...base, title: event.body.title },
+// Puts a task's HAS link on the work item it is in now: the one it was
+// created in, followed through every move out of that work item. If one work
+// item was closed twice with different moves for the task, the move with the
+// earliest clock (then event ID) counts. Recomputed from all the moves, so the
+// order they arrived in does not matter.
+async function placeTask(run: GraphRun, task: string): Promise<void> {
+  const origins = await run(`MATCH (t:${L.task} {id: $task}) RETURN t.origin AS origin`, { task });
+  const moves = await run(
+    `MATCH (m:${L.move} {task: $task}) RETURN m.from AS from, m.to AS to, m.hlc AS hlc, m.event AS event`,
+    { task },
   );
-  if (event.body.workItem !== undefined) {
+  const ordered = moves
+    .map((row) => ({
+      from: String(row.from),
+      to: String(row.to),
+      hlc: String(row.hlc),
+      id: String(row.event),
+    }))
+    .sort(compareEventOrder);
+  let current = nullableString(origins[0]?.origin);
+  const visited = new Set<string>();
+  while (current !== null && !visited.has(current)) {
+    visited.add(current);
+    const from: string = current;
+    current = ordered.find((move) => move.from === from)?.to ?? current;
+    if (current === from) {
+      break;
+    }
+  }
+  await run(`MATCH (:${L.workItem})-[h:${R.has}]->(t:${L.task} {id: $task}) DELETE h`, { task });
+  if (current !== null) {
     await run(
-      `MATCH (t:${LABELS.task} {id: $id}) MERGE (w:${LABELS.workItem} {id: $workItem}) ` +
-        "MERGE (w)-[:HAS]->(t)",
-      { id: base.id ?? null, workItem: event.body.workItem },
+      `MATCH (t:${L.task} {id: $task}) MERGE (w:${L.workItem} {id: $workItem}) ` +
+        `MERGE (w)-[:${R.has}]->(t)`,
+      { task, workItem: current },
     );
   }
+}
+
+async function taskCreated(run: GraphRun, event: EventOf<"TaskCreated">, base: Base) {
+  await run(
+    `MERGE (t:${L.task} {id: $id}) SET t.title = $title, t.at = $at, t.author = $author, ` +
+      "t.agent = $agent, t.origin = $origin " +
+      AUTHORED_BY("t"),
+    { ...base, title: event.body.title, origin: event.body.workItem ?? null },
+  );
+  await placeTask(run, base.id);
   // Creation counts as the first status write, so a later change wins over it.
-  await setTaskStatus(run, base, String(base.id), INITIAL_TASK_STATUS, null);
+  await setTaskStatus(run, base, base.id, INITIAL_TASK_STATUS, null);
+  await applyEarlierRetraction(run, "TaskCreated", base);
 }
 
 // Task status keeps the value of the latest clock, with ties broken by event
@@ -535,58 +918,98 @@ async function taskCreated(run: GraphRun, event: EventOf<"TaskCreated">, base: G
 // arrives late never forces a replay.
 async function setTaskStatus(
   run: GraphRun,
-  base: GraphParams,
+  base: Base,
   task: string,
-  status: string,
+  status: TaskStatus,
   note: string | null,
 ) {
   await run(
-    `MERGE (t:${LABELS.task} {id: $task}) WITH t WHERE ${LATEST_WINS("t", "status")} ` +
+    `MERGE (t:${L.task} {id: $task}) WITH t WHERE ${LATEST_WINS("t", "status")} ` +
       "SET t.status = $status, t.statusNote = $note, t.statusHlc = $hlc, t.statusEvent = $id",
-    { id: base.id ?? null, hlc: base.hlc ?? null, task, status, note },
+    { id: base.id, hlc: base.hlc, task, status, note },
   );
 }
 
-async function claimed(run: GraphRun, event: EventOf<"Claimed">, base: GraphParams) {
+async function claimed(run: GraphRun, event: EventOf<"Claimed">, base: Base) {
   await run(
-    `MERGE (t:${LABELS.task} {id: $task}) MERGE (m:${LABELS.member} {key: $author}) ` +
-      "MERGE (t)-[c:CLAIMED_BY {id: $id}]->(m) SET c.until = $until, c.at = $at, c.agent = $agent",
+    `MERGE (t:${L.task} {id: $task}) MERGE (m:${L.member} {key: $author}) ` +
+      `MERGE (t)-[c:${R.claimedBy} {id: $id}]->(m) SET c.until = $until, c.at = $at, c.agent = $agent`,
     { ...base, task: event.body.task, until: event.body.until },
   );
-}
-
-async function released(run: GraphRun, event: EventOf<"Released">, base: GraphParams) {
-  // A Release node, not a property on the claim, so a release that arrives
-  // before its claim still counts.
+  // A release or retraction may have arrived first.
   await run(
-    `MERGE (r:${LABELS.release} {id: $id}) SET r.claim = $claim, r.at = $at ${AUTHORED_BY("r")}`,
-    { ...base, claim: event.body.claim },
+    `MATCH (:${L.task})-[c:${R.claimedBy} {id: $id}]->(m:${L.member}) ` +
+      `WHERE EXISTS { MATCH (r:${L.release}) WHERE r.claim = $id ` +
+      "AND (r.author = m.key OR r.author = $creator) } SET c.released = true",
+    { id: base.id, creator: base.creator },
+  );
+  await run(
+    `MATCH (:${L.task})-[c:${R.claimedBy} {id: $id}]->(m:${L.member}) ` +
+      `WHERE ${RETRACTION_EXISTS("c", "Claimed", "m.key")} SET c.retracted = true`,
+    { id: base.id, creator: base.creator },
   );
 }
 
-async function handedOff(run: GraphRun, event: EventOf<"HandedOff">, base: GraphParams) {
+async function released(run: GraphRun, event: EventOf<"Released">, base: Base) {
+  // A Release node, so a release that arrives before its claim still counts.
+  // Only the claim's member or the project creator can release it.
+  await run(
+    `MERGE (r:${L.release} {id: $id}) SET r.claim = $claim, r.at = $at, r.author = $author ` +
+      AUTHORED_BY("r"),
+    { ...base, claim: event.body.claim },
+  );
+  await run(
+    `MATCH (:${L.task})-[c:${R.claimedBy} {id: $claim}]->(m:${L.member}) ` +
+      "WHERE m.key = $author OR $author = $creator SET c.released = true",
+    { claim: event.body.claim, author: base.author, creator: base.creator },
+  );
+}
+
+async function handedOff(run: GraphRun, event: EventOf<"HandedOff">, base: Base) {
   const { body } = event;
   await run(
-    `MERGE (h:${LABELS.handoff} {id: $id}) ` +
-      "SET h.done = $done, h.left = $left, h.at = $at, h.agent = $agent " +
-      `WITH h MERGE (t:${LABELS.task} {id: $task}) MERGE (h)-[:FOR]->(t) ` +
+    `MERGE (h:${L.handoff} {id: $id}) ` +
+      "SET h.done = $done, h.remaining = $remaining, h.at = $at, h.author = $author, h.agent = $agent " +
+      `WITH h MERGE (t:${L.task} {id: $task}) MERGE (h)-[:${R.for}]->(t) ` +
       AUTHORED_BY("h"),
-    { ...base, task: body.task, done: body.done, left: body.left },
+    { ...base, task: body.task, done: body.done, remaining: body.remaining },
   );
   if (body.to !== undefined) {
     await run(
-      `MATCH (h:${LABELS.handoff} {id: $id}) MERGE (m:${LABELS.member} {key: $to}) ` +
-        "MERGE (h)-[:TO]->(m)",
-      { id: base.id ?? null, to: body.to },
+      `MATCH (h:${L.handoff} {id: $id}) MERGE (m:${L.member} {key: $to}) ` +
+        `MERGE (h)-[:${R.to}]->(m)`,
+      { id: base.id, to: body.to },
     );
   }
+  await applyEarlierRetraction(run, "HandedOff", base);
 }
 
-async function retracted(run: GraphRun, event: EventOf<"Retracted">, base: GraphParams) {
-  // Retraction keeps the target: queries leave out anything a Retraction names.
+async function retracted(run: GraphRun, event: EventOf<"Retracted">, base: Base) {
+  const { target, targetKind, reason } = event.body;
+  // The Retraction node stays as history. It takes effect only when its
+  // author wrote the target or created the project; that is checked here if
+  // the target is already in the graph, and when the target arrives if not.
   await run(
-    `MERGE (r:${LABELS.retraction} {id: $id}) SET r.target = $target, r.reason = $reason, r.at = $at ` +
+    `MERGE (r:${L.retraction} {id: $id}) ` +
+      "SET r.target = $target, r.targetKind = $targetKind, r.reason = $reason, r.at = $at, " +
+      "r.author = $author " +
       AUTHORED_BY("r"),
-    { ...base, target: event.body.target, reason: event.body.reason },
+    { ...base, target, targetKind, reason },
+  );
+  const params = { target, author: base.author, creator: base.creator };
+  if (targetKind === "Claimed") {
+    await run(
+      `MATCH (:${L.task})-[c:${R.claimedBy} {id: $target}]->(m:${L.member}) ` +
+        "WHERE m.key = $author OR $author = $creator SET c.retracted = true",
+      params,
+    );
+    return;
+  }
+  const label = RETRACTABLE_NODE_LABELS[targetKind];
+  await run(
+    `MATCH (n:${label} {id: $target}) WHERE n.author IS NOT NULL ` +
+      "AND (n.author = $author OR $author = $creator) " +
+      `SET n.retracted = true${purgeClause("n", label)}`,
+    params,
   );
 }

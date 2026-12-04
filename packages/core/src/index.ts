@@ -1,17 +1,23 @@
 // The public surface of @commons/core: events, the clock, and the Projector
 // that builds a project's graph from its events.
 
-export { CanonicalJsonError, canonicalJson, type JsonValue } from "./canonical.js";
+export {
+  CanonicalJsonError,
+  canonicalJson,
+  compareCodeUnits,
+  isWellFormedString,
+  type JsonValue,
+} from "./canonical.js";
 export {
   ClockError,
   compareHlc,
   formatHlc,
-  HLC_COUNTER_DIGITS,
+  HLC_COUNTER_HEADROOM,
   HLC_MAX_COUNTER,
-  HLC_MS_DIGITS,
   HLC_PATTERN,
   type Hlc,
   HybridClock,
+  isClockPlausible,
   MAX_CLOCK_DRIFT_MS,
   parseHlc,
 } from "./clock.js";
@@ -19,6 +25,7 @@ export {
 export * from "./crypto/index.js";
 export {
   compareEventOrder,
+  DEFAULT_FACT_SCOPE,
   EVENT_KINDS,
   EVENT_SCHEMA_VERSION,
   type Event,
@@ -29,15 +36,24 @@ export {
   EventValidationError,
   eventId,
   eventIdText,
-  eventSchema,
+  FACT_SCOPES,
+  type FactScope,
   INITIAL_TASK_STATUS,
+  MAX_CLAIM_MS,
+  MAX_EVENT_LENGTH,
   MAX_LIST_LENGTH,
   MAX_NAME_LENGTH,
   MAX_SIG_LENGTH,
   MAX_TEXT_LENGTH,
   parseEvent,
+  RETRACTABLE_KINDS,
+  type ReadEvent,
+  type RetractableKind,
+  readEvent,
   SOURCE_KINDS,
   TASK_STATUSES,
+  type TaskStatus,
+  type UnknownEvent,
 } from "./events.js";
 export { sha256Hex } from "./hash.js";
 export {
@@ -50,13 +66,24 @@ export {
   type ApplyResult,
   type ClaimOverlap,
   type Contradiction,
+  type DecisionView,
+  type Disagreements,
   EventIntegrityError,
-  type Flags,
-  LABELS,
+  type EventOutcome,
+  type FactView,
+  GRAPH_LABELS,
   type LiveClaim,
-  ProjectMismatchError,
+  liveClaim,
+  MAX_EVENTS_PER_CALL,
   Projector,
+  type ProjectorOptions,
+  RELATIONSHIPS,
+  type RebuildResult,
   type SupersessionConflict,
+  type TaskView,
+  TooManyEventsError,
+  visibleNode,
+  type WorkItemView,
 } from "./projector.js";
 export {
   type GraphParams,
