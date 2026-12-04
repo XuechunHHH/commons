@@ -16,33 +16,58 @@
 // order they see its `MemberAdded`; only the relay enforces "once" and
 // "expires" for everyone.
 
-import { CryptoFormatError } from "./bytes.js";
+import { CryptoVerifyError } from "./bytes.js";
 import type { SignerKind } from "./envelope.js";
 import { checkEpoch } from "./validate.js";
 
 interface DeviceGrant {
   readonly author: string;
   /** The first epoch the device may sign in. */
-  readonly from: number;
+  from: number;
   /** The first epoch the device may no longer sign in, once removed. */
   until?: number;
 }
 
 export class DeviceRegistry {
   readonly #devices = new Map<string, DeviceGrant>();
+  /** Removals seen before the device was added, by device. */
+  readonly #pendingRemovals = new Map<string, number>();
   readonly #invites = new Map<string, number>();
   readonly #spentInvites = new Set<string>();
 
-  /** Lets `device` sign for `author` from `fromEpoch` on. A device belongs to one member. */
+  /**
+   * Lets `device` sign for `author` from `fromEpoch` on. A device belongs to
+   * one member, and a removal stays: adding a removed device again does not
+   * restore it. Throws `CryptoVerifyError` if another member claims it.
+   */
   addDevice(author: string, device: string, fromEpoch: number): void {
     checkEpoch(fromEpoch);
     const existing = this.#devices.get(device);
     if (existing !== undefined && existing.author !== author) {
-      throw new CryptoFormatError("device already belongs to another member");
+      throw new CryptoVerifyError("device already belongs to another member");
     }
     if (existing === undefined) {
-      this.#devices.set(device, { author, from: fromEpoch });
+      const grant: DeviceGrant = { author, from: fromEpoch };
+      const removal = this.#pendingRemovals.get(device);
+      if (removal !== undefined) {
+        grant.until = removal;
+        this.#pendingRemovals.delete(device);
+      }
+      this.#devices.set(device, grant);
+    } else if (fromEpoch < existing.from) {
+      this.#devices.set(device, { ...existing, from: fromEpoch });
     }
+  }
+
+  /** The member a device belongs to, if it was ever added. */
+  memberOf(device: string): string | undefined {
+    return this.#devices.get(device)?.author;
+  }
+
+  /** Whether `device` was removed for `epoch`, even if it was never added. */
+  isRemoved(device: string, epoch: number): boolean {
+    const until = this.#devices.get(device)?.until ?? this.#pendingRemovals.get(device);
+    return until !== undefined && epoch >= until;
   }
 
   /**
@@ -54,6 +79,9 @@ export class DeviceRegistry {
     const grant = this.#devices.get(device);
     if (grant !== undefined) {
       grant.until = Math.min(grant.until ?? fromEpoch, fromEpoch);
+    } else {
+      const pending = this.#pendingRemovals.get(device);
+      this.#pendingRemovals.set(device, Math.min(pending ?? fromEpoch, fromEpoch));
     }
   }
 

@@ -7,7 +7,14 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import type { CommonsHome } from "./home.js";
 import { readJsonFile } from "./home.js";
-import { CLOSE_CODES, LIVE_HOST, LiveServer, MAX_PAIRING_ATTEMPTS } from "./live.js";
+import {
+  CLOSE_CODES,
+  LIVE_HOST,
+  LiveServer,
+  MAX_PAIRING_ATTEMPTS,
+  MAX_PENDING_CONNECTIONS,
+  PAIRING_LOCKOUT_MS,
+} from "./live.js";
 import { temporaryHome } from "./test-support.js";
 
 const SITE = "https://commons.example";
@@ -16,16 +23,22 @@ let home: CommonsHome;
 let cleanup: () => Promise<void>;
 let server: LiveServer;
 let codes: string[];
+let pauses: number[];
 let received: unknown[];
+let clock: number;
 
 beforeEach(async () => {
   ({ home, cleanup } = await temporaryHome());
   codes = [];
+  pauses = [];
   received = [];
+  clock = 1_000_000;
   server = await LiveServer.start({
     home,
     webOrigins: [SITE],
     onPairingCode: (code) => codes.push(code),
+    onPairingPaused: (ms) => pauses.push(ms),
+    now: () => clock,
     onMessage: (message) => received.push(message),
     snapshot: () => [{ type: "snapshot" }],
   });
@@ -142,14 +155,49 @@ describe("LiveServer", () => {
     });
   });
 
-  it("replaces the pairing code after too many wrong guesses", async () => {
+  it("pauses pairing after too many wrong codes, without printing new codes", async () => {
     for (let attempt = 0; attempt < MAX_PAIRING_ATTEMPTS; attempt += 1) {
       await session({ type: "pair", code: "WRONGGGG" });
     }
-    expect(codes).toHaveLength(2);
+    expect(codes).toHaveLength(1);
+    expect(pauses).toEqual([PAIRING_LOCKOUT_MS]);
+    // The right code is refused while pairing is paused.
     expect((await session({ type: "pair", code: codes[0] })).closeCode).toBe(
       CLOSE_CODES.unauthorized,
     );
+    // After the pause, it works.
+    clock += PAIRING_LOCKOUT_MS;
+    expect((await session({ type: "pair", code: codes[0] })).messages[0]).toMatchObject({
+      type: "welcome",
+    });
+  });
+
+  it("doubles the pause each time", async () => {
+    for (let round = 0; round < 2; round += 1) {
+      for (let attempt = 0; attempt < MAX_PAIRING_ATTEMPTS; attempt += 1) {
+        await session({ type: "pair", code: "WRONGGGG" });
+      }
+      clock += PAIRING_LOCKOUT_MS * 2 ** round;
+    }
+    expect(pauses).toEqual([PAIRING_LOCKOUT_MS, PAIRING_LOCKOUT_MS * 2]);
+  });
+
+  it("caps connections that have not authenticated", async () => {
+    const idle: WebSocket[] = [];
+    for (let index = 0; index < MAX_PENDING_CONNECTIONS; index += 1) {
+      const ws = new WebSocket(`ws://${LIVE_HOST}:${server.port}`);
+      await new Promise((resolve) => ws.once("open", resolve));
+      idle.push(ws);
+    }
+    const extra = await session({ type: "hello", token: server.token });
+    expect(extra.closeCode).toBe(CLOSE_CODES.tooMany);
+    for (const ws of idle) {
+      ws.close();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect((await session({ type: "hello", token: server.token })).messages[0]).toEqual({
+      type: "welcome",
+    });
   });
 
   it("passes answers and cancels from an authenticated client only", async () => {

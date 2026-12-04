@@ -28,9 +28,9 @@ import type { InviteEntry } from "./manifest.js";
 import { getSodium } from "./sodium.js";
 import {
   asRecord,
+  checkDerivedProjectId,
   checkEpoch,
   checkLength,
-  checkProjectId,
   checkString,
   checkTime,
 } from "./validate.js";
@@ -124,7 +124,7 @@ export async function createInviteWith(
   randomness: InviteRandomness,
 ): Promise<CreatedInvite> {
   const sodium = await getSodium();
-  checkProjectId(input.project);
+  checkDerivedProjectId(input.project);
   checkEpoch(input.epoch);
   checkLength(input.projectKey, SYMMETRIC_KEY_BYTES, "project key");
   checkLength(randomness.secret, INVITE_SECRET_BYTES, "invite secret");
@@ -167,7 +167,12 @@ export async function createInviteWith(
         nonce: await toBase64Url(randomness.nonce),
         ciphertext: await toBase64Url(ciphertext),
       },
-      manifestEntry: { key: await deviceIdOf(invite.publicKey), expiresAt, bundle: id },
+      manifestEntry: {
+        key: await deviceIdOf(invite.publicKey),
+        epoch: input.epoch,
+        expiresAt,
+        bundle: id,
+      },
     };
   } finally {
     sodium.memzero(key);
@@ -204,7 +209,7 @@ export async function parseInviteLink(link: string): Promise<InviteLink> {
     throw new CryptoFormatError("invite link fragment must be <projectId>.<inviteSecret>");
   }
   const [project, secretText] = parts as [string, string];
-  checkProjectId(project);
+  checkDerivedProjectId(project);
   const secret = await fromBase64Url(secretText, "invite secret", INVITE_SECRET_BYTES);
   return { project, secret };
 }

@@ -2,21 +2,27 @@
 // project, `run` starts a stand-in ACP adapter that reaches the project's
 // memory through `commons mcp` (which passes through to the `run` process),
 // and afterwards a plain `commons mcp` opens the store itself and finds the
-// decision. Needs the build (`tsc -b`), which `npm run check` runs first.
+// decision. Also: exit codes and messages for bad input, a terminal Ctrl-C
+// that cancels the turn through session/cancel, and SIGTERM cleanup.
+// Needs the build (`tsc -b`), which `npm run check` runs first.
 
-import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CommonsHome } from "./home.js";
+import { isRunning } from "./processes.js";
 import { temporaryHome } from "./test-support.js";
 
 const APP_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
-const CLI = join(APP_DIR, "dist", "cli.js");
-const FAKE_ADAPTER = join(APP_DIR, "src", "acp", "fake-adapter.fixture.mjs");
+const SRC = join(APP_DIR, "src");
+const DIST = join(APP_DIR, "dist");
+const CLI = join(DIST, "cli.js");
+const FAKE_ADAPTER = join(SRC, "acp", "fake-adapter.fixture.mjs");
 
 let home: CommonsHome;
 let cleanup: () => Promise<void>;
@@ -29,71 +35,166 @@ afterEach(async () => {
   await cleanup();
 });
 
-function cli(
-  args: string[],
-  stdin = "",
-): Promise<{ code: number | null; stdout: string; stderr: string }> {
-  return new Promise((resolve) => {
-    const child = spawn(process.execPath, [CLI, ...args], {
-      cwd: APP_DIR,
-      env: { ...process.env, COMMONS_HOME: home.root },
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (chunk) => {
-      stdout += chunk;
-    });
-    child.stderr.on("data", (chunk) => {
-      stderr += chunk;
-    });
-    child.stdin.end(stdin);
-    child.on("close", (code) => resolve({ code, stdout, stderr }));
+type Result = { code: number | null; stdout: string; stderr: string };
+
+function start(args: string[], env: Record<string, string> = {}): ChildProcessWithoutNullStreams {
+  return spawn(process.execPath, [CLI, ...args], {
+    cwd: APP_DIR,
+    env: { ...process.env, COMMONS_HOME: home.root, ...env },
+    // Its own process group, like a terminal's foreground job, so the test
+    // can send SIGINT to the whole group the way Ctrl-C does.
+    detached: process.platform !== "win32",
   });
 }
 
+function collect(
+  child: ChildProcessWithoutNullStreams,
+): Promise<Result> & { output: () => Result } {
+  const result: Result = { code: null, stdout: "", stderr: "" };
+  child.stdout.on("data", (chunk) => {
+    result.stdout += chunk;
+  });
+  child.stderr.on("data", (chunk) => {
+    result.stderr += chunk;
+  });
+  const done = new Promise<Result>((resolve) =>
+    child.on("close", (code) => {
+      result.code = code;
+      resolve(result);
+    }),
+  );
+  return Object.assign(done, { output: () => result });
+}
+
+function cli(args: string[], stdin = ""): Promise<Result> {
+  const child = start(args);
+  const done = collect(child);
+  child.stdin.end(stdin);
+  return done;
+}
+
+async function until(test: () => boolean, what: string): Promise<void> {
+  for (let waited = 0; waited < 10_000; waited += 50) {
+    if (test()) {
+      return;
+    }
+    await sleep(50);
+  }
+  throw new Error(`timed out waiting for ${what}`);
+}
+
+async function connect(): Promise<string> {
+  const connected = await cli([
+    "connect",
+    "--new",
+    "Billing rewrite",
+    "--goal",
+    "Stripe",
+    "--as",
+    "Ana",
+  ]);
+  expect(connected.code, connected.stderr).toBe(0);
+  expect(connected.stdout).toContain('from the "Feature work" template.');
+  const project = /\(([A-Za-z0-9_-]{16})\)/.exec(connected.stdout)?.[1];
+  expect(project).toBeDefined();
+  return String(project);
+}
+
+const FAKE = ["--adapter", `${process.execPath} ${FAKE_ADAPTER}`];
+
 describe("commons CLI", () => {
-  it("is built", () => {
+  it("is built from the current source", () => {
     expect(existsSync(CLI), "run tsc -b first").toBe(true);
+    const stale: string[] = [];
+    const walk = (dir: string) => {
+      for (const name of readdirSync(dir)) {
+        const path = join(dir, name);
+        if (statSync(path).isDirectory()) {
+          walk(path);
+        } else if (
+          name.endsWith(".ts") &&
+          !name.endsWith(".test.ts") &&
+          name !== "test-support.ts"
+        ) {
+          const built = join(DIST, relative(SRC, path)).replace(/\.ts$/, ".js");
+          if (!existsSync(built) || statSync(built).mtimeMs < statSync(path).mtimeMs) {
+            stale.push(relative(SRC, path));
+          }
+        }
+      }
+    };
+    walk(SRC);
+    expect(stale, "dist is older than src: run tsc -b").toEqual([]);
   });
 
-  it("connect, run, and mcp work together", async () => {
-    const missing = await cli(["run", "claude"]);
-    expect(missing.code).toBe(2);
-    expect(missing.stderr).toContain('Run "commons connect" first');
+  it("explains bad input with a message and an exit code, never a stack", async () => {
+    const notSetUp = await cli(["run", "claude"]);
+    expect(notSetUp.code).toBe(1);
+    expect(notSetUp.stderr).toBe('This device is not set up yet. Run "commons connect" first.\n');
 
-    const connected = await cli([
-      "connect",
-      "--new",
-      "Billing rewrite",
-      "--goal",
-      "Stripe by January",
-      "--as",
-      "Ana",
-    ]);
-    expect(connected.code, connected.stderr).toBe(0);
-    const project = /\(([A-Za-z0-9_-]{16})\)/.exec(connected.stdout)?.[1];
-    expect(project).toBeDefined();
-
-    const invite = await cli(["connect", `https://commons.example/#join=${project}.secret`]);
-    expect(invite.code).toBe(2);
-    expect(invite.stdout).toContain("needs sync");
+    expect((await cli(["connect", "--goal", "x"])).stderr).toBe(
+      "--goal goes with --new, which names the project to create.\n",
+    );
+    const badTemplate = await cli(["connect", "--new", "Billing", "--template", "nope"]);
+    expect(badTemplate.code).toBe(2);
+    expect(badTemplate.stderr).toBe("--template must be one of: simple, feature-work, research.\n");
+    expect((await cli(["connect", "--template", "simple"])).stderr).toBe(
+      "--template goes with --new, which names the project to create.\n",
+    );
+    const blankName = await cli(["connect", "--new", "   "]);
+    expect(blankName.code).toBe(2);
+    expect(blankName.stderr).toBe("--new needs a project name.\n");
+    expect((await cli(["connect", "--new", "x".repeat(201)])).stderr).toBe(
+      "--new can be at most 200 characters.\n",
+    );
+    const blankAs = await cli(["connect", "--as", ""]);
+    expect(blankAs.code).toBe(2);
+    expect(blankAs.stderr).toBe("--as: A name must be 1 to 200 characters, not blank.\n");
+    expect(existsSync(home.identityFile)).toBe(false);
 
     const unknown = await cli(["run", "gemini"]);
     expect(unknown.code).toBe(2);
     expect(unknown.stderr).toBe(
       'Commons does not know the agent "gemini". Use claude or codex, or pass --adapter with an ACP command.\n',
     );
+    expect((await cli(["mcp", "--agent", "bad name"])).code).toBe(2);
+    expect((await cli(["--version"])).stdout).toBe("0.0.0\n");
+    const help = await cli(["run", "--help"]);
+    expect(help.code).toBe(0);
+    expect(help.stdout).toContain("commons run <claude|codex>");
+  }, 30_000);
+
+  it("connect names the device, and --as renames it in every project", async () => {
+    const first = await cli(["connect"]);
+    expect(first.stdout).toContain("This device writes as Member");
+    expect(first.stdout).toContain('commons connect --as "<your name>"');
+    const project = await connect();
+    expect((await cli(["connect"])).stdout).toContain(`Billing rewrite (${project})`);
+    // --as on an existing identity renames it, here and in the project.
+    expect((await cli(["connect", "--as", "Ana Lopez"])).stdout).toContain(
+      "This device writes as Ana Lopez",
+    );
+    const identity = JSON.parse(readFileSync(home.identityFile, "utf8")) as { name: string };
+    expect(identity.name).toBe("Ana Lopez");
+
+    const invite = await cli(["connect", `https://commons.example/#join=${project}.secret`]);
+    expect(invite.code).toBe(1);
+    expect(invite.stderr).toContain("needs sync, which Commons does not have yet");
+  }, 30_000);
+
+  it("explains an adapter that cannot start", async () => {
+    await connect();
     const missingBinary = await cli([
       "run",
       "claude",
       "--adapter",
-      "commons-no-such-adapter",
+      "commons-no-such",
       "--prompt",
       "hi",
     ]);
     expect(missingBinary.code).toBe(1);
-    expect(missingBinary.stderr).toContain(
-      'Could not start claude: "commons-no-such-adapter" was not found.',
+    expect(missingBinary.stderr).toBe(
+      'Could not start claude: "commons-no-such" was not found. Check the --adapter command.\n',
     );
     const loggedOut = await cli([
       "run",
@@ -107,31 +208,26 @@ describe("commons CLI", () => {
     expect(loggedOut.stderr).toBe(
       "Could not start claude: the adapter exited with code 3 before the session started.\nThe adapter said:\nPlease_log_in\n",
     );
+  }, 30_000);
 
-    const run = await cli(
-      [
-        "run",
-        "fake",
-        "--adapter",
-        `${process.execPath} ${FAKE_ADAPTER}`,
-        "--prompt",
-        "Pick an invoice vendor",
-      ],
-      // The answer to the share digest: 1, share all.
-      "1\n",
-    );
+  it("connect, run, and mcp work together", async () => {
+    const project = await connect();
+    // The answer to the share digest: 1, share all.
+    const run = await cli(["run", "fake", ...FAKE, "--prompt", "Pick an invoice vendor"], "1\n");
     expect(run.code, run.stderr).toBe(0);
-    expect(run.stdout).toContain("Live view: pair the web app with code");
+    expect(run.stdout).toMatch(/Live view: ws:\/\/127\.0\.0\.1:\d+, pairing code [A-Z2-9]{8}/);
     expect(run.stdout).toContain("  Memory: Recorded a decision: Use Stripe invoices\n");
-    expect(run.stdout).toContain('The "credentials" rule rejected: Edit .env.');
+    expect(run.stdout).toContain('The "credential-files" rule rejected: Edit .env.');
     expect(run.stdout).toContain("decide said ok; permission reject");
-    expect(run.stdout).toContain("I learned 0 things, made 1 decision, finished 0 tasks.");
+    expect(run.stdout).toContain(
+      "I learned 0 things, made 1 decision, and finished 0 tasks. Share it with the project?",
+    );
 
     const client = new Client({ name: "test", version: "0.0.0" });
     await client.connect(
       new StdioClientTransport({
         command: process.execPath,
-        args: [CLI, "mcp", "--project", String(project), "--agent", "codex"],
+        args: [CLI, "mcp", "--project", project, "--agent", "codex"],
         env: { ...process.env, COMMONS_HOME: home.root } as Record<string, string>,
         cwd: APP_DIR,
       }),
@@ -145,4 +241,85 @@ describe("commons CLI", () => {
     ]);
     await client.close();
   }, 30_000);
+
+  it.skipIf(process.platform === "win32")(
+    "a terminal Ctrl-C cancels the turn through session/cancel, and the adapter keeps running",
+    async () => {
+      await connect();
+      const pidFile = join(home.root, "adapter.pid");
+      const child = start(["run", "fake", ...FAKE, "--prompt", "Wait"], {
+        FAKE_ADAPTER_MODE: "wait",
+        FAKE_ADAPTER_PIDFILE: pidFile,
+      });
+      const done = collect(child);
+      await until(() => done.output().stdout.includes("turn started"), "the turn to start");
+      // Ctrl-C goes to the terminal's whole foreground group.
+      process.kill(-Number(child.pid), "SIGINT");
+      child.stdin.end();
+      const result = await done;
+      expect(result.code, result.stderr).toBe(0);
+      expect(result.stdout).toContain("Stopping the turn.");
+      expect(result.stdout).toContain("  Turn ended: cancelled\n");
+      // The adapter is in its own group, so the terminal's SIGINT never reached it.
+      expect(existsSync(`${pidFile}.sigint`)).toBe(false);
+    },
+    30_000,
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "a Ctrl-C before the session starts still cleans up and stops the adapter",
+    async () => {
+      const project = await connect();
+      const pidFile = join(home.root, "adapter.pid");
+      const child = start(["run", "fake", ...FAKE, "--prompt", "Wait"], {
+        FAKE_ADAPTER_MODE: "hang",
+        FAKE_ADAPTER_PIDFILE: pidFile,
+      });
+      const done = collect(child);
+      await until(
+        () => existsSync(pidFile) && existsSync(home.socketTokenFile(project)),
+        "startup",
+      );
+      const adapterPid = Number(readFileSync(pidFile, "utf8"));
+      process.kill(-Number(child.pid), "SIGINT");
+      const result = await done;
+      expect(result.code).toBe(130);
+      expect(isRunning(adapterPid)).toBe(false);
+      expect(existsSync(home.socketTokenFile(project))).toBe(false);
+      expect(existsSync(home.socketPath(project))).toBe(false);
+      const live = JSON.parse(readFileSync(home.liveFile, "utf8")) as { sessions: unknown[] };
+      expect(live.sessions).toEqual([]);
+    },
+    30_000,
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "SIGTERM stops the adapter and everything it started, and removes the socket, token, and live view entry",
+    async () => {
+      const project = await connect();
+      const pidFile = join(home.root, "adapter.pid");
+      const child = start(["run", "fake", ...FAKE, "--prompt", "Wait"], {
+        FAKE_ADAPTER_MODE: "wait",
+        FAKE_ADAPTER_PIDFILE: pidFile,
+        FAKE_ADAPTER_STUBBORN_CHILD: "1",
+      });
+      const done = collect(child);
+      await until(() => done.output().stdout.includes("turn started"), "the turn to start");
+      expect(existsSync(home.socketTokenFile(project))).toBe(true);
+      const adapterPid = Number(readFileSync(pidFile, "utf8"));
+      // A process the adapter started that ignores SIGTERM.
+      const stubbornPid = Number(readFileSync(`${pidFile}.child`, "utf8"));
+      child.kill("SIGTERM");
+      const result = await done;
+      expect(result.code).toBe(143);
+      expect(isRunning(adapterPid)).toBe(false);
+      // Killed with the group after the grace period. A zombie counts as gone once reaped by init.
+      await until(() => !isRunning(stubbornPid), "the stubborn child to end");
+      expect(existsSync(home.socketTokenFile(project))).toBe(false);
+      expect(existsSync(home.socketPath(project))).toBe(false);
+      const live = JSON.parse(readFileSync(home.liveFile, "utf8")) as { sessions: unknown[] };
+      expect(live.sessions).toEqual([]);
+    },
+    30_000,
+  );
 });

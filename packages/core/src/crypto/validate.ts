@@ -1,5 +1,6 @@
 // Shape checks for untrusted plain objects. Each throws CryptoFormatError.
 
+import { PUBLIC_KEY_PATTERN } from "../events.js";
 import { EVENT_ID_PATTERN, MEMBER_ID_PATTERN, PROJECT_ID_PATTERN } from "../ids.js";
 import { CryptoFormatError, fromBase64Url } from "./bytes.js";
 
@@ -35,11 +36,34 @@ export function checkTime(value: unknown, field: string): number {
   return value;
 }
 
+/**
+ * A derived project ID: BLAKE2b-256 of the first manifest, as 43 base64url
+ * characters (LLD-05). Narrower than LLD-02's `PROJECT_ID_PATTERN`. It may
+ * start with "-"; command lines take it as `--project=<id>`.
+ */
+export const DERIVED_PROJECT_ID_PATTERN = PUBLIC_KEY_PATTERN;
+
+/**
+ * A project ID of LLD-02's shape. Per-event functions (seal, open, key IDs)
+ * take this, so stored events of any project can be sealed and opened.
+ */
 export function checkProjectId(value: unknown): string {
   if (typeof value !== "string" || !PROJECT_ID_PATTERN.test(value)) {
     throw new CryptoFormatError("project must be a project ID");
   }
   return value;
+}
+
+/**
+ * A derived project ID, for project-level entry points: manifests, the
+ * relay gate, membership, invites, and key-record stores. A random or
+ * hand-made ID fails here, at the first such call, not later at the relay.
+ */
+export function checkDerivedProjectId(value: unknown): string {
+  if (typeof value !== "string" || !DERIVED_PROJECT_ID_PATTERN.test(value)) {
+    throw new CryptoFormatError("project must be a derived project ID (43 base64url characters)");
+  }
+  return checkProjectId(value);
 }
 
 export function checkMemberId(value: unknown, field = "author"): string {

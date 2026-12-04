@@ -11,34 +11,27 @@
 // the socket 0600. A client must also send the token from the host's 0600
 // token file first, because named pipes on Windows do not get Unix modes.
 
-import { randomBytes, timingSafeEqual } from "node:crypto";
 import { chmod, rm } from "node:fs/promises";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import type { Readable, Writable } from "node:stream";
 import { AGENT_ID_PATTERN } from "@commons/core";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import {
-  type CommonsHome,
-  isNotFound,
-  PRIVATE_FILE_MODE,
-  readJsonFile,
-  writePrivateJson,
-} from "./home.js";
+import { type CommonsHome, PRIVATE_FILE_MODE, readJsonFile, writePrivateJson } from "./home.js";
 import type { DeviceIdentity } from "./identity.js";
 import { createMcpServer } from "./mcp.js";
 import type { ProjectMemory } from "./memory.js";
 import { type OpenProject, openProject } from "./open-project.js";
 import type { ProjectSettings } from "./project.js";
+import { randomToken, sameSecret } from "./tokens.js";
 
 /** The longest handshake line the host reads. */
 const MAX_HANDSHAKE_BYTES = 1_024;
 
-/** How long a client has to send its handshake. */
+/** How long either side waits for the other's handshake line. */
 const HANDSHAKE_TIMEOUT_MS = 5_000;
 
-const TOKEN_BYTES = 32;
-
-type Handshake = { token: string; agent?: string };
+/** What a client sends first: the token, and optionally its agent name and origin tag. */
+type Handshake = { token: string; agent?: string; origin?: string };
 
 /** Holds a project's store open and serves MCP to local Commons processes. */
 export class StoreHost {
@@ -80,7 +73,7 @@ export class StoreHost {
     const project = await openProject(options);
     const socketPath = home.socketPath(settings.id);
     const tokenFile = home.socketTokenFile(settings.id);
-    const token = randomBytes(TOKEN_BYTES).toString("base64url");
+    const token = randomToken();
     // This process holds the store, so any socket file left behind is stale.
     if (process.platform !== "win32") {
       await rm(socketPath, { force: true });
@@ -106,8 +99,16 @@ export class StoreHost {
   }
 
   /** Serves MCP for one agent over a pair of streams, such as this process's stdio. */
-  async serveMcp(input: Readable, output: Writable, agent: string | undefined): Promise<void> {
-    const server = createMcpServer(this.memory, agent === undefined ? {} : { agent });
+  async serveMcp(
+    input: Readable,
+    output: Writable,
+    agent: string | undefined,
+    origin?: string,
+  ): Promise<void> {
+    const server = createMcpServer(this.memory, {
+      ...(agent === undefined ? {} : { agent }),
+      ...(origin === undefined ? {} : { origin }),
+    });
     await server.connect(new StdioServerTransport(input, output));
   }
 
@@ -152,10 +153,10 @@ function acceptConnection(socket: Socket, token: string, memory: ProjectMemory):
       socket.unshift(rest);
     }
     socket.write(`${JSON.stringify({ ok: true })}\n`);
-    const server = createMcpServer(
-      memory,
-      handshake.agent === undefined ? {} : { agent: handshake.agent },
-    );
+    const server = createMcpServer(memory, {
+      ...(handshake.agent === undefined ? {} : { agent: handshake.agent }),
+      ...(handshake.origin === undefined ? {} : { origin: handshake.origin }),
+    });
     socket.once("close", () => {
       void server.close();
     });
@@ -166,30 +167,33 @@ function acceptConnection(socket: Socket, token: string, memory: ProjectMemory):
 }
 
 function parseHandshake(line: string): Handshake | undefined {
+  let value: Partial<Record<keyof Handshake, unknown>> | null;
   try {
-    const value = JSON.parse(line) as Partial<Handshake> | null;
-    if (typeof value?.token !== "string") {
-      return undefined;
-    }
-    if (
-      value.agent !== undefined &&
-      !(typeof value.agent === "string" && AGENT_ID_PATTERN.test(value.agent))
-    ) {
-      return undefined;
-    }
-    return value.agent === undefined
-      ? { token: value.token }
-      : { token: value.token, agent: value.agent };
+    value = JSON.parse(line) as Partial<Record<keyof Handshake, unknown>> | null;
   } catch {
     return undefined;
   }
+  if (typeof value?.token !== "string") {
+    return undefined;
+  }
+  const optional = (field: unknown) =>
+    field === undefined || (typeof field === "string" && AGENT_ID_PATTERN.test(field));
+  if (!optional(value.agent) || !optional(value.origin)) {
+    return undefined;
+  }
+  return {
+    token: value.token,
+    ...(typeof value.agent === "string" ? { agent: value.agent } : {}),
+    ...(typeof value.origin === "string" ? { origin: value.origin } : {}),
+  };
 }
 
-/** Compares two secrets in constant time. */
-export function sameSecret(given: string, expected: string): boolean {
-  const a = Buffer.from(given);
-  const b = Buffer.from(expected);
-  return a.length === b.length && timingSafeEqual(a, b);
+function isOkReply(line: string): boolean {
+  try {
+    return (JSON.parse(line) as { ok?: unknown } | null)?.ok === true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -201,16 +205,9 @@ export async function connectToHost(
   home: CommonsHome,
   project: string,
   agent: string | undefined,
+  origin?: string,
 ): Promise<{ socket: Socket; rest: Buffer } | undefined> {
-  let tokenFile: unknown;
-  try {
-    tokenFile = await readJsonFile(home.socketTokenFile(project));
-  } catch (error) {
-    if (isNotFound(error)) {
-      return undefined;
-    }
-    throw error;
-  }
+  const tokenFile = await readJsonFile(home.socketTokenFile(project));
   const token = (tokenFile as { token?: unknown } | undefined)?.token;
   if (typeof token !== "string") {
     return undefined;
@@ -223,10 +220,21 @@ export async function connectToHost(
   if (socket === undefined) {
     return undefined;
   }
-  socket.write(`${JSON.stringify(agent === undefined ? { token } : { token, agent })}\n`);
+  const handshake: Handshake = {
+    token,
+    ...(agent === undefined ? {} : { agent }),
+    ...(origin === undefined ? {} : { origin }),
+  };
+  socket.write(`${JSON.stringify(handshake)}\n`);
   return new Promise((resolve) => {
     let buffered = Buffer.alloc(0);
+    // A host that accepts but never answers is treated as no host.
+    const timer = setTimeout(() => {
+      socket.destroy();
+      finish(undefined);
+    }, HANDSHAKE_TIMEOUT_MS);
     const finish = (value: { socket: Socket; rest: Buffer } | undefined) => {
+      clearTimeout(timer);
       socket.off("data", onData);
       resolve(value);
     };
@@ -237,8 +245,7 @@ export async function connectToHost(
         return;
       }
       socket.pause();
-      const reply = buffered.subarray(0, end).toString("utf8");
-      if (reply.includes('"ok":true')) {
+      if (isOkReply(buffered.subarray(0, end).toString("utf8"))) {
         finish({ socket, rest: buffered.subarray(end + 1) });
       } else {
         socket.destroy();
