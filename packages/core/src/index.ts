@@ -68,3 +68,6 @@ export {
   relateNodeStore,
   relateWasmStore,
 } from "./store.js";
+
+// Keys, the encrypted envelope, invites, rotation, retraction, recovery (LLD-05).
+export * from "./crypto/index.js";
