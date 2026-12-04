@@ -54,8 +54,22 @@
       "includes": [
         "packages/core/**",
         "!packages/core/**/*.test.ts",
-        "!packages/core/src/test-support.ts",
+        "!packages/core/**/test-support.ts",
         "!packages/core/*.config.ts"
+      ],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "noNodejsModules": "error"
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "packages/storage-s3/**",
+        "!packages/storage-s3/**/*.test.ts",
+        "!packages/storage-s3/*.config.ts"
       ],
       "linter": {
         "rules": {

@@ -1,0 +1,22 @@
+{
+  "name": "@commons/storage-node",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "exports": {
+    ".": {
+      "@commons/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "sideEffects": false,
+  "dependencies": {
+    "@commons/core": "*"
+  },
+  "devDependencies": {
+    "@relate/relate": "1.5.0"
+  }
+}
