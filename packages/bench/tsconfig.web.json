@@ -1,0 +1,12 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist/browser",
+    "tsBuildInfoFile": "dist/.tsbuildinfo.web",
+    "lib": ["ES2022", "WebWorker"],
+    "types": []
+  },
+  "include": ["src/web", "src/gen"],
+  "exclude": ["src/**/*.test.ts"]
+}

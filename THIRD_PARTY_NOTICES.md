@@ -16,6 +16,9 @@ Commons uses the components below. Each one is used under its own license, and c
 | [@types/ws](https://github.com/DefinitelyTyped/DefinitelyTyped) | Types for ws in `apps/daemon` (dev dependency) | MIT |
 | [fast-check](https://github.com/dubzzz/fast-check) | Property tests in `@commons/core` (dev dependency) | MIT |
 | [pure-rand](https://github.com/dubzzz/pure-rand) | Random numbers for fast-check (dev dependency) | MIT |
+| [ONNX Runtime Web](https://github.com/microsoft/onnxruntime) (`onnxruntime-web`) | Runs the embedding model in the browser. Used by the benchmark in `packages/bench` so far. | MIT |
+| [Tokenizers.js](https://github.com/huggingface/tokenizers.js) (`@huggingface/tokenizers`) | Tokenizes text for the embedding model. Used by the benchmark in `packages/bench` so far. | Apache-2.0 |
+| [all-MiniLM-L6-v2](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2), ONNX conversion [Xenova/all-MiniLM-L6-v2](https://huggingface.co/Xenova/all-MiniLM-L6-v2) | The embedding model, downloaded at run time and not committed. Used by the benchmark in `packages/bench` so far. | Apache-2.0 |
 | [libsodium.js](https://github.com/jedisct1/libsodium.js) (`libsodium-wrappers-sumo`, `libsodium-sumo`), a build of [libsodium](https://github.com/jedisct1/libsodium) | Signing, encryption, hashing, and key derivation, in the browser and in Node.js | ISC |
 
 `commons run` also starts an agent's ACP adapter, which is not a dependency of Commons and does not ship with it: npx fetches it from npm the first time the person runs that agent. The adapters are [claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp) (Apache-2.0, which uses Anthropic's Claude Agent SDK under Anthropic's own terms) and [codex-acp](https://github.com/agentclientprotocol/codex-acp) (Apache-2.0).
