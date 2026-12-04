@@ -1,29 +1,127 @@
-// The time slider's data: the project as of one snapshot, and what changed
-// between two.
+// The time slider's data: the project as of an hour, and what changed
+// between two snapshots. Both take only VerifiedSnapshot values, which come
+// from `verifyChain` or `writeSnapshot`.
 
+import { type OpenEnvelopeInput, openEnvelope } from "../crypto/index.js";
 import { type Event, type EventKind, eventId, readEvent, type UnknownEvent } from "../events.js";
 import { Projector } from "../projector.js";
 import type { SnapshotStorage } from "../storage/storage.js";
 import type { GraphStore } from "../store.js";
+import { SnapshotIntegrityError } from "./errors.js";
 import { applyInBatches } from "./export.js";
-import type { HashFunction } from "./hash.js";
-import { loadEventIds, type Manifest, SnapshotIntegrityError } from "./manifest.js";
+import { hourOf, loadEventIds, type ProjectKeyFor, type VerifiedSnapshot } from "./manifest.js";
+import { readSealed } from "./records.js";
 
 /**
- * Returns the event with ID `id`, or undefined if it cannot be read, such as
- * a retracted event whose key record is gone. In the app it opens the
- * event's envelope (LLD-05); it may read a local copy first.
+ * Returns the event with ID `id`, or undefined if its key record is gone,
+ * which is what retraction does. It must throw if the event is there but
+ * does not open or check out. `sealedEventLoader` builds one on LLD-05's
+ * envelopes; the app may read a local copy first.
  */
 export type EventLoader = (id: string) => Promise<unknown>;
 
-/** The group, in a diff, of events that could not be read. */
-export const UNREADABLE = "unreadable";
+/**
+ * Whether an event was retracted, from the live project: an old snapshot
+ * can be older than the `Retracted` event that removed its key record.
+ */
+export type RetractedCheck = (id: string) => boolean | Promise<boolean>;
+
+/** The group, in a diff, of retracted events, which can no longer be read. */
+export const RETRACTED = "retracted";
 
 /**
  * Event IDs grouped by event kind, each list sorted. An event of a kind this
  * code does not know is grouped under its own kind.
  */
-export type EventsByKind = Partial<Record<EventKind | typeof UNREADABLE | string, string[]>>;
+export type EventsByKind = Partial<Record<EventKind | typeof RETRACTED | string, string[]>>;
+
+/**
+ * For each device's chain (oldest first, from `verifyChain`), its newest
+ * snapshot in the hour containing `ms` or before it. A device with nothing
+ * that early is left out. Together they are the project as of that hour.
+ */
+export function snapshotsAt(
+  chains: readonly (readonly VerifiedSnapshot[])[],
+  ms: number,
+): VerifiedSnapshot[] {
+  const hour = hourOf(ms);
+  const found: VerifiedSnapshot[] = [];
+  for (const chain of chains) {
+    let latest: VerifiedSnapshot | undefined;
+    for (const snapshot of chain) {
+      if (snapshot.at <= hour && (latest === undefined || snapshot.at > latest.at)) {
+        latest = snapshot;
+      }
+    }
+    if (latest !== undefined) {
+      found.push(latest);
+    }
+  }
+  return found;
+}
+
+/** What `sealedEventLoader` needs. */
+export type SealedEventLoaderOptions = {
+  storage: SnapshotStorage;
+  project: string;
+  projectKeyFor: ProjectKeyFor;
+  /**
+   * As LLD-05's `openEnvelope` takes it: whether `device` may sign for
+   * `author` in `epoch`. `DeviceRegistry.authorize` implements it.
+   */
+  isAuthorDevice: OpenEnvelopeInput["isAuthorDevice"];
+};
+
+const DECODER = new TextDecoder("utf-8", { fatal: true });
+
+const parseEventBytes = (bytes: Uint8Array) => readEvent(JSON.parse(DECODER.decode(bytes))).event;
+
+// An invite key may sign only the MemberAdded that adds its own member.
+function isOwnMemberAdded(bytes: Uint8Array, signer: { readonly author: string }): boolean {
+  try {
+    const event = parseEventBytes(bytes);
+    const { member } = event.body as { member?: unknown };
+    return event.kind === "MemberAdded" && member === signer.author;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * An EventLoader that opens each event's envelope from `storage` with
+ * LLD-05's `openEnvelope`. It returns undefined when the key record is gone,
+ * and throws SnapshotIntegrityError when the envelope is missing or does not
+ * open.
+ */
+export function sealedEventLoader(options: SealedEventLoaderOptions): EventLoader {
+  const { storage, project, projectKeyFor, isAuthorDevice } = options;
+  return async (id) => {
+    const stored = await readSealed(storage, id);
+    if (stored === undefined) {
+      throw new SnapshotIntegrityError(`the envelope of ${id} is missing`);
+    }
+    if (stored.keyRecord === undefined) {
+      return undefined;
+    }
+    let opened: Awaited<ReturnType<typeof openEnvelope>>;
+    try {
+      opened = await openEnvelope({
+        envelope: stored.envelope,
+        keyRecord: stored.keyRecord,
+        project,
+        projectKeyFor,
+        isAuthorDevice,
+        isMemberAdded: isOwnMemberAdded,
+        eventIdOf: (bytes) => eventId(parseEventBytes(bytes)),
+      });
+    } catch (error) {
+      throw new SnapshotIntegrityError(
+        `the envelope of ${id} does not open: ${error instanceof Error ? error.message : "error"}`,
+      );
+    }
+    return JSON.parse(DECODER.decode(opened.eventBytes));
+  };
+}
 
 // An event of a newer version or an unknown kind is returned unchanged; the
 // Projector stores it without projecting it.
@@ -42,41 +140,97 @@ async function loadChecked(
   return event;
 }
 
+function retractedTarget(event: Event | UnknownEvent): string | undefined {
+  if (event.kind !== "Retracted") {
+    return undefined;
+  }
+  const { target } = event.body as { target?: unknown };
+  return typeof target === "string" ? target : undefined;
+}
+
+// Throws unless every unreadable ID was retracted: by a Retracted event in
+// `loaded`, or in the live project. A key record that is gone for any other
+// reason means someone deleted it, which is tampering, not history.
+async function checkUnreadable(
+  unreadable: readonly string[],
+  loaded: Iterable<Event | UnknownEvent>,
+  isRetracted: RetractedCheck,
+): Promise<void> {
+  const targets = new Set<string>();
+  for (const event of loaded) {
+    const target = retractedTarget(event);
+    if (target !== undefined) {
+      targets.add(target);
+    }
+  }
+  for (const id of unreadable) {
+    if (!targets.has(id) && !(await isRetracted(id))) {
+      throw new SnapshotIntegrityError(
+        `event ${id} cannot be read and was not retracted: its key record was removed`,
+      );
+    }
+  }
+}
+
+async function unionIds(
+  storage: SnapshotStorage,
+  snapshots: readonly VerifiedSnapshot[],
+): Promise<{ project: string; ids: string[] }> {
+  const [first] = snapshots;
+  if (first === undefined) {
+    throw new RangeError("no snapshot to open");
+  }
+  const ids = new Set<string>();
+  for (const snapshot of snapshots) {
+    if (snapshot.manifest.project !== first.manifest.project) {
+      throw new SnapshotIntegrityError("the snapshots belong to different projects");
+    }
+    for (const id of await loadEventIds(storage, snapshot.manifest.root, snapshot.count)) {
+      ids.add(id);
+    }
+  }
+  return { project: first.manifest.project, ids: [...ids].sort() };
+}
+
 /** What `openSnapshot` needs. */
 export type OpenSnapshotOptions = {
   storage: SnapshotStorage;
-  manifest: Manifest;
-  hash: HashFunction;
+  /** One snapshot, or one per device, such as `snapshotsAt` returns. */
+  snapshots: VerifiedSnapshot | readonly VerifiedSnapshot[];
   loadEvent: EventLoader;
+  isRetracted: RetractedCheck;
   /** A fresh, empty graph store, such as an in-memory Relate database. */
   store: GraphStore;
   /**
    * The member who created the project, as `Projector.open` needs it: the
-   * creator recorded in the live project's `Project` node. LLD-05's
-   * follow-up replaces this with a signed record.
+   * creator recorded in the live project's `Project` node.
    */
   creator: string;
 };
 
-/** A project as of one snapshot. */
+/** A project as of one point on the time slider. */
 export type OpenedSnapshot = {
-  /** A Projector holding the graph built from just the snapshot's events. */
+  /** A Projector holding the graph built from just the snapshots' events. */
   projector: Projector;
   /** The IDs of events applied. */
   applied: string[];
-  /** The IDs of the snapshot's events that could not be read, sorted. */
-  unreadable: string[];
+  /** The IDs of retracted events, which can no longer be read, sorted. */
+  retracted: string[];
 };
 
 /**
- * Builds the project as it was at `manifest`: reads the manifest's event
- * IDs, loads those events, checks each one hashes to its ID, and applies
- * them to a new Projector on `store`, in clock order and in batches (see
- * `applyInBatches`).
+ * Builds the project as it was: reads the event IDs of every snapshot given,
+ * loads those events, checks each one hashes to its ID, and applies them to
+ * a new Projector on `store`, in clock order and in batches (see
+ * `applyInBatches`). Throws SnapshotIntegrityError if an event cannot be
+ * read and was not retracted.
  */
 export async function openSnapshot(options: OpenSnapshotOptions): Promise<OpenedSnapshot> {
-  const { storage, manifest, hash, loadEvent, store, creator } = options;
-  const ids = await loadEventIds(storage, manifest.root, hash);
+  const { storage, loadEvent, isRetracted, store, creator } = options;
+  const snapshots = Array.isArray(options.snapshots)
+    ? (options.snapshots as readonly VerifiedSnapshot[])
+    : [options.snapshots as VerifiedSnapshot];
+  const { project, ids } = await unionIds(storage, snapshots);
   const events: (Event | UnknownEvent)[] = [];
   const unreadable: string[] = [];
   for (const id of ids) {
@@ -87,61 +241,85 @@ export async function openSnapshot(options: OpenSnapshotOptions): Promise<Opened
       events.push(event);
     }
   }
-  const projector = await Projector.open(store, { project: manifest.project, creator });
+  await checkUnreadable(unreadable, events, isRetracted);
+  const projector = await Projector.open(store, { project, creator });
   const { outcomes } = await applyInBatches(projector, events);
   const applied = outcomes.flatMap((outcome) => (outcome.status === "applied" ? [outcome.id] : []));
-  return { projector, applied, unreadable };
+  return { projector, applied, retracted: unreadable };
 }
 
 /** What changed between two snapshots. */
 export type SnapshotDiff = {
   /** Events in `to` but not in `from`. */
   added: EventsByKind;
-  /** Events in `from` but not in `to`. Empty when `to` is later on one device's chain. */
+  /**
+   * Events in `from` but not in `to`. Empty when `to` is later on one
+   * device's chain; not empty when the two come from devices that knew
+   * different events.
+   */
   removed: EventsByKind;
 };
 
 /** What `diffSnapshots` needs. */
 export type DiffSnapshotsOptions = {
   storage: SnapshotStorage;
-  from: Manifest;
-  to: Manifest;
-  hash: HashFunction;
+  from: VerifiedSnapshot | readonly VerifiedSnapshot[];
+  to: VerifiedSnapshot | readonly VerifiedSnapshot[];
   loadEvent: EventLoader;
+  isRetracted: RetractedCheck;
 };
 
-async function groupByKind(ids: readonly string[], loadEvent: EventLoader): Promise<EventsByKind> {
+async function groupByKind(
+  ids: readonly string[],
+  loadEvent: EventLoader,
+  isRetracted: RetractedCheck,
+): Promise<EventsByKind> {
   const groups: EventsByKind = {};
+  const loaded: (Event | UnknownEvent)[] = [];
+  const unreadable: string[] = [];
   for (const id of ids) {
-    const kind = (await loadChecked(id, loadEvent))?.kind ?? UNREADABLE;
+    const event = await loadChecked(id, loadEvent);
+    if (event === undefined) {
+      unreadable.push(id);
+    } else {
+      loaded.push(event);
+    }
+    const kind = event?.kind ?? RETRACTED;
     const group = groups[kind] ?? [];
     group.push(id);
     groups[kind] = group;
   }
+  await checkUnreadable(unreadable, loaded, isRetracted);
   return groups;
 }
 
+const asList = (value: VerifiedSnapshot | readonly VerifiedSnapshot[]) =>
+  Array.isArray(value) ? (value as readonly VerifiedSnapshot[]) : [value as VerifiedSnapshot];
+
 /**
- * The events added and removed between two snapshots, grouped by kind for
- * display. Only the events in the difference are loaded.
+ * The events added and removed between two points, grouped by kind for
+ * display. Only the events in the difference are loaded. Throws
+ * SnapshotIntegrityError if one cannot be read and was not retracted.
  */
 export async function diffSnapshots(options: DiffSnapshotsOptions): Promise<SnapshotDiff> {
-  const { storage, from, to, hash, loadEvent } = options;
-  if (from.project !== to.project) {
+  const { storage, loadEvent, isRetracted } = options;
+  const before = await unionIds(storage, asList(options.from));
+  const after = await unionIds(storage, asList(options.to));
+  if (before.project !== after.project) {
     throw new SnapshotIntegrityError("the two snapshots belong to different projects");
   }
-  const before = await loadEventIds(storage, from.root, hash);
-  const after = await loadEventIds(storage, to.root, hash);
-  const beforeSet = new Set(before);
-  const afterSet = new Set(after);
+  const beforeSet = new Set(before.ids);
+  const afterSet = new Set(after.ids);
   return {
     added: await groupByKind(
-      after.filter((id) => !beforeSet.has(id)),
+      after.ids.filter((id) => !beforeSet.has(id)),
       loadEvent,
+      isRetracted,
     ),
     removed: await groupByKind(
-      before.filter((id) => !afterSet.has(id)),
+      before.ids.filter((id) => !afterSet.has(id)),
       loadEvent,
+      isRetracted,
     ),
   };
 }

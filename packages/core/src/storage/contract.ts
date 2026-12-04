@@ -2,7 +2,13 @@
 // case on a fresh, empty storage. The cases throw on failure and import no
 // test library, so a plugin package runs them with any runner.
 
-import { type SnapshotStorage, StorageKeyError } from "./storage.js";
+import {
+  type SnapshotStorage,
+  STORAGE_MAX_BYTES,
+  STORAGE_PREFIXES,
+  StorageKeyError,
+  StorageSizeError,
+} from "./storage.js";
 
 /** One contract case. `run` gets a fresh, empty storage and throws on failure. */
 export type StorageContractCase = {
@@ -25,14 +31,19 @@ function sameBytes(a: Uint8Array | undefined, b: Uint8Array): boolean {
   return a !== undefined && a.length === b.length && a.every((byte, index) => byte === b[index]);
 }
 
-async function rejectsKey(work: () => Promise<unknown>): Promise<boolean> {
+async function rejects(
+  work: () => Promise<unknown>,
+  type: typeof StorageKeyError | typeof StorageSizeError,
+): Promise<boolean> {
   try {
     await work();
   } catch (error) {
-    return error instanceof StorageKeyError;
+    return error instanceof type;
   }
   return false;
 }
+
+const rejectsKey = (work: () => Promise<unknown>) => rejects(work, StorageKeyError);
 
 // Keys a plugin must refuse: parent folders, nested paths, unknown prefixes,
 // dots, an empty name, and a name that is too long.
@@ -143,6 +154,37 @@ export const STORAGE_CONTRACT_CASES: readonly StorageContractCase[] = [
       await storage.put(`keys/${ID_B}`, bytes("b"));
       await storage.delete(`keys/${ID_A}`);
       check(sameBytes(await storage.get(`keys/${ID_B}`), bytes("b")), "other key kept");
+    },
+  },
+  {
+    name: "only key records can be deleted",
+    async run(storage) {
+      for (const prefix of STORAGE_PREFIXES.filter((p) => p !== "keys/")) {
+        const key = prefix === "heads/" ? "heads/device-1" : `${prefix}${ID_A}`;
+        await storage.put(key, bytes("kept"));
+        check(await rejectsKey(() => storage.delete(key)), `delete ${key}`);
+        check(sameBytes(await storage.get(key), bytes("kept")), `${key} kept`);
+      }
+    },
+  },
+  {
+    name: "get refuses a value longer than the limit",
+    async run(storage) {
+      await storage.put(`ids/${ID_A}`, bytes("0123456789"));
+      check(
+        sameBytes(await storage.get(`ids/${ID_A}`, { maxBytes: 10 }), bytes("0123456789")),
+        "at the limit",
+      );
+      check(
+        await rejects(() => storage.get(`ids/${ID_A}`, { maxBytes: 9 }), StorageSizeError),
+        "over the caller's limit",
+      );
+      const tooLong = new Uint8Array(STORAGE_MAX_BYTES["heads/"] + 1);
+      await storage.put("heads/device-1", tooLong);
+      check(
+        await rejects(() => storage.get("heads/device-1"), StorageSizeError),
+        "over the prefix's cap",
+      );
     },
   },
   {

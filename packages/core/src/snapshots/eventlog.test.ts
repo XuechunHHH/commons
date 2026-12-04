@@ -1,0 +1,190 @@
+import { readFileSync } from "node:fs";
+import sodium from "libsodium-wrappers-sumo";
+import { describe, expect, it } from "vitest";
+import { canonicalJson } from "../canonical.js";
+import { memoryStorage } from "../storage/memory.js";
+import { openTestProjector, STORE_BUILDS, TEST_PROJECT } from "../test-support.js";
+import { SnapshotIntegrityError } from "./errors.js";
+import {
+  EVENT_LOG_VERSION,
+  EventLogFormatError,
+  EventLogVersionError,
+  exportEventLog,
+  importEventLog,
+  MAX_EVENT_LOG_BYTES,
+  readEventLog,
+} from "./eventlog.js";
+import { fromHex } from "./hash.js";
+import { retractKeyRecord, storeSealed } from "./records.js";
+import { newDevice, projectKeys, sampleHistory, sealEvent } from "./test-support.js";
+
+const UTF8 = new TextEncoder();
+const DECODE = new TextDecoder();
+
+// A storage holding the sample history, sealed by one device, with the fact retracted.
+async function sealedProject() {
+  const device = await newDevice();
+  const keys = await projectKeys();
+  const storage = memoryStorage();
+  const events = (await sampleHistory()).flat();
+  for (const { event, id } of events) {
+    await storeSealed(storage, await sealEvent(event, id, device, keys.current));
+  }
+  const fact = events[1];
+  if (fact === undefined) {
+    throw new Error("no fact");
+  }
+  await retractKeyRecord(storage, fact.id);
+  return { device, keys, storage, events, fact };
+}
+
+const lines = (bytes: Uint8Array) => DECODE.decode(bytes).trimEnd().split("\n");
+const file = (rows: string[]) => UTF8.encode(`${rows.join("\n")}\n`);
+
+describe.each(STORE_BUILDS)("export and import of a .commons file on $name", ({ open }) => {
+  it("export then import gives an identical dump", async () => {
+    const { device, keys, storage, events, fact } = await sealedProject();
+    const live = await openTestProjector(open());
+    await live.apply(events.filter((e) => e.id !== fact.id).map((e) => e.event));
+
+    const bytes = await exportEventLog(storage, TEST_PROJECT);
+    const imported = await openTestProjector(open());
+    const result = await importEventLog({
+      bytes,
+      project: TEST_PROJECT,
+      projectKeyFor: keys.projectKeyFor,
+      isAuthorDevice: (_author, d) => (d === device.device ? "device" : false),
+      target: imported,
+    });
+    expect(result.retracted).toEqual([fact.id]);
+    expect(await imported.dump()).toBe(await live.dump());
+    // A second export of the imported copy gives the same bytes.
+    const again = memoryStorage();
+    await importEventLog({
+      bytes,
+      project: TEST_PROJECT,
+      projectKeyFor: keys.projectKeyFor,
+      isAuthorDevice: (_author, d) => (d === device.device ? "device" : false),
+      target: await openTestProjector(open()),
+      storage: again,
+    });
+    expect(await exportEventLog(again, TEST_PROJECT)).toEqual(bytes);
+  });
+});
+
+describe("the .commons format", () => {
+  it("holds only sealed records, never readable event text", async () => {
+    const { storage } = await sealedProject();
+    const text = DECODE.decode(await exportEventLog(storage, TEST_PROJECT));
+    expect(text).not.toContain("Stripe");
+    expect(text).not.toContain("Adyen");
+    expect(lines(UTF8.encode(text))[0]).toBe(
+      canonicalJson({ format: "commons-event-log", project: TEST_PROJECT, v: 1 }),
+    );
+  });
+
+  it("still imports the committed version 1 file", async () => {
+    // Stored as hex, so random base64url in the ciphertext never looks like a secret to a scanner.
+    const hex = readFileSync(
+      new URL("./fixtures/event-log-v1.commons.hex", import.meta.url),
+      "utf8",
+    );
+    const bytes = fromHex(hex.trim());
+    const fixture = JSON.parse(
+      readFileSync(new URL("./fixtures/event-log-v1.keys.json", import.meta.url), "utf8"),
+    ) as { projectKey: string; device: string; eventIds: string[]; retracted: string[] };
+    await sodium.ready;
+    const projectKey = sodium.from_base64(
+      fixture.projectKey,
+      sodium.base64_variants.URLSAFE_NO_PADDING,
+    );
+    const target = await openTestProjector();
+    const result = await importEventLog({
+      bytes,
+      project: TEST_PROJECT,
+      // openEnvelope checks the key ID against the key itself.
+      projectKeyFor: (epoch) => (epoch === 0 ? projectKey : undefined),
+      isAuthorDevice: (_author, device) => (device === fixture.device ? "device" : false),
+      target,
+    });
+    expect(result.retracted).toEqual(fixture.retracted);
+    const applied = result.outcomes.filter((o) => o.status === "applied").map((o) => o.id);
+    expect([...applied, ...result.retracted].sort()).toEqual(fixture.eventIds);
+    expect(await target.currentDecisions()).toHaveLength(1);
+  });
+
+  it("refuses a file from a newer version, or one that is not an event log", async () => {
+    const { storage } = await sealedProject();
+    const rows = lines(await exportEventLog(storage, TEST_PROJECT));
+    const header = (fields: object) => canonicalJson(fields);
+    const newer = file([
+      header({ format: "commons-event-log", project: TEST_PROJECT, v: EVENT_LOG_VERSION + 1 }),
+      ...rows.slice(1),
+    ]);
+    await expect(readEventLog(newer)).rejects.toThrow(EventLogVersionError);
+    for (const bad of [
+      new Uint8Array(),
+      UTF8.encode("hello\n"),
+      file([header({ format: "something-else", project: TEST_PROJECT, v: 1 })]),
+      file([header({ format: "commons-event-log", project: TEST_PROJECT, v: 1, extra: 1 })]),
+      Uint8Array.of(0xff, 0x0a),
+      UTF8.encode(rows.join("\n")),
+    ]) {
+      await expect(readEventLog(bad)).rejects.toThrow(EventLogFormatError);
+    }
+    await expect(readEventLog(new Uint8Array(MAX_EVENT_LOG_BYTES + 1))).rejects.toThrow(
+      /larger than/,
+    );
+  });
+
+  it("refuses records of another project, repeated events, or a key record of another event", async () => {
+    const { storage } = await sealedProject();
+    const rows = lines(await exportEventLog(storage, TEST_PROJECT));
+    const [header, first = "", second = ""] = rows;
+    const otherHeader = canonicalJson({ format: "commons-event-log", project: "other", v: 1 });
+    await expect(readEventLog(file([otherHeader, ...rows.slice(1)]))).rejects.toThrow(
+      /another project/,
+    );
+    await expect(readEventLog(file([header as string, first, first]))).rejects.toThrow(/repeats/);
+    const a = JSON.parse(first);
+    const b = JSON.parse(second);
+    const mixed = canonicalJson({ envelope: a.envelope, keyRecord: b.keyRecord ?? a.keyRecord });
+    if (b.keyRecord !== undefined) {
+      await expect(readEventLog(file([header as string, mixed]))).rejects.toThrow(
+        /key record of another event/,
+      );
+    }
+  });
+
+  it("refuses a file where a key record is missing and the event was not retracted", async () => {
+    const { device, keys, storage, events } = await sealedProject();
+    const decision = events[4];
+    if (decision === undefined) {
+      throw new Error("no decision");
+    }
+    await retractKeyRecord(storage, decision.id);
+    await expect(
+      importEventLog({
+        bytes: await exportEventLog(storage, TEST_PROJECT),
+        project: TEST_PROJECT,
+        projectKeyFor: keys.projectKeyFor,
+        isAuthorDevice: (_author, d) => (d === device.device ? "device" : false),
+        target: await openTestProjector(),
+      }),
+    ).rejects.toThrow(SnapshotIntegrityError);
+  });
+
+  it("refuses an event signed by a device that is not the author's", async () => {
+    const { keys, storage } = await sealedProject();
+    const stranger = await newDevice();
+    await expect(
+      importEventLog({
+        bytes: await exportEventLog(storage, TEST_PROJECT),
+        project: TEST_PROJECT,
+        projectKeyFor: keys.projectKeyFor,
+        isAuthorDevice: (_author, d) => (d === stranger.device ? "device" : false),
+        target: await openTestProjector(),
+      }),
+    ).rejects.toThrow(/does not open/);
+  });
+});

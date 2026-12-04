@@ -4,7 +4,7 @@
 // and key records) or holds only hashes (manifests, ID lists, heads).
 //
 // Object Lock needs a versioned bucket, and it protects versions, not keys.
-// With it on, envelopes, manifests, and ID lists are written with a retention
+// With it on, envelopes, retraction tombstones, manifests, and ID lists are written with a retention
 // date: in COMPLIANCE mode no one, the bucket owner included, can delete or
 // replace a locked version before that date; in GOVERNANCE mode users with
 // the bypass permission can. A later put or delete still adds a new version
@@ -29,7 +29,10 @@ import {
 } from "@aws-sdk/client-s3";
 import {
   assertStoragePrefix,
+  checkSize,
+  parseDeletableKey,
   parseStorageKey,
+  readLimit,
   type SnapshotStorage,
   type StoragePrefix,
 } from "@commons/core/storage";
@@ -49,7 +52,7 @@ export type S3Sender = { send(command: S3Command): Promise<unknown> };
 export type S3ObjectLock = {
   /** COMPLIANCE: no one can shorten it. GOVERNANCE: users with a special permission can. */
   mode: Extract<ObjectLockMode, "COMPLIANCE" | "GOVERNANCE">;
-  /** Days each object is kept from when it is written, a whole number from 1. */
+  /** Days each object is kept from when it is written, a whole number from 1 to MAX_RETAIN_DAYS. */
   retainDays: number;
 };
 
@@ -59,7 +62,7 @@ export type S3StorageOptions = {
   bucket: string;
   /** Put before every key, such as `projects/billing/`. Empty, or segments ending in `/`. */
   prefix?: string;
-  /** Lock envelopes, manifests, and ID lists. The bucket must have Object Lock enabled. */
+  /** Lock envelopes, tombstones, manifests, and ID lists. The bucket must have Object Lock enabled. */
   objectLock?: S3ObjectLock;
   /** The time, in epoch milliseconds, for retention dates. Defaults to Date.now. */
   now?: () => number;
@@ -71,23 +74,47 @@ export const S3_PREFIX_PATTERN = /^(?:[A-Za-z0-9_-]+\/)*$/;
 /** The prefixes whose objects are locked when Object Lock is on. */
 export const OBJECT_LOCKED_PREFIXES: readonly StoragePrefix[] = [
   "envelopes/",
+  "retracted/",
   "manifests/",
   "ids/",
 ];
 
-const DAY_MS = 86_400_000;
+/** One day, in milliseconds. */
+export const DAY_MS = 86_400_000;
+
+/**
+ * The longest retention, about ten years. COMPLIANCE retention cannot be
+ * shortened, so a typo such as 36500 for 365 would lock objects for a century.
+ */
+export const MAX_RETAIN_DAYS = 3_650;
+
+type S3Error = { name?: unknown; $metadata?: { httpStatusCode?: unknown } };
+
+function errorParts(error: unknown): S3Error {
+  return typeof error === "object" && error !== null ? (error as S3Error) : {};
+}
 
 // S3 reports a missing key as NoSuchKey, and some compatible stores only as
-// a 404 status.
+// a 404 status. A missing bucket is also a 404, but it is a setup error, not
+// an empty storage: treating it as missing would start a new chain.
 function isMissing(error: unknown): boolean {
-  if (typeof error !== "object" || error === null) {
+  const { name, $metadata } = errorParts(error);
+  if (name === "NoSuchBucket") {
     return false;
   }
-  const { name, $metadata } = error as { name?: unknown; $metadata?: { httpStatusCode?: unknown } };
   return name === "NoSuchKey" || name === "NotFound" || $metadata?.httpStatusCode === 404;
 }
 
-type GetOutput = { Body?: { transformToByteArray(): Promise<Uint8Array> } };
+// A conditional write (`If-None-Match: *`) that found the key already there.
+function isAlreadyThere(error: unknown): boolean {
+  const { name, $metadata } = errorParts(error);
+  return name === "PreconditionFailed" || $metadata?.httpStatusCode === 412;
+}
+
+type GetOutput = {
+  ContentLength?: number;
+  Body?: { transformToByteArray(): Promise<Uint8Array> };
+};
 type VersionsOutput = {
   Versions?: { Key?: string; VersionId?: string }[];
   DeleteMarkers?: { Key?: string; VersionId?: string }[];
@@ -114,32 +141,44 @@ export function s3Storage(options: S3StorageOptions): SnapshotStorage {
   }
   if (
     objectLock !== undefined &&
-    (!Number.isSafeInteger(objectLock.retainDays) || objectLock.retainDays < 1)
+    (!Number.isSafeInteger(objectLock.retainDays) ||
+      objectLock.retainDays < 1 ||
+      objectLock.retainDays > MAX_RETAIN_DAYS)
   ) {
-    throw new RangeError("retainDays must be a whole number from 1");
+    throw new RangeError(`retainDays must be a whole number from 1 to ${MAX_RETAIN_DAYS}`);
   }
   return {
     async put(key, bytes) {
       const { prefix } = parseStorageKey(key);
-      const lock =
-        objectLock !== undefined && OBJECT_LOCKED_PREFIXES.includes(prefix)
-          ? {
-              ObjectLockMode: objectLock.mode,
-              ObjectLockRetainUntilDate: new Date(now() + objectLock.retainDays * DAY_MS),
-            }
-          : {};
-      await client.send(
-        new PutObjectCommand({
-          Bucket: bucket,
-          Key: base + key,
-          Body: bytes,
-          ContentType: "application/octet-stream",
-          ...lock,
-        }),
-      );
+      const locked = objectLock !== undefined && OBJECT_LOCKED_PREFIXES.includes(prefix);
+      // A locked key is written once: `If-None-Match: *` makes S3 refuse a
+      // second write, so no one can stack a new current version on top of it.
+      const lock = locked
+        ? {
+            IfNoneMatch: "*",
+            ObjectLockMode: objectLock.mode,
+            ObjectLockRetainUntilDate: new Date(now() + objectLock.retainDays * DAY_MS),
+          }
+        : {};
+      try {
+        await client.send(
+          new PutObjectCommand({
+            Bucket: bucket,
+            Key: base + key,
+            Body: bytes,
+            ContentType: "application/octet-stream",
+            ...lock,
+          }),
+        );
+      } catch (error) {
+        // These keys are content-addressed, so the stored copy is the one to keep.
+        if (!(locked && isAlreadyThere(error))) {
+          throw error;
+        }
+      }
     },
-    async get(key) {
-      parseStorageKey(key);
+    async get(key, options) {
+      const limit = readLimit(key, options);
       let output: GetOutput;
       try {
         output = (await client.send(
@@ -152,9 +191,15 @@ export function s3Storage(options: S3StorageOptions): SnapshotStorage {
         throw error;
       }
       if (output.Body === undefined) {
-        return new Uint8Array();
+        throw new Error(`the store returned no body for ${key}`);
       }
-      return output.Body.transformToByteArray();
+      // The length is known before the body is read, when the store sends it.
+      if (output.ContentLength !== undefined) {
+        checkSize(key, output.ContentLength, limit);
+      }
+      const bytes = await output.Body.transformToByteArray();
+      checkSize(key, bytes.length, limit);
+      return bytes;
     },
     async list(prefix) {
       assertStoragePrefix(prefix);
@@ -180,7 +225,7 @@ export function s3Storage(options: S3StorageOptions): SnapshotStorage {
       return keys.sort();
     },
     async delete(key) {
-      parseStorageKey(key);
+      parseDeletableKey(key);
       const target = base + key;
       const versionIds = await listVersionIds(client, bucket, target);
       if (versionIds.length === 0) {

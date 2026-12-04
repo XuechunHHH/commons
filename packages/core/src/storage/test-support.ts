@@ -13,7 +13,7 @@ class FakeFile implements OpfsFileHandle {
 
   async getFile() {
     const copy = this.bytes.slice();
-    return { arrayBuffer: async () => copy.buffer };
+    return { size: copy.length, arrayBuffer: async () => copy.buffer };
   }
 
   async createWritable(): Promise<OpfsWritable> {
@@ -75,7 +75,9 @@ export class FakeOpfsDirectory implements OpfsDirectoryHandle {
     }
   }
 
-  async *keys() {
-    yield* [...this.#entries.keys()];
+  async *entries(): AsyncIterable<[string, { kind: "file" | "directory" }]> {
+    for (const [name, entry] of [...this.#entries]) {
+      yield [name, { kind: entry instanceof FakeOpfsDirectory ? "directory" : "file" }];
+    }
   }
 }
