@@ -196,6 +196,17 @@ const ITEM_START = /^[-*] |^[-*]$/;
 function listItems(body: Line[], warnings: MarkdownIssue[]): Item[] {
   const items: Item[] = [];
   let item: Item | null = null;
+  // The next non-blank line after each line, found in one backward pass, so
+  // a section full of blank lines parses in linear time.
+  const nextNonBlank = new Array<Line | undefined>(body.length);
+  let following: Line | undefined;
+  for (let i = body.length - 1; i >= 0; i--) {
+    nextNonBlank[i] = following;
+    const line = body[i] as Line;
+    if (line.text.trim() !== "") {
+      following = line;
+    }
+  }
   for (let i = 0; i < body.length; i++) {
     const line = body[i] as Line;
     const text = line.text;
@@ -205,7 +216,7 @@ function listItems(body: Line[], warnings: MarkdownIssue[]): Item[] {
       continue;
     }
     if (text.trim() === "") {
-      const next = body.slice(i + 1).find((later) => later.text.trim() !== "");
+      const next = nextNonBlank[i];
       if (item !== null && next?.text.startsWith(CONTINUATION_INDENT) === true) {
         continuation(item, text.slice(CONTINUATION_INDENT.length));
       }

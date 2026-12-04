@@ -107,18 +107,22 @@ type Draft = <K extends Event["kind"]>(
 ) => Promise<Drafted<K> | undefined>;
 
 // The work item's ID; a new work item when the file names none this project
-// has. A file without a marker is the work item with the same title, if
-// exactly one has it, so importing a hand-written file twice opens it once.
+// has. A file without a marker, or with an ID this project never had (such
+// as a file exported from another project), is the work item with the same
+// title, if exactly one has it, so importing such a file twice opens it once.
 async function workItemOf(
   parsed: ParsedWorkItem,
   view: ProjectView,
   warnings: MarkdownIssue[],
   draft: Draft,
 ): Promise<string> {
+  const byId = parsed.id === null ? undefined : findWorkItem(view, parsed.id);
+  const retracted = parsed.id !== null && view.links.retractionTargets.has(parsed.id);
   const existing =
-    parsed.id === null
-      ? only(view.workItems.filter((w) => oneLine(w.title) === oneLine(parsed.title)))
-      : findWorkItem(view, parsed.id);
+    byId ??
+    (retracted
+      ? undefined
+      : only(view.workItems.filter((w) => oneLine(w.title) === oneLine(parsed.title))));
   if (existing !== undefined) {
     if (oneLine(existing.title) !== oneLine(parsed.title)) {
       warnings.push({
@@ -202,17 +206,23 @@ async function importTasks(
   warnings: MarkdownIssue[],
   draft: Draft,
 ): Promise<void> {
-  // A task without a marker is the work item's task with the same title, if
-  // exactly one has it and no other line of the file names it.
+  // A task without a marker, or with an ID this project never had, is the
+  // work item's task with the same title, if exactly one has it and no other
+  // line of the file names it.
   const named = new Set(parsed.tasks.map((task) => task.id));
   const unclaimed = tasksOf(view, workItem).filter((t) => !named.has(t.id));
   for (const task of parsed.tasks) {
+    const byId = task.id === null ? undefined : view.tasks.find((t) => t.id === task.id);
+    const retracted = task.id !== null && view.links.retractionTargets.has(task.id);
     const existing =
-      task.id === null
-        ? only(unclaimed.filter((t) => oneLine(t.title) === oneLine(task.title)))
-        : view.tasks.find((t) => t.id === task.id);
-    if (existing !== undefined) {
-      unclaimed.splice(unclaimed.indexOf(existing), 1);
+      byId ??
+      (retracted
+        ? undefined
+        : only(unclaimed.filter((t) => oneLine(t.title) === oneLine(task.title))));
+    // A task named by its marker is never in `unclaimed`.
+    const index = existing === undefined ? -1 : unclaimed.indexOf(existing);
+    if (index >= 0) {
+      unclaimed.splice(index, 1);
     }
     if (existing === undefined && task.id !== null && view.links.retractionTargets.has(task.id)) {
       warnings.push({ line: task.line, message: "left out a task that was retracted" });
@@ -304,11 +314,9 @@ async function importDecisions(
       });
       continue;
     }
-    // A decision without a marker that the work item already has, from an earlier import.
-    if (
-      decision.id === null &&
-      decisionsOf(view, workItem).some((other) => sameText(other, decision))
-    ) {
+    // A decision without a marker, or with an ID this project never had,
+    // that the work item already has, from an earlier import.
+    if (decisionsOf(view, workItem).some((other) => sameText(other, decision))) {
       continue;
     }
     const supersedes = supersededBy(decision, visible, renamed, decision.line, warnings);

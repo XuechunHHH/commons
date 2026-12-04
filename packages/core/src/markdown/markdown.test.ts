@@ -301,6 +301,51 @@ describe("markdown import", () => {
     expect(closed).not.toContain("Tax rounding");
   });
 
+  it("matches an unmarked task by title when another task in the file has its marker", async () => {
+    const project = await openTestProject();
+    const workItem = await project.write("WorkItemOpened", { title: "W" });
+    const a = await project.write("TaskCreated", { title: "A", workItem });
+    const b = await project.write("TaskCreated", { title: "B", workItem });
+    const markdown = [
+      `<!-- commons:work-item id=${workItem} status=open -->`,
+      "# W",
+      "",
+      "## Tasks",
+      "",
+      "- [ ] A",
+      `  <!-- commons:task id=${a} -->`,
+      "- [x] B",
+      "",
+    ].join("\n");
+    const result = await importWorkItem(
+      markdown,
+      await project.view(),
+      project.writer,
+      TEST_SOURCE,
+    );
+    expect(result.events.map((event) => [event.kind, event.body])).toEqual([
+      ["TaskStatusChanged", { task: b, status: "done" }],
+    ]);
+  });
+
+  it("imports a file from another project once, however often it is imported", async () => {
+    const { project, workItem } = await billingProject();
+    const file = exportWorkItem(await project.view(), workItem, FEATURE_WORK_TEMPLATE).text;
+    const other = await openTestProject({ project: "other" });
+    const first = await importWorkItem(file, await other.view(), other.writer, TEST_SOURCE);
+    expect(first.events.length).toBeGreaterThan(0);
+    await other.applyAll(first.events);
+    const second = await importWorkItem(file, await other.view(), other.writer, TEST_SOURCE);
+    expect(second).toEqual({ workItem: first.workItem, events: [], warnings: [] });
+  });
+
+  it("parses a list section of many blank lines in linear time", () => {
+    const markdown = `# T\n\n## Tasks\n\n- [ ] a\n${"\n".repeat(900_000)}`;
+    const started = performance.now();
+    expect(parseWorkItem(markdown).tasks.map((task) => task.title)).toEqual(["a"]);
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
   it("refuses files it cannot read, naming the line", async () => {
     const project = await openTestProject();
     const view = await project.view();
