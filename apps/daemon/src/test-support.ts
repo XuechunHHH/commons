@@ -38,13 +38,13 @@ export async function temporaryHome(): Promise<{
 
 /** A project on a fresh in-memory store, with a clock that advances 1 ms per read. */
 export async function openTestProject(
-  options: { now?: () => number; home?: CommonsHome } = {},
+  options: { now?: () => number; home?: CommonsHome; settings?: ProjectSettings } = {},
 ): Promise<OpenProject> {
   let tick = TEST_NOW;
   const now = options.now ?? (() => tick++);
   const project = await openProject({
     home: options.home ?? new CommonsHome("/nonexistent"),
-    settings: TEST_SETTINGS,
+    settings: options.settings ?? TEST_SETTINGS,
     identity: TEST_IDENTITY,
     file: ":memory:",
     now,

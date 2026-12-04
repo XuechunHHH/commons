@@ -1,7 +1,7 @@
 // The store host: one process holds a project's .rl file, and `commons mcp`
 // in other processes reaches it through a private local socket with a token.
 
-import { stat } from "node:fs/promises";
+import { stat, writeFile } from "node:fs/promises";
 import { connect } from "node:net";
 import { PassThrough, type Readable, type Writable } from "node:stream";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -120,5 +120,94 @@ describe("StoreHost", () => {
 
   it("connectToHost finds no host when none is running", async () => {
     expect(await connectToHost(home, TEST_SETTINGS.id, "claude")).toBeUndefined();
+  });
+});
+
+describe("StoreHost handshakes and lifetime", () => {
+  const raw = (lines: string, wait = false) =>
+    new Promise<{ reply: string; ms: number }>((resolve) => {
+      const started = Date.now();
+      const socket = connect(home.socketPath(TEST_SETTINGS.id));
+      let reply = "";
+      socket.on("data", (chunk) => {
+        reply += chunk.toString();
+      });
+      socket.on("close", () => resolve({ reply, ms: Date.now() - started }));
+      socket.on("error", () => undefined);
+      if (!wait) {
+        socket.write(lines);
+      }
+    });
+
+  it("closes a connection that sends no handshake within the timeout", async () => {
+    await startHost();
+    const { reply, ms } = await raw("", true);
+    expect(reply).toBe("");
+    expect(ms).toBeGreaterThanOrEqual(4_900);
+  }, 10_000);
+
+  it("closes a connection whose handshake is too long", async () => {
+    await startHost();
+    const { reply, ms } = await raw("x".repeat(2_000));
+    expect(reply).toBe("");
+    expect(ms).toBeLessThan(4_000);
+  });
+
+  it("ends a passing-through commons mcp when the host closes", async () => {
+    const running = await startHost();
+    const served = await runMcpCommand({
+      home,
+      settings: TEST_SETTINGS,
+      identity: TEST_IDENTITY,
+      agent: "codex",
+      input: new PassThrough(),
+      output: new PassThrough(),
+    });
+    expect(served.mode).toBe("proxy");
+    await running.close();
+    host = undefined;
+    await expect(served.mode === "proxy" ? served.done : undefined).resolves.toBeUndefined();
+  });
+
+  it("commons mcp hosts the store itself when no host is running", async () => {
+    const toServer = new PassThrough();
+    const fromServer = new PassThrough();
+    const served = await runMcpCommand({
+      home,
+      settings: TEST_SETTINGS,
+      identity: TEST_IDENTITY,
+      agent: "codex",
+      input: toServer,
+      output: fromServer,
+    });
+    expect(served.mode).toBe("host");
+    if (served.mode === "host") {
+      host = served.host;
+      await served.host.memory.addMember(TEST_IDENTITY.name);
+    }
+    const client = new Client({ name: "test", version: "0.0.0" });
+    await client.connect(streamTransport(fromServer, toServer));
+    const tools = await client.listTools();
+    expect(tools.tools.length).toBeGreaterThan(0);
+    // And it serves later processes through the socket.
+    expect(await connectToHost(home, TEST_SETTINGS.id, "claude")).toBeDefined();
+    await client.close();
+  });
+
+  it("names every possible cause when the store cannot be opened", async () => {
+    await home.ensure();
+    await writeFile(home.storeFile(TEST_SETTINGS.id), "not a relate file");
+    await expect(
+      StoreHost.start({ home, settings: TEST_SETTINGS, identity: TEST_IDENTITY }),
+    ).rejects.toThrow(
+      "Another Commons process may be opening it, or the file is damaged or unreadable.",
+    );
+  });
+
+  it("names the process that holds the store", async () => {
+    await startHost();
+    await expect(
+      StoreHost.start({ home, settings: TEST_SETTINGS, identity: TEST_IDENTITY }),
+    ).rejects.toThrow(`Another Commons process (pid ${process.pid})`);
   });
 });

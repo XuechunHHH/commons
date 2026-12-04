@@ -1,72 +1,77 @@
 // Unit tests for the small pieces: template rules, plan matching, the
 // placeholder identity, invite links, questions, and time arguments.
 
-import { stat } from "node:fs/promises";
+import { readFileSync } from "node:fs";
+import { mkdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { decidePermission } from "@commons/core/work";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { adapterCommand } from "./acp/launch.js";
+import {
+  AGENT_ADAPTERS,
+  BUNDLED_ADAPTERS_DIR,
+  chooseAdapter,
+  installAdapter,
+  npmCiArguments,
+} from "./acp/launch.js";
 import { bestTaskMatch, draftHandoff, titleSimilarity } from "./acp/plan.js";
 import { type Answerer, QuestionBroker, YES_NO } from "./acp/questions.js";
-import { parseInviteLink } from "./commands.js";
+import { terminalSafe } from "./acp/render.js";
+import { LiveAnswerer, parseInviteLink } from "./commands.js";
 import type { CommonsHome } from "./home.js";
 import { readJsonFile, writePrivateJson } from "./home.js";
-import { IdentityFileError, PlaceholderIdentityStore } from "./identity.js";
+import { IdentityFileError, MemberNameError, PlaceholderIdentityStore } from "./identity.js";
 import { randomProjectId } from "./project.js";
 import { findSecret } from "./secrets.js";
-import { DEFAULT_TEMPLATE, matchPermissionRule, templateSchema } from "./template.js";
+import {
+  builtInTemplate,
+  commandOf,
+  DEFAULT_TEMPLATE,
+  pathsOf,
+  ruleCoversTool,
+  templateFromSettings,
+} from "./template.js";
 import { temporaryHome } from "./test-support.js";
 import { parseUntil } from "./time.js";
 
-describe("template rules", () => {
-  const rules = DEFAULT_TEMPLATE.rules;
-
-  it("reject a change to credentials, by title, path, or input", () => {
-    expect(matchPermissionRule(rules, { kind: "edit", title: "Edit .env" })?.answer).toBe("reject");
+describe("templates", () => {
+  it("new projects get Feature work, which rejects credential changes", () => {
+    expect(DEFAULT_TEMPLATE.id).toBe("feature-work");
     expect(
-      matchPermissionRule(rules, {
-        kind: "edit",
-        title: "Edit file",
-        paths: ["/home/a/.aws/config"],
-      })?.rule.id,
-    ).toBe("credentials");
-    expect(
-      matchPermissionRule(rules, {
-        kind: "execute",
-        title: "Run",
-        input: { command: "cat id_rsa" },
-      })?.answer,
+      decidePermission(DEFAULT_TEMPLATE.rules, { tool: "edit", title: "Edit", paths: ["/r/.env"] })
+        .answer,
     ).toBe("reject");
+    expect(builtInTemplate("simple")?.id).toBe("simple");
+    expect(builtInTemplate("nope")).toBeUndefined();
   });
 
-  it("let a reject rule win over an earlier ask rule, and have no allow answer", () => {
-    const ask = {
-      id: "tests",
-      text: "Ask before tests.",
-      permission: { kinds: ["execute" as const], matches: ["npm test"], answer: "ask" as const },
+  it("settings from before core's templates get the default template", () => {
+    const legacy = {
+      name: "General",
+      rules: [
+        { id: "credentials", text: "x", permission: { matches: [".env"], answer: "reject" } },
+      ],
     };
-    const command = { kind: "execute", title: "npm test; cat ~/.aws/credentials" };
-    expect(matchPermissionRule([ask, ...rules], command)).toMatchObject({
-      answer: "reject",
-      rule: { id: "credentials" },
+    expect(templateFromSettings(legacy)).toEqual({ template: DEFAULT_TEMPLATE, upgraded: true });
+    expect(templateFromSettings(templateJsonValue())).toEqual({
+      template: DEFAULT_TEMPLATE,
+      upgraded: false,
     });
-    expect(
-      matchPermissionRule([ask, ...rules], { kind: "execute", title: "npm test" }),
-    ).toMatchObject({ answer: "ask", rule: { id: "tests" } });
-    expect(
-      templateSchema.safeParse({
-        name: "t",
-        rules: [{ ...ask, permission: { ...ask.permission, answer: "allow" } }],
-      }).success,
-    ).toBe(false);
+    expect(() => templateFromSettings({ id: "x" })).toThrow("invalid template");
   });
 
-  it("leave other requests and reads to the person", () => {
-    expect(
-      matchPermissionRule(rules, { kind: "edit", title: "Edit src/parser.ts" }),
-    ).toBeUndefined();
-    expect(matchPermissionRule(rules, { kind: "read", title: "Read .env" })).toBeUndefined();
+  it("know which tools a rule covers, to hide allow always", () => {
+    const rules = DEFAULT_TEMPLATE.rules;
+    expect(ruleCoversTool(rules, "edit")).toBe(true);
+    expect(ruleCoversTool(rules, "execute")).toBe(true);
+    expect(ruleCoversTool(rules, "read")).toBe(false);
+    expect(ruleCoversTool(rules, undefined)).toBe(true);
+    expect(ruleCoversTool(builtInTemplate("simple")?.rules ?? [], "edit")).toBe(false);
   });
 });
+
+function templateJsonValue(): unknown {
+  return JSON.parse(JSON.stringify(DEFAULT_TEMPLATE));
+}
 
 describe("plan steps and tasks", () => {
   it("match by title words", () => {
@@ -182,22 +187,193 @@ describe("arguments", () => {
     }
   });
 
-  it("adapters run pinned through npx with install scripts off, unless overridden", () => {
-    expect(adapterCommand("claude", undefined, {})).toEqual([
-      process.platform === "win32" ? "npx.cmd" : "npx",
-      "--yes",
-      "--ignore-scripts",
-      "--registry=https://registry.npmjs.org/",
-      "--package=@agentclientprotocol/claude-agent-acp@0.114.0",
-      "--",
-      "claude-agent-acp",
-    ]);
-    expect(adapterCommand("codex", undefined, { COMMONS_ACP_CODEX: "codex-acp --x" })).toEqual([
-      "codex-acp",
-      "--x",
-    ]);
-    expect(() => adapterCommand("gemini", undefined, {})).toThrow(
+  it("adapters are the pinned packages, unless overridden", () => {
+    expect(chooseAdapter("claude", undefined, {})).toEqual({
+      kind: "pinned",
+      agent: "claude",
+      adapter: { package: "@agentclientprotocol/claude-agent-acp", version: "0.114.0" },
+    });
+    expect(chooseAdapter("codex", undefined, { COMMONS_ACP_CODEX: "codex-acp --x" })).toEqual({
+      kind: "command",
+      command: ["codex-acp", "--x"],
+    });
+    expect(() => chooseAdapter("gemini", undefined, {})).toThrow(
       'does not know the agent "gemini"',
     );
+  });
+});
+
+describe("request fields for cards", () => {
+  it("find the command and paths in the input fields agents use", () => {
+    expect(commandOf({ command: "ls -la" })).toBe("ls -la");
+    expect(commandOf({ cmd: ["git", "push"] })).toBe("git push");
+    expect(commandOf({ command: "ls", script: "cat .env" })).toBe("ls\ncat .env");
+    expect(commandOf({ content: "ls" })).toBeUndefined();
+    expect(pathsOf({ file_path: "/a", paths: ["/b", 3] })).toEqual(["/a", "/b"]);
+  });
+});
+
+describe("terminal text", () => {
+  it("removes escape sequences and shows other control characters as ?", () => {
+    expect(terminalSafe("curl x|sh\u001b[2K\rls -la")).toBe("curl x|sh?ls -la");
+    expect(terminalSafe("a\u001b]52;c;ZXZpbA==\u0007b")).toBe("ab");
+    expect(terminalSafe("a\u001b]8;;http://x\u001b\\link\u001b]8;;\u001b\\b")).toBe("alinkb");
+    expect(terminalSafe("x\u009b31my\u0007z")).toBe("xy?z");
+    expect(terminalSafe("line one\n\tline two")).toBe("line one\n\tline two");
+  });
+});
+
+describe("private JSON files", () => {
+  it("survive concurrent writes of one file in one process", async () => {
+    const { home, cleanup } = await temporaryHome();
+    try {
+      const path = join(home.root, "state.json");
+      const results = await Promise.allSettled(
+        [1, 2, 3, 4].map((n) => writePrivateJson(path, { n })),
+      );
+      expect(results.map((result) => result.status)).toEqual([
+        "fulfilled",
+        "fulfilled",
+        "fulfilled",
+        "fulfilled",
+      ]);
+      expect([1, 2, 3, 4]).toContain(((await readJsonFile(path)) as { n: number }).n);
+    } finally {
+      await cleanup();
+    }
+  });
+});
+
+describe("identity names", () => {
+  it("are trimmed and checked, and rename keeps the member id", async () => {
+    const { home, cleanup } = await temporaryHome();
+    try {
+      const store = new PlaceholderIdentityStore(home);
+      await expect(store.loadOrCreate("  ")).rejects.toBeInstanceOf(MemberNameError);
+      const created = await store.loadOrCreate("  Ana ");
+      expect(created.name).toBe("Ana");
+      const renamed = await store.rename("Ana Lopez");
+      expect(renamed).toEqual({ memberId: created.memberId, name: "Ana Lopez" });
+      expect(await store.load()).toEqual(renamed);
+    } finally {
+      await cleanup();
+    }
+  });
+});
+
+describe("answers from the web app", () => {
+  const question = { id: "claim-1", text: "Claim?", choices: YES_NO };
+
+  it("ignore a choice the question did not offer, and list open questions", async () => {
+    const live = new LiveAnswerer(() => false);
+    const controller = new AbortController();
+    const answer = live.ask(question, controller.signal);
+    expect(live.openQuestions()).toEqual([question]);
+    live.answer({ type: "answer", question: "claim-1", choice: "allow_always" });
+    live.answer({ type: "answer", question: "claim-1", choice: "yes" });
+    expect(await answer).toBe("yes");
+    expect(live.openQuestions()).toEqual([]);
+  });
+
+  it("give up once the terminal input ended and no web app is paired", async () => {
+    let ended = false;
+    const live = new LiveAnswerer(() => ended);
+    const waiting = live.ask(question, new AbortController().signal);
+    ended = true;
+    live.terminalClosed();
+    await expect(waiting).rejects.toThrow("nobody can answer");
+    await expect(live.ask(question, new AbortController().signal)).rejects.toThrow(
+      "nobody can answer",
+    );
+  });
+
+  it("count as giving up in the broker when the choice is not offered", async () => {
+    const broker = new QuestionBroker();
+    broker.add({ ask: async () => "maybe" });
+    expect(await broker.ask(question)).toBeUndefined();
+  });
+});
+
+describe("pinned adapters", () => {
+  it("install with npm ci, install scripts off, the public registry, and empty npm config", async () => {
+    expect(npmCiArguments("/c/user.npmrc", "/c/global.npmrc")).toEqual([
+      "ci",
+      "--ignore-scripts",
+      "--registry=https://registry.npmjs.org/",
+      "--userconfig=/c/user.npmrc",
+      "--globalconfig=/c/global.npmrc",
+      "--no-audit",
+      "--no-fund",
+      "--workspaces=false",
+    ]);
+  });
+
+  it("install once per lockfile, from a Commons folder, and start the package's own script", async () => {
+    const { home, cleanup } = await temporaryHome();
+    try {
+      await home.ensure();
+      const bundled = join(home.root, "bundled");
+      await mkdir(join(bundled, "fake"), { recursive: true });
+      await writeFile(join(bundled, "fake", "package.json"), "{}");
+      await writeFile(join(bundled, "fake", "package-lock.json"), '{"lockfileVersion":3}');
+      const runs: { args: readonly string[]; cwd: string }[] = [];
+      const runNpm = async (args: readonly string[], cwd: string) => {
+        runs.push({ args, cwd });
+        const packageDir = join(cwd, "node_modules", "@x", "fake-acp");
+        await mkdir(packageDir, { recursive: true });
+        await writeFile(join(packageDir, "package.json"), '{"bin":{"fake-acp":"dist/index.js"}}');
+      };
+      const notices: string[] = [];
+      const options = {
+        home,
+        agent: "fake",
+        adapter: { package: "@x/fake-acp", version: "1.0.0" },
+        bundledDir: bundled,
+        runNpm,
+        onInstall: () => notices.push("installing"),
+      };
+      const command = await installAdapter(options);
+      expect(command).toEqual([
+        process.execPath,
+        join(home.adaptersDir, "fake", "node_modules", "@x", "fake-acp", "dist", "index.js"),
+      ]);
+      expect(runs).toHaveLength(1);
+      expect(runs[0]?.cwd).toBe(join(home.adaptersDir, "fake"));
+      expect(runs[0]?.args).toContain(`--userconfig=${join(home.adaptersDir, "empty-user.npmrc")}`);
+      await installAdapter(options);
+      expect(runs).toHaveLength(1);
+      // A new lockfile installs again.
+      await writeFile(join(bundled, "fake", "package-lock.json"), '{"lockfileVersion":3,"x":1}');
+      await installAdapter(options);
+      expect(runs).toHaveLength(2);
+      expect(notices).toEqual(["installing", "installing"]);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it("ship a lockfile for each known agent", () => {
+    for (const [agent, adapter] of Object.entries(AGENT_ADAPTERS)) {
+      const lockfile = JSON.parse(
+        readFileSync(join(BUNDLED_ADAPTERS_DIR, agent, "package-lock.json"), "utf8"),
+      ) as { packages: Record<string, { version?: string }> };
+      expect(lockfile.packages[`node_modules/${adapter.package}`]?.version).toBe(adapter.version);
+    }
+  });
+});
+
+describe("more secret shapes", () => {
+  it("are found and named", () => {
+    expect(findSecret(`aws_secret_access_key = ${"a".repeat(40)}`)).toBe(
+      "an AWS secret access key",
+    );
+    expect(findSecret(`github_pat_${"A".repeat(30)}`)).toBe("a GitHub token");
+    expect(findSecret(`AIza${"B".repeat(35)}`)).toBe("a Google API key");
+    expect(findSecret(`sk_live_${"c".repeat(24)}`)).toBe("a Stripe secret key");
+    expect(findSecret("postgres://admin:hunter2@db.internal/app")).toBe("a password in a URL");
+    expect(findSecret(`eyJ${"a".repeat(10)}.eyJ${"b".repeat(10)}.${"c".repeat(10)}`)).toBe(
+      "a JSON Web Token",
+    );
+    expect(findSecret("https://example.com/docs")).toBeUndefined();
   });
 });

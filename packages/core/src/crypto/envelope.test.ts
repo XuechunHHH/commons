@@ -1,5 +1,11 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { CryptoFormatError, CryptoVerifyError, fromBase64Url, toBase64Url } from "./bytes.js";
+import {
+  CryptoFormatError,
+  CryptoVerifyError,
+  encodeFields,
+  fromBase64Url,
+  toBase64Url,
+} from "./bytes.js";
 import { canonicalBytes } from "./canonical.js";
 import {
   newMember,
@@ -164,10 +170,13 @@ describe("tampering", () => {
     }
   });
 
-  it("binds project, epoch, key ID, and event ID in the event's associated data", async () => {
+  it("binds the key ID and event ID in the event's associated data", async () => {
     // For each change, wrap the same event key under the changed context, so
     // the key record opens, then reuse the original ciphertext and nonce. Only
-    // the event AEAD's associated data can catch it.
+    // the event AEAD's associated data can catch it. The key ID hashes the
+    // project and epoch, so changing either also changes the key ID, and
+    // these cases cannot isolate project or epoch in the associated data;
+    // the known-answer vectors pin the exact associated data.
     const sodium = await getSodium();
     const eventKey = sodium.randombytes_buf(32);
     const nonce = sodium.randombytes_buf(24);
@@ -225,8 +234,6 @@ describe("tampering", () => {
         ...reframed.envelope,
         ciphertext: original.envelope.ciphertext,
       });
-      const registry = target.registry;
-      registry.addDevice(ana.memberId, ana.deviceId, 0);
       await expect(
         openTestEvent({ ...target, keys }, forged, reframed.keyRecord),
         name,
@@ -243,8 +250,11 @@ describe("tampering", () => {
   });
 
   it("does not verify a field whose type changed, such as a string epoch", async () => {
-    // The field encoding is typed, and the envelope is parsed before verifying.
+    // The envelope is parsed before verifying, so a string epoch is refused.
     expect(await verifyEnvelopeSignature({ ...envelope, epoch: "\u0000".repeat(8) })).toBe(false);
+    // And the field encoding is typed: the number 0 and eight NUL characters
+    // have the same 8 bytes of content but different encodings.
+    expect(encodeFields("t", [0])).not.toEqual(encodeFields("t", ["\u0000".repeat(8)]));
   });
 
   it("fails when the device does not belong to the author", async () => {
@@ -395,26 +405,25 @@ describe("writes are bound to the epoch", () => {
       "may not sign for its author",
     );
     p.keys.set(1, await generateProjectKey());
-    p.registry.addInvite((await newMember()).deviceId, 0);
-    expect(p.registry.authorize(joiner.memberId, invite.deviceId, 1)).toBe(false);
+    // A fresh, unspent invite works only in its own epoch.
+    const fresh = await newMember();
+    p.registry.addInvite(fresh.deviceId, 0);
+    expect(p.registry.authorize(joiner.memberId, fresh.deviceId, 0)).toBe("invite");
+    expect(p.registry.authorize(joiner.memberId, fresh.deviceId, 1)).toBe(false);
   });
 
   it("refuses a device registered to another member", async () => {
     const bob = await newMember();
     expect(() => project.registry.addDevice(bob.memberId, ana.deviceId, 0)).toThrow(
-      CryptoFormatError,
+      "device already belongs to another member",
     );
-    expect(await deviceIdOf(ana.keys.sign.publicKey)).toBe(ana.deviceId);
   });
 });
 
 describe("retracted events", () => {
   it("are never opened, even with a valid key record", async () => {
-    await expect(
-      openTestEvent(project, envelope, keyRecord, { isRetracted: () => true }),
-    ).rejects.toBeInstanceOf(CryptoVerifyError);
-    await expect(
-      openTestEvent(project, envelope, keyRecord, { isRetracted: () => true }),
-    ).rejects.toThrow("event was retracted");
+    const opening = openTestEvent(project, envelope, keyRecord, { isRetracted: () => true });
+    await expect(opening).rejects.toBeInstanceOf(CryptoVerifyError);
+    await expect(opening).rejects.toThrow("event was retracted");
   });
 });

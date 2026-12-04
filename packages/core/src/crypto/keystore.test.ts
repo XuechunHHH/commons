@@ -2,7 +2,13 @@ import { IDBFactory } from "fake-indexeddb";
 import { describe, expect, it } from "vitest";
 import { CryptoFormatError, CryptoVerifyError, utf8 } from "./bytes.js";
 import { newMember, newProject, openTestEvent, sealTestEvent } from "./crypto.test-support.js";
-import { exportDeviceKeys, generateDeviceKeys, importDeviceKeys, projectKeyId } from "./keys.js";
+import {
+  checkSigningKeyPair,
+  exportDeviceKeys,
+  generateDeviceKeys,
+  importDeviceKeys,
+  projectKeyId,
+} from "./keys.js";
 import {
   DEVICE_KEYS_SECRET,
   InMemorySecretStore,
@@ -63,6 +69,20 @@ describe("device keys", () => {
     ]) {
       await expect(importDeviceKeys(mixed)).rejects.toBeInstanceOf(CryptoFormatError);
     }
+  });
+
+  it("refuses a secret key whose seed matches but whose embedded public key does not", async () => {
+    const a = await generateDeviceKeys();
+    const b = await generateDeviceKeys();
+    // seed of A || public key of B, presented with A's public key: the seed
+    // check alone passes, only the comparison of both halves catches it.
+    const spliced = new Uint8Array(64);
+    spliced.set(a.sign.secretKey.subarray(0, 32), 0);
+    spliced.set(b.sign.publicKey, 32);
+    await expect(checkSigningKeyPair(a.sign.publicKey, spliced)).rejects.toThrow(
+      "signing public key does not match its secret key",
+    );
+    await expect(checkSigningKeyPair(a.sign.publicKey, a.sign.secretKey)).resolves.toBeUndefined();
   });
 });
 
@@ -134,6 +154,32 @@ describe("IndexedDB secret store", () => {
     await expect(reopened.get("b")).rejects.toThrow("stored secret does not decrypt");
     expect(await reopened.get("a")).toEqual(new Uint8Array([1, 2, 3]));
     await reopened.close();
+  });
+
+  it("does not cache a failed open, so the next call tries again", async () => {
+    const real = new IDBFactory();
+    let failures = 1;
+    // An IDBFactory whose first open fails, as a browser does when storage is unavailable.
+    const flaky = {
+      open: (name: string, version?: number) => {
+        if (failures > 0) {
+          failures -= 1;
+          const request = real.open(`${name}-unreachable`, version);
+          queueMicrotask(() => {
+            Object.defineProperty(request, "error", { value: new Error("storage unavailable") });
+            request.onerror?.(new Event("error"));
+          });
+          request.onsuccess = null;
+          return Object.assign(request, { onsuccess: null });
+        }
+        return real.open(name, version);
+      },
+    } as unknown as IDBFactory;
+    const store = new IndexedDbSecretStore({ indexedDB: flaky, dbName: "flaky" });
+    await expect(store.put("a", new Uint8Array([1]))).rejects.toThrow("storage unavailable");
+    await store.put("a", new Uint8Array([1]));
+    expect(await store.get("a")).toEqual(new Uint8Array([1]));
+    await store.close();
   });
 
   it("refuses a stored wrapping key with other settings, such as an extractable one", async () => {

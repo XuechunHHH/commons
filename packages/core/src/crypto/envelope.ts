@@ -272,7 +272,13 @@ export interface OpenEnvelopeInput {
    * an author from making one ciphertext that opens to two events.
    */
   readonly eventIdOf: (eventBytes: Uint8Array) => string | Promise<string>;
-  /** Whether the event was retracted. A retracted event is never opened. */
+  /**
+   * Whether the event was retracted. A retracted event is never opened.
+   * Pass it wherever key records can come back by sync: without it, a
+   * re-synced key record opens a retracted event again. It is optional only
+   * because the snapshot loader (LLD-06) checks retraction itself; it
+   * becomes required once that loader passes it.
+   */
   readonly isRetracted?: (eventId: string) => boolean | Promise<boolean>;
 }
 
@@ -333,13 +339,12 @@ export async function openEnvelope(input: OpenEnvelopeInput): Promise<OpenedEnve
     throw new CryptoVerifyError("project key does not have the envelope's key ID");
   }
 
-  const context = envelope;
   let eventKey: Uint8Array;
   try {
     eventKey = sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
       null,
       record.wrapped.subarray(AEAD_NONCE_BYTES),
-      keyRecordAssociatedData(context),
+      keyRecordAssociatedData(envelope),
       record.wrapped.subarray(0, AEAD_NONCE_BYTES),
       projectKey,
     );
@@ -351,7 +356,7 @@ export async function openEnvelope(input: OpenEnvelopeInput): Promise<OpenedEnve
     eventBytes = sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
       null,
       decoded.ciphertext,
-      eventAssociatedData(context),
+      eventAssociatedData(envelope),
       decoded.nonce,
       eventKey,
     );

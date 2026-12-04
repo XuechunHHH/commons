@@ -20,6 +20,8 @@ export type McpCommandOptions = {
   settings: ProjectSettings;
   identity: DeviceIdentity;
   agent: string | undefined;
+  /** The tag the agent's writes carry, such as one `commons run` session's. */
+  origin?: string | undefined;
   input: Readable;
   output: Writable;
 };
@@ -33,7 +35,12 @@ export async function runMcpCommand(
 ): Promise<{ mode: "proxy"; done: Promise<void> } | { mode: "host"; host: StoreHost }> {
   let lastError: unknown;
   for (let attempt = 0; attempt < HOST_ATTEMPTS; attempt += 1) {
-    const connection = await connectToHost(options.home, options.settings.id, options.agent);
+    const connection = await connectToHost(
+      options.home,
+      options.settings.id,
+      options.agent,
+      options.origin,
+    );
     if (connection !== undefined) {
       const { socket, rest } = connection;
       if (rest.length > 0) {
@@ -47,7 +54,7 @@ export async function runMcpCommand(
     }
     try {
       const host = await StoreHost.start(options);
-      await host.serveMcp(options.input, options.output, options.agent);
+      await host.serveMcp(options.input, options.output, options.agent, options.origin);
       return { mode: "host", host };
     } catch (error) {
       if (!(error instanceof StoreBusyError)) {

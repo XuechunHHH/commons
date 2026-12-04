@@ -2,7 +2,7 @@
 // project settings, and the files that let local processes find each other.
 // Everything here is private to the user: folders are 0700 and files 0600.
 
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -121,7 +121,8 @@ function shortHash(text: string): string {
  * file first and renames it, so a reader never sees half a file.
  */
 export async function writePrivateJson(path: string, value: unknown): Promise<void> {
-  const temporary = `${path}.${process.pid}.tmp`;
+  // A random part, so two writes of one file in one process never share a temporary file.
+  const temporary = `${path}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
   await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, {
     mode: PRIVATE_FILE_MODE,
   });

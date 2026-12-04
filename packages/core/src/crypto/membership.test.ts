@@ -79,8 +79,7 @@ describe("project ID", () => {
       { admins: [mallory.deviceId], devices: [mallory.deviceId], invites: [] },
       mallory.keys.sign,
     );
-    // Mallory's genesis under the real ID, re-signed by Mallory, does not hash to it.
-    const sodium = await getSodium();
+    // Mallory's genesis relabelled with the real ID does not hash to it.
     const relabelled = { ...squat.genesis, project: real.project };
     await expect(RelayGate.create(real.project, squat.genesis)).rejects.toThrow(
       "for another project",
@@ -88,7 +87,18 @@ describe("project ID", () => {
     await expect(RelayGate.create(real.project, relabelled)).rejects.toThrow(
       "project ID is not the hash of the first manifest",
     );
-    expect(sodium.SODIUM_VERSION_STRING).toBeTruthy();
+  });
+
+  it("refuses a first manifest signed by a device that is not an admin", async () => {
+    const ana = await newMember();
+    const bob = await newMember();
+    const { project, genesis } = await createProject(
+      { admins: [ana.deviceId], devices: [ana.deviceId, bob.deviceId], invites: [] },
+      bob.keys.sign,
+    );
+    await expect(RelayGate.create(project, genesis)).rejects.toThrow(
+      "the first manifest must be signed by one of its admins",
+    );
   });
 });
 
@@ -140,7 +150,7 @@ describe("relay manifest", () => {
     const { genesis } = await newProject(ana);
     const [a, b] = [await randomKey(), await randomKey()].sort() as [string, string];
     const bundle = await randomKey();
-    const invite = (key: string): InviteEntry => ({ key, expiresAt: NOW, bundle });
+    const invite = (key: string): InviteEntry => ({ key, epoch: 0, expiresAt: NOW, bundle });
     const bad: Array<[Partial<RelayManifest>, string]> = [
       [{ devices: [ana.deviceId, b, a].sort().reverse() }, "devices must be sorted and unique"],
       [{ devices: [a, a, ana.deviceId].sort() }, "devices must be sorted and unique"],
@@ -166,6 +176,17 @@ describe("relay manifest", () => {
     await expect(parseManifest({ ...genesis, devices: many })).rejects.toThrow(
       `devices has more than ${MAX_LIST_LENGTH} entries`,
     );
+    await expect(parseManifest({ ...genesis, admins: many })).rejects.toThrow(
+      `admins has more than ${MAX_LIST_LENGTH} entries`,
+    );
+    const bundle = await randomKey();
+    const invites = many.map((key) => ({ key, epoch: 0, expiresAt: NOW, bundle }));
+    await expect(parseManifest({ ...genesis, invites })).rejects.toThrow(
+      `invites has more than ${MAX_LIST_LENGTH} entries`,
+    );
+    // Exactly the limit is accepted.
+    const atLimit = [...many.slice(0, MAX_LIST_LENGTH - 1), ana.deviceId].sort();
+    await expect(parseManifest({ ...genesis, devices: atLimit })).resolves.toBeDefined();
   });
 
   it("lists keys only, never names", async () => {
@@ -246,16 +267,20 @@ describe("relay check", () => {
     expect(gate.manifest).toEqual(p.genesis);
   });
 
-  it("keeps key records only from manifest keys, signed for this project", async () => {
+  it("keeps a key record only for its accepted envelope, from a manifest device", async () => {
     const p = await newProject();
     const gate = await RelayGate.create(p.project, p.genesis);
     const good = await sealTestEvent(p, 0, p.admin.memberId, p.admin.keys.sign, { n: 1 });
-    expect(await gate.checkKeyRecord(good.keyRecord)).toBe(true);
+    expect(await gate.checkKeyRecord(good.keyRecord, good.envelope)).toBe(true);
+    const other = await sealTestEvent(p, 0, p.admin.memberId, p.admin.keys.sign, { n: 2 });
+    expect(await gate.checkKeyRecord(good.keyRecord, other.envelope)).toBe(false);
     const mallory = await newMember();
     const theirs = await sealTestEvent(p, 0, mallory.memberId, mallory.keys.sign, { n: 1 });
-    expect(await gate.checkKeyRecord(theirs.keyRecord)).toBe(false);
-    expect(await gate.checkKeyRecord({ ...good.keyRecord, sig: theirs.keyRecord.sig })).toBe(false);
-    expect(await gate.checkKeyRecord(null)).toBe(false);
+    expect(await gate.checkKeyRecord(theirs.keyRecord, theirs.envelope)).toBe(false);
+    expect(
+      await gate.checkKeyRecord({ ...good.keyRecord, sig: theirs.keyRecord.sig }, good.envelope),
+    ).toBe(false);
+    expect(await gate.checkKeyRecord(null, good.envelope)).toBe(false);
   });
 
   it("resumes only from a chain that verifies", async () => {
@@ -263,7 +288,7 @@ describe("relay check", () => {
     const bob = await newMember();
     const p = await newProject(ana, [bob]);
     const v2 = await next(p.genesis, ana, { devices: [ana.deviceId] });
-    const spent = [{ key: await randomKey(), expiresAt: NOW }];
+    const spent = [{ key: await randomKey(), expiresAt: NOW, envelope: await randomKey() }];
     const gate = await RelayGate.resume(p.project, [p.genesis, v2], spent);
     expect(gate.manifest).toEqual(v2);
     expect(gate.spentInvites).toEqual(spent);
@@ -338,6 +363,7 @@ describe("invites", () => {
     expect(invite.bundle.id).toBe(await inviteBundleId(secret));
     expect(invite.manifestEntry).toEqual({
       key: invite.manifestEntry.key,
+      epoch: 0,
       expiresAt: NOW + DEFAULT_INVITE_TTL_MS,
       bundle: invite.bundle.id,
     });
@@ -366,7 +392,11 @@ describe("invites", () => {
       reason: "invite already used",
     });
     expect(gate.spentInvites).toEqual([
-      { key: invite.manifestEntry.key, expiresAt: invite.manifestEntry.expiresAt },
+      {
+        key: invite.manifestEntry.key,
+        expiresAt: invite.manifestEntry.expiresAt,
+        envelope: await envelopeHash(first.sealed.envelope),
+      },
     ]);
 
     // A relay restarted with its spent list still refuses the invite, even
@@ -395,6 +425,43 @@ describe("invites", () => {
     expect(results.filter((result) => !result.accepted)).toEqual([
       { accepted: false, reason: "invite already used" },
     ]);
+  });
+
+  it("refuses an invite envelope sealed in another epoch", async () => {
+    const { p, invite, gate } = await setUp();
+    const { secret } = await parseInviteLink(invite.link);
+    const contents = await openInviteBundle({
+      bundle: invite.bundle,
+      secret,
+      project: p.project,
+      now: NOW,
+    });
+    p.keys.set(1, contents.projectKey);
+    const wrongEpoch = await sealTestEvent(
+      p,
+      1,
+      (await newMember()).memberId,
+      contents.inviteKeys,
+      {
+        n: 1,
+      },
+    );
+    expect(await gate.check(wrongEpoch.envelope, NOW + 1)).toEqual({
+      accepted: false,
+      reason: "invite is for another epoch",
+    });
+  });
+
+  it("keeps an invite key's record only for the one envelope it was spent on", async () => {
+    const { p, invite, gate } = await setUp();
+    const first = await join(p, invite.link, invite.bundle, NOW + 1);
+    // Before the envelope is accepted, the invite key's record is refused.
+    expect(await gate.checkKeyRecord(first.sealed.keyRecord, first.sealed.envelope)).toBe(false);
+    expect((await gate.check(first.sealed.envelope, NOW + 1)).accepted).toBe(true);
+    expect(await gate.checkKeyRecord(first.sealed.keyRecord, first.sealed.envelope)).toBe(true);
+    // Another envelope from the same invite key, refused by check, gets no record either.
+    const second = await join(p, invite.link, invite.bundle, NOW + 2);
+    expect(await gate.checkKeyRecord(second.sealed.keyRecord, second.sealed.envelope)).toBe(false);
   });
 
   it("tells the relay which bundle to delete, so a used or expired link reads nothing", async () => {

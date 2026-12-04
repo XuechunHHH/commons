@@ -3,11 +3,21 @@
 
 import type { PermissionRule, Rule, RuleMatch } from "./template.js";
 
-/** The longest path and haystack `decidePermission` tests; longer input is cut, never skipped. */
+/**
+ * The longest text `decidePermission` searches: the title, the paths, and
+ * the raw input's JSON together. Longer input is cut, and a cut request
+ * fails closed (see `decidePermission`), so padding cannot hide a match.
+ */
 export const MAX_REQUEST_TEXT_LENGTH = 100_000;
 
-/** The most paths of one request that `decidePermission` tests. */
+/** The longest single path `decidePermission` tests. A longer path fails closed. */
+export const MAX_REQUEST_PATH_LENGTH = 4_096;
+
+/** The most paths of one request that `decidePermission` tests. More paths fail closed. */
 export const MAX_REQUEST_PATHS = 100;
+
+/** How long `decidePermission` may spend on one request, in milliseconds, by default. */
+export const DEFAULT_PERMISSION_BUDGET_MS = 50;
 
 /** The parts of a permission request a rule looks at. */
 export type PermissionRequest = {
@@ -27,61 +37,140 @@ export type PermissionRequest = {
  * matched, or null when no rule covers the request.
  */
 export type PermissionDecision =
-  | { answer: "reject"; rule: Extract<Rule, { kind: "always-reject" }> }
+  | {
+      answer: "reject";
+      rule: Extract<Rule, { kind: "always-reject" }>;
+      /**
+       * Set when the rule was not checked against the whole request, but
+       * applied because the input was cut (`input-cut`) or matching ran out
+       * of time (`time-budget`).
+       */
+      failedClosed?: FailClosedReason;
+    }
   | { answer: "ask"; rule: Extract<Rule, { kind: "ask-before" }> | null };
+
+/** Why a request failed closed. */
+export type FailClosedReason = "input-cut" | "time-budget";
+
+/** Options for `decidePermission`. */
+export type DecideOptions = {
+  /** How long matching may take, in milliseconds. DEFAULT_PERMISSION_BUDGET_MS by default. */
+  budgetMs?: number;
+  /** The clock, in milliseconds, for tests. `performance.now` by default. */
+  now?: () => number;
+};
+
+// Thrown inside matching when the time budget runs out.
+class BudgetExceeded extends Error {}
 
 /**
  * Decides a permission request from `rules`. The first always-reject rule
  * that matches wins, wherever it is in the list, so adding a rule never
  * weakens another. Otherwise the first matching ask-before rule is returned,
  * and otherwise the person answers with no rule. Guide rules never match.
+ *
+ * It fails closed. A request with no tool kind meets every rule's `tools`.
+ * When the input was too long to search whole (more than
+ * MAX_REQUEST_TEXT_LENGTH of text, a path longer than MAX_REQUEST_PATH_LENGTH,
+ * or more than MAX_REQUEST_PATHS paths), or matching takes longer than the
+ * time budget, a rule's `paths` and `text` can no longer be trusted to rule
+ * it out. Then every rule whose `tools` fit applies, and an always-reject
+ * one rejects, with `failedClosed` saying why.
  */
 export function decidePermission(
   rules: readonly Rule[],
   request: PermissionRequest,
+  options: DecideOptions = {},
 ): PermissionDecision {
+  const now = options.now ?? (() => globalThis.performance.now());
+  const deadline = now() + (options.budgetMs ?? DEFAULT_PERMISSION_BUDGET_MS);
   const subject = subjectOf(request);
+  const check = () => {
+    if (now() > deadline) {
+      throw new BudgetExceeded();
+    }
+  };
   let ask: Extract<Rule, { kind: "ask-before" }> | null = null;
+  let failedClosed: FailClosedReason | undefined = subject.cut ? "input-cut" : undefined;
   for (const rule of rules) {
-    if (rule.kind === "guide" || !ruleMatches(rule, subject)) {
+    if (rule.kind === "guide") {
+      continue;
+    }
+    let matched: boolean;
+    if (failedClosed !== undefined) {
+      matched = toolFits(rule.match, subject);
+    } else {
+      try {
+        matched = ruleMatches(rule, subject, check);
+      } catch (error) {
+        if (!(error instanceof BudgetExceeded)) {
+          throw error;
+        }
+        failedClosed = "time-budget";
+        matched = toolFits(rule.match, subject);
+      }
+    }
+    if (!matched) {
       continue;
     }
     if (rule.kind === "always-reject") {
-      return { answer: "reject", rule };
+      return failedClosed === undefined
+        ? { answer: "reject", rule }
+        : { answer: "reject", rule, failedClosed };
     }
     ask ??= rule;
   }
   return { answer: "ask", rule: ask };
 }
 
-type Subject = { tool: string | null; paths: string[]; haystack: string };
+type Subject = { tool: string | null; paths: string[]; haystack: string; cut: boolean };
 
 function subjectOf(request: PermissionRequest): Subject {
-  const paths = (request.paths ?? [])
-    .slice(0, MAX_REQUEST_PATHS)
-    .map((path) => normalizePath(path.slice(0, MAX_REQUEST_TEXT_LENGTH)));
-  const haystack = [request.title ?? "", ...paths, safeJson(request.input)]
-    .join("\n")
-    .slice(0, MAX_REQUEST_TEXT_LENGTH)
-    .toLowerCase();
-  return { tool: request.tool ?? null, paths, haystack };
+  const given = request.paths ?? [];
+  let cut = given.length > MAX_REQUEST_PATHS;
+  const paths = given.slice(0, MAX_REQUEST_PATHS).map((path) => {
+    cut ||= path.length > MAX_REQUEST_PATH_LENGTH;
+    return normalizePath(path.slice(0, MAX_REQUEST_PATH_LENGTH));
+  });
+  const whole = [request.title ?? "", ...paths, safeJson(request.input)].join("\n");
+  cut ||= whole.length > MAX_REQUEST_TEXT_LENGTH;
+  const haystack = whole.slice(0, MAX_REQUEST_TEXT_LENGTH).toLowerCase();
+  return { tool: request.tool ?? null, paths, haystack, cut };
+}
+
+// A request with no tool kind fits every rule's tools.
+function toolFits(match: RuleMatch, subject: Subject): boolean {
+  return (
+    match.tools === undefined ||
+    subject.tool === null ||
+    match.tools.some((tool) => tool === subject.tool)
+  );
 }
 
 // Every given field of `match` must match; within a field, any one value.
-function ruleMatches(rule: PermissionRule, subject: Subject): boolean {
+// `check` throws BudgetExceeded once the time budget is spent.
+function ruleMatches(rule: PermissionRule, subject: Subject, check: () => void): boolean {
   const match: RuleMatch = rule.match;
-  if (match.tools !== undefined && !match.tools.some((tool) => tool === subject.tool)) {
+  if (!toolFits(match, subject)) {
     return false;
   }
   if (
     match.paths !== undefined &&
-    !match.paths.some((glob) => subject.paths.some((path) => pathMatches(glob, path)))
+    !match.paths.some((glob) =>
+      subject.paths.some((path) => {
+        check();
+        return pathMatches(glob, path);
+      }),
+    )
   ) {
     return false;
   }
   if (
     match.text !== undefined &&
-    !match.text.some((text) => subject.haystack.includes(text.toLowerCase()))
+    !match.text.some((text) => {
+      check();
+      return subject.haystack.includes(text.toLowerCase());
+    })
   ) {
     return false;
   }

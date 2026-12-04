@@ -124,6 +124,7 @@ export function openTestEvent(
     isAuthorDevice: (author, device, epoch) => project.registry.authorize(author, device, epoch),
     isMemberAdded: isTestMemberAdded,
     eventIdOf: testEventId,
+    isRetracted: () => false,
     ...overrides,
   });
 }
