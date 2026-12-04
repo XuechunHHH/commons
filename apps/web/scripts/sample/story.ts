@@ -16,6 +16,7 @@ import {
   formatHlc,
   parseEvent,
 } from "@commons/core";
+import { SECTION_ENTITY_PREFIX, WORK_ITEM_ENTITY_PREFIX } from "@commons/core/work";
 
 /** The sample project's id. */
 export const SAMPLE_PROJECT_ID = "sample-billing-rewrite";
@@ -41,7 +42,7 @@ export type SampleFile = {
   events: Event[];
 };
 
-type Ref = { ref: string };
+type Ref = { ref: string; prefix?: string };
 
 // A body as written in a step: an event body whose id fields may hold a Ref.
 // `parseEvent` checks each built event, so the type here stays loose.
@@ -58,6 +59,12 @@ type Step = {
 };
 
 const r = (ref: string): Ref => ({ ref });
+
+// The entities that make a fact one of a work item's template sections (LLD-08).
+const section = (workItem: string, heading: string): (Ref | string)[] => [
+  { ref: workItem, prefix: WORK_ITEM_ENTITY_PREFIX },
+  `${SECTION_ENTITY_PREFIX}${heading}`,
+];
 
 function step(
   at: string,
@@ -167,6 +174,12 @@ const STEPS: Step[] = [
     },
     { name: "w-invoices" },
   ),
+  step("2026-11-23T18:10:00Z", "ana", "FactAdded", {
+    text: "Each invoice lists every line item with quantity and unit price, shows tax separately, and comes as a PDF a customer can download.",
+    sources: [{ kind: "other", ref: "Agreed with finance in the Nov 23 kickoff" }],
+    about: section("w-invoices", "Requirements"),
+    scope: "project",
+  }),
   step(
     "2026-11-23T18:30:00Z",
     "ana",
@@ -355,6 +368,12 @@ const STEPS: Step[] = [
     },
     { name: "w-payments" },
   ),
+  step("2026-11-30T17:01:00Z", "ana", "FactAdded", {
+    text: "A payment recorded by Stripe is in our ledger within a minute, even when a webhook is delivered twice or late.",
+    sources: [{ kind: "other", ref: "Written by Ana when the work item opened" }],
+    about: section("w-payments", "Requirements"),
+    scope: "project",
+  }),
   step(
     "2026-11-30T17:02:00Z",
     "ana",
@@ -763,12 +782,14 @@ function resolve(value: unknown, ids: Map<string, string>): unknown {
     return value.map((item) => resolve(item, ids));
   }
   if (value !== null && typeof value === "object") {
-    if ("ref" in value && Object.keys(value).length === 1) {
-      const id = ids.get(String((value as Ref).ref));
+    const keys = Object.keys(value);
+    if ("ref" in value && keys.every((key) => key === "ref" || key === "prefix")) {
+      const { ref, prefix = "" } = value as Ref;
+      const id = ids.get(ref);
       if (id === undefined) {
-        throw new Error(`the sample refers to ${(value as Ref).ref} before it exists`);
+        throw new Error(`the sample refers to ${ref} before it exists`);
       }
-      return id;
+      return prefix + id;
     }
     return Object.fromEntries(
       Object.entries(value).map(([key, item]) => [key, resolve(item, ids)]),

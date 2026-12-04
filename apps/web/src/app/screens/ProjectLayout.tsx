@@ -42,7 +42,11 @@ export function ProjectLayout({
         <>
           <div className={layout.projectHead}>
             <span className={layout.eyebrow}>
-              {header.data.sample ? "Sample project" : "Project"}
+              {header.data.sample
+                ? "Sample project"
+                : header.data.imported
+                  ? "Imported from a file, not signed"
+                  : "Project"}
             </span>
             <h1>{header.data.name}</h1>
             {header.data.goal ? <p className={layout.goal}>{header.data.goal}</p> : null}

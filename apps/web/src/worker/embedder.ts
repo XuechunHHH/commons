@@ -11,6 +11,13 @@ import * as ort from "onnxruntime-web/wasm";
 /** The model's vector length. */
 export const EMBEDDING_DIMENSIONS = 384;
 
+/**
+ * The most tokens the model reads, `[CLS]` and `[SEP]` included. The model
+ * has 512 positions and fails on more; sentence-transformers trained it on 256,
+ * so longer text is cut to its first 256 tokens.
+ */
+export const MAX_EMBED_TOKENS = 256;
+
 /** Where the site serves the model files. `npm run assets -w apps/web` puts them there. */
 export const MODEL_BASE = "/models/all-MiniLM-L6-v2/";
 
@@ -86,13 +93,13 @@ export function browserEmbedder(): Embedder {
         return null;
       }
       const { session, tokenizer } = loaded;
-      const encoding = tokenizer.encode(text);
-      const length = encoding.ids.length;
+      const { ids, mask } = truncateTokens(tokenizer.encode(text));
+      const length = ids.length;
       const tensor = (values: number[]) =>
         new ort.Tensor("int64", BigInt64Array.from(values.map(BigInt)), [1, length]);
       const feeds: Record<string, ort.Tensor> = {
-        input_ids: tensor(encoding.ids),
-        attention_mask: tensor(encoding.attention_mask),
+        input_ids: tensor(ids),
+        attention_mask: tensor(mask),
       };
       if (session.inputNames.includes("token_type_ids")) {
         feeds.token_type_ids = tensor(new Array<number>(length).fill(0));
@@ -104,6 +111,25 @@ export function browserEmbedder(): Embedder {
       }
       return meanPoolNormalize(hidden.data as Float32Array, length);
     },
+  };
+}
+
+/**
+ * Cuts an encoding to MAX_EMBED_TOKENS, keeping its last token (`[SEP]`) at
+ * the end. Tokenizers.js ignores the truncation setting in tokenizer.json.
+ */
+export function truncateTokens(encoding: { ids: number[]; attention_mask: number[] }): {
+  ids: number[];
+  mask: number[];
+} {
+  const { ids, attention_mask: mask } = encoding;
+  if (ids.length <= MAX_EMBED_TOKENS) {
+    return { ids, mask };
+  }
+  const last = ids.length - 1;
+  return {
+    ids: [...ids.slice(0, MAX_EMBED_TOKENS - 1), ids[last] as number],
+    mask: [...mask.slice(0, MAX_EMBED_TOKENS - 1), mask[last] as number],
   };
 }
 

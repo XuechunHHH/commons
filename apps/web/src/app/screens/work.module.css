@@ -25,6 +25,11 @@
   gap: var(--s-3);
 }
 
+.sectionText {
+  max-width: 62ch;
+  color: var(--ink);
+}
+
 .blockTitle {
   font-family: var(--font-text);
   font-size: var(--t-xs);

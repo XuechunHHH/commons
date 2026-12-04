@@ -7,7 +7,7 @@ import {
   type EventKind,
   type GraphStore,
   generateDeviceKeys,
-  generateProjectId,
+  isClockPlausible,
   loadDeviceKeys,
   memberIdOf,
   type Projector,
@@ -18,6 +18,8 @@ import {
   TASK_STATUSES,
   type TaskStatus,
 } from "@commons/core";
+import { HOUR_MS } from "@commons/core/snapshots";
+import { readProjectView, sectionsOf, WEEK_MS } from "@commons/core/work";
 import type {
   AssistantProvider,
   AssistantSettings,
@@ -53,16 +55,10 @@ import {
   type RegistryData,
   type RegistryStorage,
 } from "./registry";
-import type { InviteService, SummarySource, SyncClient, WorkItemSections } from "./stubs";
+import type { InviteService, SummarySource, SyncClient } from "./stubs";
 
-/** One hour, in milliseconds. */
-export const HOUR_MS = 60 * 60 * 1000;
-
-/** One day, in milliseconds. */
+/** One day, in milliseconds: 24 of snapshots' HOUR_MS. */
 export const DAY_MS = 24 * HOUR_MS;
-
-/** "This week" on the all-projects page: the last 7 days. */
-export const WEEK_MS = 7 * DAY_MS;
 
 /** The secret the optional assistant's API key is stored under. */
 export const ASSISTANT_KEY_SECRET = "assistant-api-key";
@@ -98,7 +94,6 @@ export type ServiceDeps = {
   projectFile: ProjectFileFormat;
   sync: SyncClient;
   invites: InviteService;
-  sections: WorkItemSections;
   summaries: SummarySource;
 };
 
@@ -110,6 +105,27 @@ export class ServiceError extends Error {
   constructor(code: ErrorCode, message: string) {
     super(message);
     this.code = code;
+  }
+}
+
+/** How many random bytes a new project id has. */
+export const PROJECT_ID_BYTES = 16;
+
+/**
+ * A random project id: base64url of 16 random bytes, never starting with "-",
+ * as the daemon makes them. LLD-04 replaces local ids with ones derived from
+ * the project's first relay manifest when it adds sync.
+ */
+export function randomProjectId(): string {
+  for (;;) {
+    const bytes = crypto.getRandomValues(new Uint8Array(PROJECT_ID_BYTES));
+    const id = btoa(String.fromCharCode(...bytes))
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+    if (!id.startsWith("-")) {
+      return id;
+    }
   }
 }
 
@@ -453,8 +469,13 @@ export class CommonsService {
     } catch (error) {
       throw new ServiceError("invalid", error instanceof Error ? error.message : String(error));
     }
-    await embedMissing(store.store, this.#deps.embedder);
     this.#changed(store.id);
+    // The event is stored. Embedding is best effort and never fails the write.
+    try {
+      await embedMissing(store.store, this.#deps.embedder);
+    } catch {
+      // Search finds the new item by keywords until the next embedding pass.
+    }
     return id;
   }
 
@@ -492,7 +513,7 @@ export class CommonsService {
     if (trimmedGoal.length > 10_000) {
       throw new ServiceError("invalid", "The goal is longer than 10000 characters.");
     }
-    const id = await generateProjectId();
+    const id = randomProjectId();
     this.#registry.projects.push({
       id,
       name: projectName,
@@ -520,6 +541,7 @@ export class CommonsService {
       name: record.name,
       goal: record.goal,
       sample: record.sample,
+      imported: record.imported === true,
       members: members.sort((a, b) => a.name.localeCompare(b.name)),
       eventCount: events.length,
       lastChange: last === undefined ? null : parseHlc(last.event.hlc).ms,
@@ -698,6 +720,7 @@ export class CommonsService {
   async #workItems(project: string, now: number): Promise<WorkItemDetail[]> {
     const store = await this.#project(project);
     const graph = await store.graph(now);
+    const view = await readProjectView(store.projector, store.store);
     const decisionsBy = new Map<string, DecisionCard[]>();
     for (const [decision, workItem] of graph.decidedIn) {
       const card = graph.decisions.get(decision);
@@ -713,7 +736,10 @@ export class CommonsService {
         status: item.status,
         opened: item.opened,
         closed: item.closed,
-        requirements: this.#deps.sections.requirements(item),
+        sections: sectionsOf(view, item.id).map(({ heading, fact }) => ({
+          heading,
+          text: fact.text,
+        })),
         decisions: (decisionsBy.get(item.id) ?? []).sort((a, b) => b.at - a.at),
         tasks: [...graph.tasks.values()].filter((task) => task.workItem === item.id).sort(byStatus),
         continuedIn: (graph.continuedIn.get(item.id) ?? []).flatMap((next) => {
@@ -809,6 +835,7 @@ export class CommonsService {
     const first = events[0];
     const last = events.at(-1);
     return {
+      hourMs: HOUR_MS,
       first: first === undefined ? null : parseHlc(first.event.hlc).ms,
       last: last === undefined ? null : parseHlc(last.event.hlc).ms,
       activeHours: [...hours].sort((a, b) => a - b),
@@ -870,29 +897,47 @@ export class CommonsService {
       throw error;
     }
     const { project } = contents;
-    const existing = this.#registry.projects.find((record) => record.id === project.id);
-    if (existing !== undefined && existing.creator !== project.creator) {
+    // The file's events are not signed yet (LLD-05 envelopes arrive with
+    // sync), so anyone can write a file in any member's name. A file may
+    // therefore only create a project this device doesn't have, never add to
+    // one, and it may not speak as this device's member or from the future.
+    if (this.#registry.projects.some((record) => record.id === project.id)) {
       throw new ServiceError(
         "conflict",
-        "A different project with the same id is already on this device.",
+        "This project is already on this device. Merging two copies needs signed events, which arrive with sync.",
       );
     }
-    if (existing === undefined) {
-      this.#registry.projects.push({
-        id: project.id,
-        name: project.name.trim(),
-        goal: project.goal,
-        creator: project.creator,
-        sample: false,
-        createdAt: this.#deps.now(),
-        lastVisit: null,
-      });
-      await this.#saveRegistry();
+    const now = this.#deps.now();
+    for (const event of contents.events as { author?: unknown; hlc?: unknown }[]) {
+      if (event.author === this.#me.id) {
+        throw new ServiceError(
+          "invalid",
+          "The file holds events in your name, so it can't be imported.",
+        );
+      }
+      if (typeof event.hlc !== "string" || !isClockPlausible(event.hlc, now)) {
+        throw new ServiceError("invalid", "The file holds an event dated in the future.");
+      }
     }
+    this.#registry.projects.push({
+      id: project.id,
+      name: project.name.trim(),
+      goal: project.goal,
+      creator: project.creator,
+      sample: false,
+      imported: true,
+      createdAt: now,
+      lastVisit: null,
+    });
+    await this.#saveRegistry();
     const store = await this.#project(project.id);
     const applied = await store.applyAll(contents.events);
-    await embedMissing(store.store, this.#deps.embedder);
     this.#changed(project.id);
+    try {
+      await embedMissing(store.store, this.#deps.embedder);
+    } catch {
+      // Best effort, as after a write.
+    }
     return { id: project.id, events: applied };
   }
 }

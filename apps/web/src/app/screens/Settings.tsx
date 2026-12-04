@@ -204,8 +204,9 @@ export function Settings({ project }: { project: string }) {
       <section className={styles.section} aria-labelledby="export-title">
         <h2 id="export-title">Export and import</h2>
         <p className={styles.muted}>
-          A project file holds every event, so any Commons device can import it. Importing a project
-          you already have merges the two histories.
+          Export saves every event of this project to a file on your computer. The file is not
+          encrypted or signed yet, so treat it like any document. Importing it in another browser
+          creates the project there; merging two copies arrives with sync.
         </p>
         <div className={styles.formRow}>
           <Button

@@ -35,6 +35,8 @@ Commons gives a project one shared memory that every agent and every teammate re
 
   Without the model, "ask the project" matches keywords instead and says so.
 
+  In the browser, Export downloads the project's events as a plain JSON file (`.commons.json`) that this web app imports as a new project. It is not encrypted or signed: the encrypted `.commons` event log needs the project key on the other device, which arrives with invites and sync.
+
 ### Terminal agents
 
 The `commons` command connects Claude Code, Codex, and any other MCP agent to a project. It ships as the npm package `@commons-memory/cli`, which is not published yet. Until then, run it from a clone with Node.js 22.12 or later:

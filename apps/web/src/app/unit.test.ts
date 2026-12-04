@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { keywords } from "../worker/ask";
+import { MAX_EMBED_TOKENS, truncateTokens } from "../worker/embedder";
 import { plainProjectFile, projectFileName } from "../worker/projectFile";
 import { answerPermission, EMPTY_SESSION, reduceSession } from "./agent/session";
 import { href, parseRoute } from "./router";
@@ -64,6 +65,17 @@ describe("the session reducer", () => {
   });
 });
 
+describe("the embedder's token limit", () => {
+  it("cuts long text to the limit and keeps the closing token", () => {
+    const ids = Array.from({ length: 600 }, (_, i) => i);
+    const { ids: cut, mask } = truncateTokens({ ids, attention_mask: ids.map(() => 1) });
+    expect(cut).toHaveLength(MAX_EMBED_TOKENS);
+    expect(mask).toHaveLength(MAX_EMBED_TOKENS);
+    expect(cut.at(-1)).toBe(599);
+    expect(truncateTokens({ ids: [1, 2], attention_mask: [1, 1] }).ids).toEqual([1, 2]);
+  });
+});
+
 describe("keyword search", () => {
   it("drops stopwords and common endings", () => {
     expect(keywords("Why did we switch to Stripe invoices?")).toEqual([
@@ -76,8 +88,8 @@ describe("keyword search", () => {
 
 describe("the project file", () => {
   it("names files from the project name", () => {
-    expect(projectFileName("Billing rewrite")).toBe("billing-rewrite.commons");
-    expect(projectFileName("!!!")).toBe("project.commons");
+    expect(projectFileName("Billing rewrite")).toBe("billing-rewrite.commons.json");
+    expect(projectFileName("!!!")).toBe("project.commons.json");
   });
 
   it("refuses files that are not project files, or hold events of another project", () => {

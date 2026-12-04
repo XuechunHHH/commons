@@ -4,9 +4,9 @@
 //
 // - SyncClient and InviteService: LLD-04 (sync and the relay) with LLD-05's
 //   invite bundles. No relay exists yet, so both report "unavailable".
-// - WorkItemSections and SummarySource: LLD-08 (templates and current-state
-//   summaries). Until templates exist, work items have no requirement
-//   sections, and there are no summaries to flag as stale.
+// - SummarySource: LLD-08's stale current-state summaries. Core builds a
+//   summary and checks it against the project, but staleness needs a summary
+//   saved earlier, and nothing in the browser saves one yet.
 
 import type { SyncStatus, Unavailable } from "../shared/protocol";
 
@@ -38,18 +38,10 @@ export const unavailableInvites: InviteService = {
   join: async () => ({ available: false, reason: RELAY_UNAVAILABLE }),
 };
 
-/** A work item's template sections, such as its requirements. LLD-08 replaces the stub. */
-export type WorkItemSections = {
-  requirements(workItem: { id: string; title: string; goal: string | null }): string[];
-};
-
-/** The stub: no template, so no requirement lines beyond the goal the screen already shows. */
-export const noSections: WorkItemSections = { requirements: () => [] };
-
-/** Current-state summaries whose facts were superseded. LLD-08 replaces the stub. */
+/** Current-state summaries whose facts were superseded. A saved-summary store replaces the stub. */
 export type SummarySource = {
   stale(project: string): Promise<{ summary: string; reason: string }[]>;
 };
 
-/** The stub: no summaries exist before LLD-08. */
+/** The stub: no saved summaries, so none is stale. */
 export const noSummaries: SummarySource = { stale: async () => [] };

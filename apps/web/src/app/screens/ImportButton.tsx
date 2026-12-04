@@ -6,7 +6,7 @@ import { useClient } from "../api";
 import { navigate } from "../router";
 import { Button } from "../ui/ui";
 
-/** A button that picks a `.commons` file and imports it. */
+/** A button that picks a project file (`.commons.json`) and imports it as a new project. */
 export function ImportButton({ label = "Import" }: { label?: string }) {
   const client = useClient();
   const input = useRef<HTMLInputElement>(null);
@@ -38,7 +38,7 @@ export function ImportButton({ label = "Import" }: { label?: string }) {
         ref={input}
         id={id}
         type="file"
-        accept=".commons,application/json"
+        accept=".json,application/json"
         className="visually-hidden"
         tabIndex={-1}
         aria-label="Project file to import"

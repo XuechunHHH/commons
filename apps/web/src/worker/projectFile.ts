@@ -1,21 +1,38 @@
 // The file "Export" downloads and "Import" reads.
 //
-// STUB for LLD-06's `.commons` file. That format holds encrypted envelopes
-// and key records, and core does not write it yet. Until it does, this
-// interface has one local implementation: the project's events as plain
-// JSON, with a format marker that the real reader can recognize and refuse.
-// The file only ever goes to the person's own disk, never to a server.
+// STUB for LLD-06's `.commons` event log. Core writes that format: sealed
+// envelopes and key records. Another device can only open it with the
+// project key, and project keys reach other devices through invites, which
+// need the relay (LLD-04 with LLD-05). Until then this interface has one
+// local implementation: the project's events as plain, unsigned JSON, named
+// `.commons.json`, with a format marker the real reader refuses. The file
+// only ever goes to the person's own disk, never to a server. Because
+// nothing signs it, import only creates a project and never merges into one
+// (see CommonsService.#import).
 
-import { MAX_EVENT_LENGTH, PROJECT_ID_PATTERN, readEvent } from "@commons/core";
+import {
+  MAX_EVENT_LENGTH,
+  MAX_NAME_LENGTH,
+  MAX_TEXT_LENGTH,
+  MEMBER_ID_PATTERN,
+  PROJECT_ID_PATTERN,
+  readEvent,
+} from "@commons/core";
 
-/** The file extension every project file uses. */
-export const PROJECT_FILE_EXTENSION = ".commons";
+/**
+ * The stub format's file extension. Not `.commons`, which is LLD-06's sealed
+ * event log: a `.commons` file always means encrypted envelopes.
+ */
+export const PROJECT_FILE_EXTENSION = ".commons.json";
 
 /** The format marker of the plain stub format. */
 export const PLAIN_FORMAT = "commons-plain-event-log";
 
 /** The version of the plain stub format. */
 export const PLAIN_FORMAT_VERSION = 0;
+
+/** The most events a file may hold: LLD-07's 100,000-event window per project. */
+export const MAX_PROJECT_FILE_EVENTS = 100_000;
 
 /** The largest file import reads: 64 MB. */
 export const MAX_PROJECT_FILE_BYTES = 64 * 1024 * 1024;
@@ -67,14 +84,21 @@ export const plainProjectFile: ProjectFileFormat = {
       !PROJECT_ID_PATTERN.test(project.id) ||
       typeof project.name !== "string" ||
       project.name.trim() === "" ||
-      project.name.length > 200 ||
+      project.name.length > MAX_NAME_LENGTH ||
       typeof project.creator !== "string" ||
-      !(project.goal === null || typeof project.goal === "string")
+      !MEMBER_ID_PATTERN.test(project.creator) ||
+      !(
+        project.goal === null ||
+        (typeof project.goal === "string" && project.goal.length <= MAX_TEXT_LENGTH)
+      )
     ) {
       throw new ProjectFileError("The file's project details are missing or invalid.");
     }
     if (!Array.isArray(file.events)) {
       throw new ProjectFileError("The file has no events.");
+    }
+    if (file.events.length > MAX_PROJECT_FILE_EVENTS) {
+      throw new ProjectFileError("The file holds more than 100,000 events.");
     }
     for (const event of file.events) {
       // Throws on a malformed event; the message names fields, never values.

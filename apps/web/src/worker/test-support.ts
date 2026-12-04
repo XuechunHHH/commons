@@ -13,7 +13,7 @@ import { EMBEDDING_DIMENSIONS, type Embedder } from "./embedder";
 import { plainProjectFile } from "./projectFile";
 import { memoryRegistry, type RegistryStorage } from "./registry";
 import { CommonsService, type SampleData, type ServiceDeps } from "./service";
-import { noSections, noSummaries, unavailableInvites, unavailableSync } from "./stubs";
+import { noSummaries, unavailableInvites, unavailableSync } from "./stubs";
 
 let wasmReady = false;
 
@@ -98,7 +98,6 @@ export async function startTestService(
     projectFile: plainProjectFile,
     sync: unavailableSync,
     invites: unavailableInvites,
-    sections: noSections,
     summaries: noSummaries,
   };
   const service = await CommonsService.start(deps);

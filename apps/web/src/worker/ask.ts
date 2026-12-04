@@ -9,6 +9,7 @@ import type { AskResult, FactCard } from "../shared/protocol";
 import { chainFromHead, headOf } from "./chain";
 import { EMBEDDING_DIMENSIONS, type Embedder } from "./embedder";
 import type { ProjectGraph } from "./project";
+import { retryOutdated } from "./project";
 
 /** The vector index over fact embeddings. */
 export const FACT_INDEX = "fact_embedding";
@@ -41,7 +42,10 @@ export function decisionText(choice: string, reason: string): string {
 
 /**
  * Computes embeddings for facts and decisions that have none, and stores
- * them on the nodes. Returns how many it embedded. Does nothing without a model.
+ * them on the nodes. Returns how many it embedded. Does nothing without a
+ * model. A node the model fails on is marked `embeddingFailed` and skipped
+ * from then on, so one bad node never fails the writes after it; it is
+ * found by keywords only.
  */
 export async function embedMissing(store: GraphStore, embedder: Embedder): Promise<number> {
   if (!(await embedder.ready()).available) {
@@ -49,21 +53,33 @@ export async function embedMissing(store: GraphStore, embedder: Embedder): Promi
   }
   const rows = await store.run(
     "MATCH (n) WHERE (n:Fact OR n:Decision) AND n.embedding IS NULL AND n.author IS NOT NULL " +
-      "AND n.retracted IS NULL " +
+      "AND n.retracted IS NULL AND n.embeddingFailed IS NULL " +
       "RETURN n.id AS id, labels(n) AS labels, n.text AS text, n.choice AS choice, n.reason AS reason",
   );
   let count = 0;
   for (const row of rows) {
     const isFact = (row.labels as string[]).includes("Fact");
     const input = isFact ? String(row.text) : decisionText(String(row.choice), String(row.reason));
-    const vector = await embedder.embed(input);
+    const label = isFact ? "Fact" : "Decision";
+    let vector: number[] | null;
+    try {
+      vector = await embedder.embed(input);
+    } catch {
+      await retryOutdated(() =>
+        store.run(`MATCH (n:${label} {id: $id}) SET n.embeddingFailed = true`, {
+          id: String(row.id),
+        }),
+      );
+      continue;
+    }
     if (vector === null) {
       break;
     }
-    await store.run(
-      `MATCH (n:${isFact ? "Fact" : "Decision"} {id: $id}) ` +
-        `SET n.embedding = vector($v, ${EMBEDDING_DIMENSIONS}, FLOAT32)`,
-      { id: String(row.id), v: vector },
+    await retryOutdated(() =>
+      store.run(
+        `MATCH (n:${label} {id: $id}) SET n.embedding = vector($v, ${EMBEDDING_DIMENSIONS}, FLOAT32)`,
+        { id: String(row.id), v: vector },
+      ),
     );
     count++;
   }
@@ -118,7 +134,11 @@ export async function askProject(
   let vector: number[] | null = null;
   if (status.available) {
     const embedStart = performance.now();
-    vector = await embedder.embed(question);
+    try {
+      vector = await embedder.embed(question);
+    } catch {
+      vector = null;
+    }
     embedMs = performance.now() - embedStart;
   }
   const searchFrom = performance.now();

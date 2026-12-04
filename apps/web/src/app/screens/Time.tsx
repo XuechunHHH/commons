@@ -12,15 +12,13 @@ import { ChangeLines } from "./ChangeLines";
 import styles from "./screens.module.css";
 import time from "./time.module.css";
 
-const HOUR_MS = 60 * 60 * 1000;
-
 /** The end of the hour that holds `ms`, which the slider snaps to. */
-export function endOfHour(ms: number): number {
-  return ms - (ms % HOUR_MS) + HOUR_MS - 1;
+export function endOfHour(ms: number, hour: number): number {
+  return ms - (ms % hour) + hour - 1;
 }
 
-function hourLabel(ms: number): string {
-  return `${formatWeekday(ms)}, ${formatTime(ms - (ms % HOUR_MS) + HOUR_MS)}`;
+function hourLabel(ms: number, hour: number): string {
+  return `${formatWeekday(ms)}, ${formatTime(ms - (ms % hour) + hour)}`;
 }
 
 function useDebounced<T>(value: T, ms: number): T {
@@ -39,11 +37,12 @@ function HourSlider({
   onChange,
 }: {
   label: string;
-  timeline: { min: number; max: number; active: number[] };
+  timeline: { min: number; max: number; active: number[]; hour: number };
   value: number;
   onChange: (value: number) => void;
 }) {
   const id = useId();
+  const { hour } = timeline;
   const span = Math.max(1, timeline.max - timeline.min);
   return (
     <div className={time.slider}>
@@ -52,16 +51,16 @@ function HourSlider({
           {label}
         </label>
         <output htmlFor={id} className={time.sliderValue}>
-          {hourLabel(value)}
+          {hourLabel(value, hour)}
         </output>
       </div>
       <div className={time.track}>
         <div className={time.ticks} aria-hidden="true">
-          {timeline.active.map((hour) => (
+          {timeline.active.map((tick) => (
             <span
-              key={hour}
+              key={tick}
               className={time.tick}
-              style={{ left: `${((endOfHour(hour) - timeline.min) / span) * 100}%` }}
+              style={{ left: `${((endOfHour(tick, hour) - timeline.min) / span) * 100}%` }}
             />
           ))}
         </div>
@@ -71,9 +70,9 @@ function HourSlider({
           className={time.range}
           min={timeline.min}
           max={timeline.max}
-          step={HOUR_MS}
+          step={hour}
           value={value}
-          aria-valuetext={hourLabel(value)}
+          aria-valuetext={hourLabel(value, hour)}
           onChange={(event) => onChange(Number(event.target.value))}
         />
       </div>
@@ -153,15 +152,21 @@ function AtView({ project, at }: { project: string; at: ProjectAt }) {
 
 /** The slider's content, for a loaded timeline. */
 export function TimeView({ project, timeline }: { project: string; timeline: Timeline }) {
+  const hour = timeline.hourMs;
   const first = timeline.first;
   const last = timeline.last;
   const range =
     first === null || last === null
       ? null
-      : { min: endOfHour(first), max: endOfHour(last), active: timeline.activeHours };
+      : {
+          min: endOfHour(first, hour),
+          max: endOfHour(last, hour),
+          active: timeline.activeHours,
+          hour,
+        };
   // Start the day before the last change, so the slider opens on a real "before".
   const [at, setAt] = useState(() =>
-    range === null ? 0 : Math.max(range.min, range.max - 24 * HOUR_MS),
+    range === null ? 0 : Math.max(range.min, range.max - 24 * hour),
   );
   const [comparing, setComparing] = useState(false);
   const [to, setTo] = useState(() => range?.max ?? 0);
@@ -195,8 +200,8 @@ export function TimeView({ project, timeline }: { project: string; timeline: Tim
       {comparing ? (
         <section className={styles.section} aria-labelledby="diff-title">
           <h2 id="diff-title">
-            What changed between {hourLabel(Math.min(settledAt, settledTo))} and{" "}
-            {hourLabel(Math.max(settledAt, settledTo))}
+            What changed between {hourLabel(Math.min(settledAt, settledTo), hour)} and{" "}
+            {hourLabel(Math.max(settledAt, settledTo), hour)}
           </h2>
           {diff.state === "loading" ? (
             <Skeleton lines={4} label="Comparing" />
@@ -216,7 +221,7 @@ export function TimeView({ project, timeline }: { project: string; timeline: Tim
         aria-busy={state.state === "loading"}
       >
         <div className={styles.sectionHead}>
-          <h2 id="at-title">As of {hourLabel(settledAt)}</h2>
+          <h2 id="at-title">As of {hourLabel(settledAt, hour)}</h2>
           {state.state === "ready" ? (
             <span className={styles.sectionNote}>
               {count(state.data.eventCount, "event")}, rebuilt in {state.data.buildMs} ms

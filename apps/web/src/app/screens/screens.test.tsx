@@ -105,6 +105,9 @@ describe("Work", () => {
     expect(await screen.findByRole("heading", { name: "Invoice generation" })).toBeTruthy();
     expect(screen.getByLabelText("Status of Refund flow")).toBeTruthy();
     expect(screen.getByText("Open tasks moved to Invoice generation.")).toBeTruthy();
+    expect(
+      screen.getByRole("region", { name: "Requirements of Invoice generation" }).textContent,
+    ).toContain("comes as a PDF");
   });
 });
 

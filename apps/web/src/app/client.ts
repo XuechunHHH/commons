@@ -68,7 +68,8 @@ type TabMessage =
   | { type: "request"; from: string; request: Request }
   | { type: "reply"; to: string; reply: Reply }
   | { type: "notice"; notice: Notice }
-  | { type: "owner-ready" };
+  /** A new owner, and the requests from other tabs it took while it started. */
+  | { type: "owner-ready"; adopted: { tab: string; id: number }[] };
 
 /** What `connect` needs from the browser, so tests can pass fakes. */
 export type ConnectOptions = {
@@ -89,6 +90,28 @@ export function connect(options: ConnectOptions): Client {
   const forwarded = new Map<number, { tab: string; id: number }>();
   let nextId = 1;
   let worker: Worker | undefined;
+  // Requests other tabs send while this tab is becoming the owner. Its
+  // worker does not exist yet, so they wait here instead of being dropped.
+  let booting: { from: string; request: Request }[] | null = null;
+
+  const forward = (from: string, request: Request) => {
+    const id = nextId++;
+    forwarded.set(id, { tab: from, id: request.id });
+    worker?.postMessage({ ...request, id });
+  };
+
+  // A write sent to an owner that went away may or may not have run, so it
+  // is never resent. It fails with a message the screen can show.
+  const rejectPendingWrites = (adopted: ReadonlySet<number> = new Set()) => {
+    for (const [id, entry] of pending) {
+      if (WRITE_METHODS.has(entry.method) && !adopted.has(id)) {
+        pending.delete(id);
+        entry.reject(
+          new ApiError("unavailable", "The window that held your projects closed. Try again."),
+        );
+      }
+    }
+  };
 
   const emit = (notice: Notice) => {
     for (const listener of listeners) {
@@ -119,6 +142,7 @@ export function connect(options: ConnectOptions): Client {
   };
 
   const becomeOwner = async () => {
+    booting = [];
     await options.onOwner?.();
     worker = options.createWorker();
     worker.onmessage = (event: MessageEvent<WorkerMessage>) => {
@@ -141,33 +165,37 @@ export function connect(options: ConnectOptions): Client {
       settle(message.reply);
     };
     // Requests sent while this tab was a follower go to its own worker now.
+    rejectPendingWrites();
     for (const [id, entry] of pending) {
-      if (WRITE_METHODS.has(entry.method)) {
-        pending.delete(id);
-        entry.reject(
-          new ApiError("unavailable", "The window that held your projects closed. Try again."),
-        );
-      } else {
-        send(id, entry);
-      }
+      send(id, entry);
     }
-    channel.postMessage({ type: "owner-ready" } satisfies TabMessage);
+    const adopted = booting.map(({ from, request }) => ({ tab: from, id: request.id }));
+    for (const { from, request } of booting) {
+      forward(from, request);
+    }
+    booting = null;
+    channel.postMessage({ type: "owner-ready", adopted } satisfies TabMessage);
   };
 
   channel.onmessage = (event: MessageEvent<TabMessage>) => {
     const message = event.data;
     if (message.type === "request" && worker !== undefined) {
-      const id = nextId++;
-      forwarded.set(id, { tab: message.from, id: message.request.id });
-      worker.postMessage({ ...message.request, id });
+      forward(message.from, message.request);
+    } else if (message.type === "request" && booting !== null) {
+      booting.push({ from: message.from, request: message.request });
     } else if (message.type === "reply" && message.to === tab) {
       settle(message.reply);
     } else if (message.type === "notice" && worker === undefined) {
       emit(message.notice);
     } else if (message.type === "owner-ready" && worker === undefined) {
-      // A new owner: resend reads that may have been lost with the old one.
+      // A new owner: resend reads that may have been lost with the old one,
+      // and fail writes, which may already have run there.
+      const adopted = new Set(
+        message.adopted.filter((request) => request.tab === tab).map((request) => request.id),
+      );
+      rejectPendingWrites(adopted);
       for (const [id, entry] of pending) {
-        if (!WRITE_METHODS.has(entry.method)) {
+        if (!adopted.has(id)) {
           send(id, entry);
         }
       }

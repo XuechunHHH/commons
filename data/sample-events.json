@@ -178,6 +178,27 @@
     },
     {
       "v": 1,
+      "kind": "FactAdded",
+      "project": "sample-billing-rewrite",
+      "author": "ana",
+      "hlc": "001795457400000-000000-ana",
+      "body": {
+        "text": "Each invoice lists every line item with quantity and unit price, shows tax separately, and comes as a PDF a customer can download.",
+        "sources": [
+          {
+            "kind": "other",
+            "ref": "Agreed with finance in the Nov 23 kickoff"
+          }
+        ],
+        "about": [
+          "workitem:c46f8a4c32d28e34e63e908c6540ee58845ead8170a4ffbbe686816cc9e173d2",
+          "section:Requirements"
+        ],
+        "scope": "project"
+      }
+    },
+    {
+      "v": 1,
       "kind": "DecisionMade",
       "project": "sample-billing-rewrite",
       "author": "ana",
@@ -470,6 +491,27 @@
       "body": {
         "title": "Payments and webhooks",
         "goal": "Take payments through Stripe, and keep our records in step with Stripe's webhooks."
+      }
+    },
+    {
+      "v": 1,
+      "kind": "FactAdded",
+      "project": "sample-billing-rewrite",
+      "author": "ana",
+      "hlc": "001796058060000-000000-ana",
+      "body": {
+        "text": "A payment recorded by Stripe is in our ledger within a minute, even when a webhook is delivered twice or late.",
+        "sources": [
+          {
+            "kind": "other",
+            "ref": "Written by Ana when the work item opened"
+          }
+        ],
+        "about": [
+          "workitem:24247ead39006e73e3eefb77124cd257430c156306e2ad38e9dbac91e79c780d",
+          "section:Requirements"
+        ],
+        "scope": "project"
       }
     },
     {

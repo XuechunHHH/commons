@@ -11,6 +11,8 @@ export type ProjectRecord = {
   goal: string | null;
   creator: string;
   sample: boolean;
+  /** True for a project created from an imported file, whose events nobody signed. */
+  imported?: boolean;
   createdAt: number;
   /** When this device last opened the brief, so the next brief shows what changed since. */
   lastVisit: number | null;

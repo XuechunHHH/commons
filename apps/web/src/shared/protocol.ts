@@ -94,8 +94,8 @@ export type WorkItemDetail = {
   status: "open" | "closed";
   opened: number;
   closed: number | null;
-  /** Requirement lines. See `WorkItemSections` in the worker: a stub until LLD-08. */
-  requirements: string[];
+  /** The work item's template sections, such as Requirements, from core's LLD-08 `sectionsOf`. */
+  sections: { heading: string; text: string }[];
   decisions: DecisionCard[];
   tasks: TaskCard[];
   /** Where this work item's open tasks went when it closed. */
@@ -150,6 +150,8 @@ export type ProjectHeader = {
   name: string;
   goal: string | null;
   sample: boolean;
+  /** Created from an imported file, whose events are not signed yet. */
+  imported: boolean;
   members: Person[];
   eventCount: number;
   lastChange: number | null;
@@ -205,6 +207,8 @@ export type ProjectAt = {
 
 /** The hours the time slider can show. */
 export type Timeline = {
+  /** The length of one slider step: core's HOUR_MS, sent so the page needs no copy of it. */
+  hourMs: number;
   first: number | null;
   last: number | null;
   /** Hours (start of the hour, epoch ms) that have at least one change. */

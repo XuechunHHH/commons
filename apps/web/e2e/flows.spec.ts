@@ -97,22 +97,49 @@ test("the time slider shows what the team knew on Dec 3, and the difference to D
 });
 
 test("export a project, then import it into another browser", async ({ page, browser }) => {
-  await open(page, `#/p/${SAMPLE}/settings`);
+  await open(page, "#/");
+  await page.getByRole("button", { name: "New project" }).first().click();
+  await page.getByRole("dialog").getByLabel("Name").fill("Shared plan");
+  await page.getByRole("dialog").getByRole("button", { name: "Create project" }).click();
+  await expect(page.getByRole("heading", { name: "Shared plan", level: 1 })).toBeVisible();
+  await page
+    .getByRole("navigation", { name: "Project" })
+    .getByRole("link", { name: "Decisions" })
+    .click();
+  await recordDecision(page, {
+    choice: "Ship on Fridays",
+    reason: "The team reviews on Thursdays.",
+  });
+  await page
+    .getByRole("navigation", { name: "Project" })
+    .getByRole("link", { name: "Settings" })
+    .click();
+
   const downloading = page.waitForEvent("download");
   await page.getByRole("button", { name: "Export this project" }).click();
   const download = await downloading;
-  expect(download.suggestedFilename()).toBe("billing-rewrite.commons");
+  expect(download.suggestedFilename()).toBe("shared-plan.commons.json");
   const file = await download.path();
   const exported = JSON.parse(readFileSync(file, "utf8"));
-  expect(exported.events.length).toBeGreaterThanOrEqual(75);
+  expect(exported.events).toHaveLength(2);
 
-  // A fresh context is another browser profile, with its own OPFS.
+  // A fresh context is another browser profile, with its own OPFS and its own member.
   const other = await browser.newContext();
   const second = await other.newPage();
   await open(second, "#/");
   await second.getByTestId("import-file").first().setInputFiles(file);
-  await expect(second.getByRole("heading", { name: "Billing rewrite", level: 1 })).toBeVisible();
-  await expect(second.getByText(`${exported.events.length} events`)).toBeVisible();
+  await expect(second.getByRole("heading", { name: "Shared plan", level: 1 })).toBeVisible();
+  await expect(second.getByText("Imported from a file, not signed")).toBeVisible();
+  await second
+    .getByRole("navigation", { name: "Project" })
+    .getByRole("link", { name: "Decisions" })
+    .click();
+  await expect(second.getByRole("link", { name: "Ship on Fridays" })).toBeVisible();
+
+  // The file isn't signed, so it can't add to a project that is already there.
+  await open(second, "#/");
+  await second.getByTestId("import-file").first().setInputFiles(file);
+  await expect(second.getByText(/already on this device/)).toBeVisible();
   await other.close();
 });
 
@@ -151,10 +178,13 @@ test("a second tab uses the first tab's worker, and sees its changes", async ({
   await add.press("Enter");
   await expect(page.getByText("Written in the second tab", { exact: true })).toBeVisible();
 
-  // Closing the owning tab hands the worker to the other tab.
+  // Closing the owning tab hands the worker to the other tab, which keeps
+  // working without a reload: it starts its own worker and writes through it.
   await page.close();
-  await second.reload();
-  await expect(second.getByText("Written in the second tab", { exact: true })).toBeVisible();
+  const next = second.getByLabel("New task").first();
+  await next.fill("Written after the handover");
+  await next.press("Enter");
+  await expect(second.getByText("Written after the handover", { exact: true })).toBeVisible();
 });
 
 test("a task can be claimed, blocked with a reason, and shows on the home page", async ({

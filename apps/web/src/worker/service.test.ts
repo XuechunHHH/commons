@@ -1,8 +1,9 @@
 import { InMemorySecretStore } from "@commons/core";
 import { describe, expect, it } from "vitest";
 import { NO_EMBEDDER } from "./embedder";
+import { emptyRegistry, memoryRegistry } from "./registry";
 import { SAMPLE_ID } from "./sample";
-import { startTestService } from "./test-support";
+import { startTestService, wordEmbedder } from "./test-support";
 
 const NOW = Date.UTC(2026, 11, 4, 22, 0);
 
@@ -11,7 +12,7 @@ describe("the sample project", () => {
     const { service } = await startTestService();
     const header = await service.handle("header", { project: SAMPLE_ID });
     expect(header.name).toBe("Billing rewrite");
-    expect(header.eventCount).toBe(75);
+    expect(header.eventCount).toBe(77);
     expect(header.members.map((m) => m.name)).toEqual(["Ana Ruiz", "Bob Okafor", "Chen Wei"]);
   });
 
@@ -135,11 +136,67 @@ describe("a new project", () => {
   it("exports and imports into another device with the same events", async () => {
     const { service } = await startTestService();
     const file = await service.handle("exportProject", { project: SAMPLE_ID });
-    const other = await startTestService({ now: NOW });
+    const other = await startTestService({
+      now: NOW,
+      registry: memoryRegistry({ ...emptyRegistry(), sampleCreated: true }),
+    });
     const result = await other.service.handle("importProject", { bytes: file.bytes });
     expect(result.id).toBe(SAMPLE_ID);
     const header = await other.service.handle("header", { project: SAMPLE_ID });
     expect(header.eventCount).toBe(file.eventCount);
+  });
+
+  it("never merges a file into a project that is already on this device", async () => {
+    const { service } = await startTestService();
+    const file = await service.handle("exportProject", { project: SAMPLE_ID });
+    await expect(service.handle("importProject", { bytes: file.bytes })).rejects.toThrow(
+      "already on this device",
+    );
+  });
+
+  it("refuses a file with events in this device's name, and marks imports as unsigned", async () => {
+    const secrets = new InMemorySecretStore();
+    const { service } = await startTestService({ secrets });
+    const { id } = await service.handle("createProject", { name: "Mine", goal: "" });
+    const file = await service.handle("exportProject", { project: id });
+    // Another browser profile that holds the same member's keys, so the file speaks as it.
+    const other = await startTestService({ secrets });
+    await expect(other.service.handle("importProject", { bytes: file.bytes })).rejects.toThrow(
+      "in your name",
+    );
+    const sample = await service.handle("exportProject", { project: SAMPLE_ID });
+    // A device that never created the sample.
+    const fresh = await startTestService({
+      registry: memoryRegistry({ ...emptyRegistry(), sampleCreated: true }),
+    });
+    await fresh.service.handle("importProject", { bytes: sample.bytes });
+    expect((await fresh.service.handle("header", { project: SAMPLE_ID })).imported).toBe(true);
+  });
+
+  it("stores a long fact even when the model fails on it", async () => {
+    const failing = {
+      ready: async () => ({ available: true, note: null }),
+      embed: async (text: string) => {
+        if (text.length > 500) {
+          throw new Error("failed to call OrtRun()");
+        }
+        return wordEmbedder.embed(text);
+      },
+    };
+    const { service } = await startTestService({ embedder: failing });
+    const remember = (text: string) =>
+      service.handle("remember", {
+        project: SAMPLE_ID,
+        text,
+        source: { kind: "other", ref: "test" },
+        about: [],
+        task: null,
+        estimate: false,
+      });
+    await expect(remember("word ".repeat(1500))).resolves.toHaveProperty("id");
+    await expect(remember("A short fact after it.")).resolves.toHaveProperty("id");
+    const answer = await service.handle("ask", { project: SAMPLE_ID, question: "short fact" });
+    expect(answer.mode).toBe("vector");
   });
 
   it("refuses a file that isn't a project file", async () => {

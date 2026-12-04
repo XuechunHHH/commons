@@ -320,16 +320,16 @@ function WorkItemPanel({
         </div>
       </header>
       {item.goal ? <p className={work.goal}>{item.goal}</p> : null}
-      {item.requirements.length > 0 ? (
-        <section aria-label="Requirements" className={work.block}>
-          <h3 className={work.blockTitle}>Requirements</h3>
-          <ul>
-            {item.requirements.map((line) => (
-              <li key={line}>{line}</li>
-            ))}
-          </ul>
+      {item.sections.map((section) => (
+        <section
+          key={section.heading}
+          aria-label={`${section.heading} of ${item.title}`}
+          className={work.block}
+        >
+          <h3 className={work.blockTitle}>{section.heading}</h3>
+          <p className={work.sectionText}>{section.text}</p>
         </section>
-      ) : null}
+      ))}
       {item.decisions.length > 0 ? (
         <section aria-label={`Decisions in ${item.title}`} className={work.block}>
           <h3 className={work.blockTitle}>Decisions</h3>

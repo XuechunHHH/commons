@@ -11,7 +11,7 @@ import { browserEmbedder } from "./embedder";
 import { plainProjectFile } from "./projectFile";
 import { opfsRegistry, type RegistryDirectory } from "./registry";
 import { CommonsService, type SampleData, ServiceError } from "./service";
-import { noSections, noSummaries, unavailableInvites, unavailableSync } from "./stubs";
+import { noSummaries, unavailableInvites, unavailableSync } from "./stubs";
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -44,7 +44,6 @@ async function boot(): Promise<CommonsService> {
     projectFile: plainProjectFile,
     sync: unavailableSync,
     invites: unavailableInvites,
-    sections: noSections,
     summaries: noSummaries,
   });
 }
