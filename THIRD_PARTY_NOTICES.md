@@ -4,11 +4,11 @@ Commons uses the components below. Each one is used under its own license, and c
 
 | Component | Used for | License |
 |---|---|---|
-| [Relate](https://github.com/relatedb/relate) | The graph database, in the browser (WebAssembly) and in Node.js | Apache-2.0 |
+| [Relate](https://github.com/relatedb/relate) | The graph database, in the browser (WebAssembly) and in Node.js (dev dependency of `@commons/core`, which takes a store from its caller; runtime in the apps) | Apache-2.0 |
 | [zod](https://github.com/colinhacks/zod) | Validating events in `@commons/core` | MIT |
-| [koffi](https://github.com/Koromix/koffi) | Loads the native Relate library for `@relate/relate` in Node.js. Its prebuilt binaries work without its install script. | MIT |
+| [koffi](https://github.com/Koromix/koffi) | Loads the native Relate library for `@relate/relate` in Node.js (dev dependency of `@commons/core` today; runtime for the daemon later). It declares an install script, which never runs because `.npmrc` sets `ignore-scripts=true`; its prebuilt binary comes from the `@koromix/koffi-<platform>` package instead. | MIT |
 | [fast-check](https://github.com/dubzzz/fast-check) | Property tests in `@commons/core` (dev dependency) | MIT |
 | [pure-rand](https://github.com/dubzzz/pure-rand) | Random numbers for fast-check (dev dependency) | MIT |
 | [libsodium.js](https://github.com/jedisct1/libsodium.js) (`libsodium-wrappers-sumo`, `libsodium-sumo`), a build of [libsodium](https://github.com/jedisct1/libsodium) | Signing, encryption, hashing, and key derivation, in the browser and in Node.js | ISC |
 
-Every runtime dependency is listed here in the same change that adds it. Dev dependencies are not listed, because they do not ship.
+Every dependency is listed here in the same change that adds it. Runtime dependencies ship with a build. Dev dependencies, marked "(dev dependency)", are used only to build and test, and are listed for reference.

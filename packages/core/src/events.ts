@@ -1,8 +1,13 @@
 // Event types, their validation, and their IDs. Every write in Commons is one
 // of these immutable events, and the graph is computed from them.
 
-import { z } from "zod";
-import { canonicalJson, isWellFormedString } from "./canonical.js";
+import { type ZodError, z } from "zod";
+import {
+  CanonicalJsonError,
+  canonicalJson,
+  compareCodeUnits,
+  isWellFormedString,
+} from "./canonical.js";
 import { compareHlc, HLC_PATTERN, parseHlc } from "./clock.js";
 import { sha256Hex } from "./hash.js";
 import {
@@ -12,7 +17,7 @@ import {
   PROJECT_ID_PATTERN,
 } from "./ids.js";
 
-/** The schema version every event carries. */
+/** The schema version this code writes and projects. */
 export const EVENT_SCHEMA_VERSION = 1;
 
 /** The longest text field an event may hold, in UTF-16 code units. */
@@ -27,14 +32,36 @@ export const MAX_LIST_LENGTH = 50;
 /** The longest reserved signature string. LLD-05 defines its content. */
 export const MAX_SIG_LENGTH = 1_024;
 
+/**
+ * The longest canonical JSON an event may have, in UTF-16 code units. It
+ * bounds events of kinds and versions this code does not know, whose fields
+ * have no other limit.
+ */
+export const MAX_EVENT_LENGTH = 1_000_000;
+
+/** The longest a claim may last after it was made: 7 days. */
+export const MAX_CLAIM_MS = 7 * 24 * 60 * 60 * 1000;
+
 /** The kinds of source a fact can cite. */
 export const SOURCE_KINDS = ["file", "url", "command", "other"] as const;
+
+/** Who a fact is for: only its author, or the whole project. */
+export const FACT_SCOPES = ["private", "project"] as const;
+
+/** A fact's scope. */
+export type FactScope = (typeof FACT_SCOPES)[number];
+
+/** The scope of a fact whose event does not say. */
+export const DEFAULT_FACT_SCOPE = "private" satisfies FactScope;
 
 /** The statuses a task can have. */
 export const TASK_STATUSES = ["todo", "doing", "blocked", "done"] as const;
 
+/** A task status. */
+export type TaskStatus = (typeof TASK_STATUSES)[number];
+
 /** The status of a task that has had no status change. */
-export const INITIAL_TASK_STATUS = "todo";
+export const INITIAL_TASK_STATUS = "todo" satisfies TaskStatus;
 
 /** Every event kind, in the order the LLD lists them. */
 export const EVENT_KINDS = [
@@ -51,6 +78,30 @@ export const EVENT_KINDS = [
   "Retracted",
 ] as const;
 
+/**
+ * The kinds of event a `Retracted` can target. A release and a retraction
+ * cannot be retracted: the history of a release or retraction stays.
+ */
+export const RETRACTABLE_KINDS = [
+  "FactAdded",
+  "DecisionMade",
+  "WorkItemOpened",
+  "TaskCreated",
+  "Claimed",
+  "HandedOff",
+] as const;
+
+/** A kind of event a `Retracted` can target. */
+export type RetractableKind = (typeof RETRACTABLE_KINDS)[number];
+
+// An event kind's shape, so a kind this code does not know can still be
+// stored: a capital letter, then letters.
+const EVENT_KIND_PATTERN = /^[A-Z][A-Za-z]{0,63}$/;
+
+// The message for a field the schema does not have. zod's own message repeats
+// the field name, which comes from the sender and may hold anything.
+const UNKNOWN_FIELD_MESSAGE = "unknown field";
+
 const memberId = z.string().regex(MEMBER_ID_PATTERN, "must be a member id");
 const entityId = z
   .string()
@@ -58,11 +109,11 @@ const entityId = z
 // Every free-text field must be valid Unicode, so both Relate builds store
 // it, and store it the same way.
 const unicode = z.string().refine(isWellFormedString, "must be valid Unicode (no lone surrogate)");
-const name = unicode.min(1).max(MAX_NAME_LENGTH);
-const text = unicode.min(1).max(MAX_TEXT_LENGTH);
 // Validation never transforms a value, because the event ID hashes exactly
 // what was received. So "not blank" is a check, not a trim.
-const nonBlankText = text.refine((value) => value.trim().length > 0, "must not be blank");
+const isNotBlank = (value: string) => value.trim().length > 0;
+const name = unicode.max(MAX_NAME_LENGTH).refine(isNotBlank, "must not be blank");
+const text = unicode.max(MAX_TEXT_LENGTH).refine(isNotBlank, "must not be blank");
 const entityIds = z.array(entityId).min(1).max(MAX_LIST_LENGTH);
 
 const source = z.strictObject({
@@ -73,18 +124,18 @@ const source = z.strictObject({
 const bodies = {
   MemberAdded: z.strictObject({ member: memberId, name }),
   FactAdded: z.strictObject({
-    text: nonBlankText,
+    text,
     sources: z.array(source).min(1, "a fact needs at least one source").max(MAX_LIST_LENGTH),
     about: z.array(name).min(1).max(MAX_LIST_LENGTH).optional(),
     task: entityId.optional(),
     contradicts: entityIds.optional(),
+    scope: z.enum(FACT_SCOPES).optional(),
+    estimate: z.boolean().optional(),
   }),
   DecisionMade: z.strictObject({
-    choice: nonBlankText,
-    reason: unicode
-      .max(MAX_TEXT_LENGTH)
-      .refine((value) => value.trim().length > 0, "a decision needs a non-empty reason"),
-    supersedes: entityId.optional(),
+    choice: text,
+    reason: unicode.max(MAX_TEXT_LENGTH).refine(isNotBlank, "a decision needs a non-empty reason"),
+    supersedes: entityIds.optional(),
     basedOn: entityIds.optional(),
     workItem: entityId.optional(),
   }),
@@ -107,24 +158,57 @@ const bodies = {
   }),
   Claimed: z.strictObject({ task: entityId, until: z.int().positive() }),
   Released: z.strictObject({ claim: entityId }),
-  HandedOff: z.strictObject({ task: entityId, done: text, left: text, to: memberId.optional() }),
-  Retracted: z.strictObject({ target: entityId, reason: nonBlankText }),
+  HandedOff: z.strictObject({
+    task: entityId,
+    done: text,
+    remaining: text,
+    to: memberId.optional(),
+  }),
+  Retracted: z.strictObject({
+    target: entityId,
+    targetKind: z.enum(RETRACTABLE_KINDS, "must be a kind of event that can be retracted"),
+    reason: text,
+  }),
 } satisfies Record<(typeof EVENT_KINDS)[number], z.ZodType>;
+
+const projectId = z.string().regex(PROJECT_ID_PATTERN, "must be a project id");
+const agentId = z.string().regex(AGENT_ID_PATTERN, "must be an agent name");
+const hlc = z.string().regex(HLC_PATTERN, "must be a hybrid logical clock value");
+const sig = unicode.min(1).max(MAX_SIG_LENGTH);
 
 function variant<K extends keyof typeof bodies>(kind: K) {
   return z.strictObject({
     v: z.literal(EVENT_SCHEMA_VERSION),
     kind: z.literal(kind),
-    project: z.string().regex(PROJECT_ID_PATTERN, "must be a project id"),
+    project: projectId,
     author: memberId,
-    agent: z.string().regex(AGENT_ID_PATTERN, "must be an agent name").optional(),
-    hlc: z.string().regex(HLC_PATTERN, "must be a hybrid logical clock value"),
+    agent: agentId.optional(),
+    hlc,
     body: bodies[kind],
-    sig: unicode.min(1).max(MAX_SIG_LENGTH).optional(),
+    sig: sig.optional(),
   });
 }
 
-/** The zod schema of a valid event. */
+// The clock's member must be the author, for every event. zod runs a
+// refinement even when the hlc regex already failed; that issue is reported,
+// so the check stops there.
+function clockMemberIsAuthor(
+  event: { hlc: string; author: string },
+  context: z.core.$RefinementCtx,
+): void {
+  if (HLC_PATTERN.test(event.hlc) && parseHlc(event.hlc).member !== event.author) {
+    context.addIssue({
+      code: "custom",
+      path: ["hlc"],
+      message: "the clock's member id must be the event's author",
+    });
+  }
+}
+
+/**
+ * The zod schema of a valid event of a version and kind this code knows.
+ * Not part of the package's exports, so zod's types stay internal.
+ */
 export const eventSchema = z
   .discriminatedUnion("kind", [
     variant("MemberAdded"),
@@ -140,24 +224,23 @@ export const eventSchema = z
     variant("Retracted"),
   ])
   .superRefine((event, context) => {
-    // zod runs this even when the hlc regex already failed. That issue is
-    // reported, so there is nothing more to check here.
+    clockMemberIsAuthor(event, context);
     if (!HLC_PATTERN.test(event.hlc)) {
       return;
     }
-    const clock = parseHlc(event.hlc);
-    if (clock.member !== event.author) {
-      context.addIssue({
-        code: "custom",
-        path: ["hlc"],
-        message: "the clock's member id must be the event's author",
-      });
-    }
-    if (event.kind === "Claimed" && event.body.until <= clock.ms) {
+    const madeAt = parseHlc(event.hlc).ms;
+    if (event.kind === "Claimed" && event.body.until <= madeAt) {
       context.addIssue({
         code: "custom",
         path: ["body", "until"],
         message: "a claim must end after the time it was made",
+      });
+    }
+    if (event.kind === "Claimed" && event.body.until > madeAt + MAX_CLAIM_MS) {
+      context.addIssue({
+        code: "custom",
+        path: ["body", "until"],
+        message: "a claim can last at most 7 days",
       });
     }
     if (event.kind === "WorkItemClosed") {
@@ -173,10 +256,26 @@ export const eventSchema = z
     }
   });
 
-/** A valid event. */
+// The fields every event has, whatever its version or kind. An event of a
+// version or kind this code does not know must still have these, and may have
+// more, which a later version defines.
+const envelopeSchema = z
+  .looseObject({
+    v: z.int().positive(),
+    kind: z.string().regex(EVENT_KIND_PATTERN, "must be an event kind"),
+    project: projectId,
+    author: memberId,
+    agent: agentId.optional(),
+    hlc,
+    body: z.record(z.string(), z.unknown()),
+    sig: sig.optional(),
+  })
+  .superRefine(clockMemberIsAuthor);
+
+/** A valid event of a version and kind this code knows. */
 export type Event = z.infer<typeof eventSchema>;
 
-/** An event kind. */
+/** An event kind this code knows. */
 export type EventKind = Event["kind"];
 
 /** The event of one kind. */
@@ -184,6 +283,18 @@ export type EventOf<K extends EventKind> = Extract<Event, { kind: K }>;
 
 /** The body of one kind of event. */
 export type EventBody<K extends EventKind> = EventOf<K>["body"];
+
+/**
+ * A well-formed event of a newer version, or of a kind this code does not
+ * know. The Projector stores it, so peers keep the same events, but does not
+ * project it until code that knows it runs `rebuild`.
+ */
+export type UnknownEvent = z.infer<typeof envelopeSchema>;
+
+/** The result of reading an event at the boundary. */
+export type ReadEvent =
+  | { known: true; event: Event }
+  | { known: false; event: UnknownEvent; reason: string };
 
 /** One problem found in an event: the dotted path of the field and what is wrong. */
 export type EventIssue = { path: string; message: string };
@@ -201,32 +312,82 @@ export class EventValidationError extends Error {
   }
 }
 
+function issuesOf(error: ZodError): EventIssue[] {
+  return error.issues.map((issue) => ({
+    path: issue.path.map(String).join("."),
+    message: issue.code === "unrecognized_keys" ? UNKNOWN_FIELD_MESSAGE : issue.message,
+  }));
+}
+
 /**
- * Validates an event at the boundary. Returns the event unchanged, or throws
- * EventValidationError. The error names fields, never their values, so it is
- * safe to log.
+ * Reads an event at the boundary. An event of this code's version and a kind
+ * it knows is validated strictly and returned as `known`. A well-formed event
+ * of a newer version or an unknown kind is returned as not `known`, with the
+ * reason. Anything else throws EventValidationError, whose message names
+ * fields, never their values or names from the input, so it is safe to log.
+ * The event is returned unchanged.
  */
-export function parseEvent(input: unknown): Event {
+export function readEvent(input: unknown): ReadEvent {
+  const envelope = envelopeSchema.safeParse(input);
+  if (!envelope.success) {
+    throw new EventValidationError(issuesOf(envelope.error));
+  }
+  const { v, kind } = envelope.data;
+  const unknownReason =
+    v > EVENT_SCHEMA_VERSION
+      ? `schema version ${v} is newer than this code`
+      : (EVENT_KINDS as readonly string[]).includes(kind)
+        ? undefined
+        : `event kind ${kind} is unknown to this code`;
+  if (unknownReason !== undefined) {
+    checkLength(envelope.data);
+    return { known: false, event: envelope.data, reason: unknownReason };
+  }
   const result = eventSchema.safeParse(input);
   if (!result.success) {
-    throw new EventValidationError(
-      result.error.issues.map((issue) => ({
-        path: issue.path.map(String).join("."),
-        message: issue.message,
-      })),
-    );
+    throw new EventValidationError(issuesOf(result.error));
   }
-  return result.data;
+  checkLength(result.data);
+  return { known: true, event: result.data };
+}
+
+/**
+ * Validates an event of this code's version and a kind it knows. Returns the
+ * event unchanged, or throws EventValidationError.
+ */
+export function parseEvent(input: unknown): Event {
+  const read = readEvent(input);
+  if (!read.known) {
+    throw new EventValidationError([{ path: "", message: read.reason }]);
+  }
+  return read.event;
+}
+
+function checkLength(event: UnknownEvent): void {
+  let text: string;
+  try {
+    text = eventIdText(event);
+  } catch (error) {
+    if (error instanceof CanonicalJsonError) {
+      throw new EventValidationError([{ path: "", message: error.message }]);
+    }
+    throw error;
+  }
+  if (text.length > MAX_EVENT_LENGTH) {
+    throw new EventValidationError([
+      { path: "", message: `the event is longer than ${MAX_EVENT_LENGTH} characters` },
+    ]);
+  }
 }
 
 /** The text an event ID hashes: the canonical JSON of the event without `sig`. */
-export function eventIdText(event: Event): string {
+export function eventIdText(event: Event | UnknownEvent): string {
   const { sig: _sig, ...signed } = event;
   return canonicalJson(signed);
 }
 
 /** The event's ID: SHA-256 of its canonical JSON with `sig` left out, as lowercase hex. */
-export function eventId(event: Event): Promise<string> {
+export function eventId(event: Event | UnknownEvent): Promise<string> {
   return sha256Hex(eventIdText(event));
 }
 
@@ -235,12 +396,5 @@ export function compareEventOrder(
   a: { hlc: string; id: string },
   b: { hlc: string; id: string },
 ): number {
-  const byClock = compareHlc(a.hlc, b.hlc);
-  if (byClock !== 0) {
-    return byClock;
-  }
-  if (a.id !== b.id) {
-    return a.id < b.id ? -1 : 1;
-  }
-  return 0;
+  return compareHlc(a.hlc, b.hlc) || compareCodeUnits(a.id, b.id);
 }

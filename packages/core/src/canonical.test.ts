@@ -49,6 +49,10 @@ describe("canonicalJson", () => {
     expect(canonicalJson("\u{1F600}")).toBe(JSON.stringify("\u{1F600}"));
   });
 
+  it("describes undefined at the top in plain words", () => {
+    expect(() => canonicalJson(undefined)).toThrow("$: undefined has no JSON form");
+  });
+
   it("names the path of a value it rejects", () => {
     expect(() => canonicalJson({ body: { items: [1, Number.NaN] } })).toThrow(
       "$.body.items[1]: NaN has no JSON form",
