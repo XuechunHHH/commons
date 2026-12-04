@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { eventId, eventIdText } from "./events.js";
-import { EventIntegrityError, Projector, TooManyEventsError } from "./projector.js";
+import {
+  EventIntegrityError,
+  ProjectMismatchError,
+  Projector,
+  TooManyEventsError,
+} from "./projector.js";
 import type { GraphStore } from "./store.js";
 import {
   makeEvent,
@@ -44,7 +49,7 @@ describe.each(STORE_BUILDS)("Projector on the $name build", ({ open }) => {
     ]);
   });
 
-  it("lets only the member or the project creator name a member", async () => {
+  it("lets only the member or the project creator name a member, also after a rebuild", async () => {
     const { store, projector } = await setup(open);
     const byCreator = makeEvent("MemberAdded", { member: "bob", name: "Bob" });
     const byOther = makeEvent(
@@ -52,18 +57,22 @@ describe.each(STORE_BUILDS)("Projector on the $name build", ({ open }) => {
       { member: TEST_CREATOR, name: "renamed" },
       { author: "mallory", ms: TEST_EPOCH_MS + 1 },
     );
-    const result = await projector.apply([byCreator, byOther]);
-    expect(result.outcomes).toEqual([
-      { status: "applied", id: await eventId(byCreator) },
-      {
-        status: "rejected",
-        id: await eventId(byOther),
-        reason: "only the member or the project creator may name a member",
-      },
+    // A newer-version rename, stored now and projected by a later rebuild.
+    const byOtherLater = { ...byOther, v: 2, hlc: byOther.hlc.replace("000000-", "000001-") };
+    const result = await projector.apply([byCreator, byOther, byOtherLater]);
+    // Stored as history, with no effect.
+    expect(result.outcomes.map((outcome) => outcome.status)).toEqual([
+      "applied",
+      "applied",
+      "skipped",
     ]);
-    expect(
-      await store.run("MATCH (m:Member) WHERE m.name IS NOT NULL RETURN m.key AS key"),
-    ).toEqual([{ key: "bob" }]);
+    const named = () =>
+      store.run("MATCH (m:Member) WHERE m.name IS NOT NULL RETURN m.key AS key, m.name AS name");
+    expect(await named()).toEqual([{ key: "bob", name: "Bob" }]);
+    // A rebuild applies the same rule to every stored event, as v1 code
+    // and, after an upgrade, v2 code would.
+    await projector.rebuild();
+    expect(await named()).toEqual([{ key: "bob", name: "Bob" }]);
   });
 
   it("adds a fact with its sources, entities, task, contradiction, scope, and estimate", async () => {
@@ -563,6 +572,23 @@ describe.each(STORE_BUILDS)("Projector on the $name build", ({ open }) => {
   });
 });
 
+describe("Projector.open", () => {
+  it("records the project and creator, and refuses to reopen the store with others", async () => {
+    const store = nodeMemoryStore();
+    await Projector.open(store, { project: TEST_PROJECT, creator: TEST_CREATOR });
+    await Projector.open(store, { project: TEST_PROJECT, creator: TEST_CREATOR });
+    await expect(
+      Projector.open(store, { project: TEST_PROJECT, creator: "mallory" }),
+    ).rejects.toBeInstanceOf(ProjectMismatchError);
+    await expect(
+      Projector.open(store, { project: "other", creator: TEST_CREATOR }),
+    ).rejects.toBeInstanceOf(ProjectMismatchError);
+    expect(await store.run("MATCH (p:Project) RETURN p.id AS id, p.creator AS creator")).toEqual([
+      { id: TEST_PROJECT, creator: TEST_CREATOR },
+    ]);
+  });
+});
+
 describe("Projector.apply", () => {
   it("refuses a call with more events than the limit", async () => {
     const store = nodeMemoryStore();
@@ -580,21 +606,28 @@ describe("Projector.apply", () => {
 
   it("rolls back a failed call on the Node.js build", async () => {
     const store = nodeMemoryStore();
+    let failing = false;
     const projector = await Projector.open(
       {
         run: store.run,
         transaction: (work) =>
           store.transaction(async (run) => {
-            await work(run);
-            throw new Error("fail after the work");
+            const result = await work(run);
+            if (failing) {
+              throw new Error("fail after the work");
+            }
+            return result;
           }),
       },
       { project: TEST_PROJECT, creator: TEST_CREATOR },
     );
+    failing = true;
     await expect(
       projector.apply(makeEvent("TaskCreated", { title: "Parser speed" })),
     ).rejects.toThrow("fail after the work");
-    expect(await store.run("MATCH (n) RETURN count(n) AS n")).toEqual([{ n: 0 }]);
+    expect(await store.run("MATCH (n) WHERE NOT n:Project RETURN count(n) AS n")).toEqual([
+      { n: 0 },
+    ]);
   });
 
   it("finishes a call that failed halfway on the WebAssembly build when applied again", async () => {
@@ -620,6 +653,11 @@ describe("Projector.apply", () => {
     // Fail after a number of statements, for every cut point of the call.
     for (let failAfter = 1; failAfter < 25; failAfter++) {
       const store = wasmMemoryStore();
+      // Opened first, so the store already records the project.
+      const recovered = await Projector.open(store, {
+        project: TEST_PROJECT,
+        creator: TEST_CREATOR,
+      });
       let statements = 0;
       const failing: GraphStore = {
         run: store.run,
@@ -638,11 +676,9 @@ describe("Projector.apply", () => {
         project: TEST_PROJECT,
         creator: TEST_CREATOR,
       });
+      // Count only the statements of the call, not of open.
+      statements = 0;
       await projector.apply(events).catch(() => undefined);
-      const recovered = await Projector.open(store, {
-        project: TEST_PROJECT,
-        creator: TEST_CREATOR,
-      });
       await recovered.apply(events);
       expect(await recovered.dump()).toBe(expected);
     }

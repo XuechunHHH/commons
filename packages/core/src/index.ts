@@ -75,6 +75,7 @@ export {
   type LiveClaim,
   liveClaim,
   MAX_EVENTS_PER_CALL,
+  ProjectMismatchError,
   Projector,
   type ProjectorOptions,
   RELATIONSHIPS,

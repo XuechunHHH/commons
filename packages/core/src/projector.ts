@@ -35,6 +35,7 @@ export const GRAPH_LABELS = {
   handoff: "Handoff",
   release: "Release",
   retraction: "Retraction",
+  project: "Project",
 } as const;
 
 /** Relationship types the Projector writes. */
@@ -120,6 +121,11 @@ export function visibleNode(alias: string): string {
  */
 export function liveClaim(alias: string): string {
   return `(${alias}.until > $now AND ${alias}.retracted IS NULL AND ${alias}.released IS NULL)`;
+}
+
+/** Thrown by `Projector.open` when the store already records another project or creator. */
+export class ProjectMismatchError extends Error {
+  override readonly name = "ProjectMismatchError";
 }
 
 /** Thrown when one `apply` call holds more events than the Projector's limit. */
@@ -223,7 +229,8 @@ export type ProjectorOptions = {
   project: string;
   /**
    * The member who created the project. Besides a member themselves, only
-   * the creator may name a member, and retract or release anything.
+   * the creator may name a member, and retract or release anything. The
+   * first open records it in the store, and later opens must match it.
    */
   creator: string;
   /** How many events one `apply` call may hold. MAX_EVENTS_PER_CALL by default. */
@@ -279,10 +286,34 @@ export class Projector {
   }
 
   /** Opens a Projector on `store`, creating the indexes it needs. */
+  /**
+   * Opens a Projector on `store`, creating the indexes it needs. The first
+   * open records the project and its creator in the store, as a `Project`
+   * node; every later open must pass the same values, or it throws
+   * ProjectMismatchError. So a store's graph depends only on its events and
+   * that node, never on how a caller opens it. LLD-05 replaces the recorded
+   * creator with a signed record.
+   */
   static async open(store: GraphStore, options: ProjectorOptions): Promise<Projector> {
     for (const [label, property] of INDEXES) {
       await store.run(
         `CREATE INDEX ${label.toLowerCase()}_${property} IF NOT EXISTS FOR (n:${label}) ON (n.${property})`,
+      );
+    }
+    const recorded = await store.transaction(async (run) => {
+      const rows = await run(`MATCH (p:${L.project}) RETURN p.id AS id, p.creator AS creator`);
+      if (rows.length === 0) {
+        await run(`CREATE (:${L.project} {id: $id, creator: $creator})`, {
+          id: options.project,
+          creator: options.creator,
+        });
+        return { id: options.project, creator: options.creator };
+      }
+      return { id: String(rows[0]?.id), creator: String(rows[0]?.creator) };
+    });
+    if (recorded.id !== options.project || recorded.creator !== options.creator) {
+      throw new ProjectMismatchError(
+        "this store holds another project, or the same project with another creator",
       );
     }
     return new Projector(store, options);
@@ -347,7 +378,8 @@ export class Projector {
   }
 
   /**
-   * Deletes everything except the Event nodes, and projects them again:
+   * Deletes everything except the Event nodes and the Project node, and
+   * projects the events again:
    * Retracted and Released events first, so a rebuild that stops partway
    * never shows something retracted or released; then the rest in clock
    * order. Events this code does not know are reported as skipped. On a
@@ -379,7 +411,7 @@ export class Projector {
           skipped.push({ id, reason: read.reason });
         }
       }
-      await run(`MATCH (n) WHERE NOT n:${L.event} DETACH DELETE n`);
+      await run(`MATCH (n) WHERE NOT n:${L.event} AND NOT n:${L.project} DETACH DELETE n`);
       const first = known.filter(({ event }) => isRetractionOrRelease(event));
       const rest = known.filter(({ event }) => !isRetractionOrRelease(event));
       for (const { event, id } of [...first, ...rest]) {
@@ -585,14 +617,6 @@ export class Projector {
     if (read.event.project !== this.#project) {
       return { id, reason: "the event belongs to another project" };
     }
-    if (
-      read.known &&
-      read.event.kind === "MemberAdded" &&
-      read.event.author !== read.event.body.member &&
-      read.event.author !== this.#creator
-    ) {
-      return { id, reason: "only the member or the project creator may name a member" };
-    }
     return { id, read, hlc: read.event.hlc, sig: read.event.sig };
   }
 
@@ -741,9 +765,13 @@ function purgeClause(alias: string, label: string): string {
 }
 
 async function memberAdded(run: GraphRun, event: EventOf<"MemberAdded">, base: Base) {
-  // Projector.apply already checked that the author may name this member.
+  // Only the member, or the project creator, may name a member. A name from
+  // anyone else is stored as history and has no effect. The check is here,
+  // not in apply, so a rebuild (which may project events stored by older
+  // code) applies the same rule, and every peer stores the same events.
   await run(
-    `MERGE (m:${L.member} {key: $member}) WITH m WHERE ${LATEST_WINS("m", "name")} ` +
+    `MERGE (m:${L.member} {key: $member}) WITH m ` +
+      `WHERE ($author = $member OR $author = $creator) AND (${LATEST_WINS("m", "name")}) ` +
       "SET m.name = $name, m.nameHlc = $hlc, m.nameEvent = $id",
     { ...base, member: event.body.member, name: event.body.name },
   );
