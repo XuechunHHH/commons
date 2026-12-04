@@ -57,19 +57,20 @@ export class QuestionBroker {
         let pending = this.#answerers.size;
         controller.signal.addEventListener("abort", () => resolve(undefined), { once: true });
         for (const answerer of this.#answerers) {
-          answerer.ask(question, controller.signal).then(
-            (choice) => {
-              if (valid.has(choice)) {
-                resolve(choice);
-              }
-            },
-            () => {
-              pending -= 1;
-              if (pending === 0) {
-                resolve(undefined);
-              }
-            },
-          );
+          // An answer that is not one of the choices counts as that answerer giving up.
+          const giveUp = () => {
+            pending -= 1;
+            if (pending === 0) {
+              resolve(undefined);
+            }
+          };
+          answerer.ask(question, controller.signal).then((choice) => {
+            if (valid.has(choice)) {
+              resolve(choice);
+            } else {
+              giveUp();
+            }
+          }, giveUp);
         }
       });
     } finally {

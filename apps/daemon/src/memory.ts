@@ -3,6 +3,7 @@
 // the project's store with core's visibility predicates.
 // Errors are ToolError, whose message says how to fix the call.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   compareCodeUnits,
   DEFAULT_FACT_SCOPE,
@@ -51,7 +52,25 @@ export interface BriefCursors {
 }
 
 /** Called after each write, with a sentence that describes it. */
-export type WriteListener = (written: WrittenEvent, description: string) => void;
+export type WriteListener = (
+  written: WrittenEvent,
+  description: string,
+  origin: string | undefined,
+) => void;
+
+/** A write this memory made, with the sentence that describes it. */
+export type RecordedEvent = WrittenEvent & { description: string };
+
+// Which connection a write came from, such as one `commons run` session.
+const writeOrigin = new AsyncLocalStorage<string>();
+
+/**
+ * Runs `work` with writes tagged as coming from `origin`, so a listener can
+ * tell its own session's writes from another agent's with the same name.
+ */
+export function withOrigin<T>(origin: string | undefined, work: () => T): T {
+  return origin === undefined ? work() : writeOrigin.run(origin, work);
+}
 
 export type SourceInput = { kind: (typeof SOURCE_KINDS)[number]; ref: string };
 
@@ -105,7 +124,7 @@ export class ProjectMemory {
   // ---- Writes ----
 
   /** Adds this device's member to the project. */
-  async addMember(name: string): Promise<WrittenEvent> {
+  async addMember(name: string): Promise<RecordedEvent> {
     return this.#write("MemberAdded", { member: this.me, name }, undefined);
   }
 
@@ -119,8 +138,11 @@ export class ProjectMemory {
       task?: string;
       scope?: FactScope;
     },
-  ): Promise<WrittenEvent> {
+  ): Promise<RecordedEvent> {
     rejectSecrets({ text: input.text, source: input.source.ref });
+    for (const name of input.about ?? []) {
+      rejectSecrets({ about: name });
+    }
     if (input.task !== undefined) {
       await this.#requireTask(input.task);
     }
@@ -142,7 +164,7 @@ export class ProjectMemory {
   async decide(
     agent: string | undefined,
     input: { choice: string; reason: string; supersedes?: string[]; basedOn?: string[] },
-  ): Promise<WrittenEvent> {
+  ): Promise<RecordedEvent> {
     rejectSecrets({ choice: input.choice, reason: input.reason });
     const supersedes = [...new Set(input.supersedes ?? [])];
     if (supersedes.length > 0) {
@@ -157,8 +179,18 @@ export class ProjectMemory {
         );
       }
     }
-    for (const fact of input.basedOn ?? []) {
-      requireId(fact, "based_on", "recall");
+    const basedOn = [...new Set(input.basedOn ?? [])];
+    if (basedOn.length > 0) {
+      for (const fact of basedOn) {
+        requireId(fact, "based_on", "recall");
+      }
+      const facts = new Set((await this.#projector.facts()).map((fact) => fact.id));
+      const missing = basedOn.find((id) => !facts.has(id));
+      if (missing !== undefined) {
+        throw new ToolError(
+          `No fact has id "${missing}". Call recall with words from that fact to find its id.`,
+        );
+      }
     }
     return this.#write(
       "DecisionMade",
@@ -178,7 +210,7 @@ export class ProjectMemory {
   async claim(
     agent: string | undefined,
     input: { task: string; until: string | number },
-  ): Promise<WrittenEvent> {
+  ): Promise<RecordedEvent> {
     await this.#requireTask(input.task);
     let until: number;
     try {
@@ -193,7 +225,7 @@ export class ProjectMemory {
   async release(
     agent: string | undefined,
     input: { task: string },
-  ): Promise<{ claim: string; written: WrittenEvent }[]> {
+  ): Promise<{ claim: string; written: RecordedEvent }[]> {
     await this.#requireTask(input.task);
     const mine = (await this.liveClaims(input.task)).filter((claim) => claim.member === this.me);
     if (mine.length === 0) {
@@ -201,7 +233,7 @@ export class ProjectMemory {
         `You hold no live claim on task "${input.task}". Call tasks to see who holds which claim.`,
       );
     }
-    const released: { claim: string; written: WrittenEvent }[] = [];
+    const released: { claim: string; written: RecordedEvent }[] = [];
     for (const claim of mine) {
       released.push({
         claim: claim.claim,
@@ -215,7 +247,7 @@ export class ProjectMemory {
   async handoff(
     agent: string | undefined,
     input: { task: string; done: string; remaining: string },
-  ): Promise<WrittenEvent> {
+  ): Promise<RecordedEvent> {
     rejectSecrets({ done: input.done, remaining: input.remaining });
     await this.#requireTask(input.task);
     return this.#write(
@@ -225,8 +257,8 @@ export class ProjectMemory {
     );
   }
 
-  /** Opens a work item. Used by tests and by `commons connect`; no MCP tool writes it yet. */
-  async openWorkItem(title: string, goal?: string): Promise<WrittenEvent> {
+  /** Opens a work item. Used by tests; no MCP tool writes it yet. */
+  async openWorkItem(title: string, goal?: string): Promise<RecordedEvent> {
     return this.#write(
       "WorkItemOpened",
       { title, ...(goal === undefined ? {} : { goal }) },
@@ -235,7 +267,7 @@ export class ProjectMemory {
   }
 
   /** Creates a task. Used by tests; no MCP tool writes it yet. */
-  async createTask(title: string, workItem?: string): Promise<WrittenEvent> {
+  async createTask(title: string, workItem?: string): Promise<RecordedEvent> {
     return this.#write(
       "TaskCreated",
       { title, ...(workItem === undefined ? {} : { workItem }) },
@@ -254,10 +286,16 @@ export class ProjectMemory {
     return new Map(rows.map((row) => [String(row.key), String(row.name ?? row.key)]));
   }
 
-  /** What changed since this agent's last brief. The first brief covers everything. */
+  /**
+   * What changed since this agent's last brief, oldest first, at most
+   * `limit` events. The cursor moves past only the events returned, so when
+   * `truncated` is true the next brief continues from there.
+   */
   async brief(agent: string, limit = DEFAULT_ROW_LIMIT) {
     const since = this.#cursors.get(agent);
-    const events = await this.#eventsAfter(since);
+    const page = await this.#eventsAfter(since, limit + 1);
+    const truncated = page.length > limit;
+    const events = page.slice(0, limit);
     const latest = events.at(-1)?.event.hlc ?? since;
     const names = await this.memberNames();
     const hidden = await this.#hidden(events.map((item) => item.id));
@@ -276,7 +314,8 @@ export class ProjectMemory {
     return {
       since: since === undefined ? null : showTime(parseHlc(since).ms),
       counts,
-      changes: limitRows(changes.reverse(), limit),
+      changes: { rows: changes, truncated },
+      ...(truncated ? { next: "More changes are waiting: call brief again." } : {}),
       disagreements,
     };
   }
@@ -462,11 +501,14 @@ export class ProjectMemory {
       throw new ToolError('"entity" must not be blank.');
     }
     const byId = entity !== undefined && EVENT_ID_PATTERN.test(entity);
+    // A name is first narrowed by the JSON text, then checked against the
+    // body's values, so a name such as "task" does not match a field name.
     const rows = await this.#store.run(
       `MATCH (e:${L.event}) WHERE e.hlc >= $since ` +
         "AND ($entity IS NULL OR " +
         (byId ? "e.id = $entity OR e.json CONTAINS $entity" : "toLower(e.json) CONTAINS $entity") +
-        ") RETURN e.id AS id, e.json AS json ORDER BY e.hlc, e.id LIMIT $limit",
+        ") RETURN e.id AS id, e.json AS json ORDER BY e.hlc, e.id" +
+        (byId || entity === undefined ? " LIMIT $limit" : ""),
       {
         // The smallest clock value at that millisecond.
         since: formatHlc({ ms: sinceMs, counter: 0, member: LOWEST_MEMBER_ID }),
@@ -474,10 +516,15 @@ export class ProjectMemory {
         limit: limit + 1,
       },
     );
-    const items = rows.map((row) => ({
-      id: String(row.id),
-      event: JSON.parse(String(row.json)) as Event,
-    }));
+    const named = entity === undefined || byId ? undefined : entity.toLowerCase();
+    const items = rows
+      .map((row) => ({ id: String(row.id), event: JSON.parse(String(row.json)) as Event }))
+      .filter(
+        (item) =>
+          named === undefined ||
+          stringValues(item.event.body).some((value) => value.toLowerCase().includes(named)),
+      )
+      .slice(0, limit + 1);
     const names = await this.memberNames();
     const hidden = await this.#hidden(items.map((item) => item.id));
     const dates = await this.#decisionDates();
@@ -490,9 +537,33 @@ export class ProjectMemory {
     );
   }
 
-  /** One sentence for an event, such as `Recorded a decision: use Stripe invoices`. */
+  /**
+   * One sentence for an event, such as `Recorded a decision: use Stripe
+   * invoices`. It reads only the names and dates the sentence needs.
+   */
   async describe(written: WrittenEvent): Promise<string> {
-    return describeEvent(written.event, await this.memberNames(), await this.#decisionDates());
+    const { event } = written;
+    const names = new Map<string, string>();
+    if (event.kind === "Retracted") {
+      const rows = await this.#store.run(
+        `MATCH (m:${L.member} {key: $key}) RETURN m.name AS name`,
+        { key: event.author },
+      );
+      if (rows[0]?.name !== undefined && rows[0]?.name !== null) {
+        names.set(event.author, String(rows[0].name));
+      }
+    }
+    const dates = new Map<string, number>();
+    if (event.kind === "DecisionMade" && (event.body.supersedes ?? []).length > 0) {
+      const rows = await this.#store.run(
+        `MATCH (d:${L.decision}) WHERE d.id IN $ids AND d.at IS NOT NULL RETURN d.id AS id, d.at AS at`,
+        { ids: event.body.supersedes ?? [] },
+      );
+      for (const row of rows) {
+        dates.set(String(row.id), Number(row.at));
+      }
+    }
+    return describeEvent(event, names, dates);
   }
 
   // ---- Helpers ----
@@ -501,7 +572,7 @@ export class ProjectMemory {
     kind: K,
     body: EventBody<K>,
     agent: string | undefined,
-  ): Promise<WrittenEvent> {
+  ): Promise<RecordedEvent> {
     let written: WrittenEvent;
     try {
       written = await this.#writer.write(kind, body, agent);
@@ -518,13 +589,12 @@ export class ProjectMemory {
       }
       throw error;
     }
-    if (this.#listeners.size > 0) {
-      const description = await this.describe(written);
-      for (const listener of this.#listeners) {
-        listener(written, description);
-      }
+    const description = await this.describe(written);
+    const origin = writeOrigin.getStore();
+    for (const listener of this.#listeners) {
+      listener(written, description, origin);
     }
-    return written;
+    return { ...written, description };
   }
 
   async #requireTask(task: string): Promise<void> {
@@ -568,11 +638,14 @@ export class ProjectMemory {
     return new Map(rows.map((row) => [String(row.id), String(row.hlc)]));
   }
 
-  async #eventsAfter(since: string | undefined): Promise<{ id: string; event: Event }[]> {
+  async #eventsAfter(
+    since: string | undefined,
+    limit: number,
+  ): Promise<{ id: string; event: Event }[]> {
     const rows = await this.#store.run(
       `MATCH (e:${L.event}) WHERE $since IS NULL OR e.hlc > $since ` +
-        "RETURN e.id AS id, e.json AS json ORDER BY e.hlc, e.id",
-      { since: since ?? null },
+        "RETURN e.id AS id, e.json AS json ORDER BY e.hlc, e.id LIMIT $limit",
+      { since: since ?? null, limit },
     );
     return rows.map((row) => ({
       id: String(row.id),
@@ -641,8 +714,10 @@ export function describeEvent(
     }
     case "WorkItemOpened":
       return `Opened work item: ${event.body.title}`;
-    case "WorkItemClosed":
-      return `Closed a work item, moving ${event.body.moves.length} open tasks`;
+    case "WorkItemClosed": {
+      const moved = event.body.moves.length;
+      return `Closed a work item, moving ${moved} open ${moved === 1 ? "task" : "tasks"}`;
+    }
     case "TaskCreated":
       return `Created task: ${event.body.title}`;
     case "TaskStatusChanged":
@@ -716,6 +791,20 @@ function queryWords(query: string): string[] {
     .split(/[^\p{L}\p{N}]+/u)
     .filter((word) => word.length >= 2);
   return [...new Set(words)].slice(0, MAX_LIST_LENGTH);
+}
+
+// Every string inside a value, at any depth.
+function stringValues(value: unknown): string[] {
+  if (typeof value === "string") {
+    return [value];
+  }
+  if (Array.isArray(value)) {
+    return value.flatMap(stringValues);
+  }
+  if (value !== null && typeof value === "object") {
+    return Object.values(value).flatMap(stringValues);
+  }
+  return [];
 }
 
 // How many of the query's words appear in any of the texts.

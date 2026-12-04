@@ -86,7 +86,10 @@ describe("tools", () => {
   it("remember rejects a fact without a source, and a secret", async () => {
     const missing = await call("remember", { text: "No source" });
     expect(missing.isError).toBe(true);
-    expect(missing.text).toContain("source");
+    // The SDK checks the arguments first, and its message names the field.
+    expect(missing.text).toBe(
+      "MCP error -32602: Input validation error: Invalid arguments for tool remember: Invalid input: expected object, received undefined at source",
+    );
     const secret = await call("remember", {
       text: "The key is AKIAABCDEFGHIJKLMNOP",
       source: SOURCE,
@@ -264,6 +267,64 @@ describe("tools", () => {
     expect(handoff.recorded).toBe("Handed off: done Profiled the parser");
   });
 
+  it("brief pages through changes oldest first, so a limit loses nothing", async () => {
+    for (const choice of ["One", "Two", "Three"]) {
+      body(await call("decide", { choice, reason: "r" }));
+    }
+    const seen: string[] = [];
+    for (let page = 0; page < 5; page += 1) {
+      const result = body(await call("brief", { limit: 2 }));
+      seen.push(...result.changes.rows.map((row: { what: string }) => row.what));
+      if (!result.changes.truncated) {
+        break;
+      }
+      expect(result.next).toBe("More changes are waiting: call brief again.");
+    }
+    expect(seen).toEqual([
+      "Added member: Ana",
+      "Recorded a decision: One",
+      "Recorded a decision: Two",
+      "Recorded a decision: Three",
+    ]);
+    expect(body(await call("brief")).changes.rows).toEqual([]);
+  });
+
+  it("decide and handoff refuse secrets, and decide refuses unknown facts", async () => {
+    expect(
+      (await call("decide", { choice: "Use key ghp_" + "a".repeat(36), reason: "r" })).text,
+    ).toBe(
+      '"choice" looks like it contains a GitHub token. Commons never stores secrets: remove it and call again.',
+    );
+    const task = await memory.createTask("Parser speed");
+    expect(
+      (
+        await call("handoff", {
+          task: task.id,
+          done: "Rotated",
+          remaining: "Use sk_live_" + "c".repeat(24),
+        })
+      ).text,
+    ).toBe(
+      '"remaining" looks like it contains a Stripe secret key. Commons never stores secrets: remove it and call again.',
+    );
+    expect(
+      (await call("decide", { choice: "x", reason: "y", based_on: ["d".repeat(64)] })).text,
+    ).toBe(
+      `No fact has id "${"d".repeat(64)}". Call recall with words from that fact to find its id.`,
+    );
+    const fact = body(await call("remember", { text: "Parsing is slow", source: SOURCE }));
+    expect(
+      body(await call("decide", { choice: "Cache", reason: "slow", based_on: [fact.id] })).id,
+    ).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("timeline matches a name against values, not field names", async () => {
+    body(await call("decide", { choice: "Use Stripe", reason: "fast" }));
+    expect(body(await call("timeline", { entity: "reason" })).rows).toEqual([]);
+    expect(body(await call("timeline", { entity: "choice" })).rows).toEqual([]);
+    expect(body(await call("timeline", { entity: "FAST" })).rows).toHaveLength(1);
+  });
+
   it("brief returns what changed since the agent's last brief", async () => {
     body(await call("decide", { choice: "Use Stripe", reason: "fast" }));
     const first = body(await call("brief"));
@@ -313,6 +374,8 @@ describe("resources", () => {
     expect(JSON.parse(String(await read(RESOURCE_URIS.decisions))).rows).toEqual([
       expect.objectContaining({ choice: "Use Stripe", reason: "fast", by: "Ana" }),
     ]);
-    expect(await read(RESOURCE_URIS.rules)).toContain("before touching credentials");
+    expect(await read(RESOURCE_URIS.rules)).toContain(
+      "Agents may not edit, move, or delete credentials",
+    );
   });
 });

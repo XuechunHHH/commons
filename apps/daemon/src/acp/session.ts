@@ -17,8 +17,9 @@ import {
   type Stream,
 } from "@agentclientprotocol/sdk";
 import type { WrittenEvent } from "../event-writer.js";
-import type { ProjectMemory } from "../memory.js";
-import { matchPermissionRule, rulesText } from "../template.js";
+import { MCP_SERVER_VERSION } from "../mcp.js";
+import { MAX_ROW_LIMIT, type ProjectMemory, withOrigin } from "../memory.js";
+import { commandOf, matchPermissionRule, pathsOf, rulesText } from "../template.js";
 import { showTime } from "../time.js";
 import { bestTaskMatch, draftHandoff } from "./plan.js";
 import { type QuestionBroker, YES_NO } from "./questions.js";
@@ -30,7 +31,17 @@ export const OFFERED_CLAIM = "2h";
 /** The client name Commons gives agents. */
 export const ACP_CLIENT_NAME = "commons";
 
-/** Where the person's share choices go until sync exists (LLD-04). */
+/** How many current decisions, work items, and tasks the first prompt lists. */
+export const CONTEXT_LIMITS = { decisions: 10, workItems: 10, tasks: 20 } as const;
+
+/**
+ * Session modes whose names say the agent acts without asking, such as
+ * Claude Code's "bypassPermissions" and "acceptEdits". In those modes the
+ * agent sends fewer permission requests, so template rules see fewer.
+ */
+const AUTO_ACCEPT_MODE = /bypass|accept|auto|yolo|dont.?ask|full.?access|never.?ask/i;
+
+/** Where the person's share choices go until sync exists. */
 export interface ShareOutbox {
   add(eventIds: readonly string[]): Promise<void>;
 }
@@ -42,6 +53,11 @@ export type AgentSessionOptions = {
   cwd: string;
   mcpServer: McpServer;
   outbox: ShareOutbox;
+  /**
+   * The tag this session's MCP connection gives its writes, so the session
+   * counts only its own, not another agent's with the same name.
+   */
+  origin?: string;
   /** The ACP agent: a stdio stream to an adapter process, or an in-process app in tests. */
   target: Stream | AgentApp;
 };
@@ -68,6 +84,7 @@ export class AgentSession {
   /** Memory writes in this session. */
   readonly #written: WrittenEvent[] = [];
   readonly #stopListening: () => void;
+  #modeWarning: string | undefined;
 
   private constructor(options: AgentSessionOptions) {
     this.#options = options;
@@ -82,12 +99,16 @@ export class AgentSession {
           this.#pending.push(this.#offerClaims());
         }
       })
-      .onRequest(methods.client.session.requestPermission, ({ params }) =>
-        this.#answerPermission(params),
+      .onRequest(methods.client.session.requestPermission, ({ params, signal }) =>
+        this.#answerPermission(params, signal),
       );
     this.#connection = app.connect(options.target as Stream);
-    this.#stopListening = options.memory.onWrite((written, description) => {
-      if (written.event.agent !== options.agent) {
+    this.#stopListening = options.memory.onWrite((written, description, origin) => {
+      const mine =
+        options.origin === undefined
+          ? written.event.agent === options.agent
+          : origin === options.origin;
+      if (!mine) {
         return;
       }
       this.#written.push(written);
@@ -102,22 +123,35 @@ export class AgentSession {
     const initialized = await agent.request(methods.agent.initialize, {
       protocolVersion: PROTOCOL_VERSION,
       clientCapabilities: {},
-      clientInfo: { name: ACP_CLIENT_NAME, version: "0.0.0" },
+      clientInfo: { name: ACP_CLIENT_NAME, version: MCP_SERVER_VERSION },
     });
-    const mcp = initialized.agentCapabilities?.mcpCapabilities;
-    if ("type" in options.mcpServer && options.mcpServer.type === "http" && mcp?.http !== true) {
-      throw new AgentSessionError("The agent does not accept HTTP MCP servers.");
+    if (initialized.protocolVersion !== PROTOCOL_VERSION) {
+      session.close();
+      throw new AgentSessionError(
+        `The agent speaks ACP version ${initialized.protocolVersion}, and Commons speaks version ${PROTOCOL_VERSION}.`,
+      );
     }
     const created = await agent.request(methods.agent.session.new, {
       cwd: options.cwd,
       mcpServers: [options.mcpServer],
     });
     session.#sessionId = created.sessionId;
+    const mode = created.modes?.currentModeId;
+    if (mode !== undefined && AUTO_ACCEPT_MODE.test(mode)) {
+      session.#modeWarning =
+        `The agent is in the "${mode}" mode, so it may act without asking. ` +
+        "Template rules apply only to the permission requests it sends.";
+    }
     return session;
   }
 
   get sessionId(): string | undefined {
     return this.#sessionId;
+  }
+
+  /** A warning to show before the first turn, when the agent's mode skips permission requests. */
+  get modeWarning(): string | undefined {
+    return this.#modeWarning;
   }
 
   /** Runs one prompt turn and resolves with the stop reason, after the turn's summary. */
@@ -140,7 +174,12 @@ export class AgentSession {
     }
     await this.#settle();
     this.view.stop(reason);
-    await this.#endOfTurn();
+    // A failure here, such as a handoff the store refuses, must not end the session.
+    try {
+      await withOrigin(this.#options.origin, () => this.#endOfTurn());
+    } catch (error) {
+      this.view.notice(`Could not finish the turn's summary: ${(error as Error).message}`);
+    }
     return reason;
   }
 
@@ -164,11 +203,12 @@ export class AgentSession {
   async context(): Promise<string> {
     const { memory } = this.#options;
     const settings = memory.settings;
-    const decisions = await memory.currentDecisions(10);
-    const work = await memory.work({ limit: 10 });
-    const tasks = await memory.tasks({ limit: 20 });
+    const decisions = await memory.currentDecisions(CONTEXT_LIMITS.decisions);
+    const work = await memory.work({ limit: CONTEXT_LIMITS.workItems });
+    const tasks = await memory.tasks({ limit: CONTEXT_LIMITS.tasks });
+    const server = this.#options.mcpServer.name;
     const lines = [
-      `You are working in the Commons project "${settings.name}". Its memory is the "commons" MCP server.`,
+      `You are working in the Commons project "${settings.name}". Its memory is the "${server}" MCP server.`,
       `Goal: ${settings.goal || "(not set)"}`,
       "",
       "Current decisions:",
@@ -192,7 +232,7 @@ export class AgentSession {
       "Project rules:",
       rulesText(settings.template),
       "",
-      "Use the commons tools: brief for what changed, recall before deciding, remember for facts (with a source), decide for decisions (with a reason), claim before you work on a task, and handoff when you stop.",
+      `Use the ${server} tools: brief for what changed, recall before deciding, remember for facts (with a source), decide for decisions (with a reason), claim before you work on a task, and handoff when you stop.`,
     ];
     return lines.join("\n");
   }
@@ -212,25 +252,40 @@ export class AgentSession {
     }
   }
 
-  async #answerPermission(params: RequestPermissionRequest): Promise<RequestPermissionResponse> {
+  async #answerPermission(
+    params: RequestPermissionRequest,
+    requestSignal: AbortSignal,
+  ): Promise<RequestPermissionResponse> {
     const { toolCall, options } = params;
     const row = this.view.tool(toolCall.toolCallId);
     const title = toolCall.title ?? row?.title ?? "a tool call";
+    const input = toolCall.rawInput ?? row?.input;
+    const paths = [
+      ...(toolCall.locations ?? row?.locations ?? []).map((location) => location.path),
+      ...pathsOf(input),
+    ];
+    const command = commandOf(input);
+    const match = matchPermissionRule(this.#options.memory.settings.template.rules, {
+      kind: toolCall.kind ?? row?.kind,
+      title,
+      paths,
+      input,
+    });
+    // A card a rule matched never offers "allow always", so one click cannot
+    // stop the agent from asking about credentials again.
+    const offered =
+      match === undefined ? options : options.filter((option) => option.kind !== "allow_always");
     const card = {
       id: toolCall.toolCallId,
       title,
-      options: options.map((option) => ({
+      ...(command === undefined ? {} : { command }),
+      ...(paths.length === 0 ? {} : { paths: [...new Set(paths)] }),
+      options: offered.map((option) => ({
         id: option.optionId,
         name: option.name,
         kind: option.kind,
       })),
     };
-    const match = matchPermissionRule(this.#options.memory.settings.template.rules, {
-      kind: toolCall.kind ?? row?.kind,
-      title,
-      paths: (toolCall.locations ?? row?.locations ?? []).map((location) => location.path),
-      input: toolCall.rawInput,
-    });
     if (match?.answer === "reject") {
       // Prefer reject_once, so a rule never makes the agent refuse a tool for good.
       const option =
@@ -242,19 +297,26 @@ export class AgentSession {
           answer: { optionId: option.optionId, by: "rule", rule: match.rule.id },
         });
         this.view.notice(
-          `The "${match.rule.id}" rule rejected: ${title}. ${match.rule.text} If you want it done, do it yourself or tell the agent.`,
+          `The "${match.rule.id}" rule rejected: ${title}. ${match.rule.text} If you want it done, make the change yourself.`,
         );
         return { outcome: { outcome: "selected", optionId: option.optionId } };
       }
     }
     this.view.permission(card);
+    // The question closes if the turn ends, or the agent withdraws the request.
+    const signals = [requestSignal, ...(this.#turn === undefined ? [] : [this.#turn.signal])];
+    const details = [
+      ...(command === undefined ? [] : [`\n  Command: ${command}`]),
+      ...(card.paths === undefined ? [] : [`\n  Files: ${card.paths.join(", ")}`]),
+      ...(match === undefined ? [] : [`\n  Rule: ${match.rule.text}`]),
+    ].join("");
     const choice = await this.#options.questions.ask(
       {
         id: `permission-${toolCall.toolCallId}`,
-        text: `${this.#options.agent} asks to run: ${title}${match === undefined ? "" : ` (rule: ${match.rule.text})`}`,
-        choices: options.map((option) => ({ id: option.optionId, label: option.name })),
+        text: `${this.#options.agent} asks to run: ${title}${details}`,
+        choices: offered.map((option) => ({ id: option.optionId, label: option.name })),
       },
-      this.#turn?.signal,
+      AbortSignal.any(signals),
     );
     if (choice === undefined) {
       this.view.permission({ ...card, answer: { optionId: null, by: "cancelled" } });
@@ -272,10 +334,13 @@ export class AgentSession {
     if (steps.length === 0) {
       return;
     }
-    const { memory, questions } = this.#options;
-    const open = (await memory.tasks({ status: "open", limit: 100 })).rows;
+    // Marked before any await, so a plan update that arrives meanwhile does not offer them again.
     for (const step of steps) {
       this.#offeredSteps.add(step.content);
+    }
+    const { memory, questions } = this.#options;
+    const open = (await memory.tasks({ status: "open", limit: MAX_ROW_LIMIT })).rows;
+    for (const step of steps) {
       const task = bestTaskMatch(
         step.content,
         open.filter((candidate) => !this.#offeredTasks.has(candidate.id)),
@@ -295,10 +360,9 @@ export class AgentSession {
         choices: YES_NO,
       });
       if (answer === "yes") {
-        const claimed = await memory.claim(this.#options.agent, {
-          task: task.id,
-          until: OFFERED_CLAIM,
-        });
+        const claimed = await withOrigin(this.#options.origin, () =>
+          memory.claim(this.#options.agent, { task: task.id, until: OFFERED_CLAIM }),
+        );
         if (claimed.event.kind === "Claimed") {
           this.view.notice(`Claimed "${task.title}" until ${showTime(claimed.event.body.until)}.`);
         }
@@ -313,7 +377,7 @@ export class AgentSession {
     if (draft !== undefined) {
       let task = this.claimedTasks.at(-1);
       if (task === undefined) {
-        const open = (await memory.tasks({ status: "open", limit: 100 })).rows;
+        const open = (await memory.tasks({ status: "open", limit: MAX_ROW_LIMIT })).rows;
         const steps = this.view.state.plan.filter((entry) => entry.status !== "completed");
         for (const step of steps) {
           const match = bestTaskMatch(step.content, open);
@@ -340,20 +404,51 @@ export class AgentSession {
     await this.#digest();
   }
 
-  // "I learned 3 things, made 1 decision, finished 1 task. Share them with the project?"
+  // "I learned 3 things, made 1 decision, finished 1 task. Share these 5 items with the project?"
+  // The question names every kind of item it would share.
   async #digest(): Promise<void> {
     const written = this.#written.splice(0);
-    const facts = written.filter((item) => item.event.kind === "FactAdded").length;
-    const decisions = written.filter((item) => item.event.kind === "DecisionMade").length;
-    const tasksFinished = written.filter(
-      (item) => item.event.kind === "TaskStatusChanged" && item.event.body.status === "done",
-    ).length;
     if (written.length === 0) {
       return;
     }
+    const count = (test: (item: WrittenEvent) => boolean) => written.filter(test).length;
+    const facts = count((item) => item.event.kind === "FactAdded");
+    const decisions = count((item) => item.event.kind === "DecisionMade");
+    const tasksFinished = count(
+      (item) => item.event.kind === "TaskStatusChanged" && item.event.body.status === "done",
+    );
+    const parts = [
+      `learned ${plural(facts, "thing")}`,
+      `made ${plural(decisions, "decision")}`,
+      `finished ${plural(tasksFinished, "task")}`,
+    ];
+    const others: [string, number][] = [
+      ["claimed", count((item) => item.event.kind === "Claimed")],
+      ["released", count((item) => item.event.kind === "Released")],
+    ];
+    for (const [verb, number] of others) {
+      if (number > 0) {
+        parts.push(`${verb} ${plural(number, "task")}`);
+      }
+    }
+    const handoffs = count((item) => item.event.kind === "HandedOff");
+    if (handoffs > 0) {
+      parts.push(`wrote ${plural(handoffs, "handoff")}`);
+    }
+    const rest =
+      written.length -
+      facts -
+      decisions -
+      tasksFinished -
+      handoffs -
+      others.reduce((sum, [, number]) => sum + number, 0);
+    if (rest > 0) {
+      parts.push(`recorded ${plural(rest, "other item")}`);
+    }
+    const last = parts.pop();
     const text =
-      `I learned ${plural(facts, "thing")}, made ${plural(decisions, "decision")}, ` +
-      `finished ${plural(tasksFinished, "task")}. Share them with the project?`;
+      `I ${parts.join(", ")}, and ${last}. ` +
+      `Share ${written.length === 1 ? "it" : `these ${written.length} items`} with the project?`;
     this.view.emit({ type: "digest", facts, decisions, tasksFinished, text });
     const { questions, outbox } = this.#options;
     const answer = await questions.ask({
@@ -366,7 +461,7 @@ export class AgentSession {
     });
     if (answer === "share") {
       await outbox.add(written.map((item) => item.id));
-      this.view.notice("Queued to share. They stay on this device until sync arrives (LLD-04).");
+      this.view.notice("Queued to share. Nothing leaves this device until sync is available.");
     }
   }
 }

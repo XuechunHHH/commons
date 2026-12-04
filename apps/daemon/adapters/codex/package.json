@@ -1,0 +1,8 @@
+{
+  "name": "commons-adapter-codex",
+  "private": true,
+  "description": "The pinned ACP adapter that commons run codex installs into ~/.commons/adapters.",
+  "dependencies": {
+    "@agentclientprotocol/codex-acp": "2.13.0"
+  }
+}

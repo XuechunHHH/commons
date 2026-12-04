@@ -1,14 +1,31 @@
 // A stand-in ACP adapter for the CLI test. It starts the MCP servers that
-// session/new names, the way a real agent does, records a decision through
-// the Commons tools on the first prompt, asks permission to edit .env, and
-// ends the turn.
+// session/new names, the way a real agent does. FAKE_ADAPTER_MODE picks the
+// turn:
+// - "decide" (the default): records a decision through the Commons tools,
+//   asks permission to edit .env, and ends the turn.
+// - "wait": says "turn started", then waits for session/cancel
+//   and ends the turn as cancelled.
+// FAKE_ADAPTER_PIDFILE, if set, gets this process's pid.
 
+import { writeFileSync } from "node:fs";
 import { Readable, Writable } from "node:stream";
 import { agent, methods, ndJsonStream } from "@agentclientprotocol/sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 let mcp;
+let cancelTurn;
+const mode = process.env.FAKE_ADAPTER_MODE ?? "decide";
+if (process.env.FAKE_ADAPTER_PIDFILE !== undefined) {
+  writeFileSync(process.env.FAKE_ADAPTER_PIDFILE, String(process.pid));
+}
+// The terminal's Ctrl-C must reach Commons only: this process ignores SIGINT,
+// so the test fails if Commons does not cancel through session/cancel.
+process.on("SIGINT", () => {
+  if (process.env.FAKE_ADAPTER_PIDFILE !== undefined) {
+    writeFileSync(`${process.env.FAKE_ADAPTER_PIDFILE}.sigint`, "got SIGINT");
+  }
+});
 
 agent({ name: "fake-adapter" })
   .onRequest(methods.agent.initialize, () => ({
@@ -31,9 +48,20 @@ agent({ name: "fake-adapter" })
     );
     return { sessionId: "fake-session" };
   })
+  .onNotification(methods.agent.session.cancel, () => cancelTurn?.())
   .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
     const send = (update) =>
       client.notify(methods.client.session.update, { sessionId: params.sessionId, update });
+    if (mode === "wait") {
+      await send({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "turn started" },
+      });
+      await new Promise((resolve) => {
+        cancelTurn = resolve;
+      });
+      return { stopReason: "cancelled" };
+    }
     await send({
       sessionUpdate: "tool_call",
       toolCallId: "decide-1",

@@ -6,7 +6,13 @@ import { DEFAULT_FACT_SCOPE, FACT_SCOPES, SOURCE_KINDS, TASK_STATUSES } from "@c
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { DEFAULT_ROW_LIMIT, MAX_ROW_LIMIT, type ProjectMemory, ToolError } from "./memory.js";
+import {
+  DEFAULT_ROW_LIMIT,
+  MAX_ROW_LIMIT,
+  type ProjectMemory,
+  ToolError,
+  withOrigin,
+} from "./memory.js";
 import { rulesText } from "./template.js";
 
 /** The MCP server name agents see, so Claude Code names tools `mcp__commons__<tool>`. */
@@ -14,6 +20,9 @@ export const MCP_SERVER_NAME = "commons";
 
 /** The server version reported to agents. */
 export const MCP_SERVER_VERSION = "0.0.0";
+
+/** The brief cursor of agents started without --agent. They share it. */
+export const UNNAMED_AGENT = "unnamed";
 
 /** Every tool the server registers. */
 export const TOOL_NAMES = [
@@ -51,9 +60,11 @@ const time = z
 /** Builds an MCP server for one agent over a project's memory. */
 export function createMcpServer(
   memory: ProjectMemory,
-  options: { agent?: string } = {},
+  options: { agent?: string; origin?: string } = {},
 ): McpServer {
   const agent = options.agent;
+  // Every write from this connection is tagged with its origin.
+  const run = (work: () => Promise<unknown>) => runTool(() => withOrigin(options.origin, work));
   const server = new McpServer(
     { name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION },
     {
@@ -73,7 +84,7 @@ export function createMcpServer(
       inputSchema: { limit },
       annotations: { readOnlyHint: false, idempotentHint: false },
     },
-    (args) => run(() => memory.brief(agent ?? "unnamed", args.limit)),
+    (args) => run(() => memory.brief(agent ?? UNNAMED_AGENT, args.limit)),
   );
 
   server.registerTool(
@@ -125,7 +136,7 @@ export function createMcpServer(
         });
         return {
           id: written.id,
-          recorded: await memory.describe(written),
+          recorded: written.description,
           scope: args.scope ?? DEFAULT_FACT_SCOPE,
         };
       }),
@@ -158,7 +169,7 @@ export function createMcpServer(
               }),
           ...(args.based_on === undefined ? {} : { basedOn: args.based_on }),
         });
-        return { id: written.id, recorded: await memory.describe(written) };
+        return { id: written.id, recorded: written.description };
       }),
   );
 
@@ -229,7 +240,7 @@ export function createMcpServer(
     (args) =>
       run(async () => {
         const written = await memory.claim(agent, { task: args.task, until: args.until });
-        return { claim: written.id, recorded: await memory.describe(written) };
+        return { claim: written.id, recorded: written.description };
       }),
   );
 
@@ -259,7 +270,7 @@ export function createMcpServer(
     (args) =>
       run(async () => {
         const written = await memory.handoff(agent, args);
-        return { id: written.id, recorded: await memory.describe(written) };
+        return { id: written.id, recorded: written.description };
       }),
   );
 
@@ -331,7 +342,7 @@ export function createMcpServer(
 
 // Runs a tool and turns its value or ToolError into an MCP result. Other
 // errors are reported without their details, which could hold project data.
-async function run(work: () => Promise<unknown>): Promise<CallToolResult> {
+async function runTool(work: () => Promise<unknown>): Promise<CallToolResult> {
   try {
     const value = await work();
     return { content: [{ type: "text", text: JSON.stringify(value) }] };

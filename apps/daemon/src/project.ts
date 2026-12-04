@@ -65,7 +65,9 @@ export async function loadProjectSettings(
   }
   const parsed = settingsSchema.safeParse(value);
   if (!parsed.success) {
-    throw new ProjectError(`${home.projectFile(project)} is not valid project settings.`);
+    const issue = parsed.error.issues[0];
+    const where = issue === undefined ? "" : ` ${issue.path.join(".")}: ${issue.message}.`;
+    throw new ProjectError(`${home.projectFile(project)} is not valid project settings.${where}`);
   }
   return parsed.data;
 }

@@ -228,7 +228,7 @@ describe("AgentSession", () => {
     expect(text).toContain("Goal: Move invoicing to Stripe by January");
     expect(text).toContain("- Use Stripe invoices (2026-12-04, Ana): PDFs took 4 days");
     expect(text).toContain("  - task: Parser speed (todo)");
-    expect(text).toContain("before touching credentials");
+    expect(text).toContain("Agents may not edit, move, or delete credentials");
     expect(text.endsWith("---\n\nMake the parser faster")).toBe(true);
     await session.prompt("Now the benchmark");
     expect(record.prompts[1]?.prompt).toEqual([{ type: "text", text: "Now the benchmark" }]);
@@ -308,7 +308,7 @@ describe("AgentSession", () => {
     expect(handoffs).toHaveLength(1);
     const digest = answerer.asked.find((question) => question.id.startsWith("share"));
     expect(digest?.text).toBe(
-      "I learned 0 things, made 1 decision, finished 0 tasks. Share them with the project?",
+      "I learned 0 things, made 1 decision, finished 0 tasks, claimed 1 task, and wrote 1 handoff. Share these 3 items with the project?",
     );
     expect(shared).toHaveLength(3);
     expect(output).toContain(
@@ -325,7 +325,7 @@ describe("AgentSession", () => {
     expect(output).toContain("  ok  [read] Read parser.ts  /repo/src/parser.ts:10\n");
     expect(output).toContain("  ERR [execute] npm test\n");
     expect(output).toContain("        /repo/src/parser.ts: +2 -1\n");
-    expect(output).toContain("  ok  [memory] mcp__commons__decide\n");
+    expect(output).toContain("  ok  [memory] commons decide\n");
     expect(output).toContain("  Memory: Recorded a decision: Cache parsed tokens\n");
     expect(output).toContain("Parser is faster.\n");
     expect(output).toContain("  Turn ended: end turn\n");
