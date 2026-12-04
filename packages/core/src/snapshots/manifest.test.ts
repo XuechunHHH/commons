@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { canonicalJson } from "../canonical.js";
+import { CryptoVerifyError, cryptoPrimitives, projectSubkey } from "../crypto/index.js";
 import { memoryStorage } from "../storage/memory.js";
 import { headKey, idsKey, manifestKey } from "../storage/storage.js";
 import { TEST_EPOCH_MS, TEST_PROJECT } from "../test-support.js";
@@ -10,9 +11,12 @@ import {
   encodeManifest,
   HOUR_MS,
   hourOf,
+  ID_LIST_SEALING_TAG,
+  ID_LIST_VERSION,
   listDevices,
   loadEventIds,
   loadManifest,
+  MANIFEST_SEALING_TAG,
   type Manifest,
   manifestHash,
   manifestSigningBytes,
@@ -376,6 +380,70 @@ describe("the chain check fails on any change", () => {
       await plant(history, { at, count: 7 });
       await expect(verify(history)).rejects.toThrow(/sealed hour and count are not valid/);
     }
+  });
+});
+
+describe("per-purpose subkeys", () => {
+  // Each sealed part opens only with its own subkey of the project key: not
+  // with the project key itself, and not with another purpose's subkey.
+  it("seal a manifest's hour and count with the snapshotFields subkey", async () => {
+    const history = await writeHistory();
+    const crypto = await cryptoPrimitives();
+    const projectKey = history.keys.current.key;
+    const manifest = history.chain[0]?.manifest as Manifest;
+    const { v, project, hash, root, prev, device, epoch, keyId } = manifest;
+    const context = {
+      tag: MANIFEST_SEALING_TAG,
+      fields: [UTF8.encode(canonicalJson({ v, project, hash, root, prev, device, epoch, keyId }))],
+    };
+    const sealed = crypto.fromBase64Url(manifest.sealed);
+    const opened = crypto.open(sealed, context, await projectSubkey(projectKey, "snapshotFields"));
+    expect(JSON.parse(new TextDecoder().decode(opened))).toEqual({
+      at: history.chain[0]?.at,
+      count: history.chain[0]?.count,
+    });
+    expect(() => crypto.open(sealed, context, projectKey)).toThrow(CryptoVerifyError);
+    const other = await projectSubkey(projectKey, "snapshotIdList");
+    expect(() => crypto.open(sealed, context, other)).toThrow(CryptoVerifyError);
+  });
+
+  it("seal an ID list with the snapshotIdList subkey", async () => {
+    const history = await writeHistory();
+    const crypto = await cryptoPrimitives();
+    const projectKey = history.keys.current.key;
+    const manifest = history.chain[0]?.manifest as Manifest;
+    const stored = (await history.storage.get(idsKey(manifest.root))) as Uint8Array;
+    const wrapper = JSON.parse(new TextDecoder().decode(stored)) as {
+      v: number;
+      epoch: number;
+      keyId: string;
+      sealed: string;
+    };
+    expect(wrapper.v).toBe(ID_LIST_VERSION);
+    const context = {
+      tag: ID_LIST_SEALING_TAG,
+      fields: [
+        UTF8.encode(
+          canonicalJson({
+            v: ID_LIST_VERSION,
+            project: TEST_PROJECT,
+            root: manifest.root,
+            epoch: wrapper.epoch,
+            keyId: wrapper.keyId,
+          }),
+        ),
+      ],
+    };
+    const sealed = crypto.fromBase64Url(wrapper.sealed);
+    const ids = JSON.parse(
+      new TextDecoder().decode(
+        crypto.open(sealed, context, await projectSubkey(projectKey, "snapshotIdList")),
+      ),
+    );
+    expect(ids).toHaveLength(history.chain[0]?.count as number);
+    expect(() => crypto.open(sealed, context, projectKey)).toThrow(CryptoVerifyError);
+    const other = await projectSubkey(projectKey, "snapshotFields");
+    expect(() => crypto.open(sealed, context, other)).toThrow(CryptoVerifyError);
   });
 });
 
