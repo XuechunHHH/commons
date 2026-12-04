@@ -106,6 +106,7 @@ export {
   parseKeyRotation,
   type RotatedProjectKey,
   type RotateProjectKeyInput,
+  type RotationContext,
   type RotationRecipient,
   rotateProjectKey,
   type SealedProjectKey,

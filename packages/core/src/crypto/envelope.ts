@@ -255,7 +255,16 @@ export interface OpenEnvelopeInput {
     epoch: number,
   ) => SignerKind | false | Promise<SignerKind | false>;
   /** Whether the decrypted event is a `MemberAdded`, the only kind an invite key may sign. */
-  readonly isMemberAdded: (eventBytes: Uint8Array) => boolean | Promise<boolean>;
+  /**
+   * Whether the decrypted event is a `MemberAdded` that adds `author` itself:
+   * the only event an invite key may sign. The caller must check that the
+   * event's member is `author`, so the invite cannot add or speak for anyone
+   * else. Called only for invite-signed envelopes.
+   */
+  readonly isMemberAdded: (
+    eventBytes: Uint8Array,
+    signer: { readonly author: string; readonly device: string; readonly epoch: number },
+  ) => boolean | Promise<boolean>;
   /**
    * Recomputes the event ID from the canonical event bytes. Supplied by
    * LLD-02. It must be a collision-resistant hash of all of `eventBytes`:
@@ -356,9 +365,10 @@ export async function openEnvelope(input: OpenEnvelopeInput): Promise<OpenedEnve
     sodium.memzero(eventBytes);
     throw new CryptoVerifyError("event ID does not match the decrypted event");
   }
-  if (via === "invite" && !(await input.isMemberAdded(eventBytes))) {
+  const signer = { author: envelope.author, device: envelope.device, epoch: envelope.epoch };
+  if (via === "invite" && !(await input.isMemberAdded(eventBytes, signer))) {
     sodium.memzero(eventBytes);
-    throw new CryptoVerifyError("an invite key may sign only MemberAdded");
+    throw new CryptoVerifyError("an invite key may sign only a MemberAdded for its author");
   }
   return {
     eventBytes,

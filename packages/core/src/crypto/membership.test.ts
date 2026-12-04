@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CryptoFormatError, CryptoVerifyError, toBase64Url } from "./bytes.js";
+import { canonicalBytes } from "./canonical.js";
 import {
   newMember,
   newProject,
@@ -7,8 +8,9 @@ import {
   sealTestEvent,
   type TestMember,
   type TestProject,
+  testEventId,
 } from "./crypto.test-support.js";
-import { envelopeHash, parseEnvelope } from "./envelope.js";
+import { envelopeHash, parseEnvelope, sealEnvelope, sealEnvelopeWith } from "./envelope.js";
 import {
   createInvite,
   DEFAULT_INVITE_TTL_MS,
@@ -32,6 +34,7 @@ import {
   openRotatedProjectKey,
   rotateProjectKey,
   rotationDigest,
+  sealedKeyPayload,
   verifyKeyRotation,
 } from "./rotation.js";
 import { getSodium } from "./sodium.js";
@@ -171,7 +174,9 @@ describe("relay manifest", () => {
       [
         "admins",
         "devices",
+        "epoch",
         "invites",
+        "keyId",
         "prev",
         "project",
         "seed",
@@ -491,6 +496,23 @@ describe("invites", () => {
 });
 
 describe("removing a member and rotating keys", () => {
+  /** Removes `removed` from `p`'s first manifest by rotating, signed by `signer`. */
+  async function remove(p: TestProject, keep: TestMember[], signer: TestMember) {
+    return rotateProjectKey({
+      previous: p.genesis,
+      contents: {
+        admins: p.genesis.admins.filter((admin) => keep.some((m) => m.deviceId === admin)),
+        devices: keep.map((member) => member.deviceId),
+        invites: [],
+      },
+      recipients: keep.map((member) => ({
+        device: member.deviceId,
+        boxPublicKey: member.keys.box.publicKey,
+      })),
+      signer: signer.keys.sign,
+    });
+  }
+
   it("a removed member cannot decrypt events of the new epoch; the others can", async () => {
     const ana = await newMember();
     const bob = await newMember();
@@ -498,24 +520,21 @@ describe("removing a member and rotating keys", () => {
     const p = await newProject(ana, [bob, cy]);
     const before = await sealTestEvent(p, 0, ana.memberId, ana.keys.sign, { n: "before" });
 
-    const { rotation, projectKey } = await rotateProjectKey({
-      project: p.project,
-      epoch: 1,
-      recipients: [
-        { device: bob.deviceId, boxPublicKey: bob.keys.box.publicKey },
-        { device: ana.deviceId, boxPublicKey: ana.keys.box.publicKey },
-      ],
-      signer: ana.keys.sign,
-    });
+    const { manifest, rotation, projectKey } = await remove(p, [ana, bob], ana);
+    expect(manifest.epoch).toBe(1);
+    expect(manifest.keyId).toBe(rotation.keyId);
+    expect(rotation.manifest).toBe(await manifestHash(manifest));
+    const gate = await RelayGate.create(p.project, p.genesis);
+    await gate.update(manifest);
     p.keys.set(1, projectKey);
     p.registry.removeDevice(cy.deviceId, 1);
     const after = await sealTestEvent(p, 1, ana.memberId, ana.keys.sign, { n: "after" });
     expect(after.envelope.keyId).toBe(rotation.keyId);
 
+    const context = { previous: p.genesis, manifest };
     const bobsKey = await openRotatedProjectKey({
       rotation,
-      project: p.project,
-      admins: p.genesis.admins,
+      ...context,
       device: bob.deviceId,
       boxKeys: bob.keys.box,
     });
@@ -524,13 +543,7 @@ describe("removing a member and rotating keys", () => {
     expect(opened.eventBytes).toEqual(after.eventBytes);
 
     await expect(
-      openRotatedProjectKey({
-        rotation,
-        project: p.project,
-        admins: p.genesis.admins,
-        device: cy.deviceId,
-        boxKeys: cy.keys.box,
-      }),
+      openRotatedProjectKey({ rotation, ...context, device: cy.deviceId, boxKeys: cy.keys.box }),
     ).rejects.toThrow("no key was sealed to this device");
     // Cy keeps the old epoch key: old events still open, new ones do not.
     const cyView = { ...p, keys: new Map([[0, p.keys.get(0) as Uint8Array]]) };
@@ -545,80 +558,111 @@ describe("removing a member and rotating keys", () => {
     const bob = await newMember();
     const p = await newProject(ana, [bob]);
     // Bob is a member but not an admin; a removed member or outsider is the same.
-    const { rotation } = await rotateProjectKey({
-      project: p.project,
-      epoch: 1,
-      recipients: [{ device: ana.deviceId, boxPublicKey: ana.keys.box.publicKey }],
-      signer: bob.keys.sign,
-    });
+    const byBob = await remove(p, [ana, bob], bob);
     await expect(
       openRotatedProjectKey({
-        rotation,
-        project: p.project,
-        admins: p.genesis.admins,
+        rotation: byBob.rotation,
+        previous: p.genesis,
+        manifest: byBob.manifest,
         device: ana.deviceId,
         boxKeys: ana.keys.box,
       }),
-    ).rejects.toThrow("rotation is not signed by an admin");
-    const claimsAna = { ...rotation, signer: ana.deviceId };
-    await expect(verifyKeyRotation(claimsAna, p.project, p.genesis.admins)).rejects.toThrow(
-      "rotation signature does not verify",
+    ).rejects.toThrow("not signed by an admin of the previous one");
+  });
+
+  it("refuses a second rotation to the same epoch, even by an admin being removed", async () => {
+    const alice = await newMember();
+    const mallory = await newMember();
+    const { project, genesis } = await createProject(
+      {
+        admins: [alice.deviceId, mallory.deviceId],
+        devices: [alice.deviceId, mallory.deviceId],
+        invites: [],
+      },
+      alice.keys.sign,
+    );
+    const p = { ...(await newProject(alice)), project, genesis };
+    const real = await remove(p, [alice], alice);
+    const evil = await remove(p, [alice, mallory], mallory);
+    const gate = await RelayGate.create(project, genesis);
+    await gate.update(real.manifest);
+    // The relay holds one manifest per version, so only the real rotation matches it.
+    await expect(gate.update(evil.manifest)).rejects.toBeInstanceOf(CryptoVerifyError);
+    const context = { previous: genesis, manifest: gate.manifest };
+    await expect(verifyKeyRotation(real.rotation, context)).resolves.toBeDefined();
+    await expect(verifyKeyRotation(evil.rotation, context)).rejects.toThrow(
+      "not signed by the admin who signed its manifest",
     );
   });
 
-  it("refuses a sealed key moved to another device's slot or a changed epoch", async () => {
+  it("refuses a rotation that does not match its manifest", async () => {
     const ana = await newMember();
     const bob = await newMember();
     const p = await newProject(ana, [bob]);
-    const { rotation } = await rotateProjectKey({
-      project: p.project,
-      epoch: 2,
-      recipients: [
-        { device: ana.deviceId, boxPublicKey: ana.keys.box.publicKey },
-        { device: bob.deviceId, boxPublicKey: bob.keys.box.publicKey },
-      ],
-      signer: ana.keys.sign,
+    const { manifest, rotation } = await remove(p, [ana, bob], ana);
+    const context = { previous: p.genesis, manifest };
+    const sodium = await getSodium();
+    const resign = async (changed: typeof rotation) => ({
+      ...changed,
+      sig: await toBase64Url(
+        sodium.crypto_sign_detached(await rotationDigest(changed), ana.keys.sign.secretKey),
+      ),
     });
+    await expect(verifyKeyRotation({ ...rotation, epoch: 2 }, context)).rejects.toThrow(
+      "does not match the manifest",
+    );
     await expect(
-      verifyKeyRotation({ ...rotation, epoch: 3 }, p.project, p.genesis.admins),
-    ).rejects.toThrow("rotation signature does not verify");
+      verifyKeyRotation(await resign({ ...rotation, keyId: rotation.manifest }), context),
+    ).rejects.toThrow("does not match the manifest");
+    const oneBox = { ...rotation, sealedKeys: rotation.sealedKeys.slice(0, 1) };
+    await expect(verifyKeyRotation(await resign(oneBox), context)).rejects.toThrow(
+      "exactly the manifest's devices",
+    );
+    // Recipients must be exactly the next manifest's devices.
+    await expect(
+      rotateProjectKey({
+        previous: p.genesis,
+        contents: { admins: [ana.deviceId], devices: [ana.deviceId], invites: [] },
+        recipients: [{ device: bob.deviceId, boxPublicKey: bob.keys.box.publicKey }],
+        signer: ana.keys.sign,
+      }),
+    ).rejects.toThrow("exactly the next manifest's devices");
   });
 
-  it("gives two rotations to the same epoch different key IDs", async () => {
+  it("refuses a box whose payload names another device, epoch, or key ID", async () => {
+    const sodium = await getSodium();
     const ana = await newMember();
     const p = await newProject(ana);
-    const rotate = () =>
-      rotateProjectKey({
-        project: p.project,
-        epoch: 1,
-        recipients: [{ device: ana.deviceId, boxPublicKey: ana.keys.box.publicKey }],
-        signer: ana.keys.sign,
-      });
-    const [a, b] = [await rotate(), await rotate()];
-    expect(a.rotation.keyId).not.toBe(b.rotation.keyId);
-    // An event sealed under one key names it, so a reader holding both picks the right one.
-    p.keys.set(1, b.projectKey);
-    const sealed = await sealTestEvent(p, 1, ana.memberId, ana.keys.sign, { n: "b" });
-    const both = new Map([
-      [a.rotation.keyId, a.projectKey],
-      [b.rotation.keyId, b.projectKey],
-    ]);
-    const opened = await openTestEvent(p, sealed.envelope, sealed.keyRecord, {
-      projectKeyFor: (_epoch, keyId) => both.get(keyId),
-    });
-    expect(opened.keyId).toBe(b.rotation.keyId);
+    const { manifest, rotation, projectKey } = await remove(p, [ana], ana);
+    const context = { previous: p.genesis, manifest };
+    const other = await newMember();
+    const payloads = [
+      await sealedKeyPayload(p.project, 1, rotation.keyId, other.deviceId, projectKey),
+      await sealedKeyPayload(p.project, 2, rotation.keyId, ana.deviceId, projectKey),
+      await sealedKeyPayload(p.project, 1, rotation.manifest, ana.deviceId, projectKey),
+      // Right labels, but a key that does not hash to the key ID.
+      await sealedKeyPayload(p.project, 1, rotation.keyId, ana.deviceId, new Uint8Array(32)),
+    ];
+    for (const payload of payloads) {
+      const sealed = await toBase64Url(sodium.crypto_box_seal(payload, ana.keys.box.publicKey));
+      const body = { ...rotation, sealedKeys: [{ device: ana.deviceId, sealed }] };
+      const sig = sodium.crypto_sign_detached(await rotationDigest(body), ana.keys.sign.secretKey);
+      await expect(
+        openRotatedProjectKey({
+          rotation: { ...body, sig: await toBase64Url(sig) },
+          ...context,
+          device: ana.deviceId,
+          boxKeys: ana.keys.box,
+        }),
+      ).rejects.toThrow(/does not match the rotation|does not have the rotation's key ID/);
+    }
   });
 
   it("turns a garbage sealed box from an admin into a verify error", async () => {
     const sodium = await getSodium();
     const ana = await newMember();
     const p = await newProject(ana);
-    const { rotation } = await rotateProjectKey({
-      project: p.project,
-      epoch: 1,
-      recipients: [{ device: ana.deviceId, boxPublicKey: ana.keys.box.publicKey }],
-      signer: ana.keys.sign,
-    });
+    const { manifest, rotation } = await remove(p, [ana], ana);
     for (const payload of ["not json at all", new Uint8Array([0xff, 0xfe, 0x00, 0x41])]) {
       const sealed = await toBase64Url(sodium.crypto_box_seal(payload, ana.keys.box.publicKey));
       const body = { ...rotation, sealedKeys: [{ device: ana.deviceId, sealed }] };
@@ -626,13 +670,26 @@ describe("removing a member and rotating keys", () => {
       await expect(
         openRotatedProjectKey({
           rotation: { ...body, sig: await toBase64Url(sig) },
-          project: p.project,
-          admins: p.genesis.admins,
+          previous: p.genesis,
+          manifest,
           device: ana.deviceId,
           boxKeys: ana.keys.box,
         }),
-      ).rejects.toBeInstanceOf(CryptoVerifyError);
+      ).rejects.toThrow("sealed project key does not open");
     }
+  });
+
+  it("keeps the epoch and key ID in ordinary manifests, and refuses a manifest that changes them", async () => {
+    const ana = await newMember();
+    const p = await newProject(ana);
+    const v2 = await next(p.genesis, ana, {});
+    expect([v2.epoch, v2.keyId]).toEqual([0, null]);
+    const { manifest } = await remove(p, [ana], ana);
+    const v3 = await next(manifest, ana, {});
+    expect([v3.epoch, v3.keyId]).toEqual([1, manifest.keyId]);
+    await expect(verifyManifest({ ...v3, epoch: 2 }, manifest)).rejects.toBeInstanceOf(
+      CryptoVerifyError,
+    );
   });
 });
 
@@ -646,7 +703,7 @@ describe("retraction", () => {
     const hashBefore = await envelopeHash(sealed.envelope);
     const stored = await parseEnvelope(JSON.parse(JSON.stringify(sealed.envelope)));
     const openStored = async () =>
-      openTestEvent(p, stored, await keyRecords.get(stored.eventId), {
+      openTestEvent(p, stored, await keyRecords.get(stored), {
         isRetracted: (eventId) => keyRecords.isRetracted(eventId),
       });
     await expect(openStored()).resolves.toBeDefined();
@@ -656,12 +713,12 @@ describe("retraction", () => {
       { deleteEvent: (eventId) => void plaintexts.delete(eventId) },
     ]);
 
-    expect(await keyRecords.get(sealed.envelope.eventId)).toBeUndefined();
+    expect(await keyRecords.get(sealed.envelope)).toBeUndefined();
     expect(plaintexts.size).toBe(0);
     expect(await envelopeHash(stored)).toBe(hashBefore);
     await expect(openStored()).rejects.toThrow("event was retracted");
     // Without the tombstone check, there is still nothing to decrypt with.
-    await expect(openTestEvent(p, stored, await keyRecords.get(stored.eventId))).rejects.toThrow(
+    await expect(openTestEvent(p, stored, await keyRecords.get(stored))).rejects.toThrow(
       "key record must be an object",
     );
   });
@@ -673,25 +730,78 @@ describe("retraction", () => {
     await keyRecords.put(sealed.keyRecord, sealed.envelope);
     await retractEvent(sealed.envelope.eventId, [keyRecords]);
     expect(await keyRecords.put(sealed.keyRecord, sealed.envelope)).toBe(false);
-    expect(await keyRecords.get(sealed.envelope.eventId)).toBeUndefined();
+    expect(await keyRecords.get(sealed.envelope)).toBeUndefined();
     expect(await keyRecords.isRetracted(sealed.envelope.eventId)).toBe(true);
   });
 
-  it("keeps the first valid key record and refuses one from another device", async () => {
+  it("keeps the first valid key record per envelope and refuses one from another device", async () => {
+    const sodium = await getSodium();
     const p = await newProject();
-    const sealed = await sealTestEvent(p, 0, p.admin.memberId, p.admin.keys.sign, { n: 1 });
-    const again = await sealTestEvent(p, 0, p.admin.memberId, p.admin.keys.sign, { n: 1 });
-    expect(again.envelope.eventId).toBe(sealed.envelope.eventId);
+    const eventBytes = canonicalBytes({ n: 1 });
+    const input = {
+      eventBytes,
+      eventId: await testEventId(eventBytes),
+      project: p.project,
+      epoch: 0,
+      author: p.admin.memberId,
+      signer: p.admin.keys.sign,
+      projectKey: p.keys.get(0) as Uint8Array,
+    };
+    const eventKey = sodium.randombytes_buf(32);
+    const nonce = sodium.randombytes_buf(24);
+    const first = await sealEnvelopeWith(input, {
+      eventKey,
+      nonce,
+      keyNonce: sodium.randombytes_buf(24),
+    });
+    // The same envelope (Ed25519 is deterministic) with a second, differently wrapped record.
+    const second = await sealEnvelopeWith(input, {
+      eventKey,
+      nonce,
+      keyNonce: sodium.randombytes_buf(24),
+    });
+    expect(second.envelope).toEqual(first.envelope);
+    expect(second.keyRecord).not.toEqual(first.keyRecord);
     const keyRecords = new InMemoryKeyRecordStore(p.project);
-    expect(await keyRecords.put(sealed.keyRecord, sealed.envelope)).toBe(true);
-    expect(await keyRecords.put(again.keyRecord, again.envelope)).toBe(false);
-    expect(await keyRecords.get(sealed.envelope.eventId)).toEqual(sealed.keyRecord);
+    expect(await keyRecords.put(first.keyRecord, first.envelope)).toBe(true);
+    expect(await keyRecords.put(second.keyRecord, second.envelope)).toBe(false);
+    expect(await keyRecords.get(first.envelope)).toEqual(first.keyRecord);
 
+    // A record signed by another device, for this same event and envelope, is refused.
     const mallory = await newMember();
-    const theirs = await sealTestEvent(p, 0, mallory.memberId, mallory.keys.sign, { n: 2 });
-    await expect(keyRecords.put(theirs.keyRecord, sealed.envelope)).rejects.toThrow(
+    const byMallory = await sealEnvelopeWith(
+      { ...input, author: mallory.memberId, signer: mallory.keys.sign },
+      { eventKey, nonce, keyNonce: sodium.randombytes_buf(24) },
+    );
+    expect(byMallory.keyRecord.eventId).toBe(first.keyRecord.eventId);
+    await expect(keyRecords.put(byMallory.keyRecord, first.envelope)).rejects.toThrow(
       "key record does not match the envelope",
     );
+  });
+
+  it("cannot be squatted: a junk envelope reusing a real event ID gets its own slot", async () => {
+    const p = await newProject();
+    const real = await sealTestEvent(p, 0, p.admin.memberId, p.admin.keys.sign, { n: "real" });
+    const stranger = await newMember();
+    const junk = await sealEnvelope({
+      eventBytes: canonicalBytes({ n: "junk" }),
+      eventId: real.envelope.eventId,
+      project: p.project,
+      epoch: 0,
+      author: stranger.memberId,
+      signer: stranger.keys.sign,
+      projectKey: new Uint8Array(32),
+    });
+    const keyRecords = new InMemoryKeyRecordStore(p.project);
+    // The junk arrives first, and the real record is still stored and opens.
+    expect(await keyRecords.put(junk.keyRecord, junk.envelope)).toBe(true);
+    expect(await keyRecords.put(real.keyRecord, real.envelope)).toBe(true);
+    const opened = await openTestEvent(p, real.envelope, await keyRecords.get(real.envelope));
+    expect(opened.eventBytes).toEqual(real.eventBytes);
+    // A retraction of the event drops both slots.
+    await retractEvent(real.envelope.eventId, [keyRecords]);
+    expect(await keyRecords.get(real.envelope)).toBeUndefined();
+    expect(await keyRecords.get(junk.envelope)).toBeUndefined();
   });
 
   it("deletes from every store even if some fail, and reports every failure", async () => {
@@ -713,6 +823,6 @@ describe("retraction", () => {
     await result.catch((error: AggregateError) => {
       expect(error.errors.map((e: Error) => e.message)).toEqual(["disk full", "locked"]);
     });
-    expect(await keyRecords.get(sealed.envelope.eventId)).toBeUndefined();
+    expect(await keyRecords.get(sealed.envelope)).toBeUndefined();
   });
 });

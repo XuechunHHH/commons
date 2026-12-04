@@ -362,7 +362,23 @@ describe("writes are bound to the epoch", () => {
     p.registry.addInvite(invite.deviceId, 0);
     const fact = await sealTestEvent(p, 0, joiner.memberId, invite.keys.sign, BODY);
     await expect(openTestEvent(p, fact.envelope, fact.keyRecord)).rejects.toThrow(
-      "an invite key may sign only MemberAdded",
+      "an invite key may sign only a MemberAdded for its author",
+    );
+    // A MemberAdded that adds someone other than its author is refused too.
+    const other = await sealTestEvent(p, 0, joiner.memberId, invite.keys.sign, {
+      type: "MemberAdded",
+      member: (await newMember()).memberId,
+    });
+    await expect(openTestEvent(p, other.envelope, other.keyRecord)).rejects.toThrow(
+      "an invite key may sign only a MemberAdded for its author",
+    );
+    // An invite key cannot speak for an existing member.
+    const asAna = await sealTestEvent(p, 0, ana.memberId, invite.keys.sign, {
+      type: "MemberAdded",
+      member: ana.memberId,
+    });
+    await expect(openTestEvent(p, asAna.envelope, asAna.keyRecord)).rejects.toThrow(
+      "may not sign for its author",
     );
     const join = await sealTestEvent(p, 0, joiner.memberId, invite.keys.sign, {
       type: "MemberAdded",

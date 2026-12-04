@@ -1,8 +1,20 @@
 // Which device may sign for which member in which epoch. Peers fill this from
-// `DeviceAdded`, `MemberAdded`, and `KeyRotated` events (LLD-02) and pass
-// `authorize` to `openEnvelope` as `isAuthorDevice`. It closes two gaps the
-// relay cannot: a removed member writing old-epoch events over P2P or
-// files, and a second `MemberAdded` from a spent invite key.
+// membership events (LLD-02) and pass `authorize` to `openEnvelope` as
+// `isAuthorDevice`.
+//
+// What it refuses: a removed device in every epoch from its removal on, a
+// device signing for a member it does not belong to, an invite key used for
+// an existing member, and a second `MemberAdded` from an invite key this
+// peer already spent.
+//
+// What it cannot refuse: a removed member still holds the keys of earlier
+// epochs, so it can sign a new event labelled with an earlier epoch, and
+// peers cannot tell that from a real old event. The relay refuses such
+// events, because it checks the latest manifest; peers that take them over
+// P2P or files accept them. Closing this needs causal order from sync
+// (LLD-04). Peers also do not check invite expiry, and spend an invite in the
+// order they see its `MemberAdded`; only the relay enforces "once" and
+// "expires" for everyone.
 
 import { CryptoFormatError } from "./bytes.js";
 import type { SignerKind } from "./envelope.js";
@@ -55,7 +67,22 @@ export class DeviceRegistry {
     this.#spentInvites.add(inviteKey);
   }
 
-  /** For `OpenEnvelopeInput.isAuthorDevice`. */
+  /** Whether any device was ever registered for `author`. */
+  isMember(author: string): boolean {
+    for (const grant of this.#devices.values()) {
+      if (grant.author === author) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * For `OpenEnvelopeInput.isAuthorDevice`. An invite key may sign only for
+   * an author who is not yet a member, so a leaked link cannot speak for an
+   * existing member. `openEnvelope` then requires the event to be a
+   * `MemberAdded` for that same author.
+   */
   authorize(author: string, device: string, epoch: number): SignerKind | false {
     const grant = this.#devices.get(device);
     if (grant !== undefined) {
@@ -63,7 +90,7 @@ export class DeviceRegistry {
       return grant.author === author && current ? "device" : false;
     }
     const inviteEpoch = this.#invites.get(device);
-    if (inviteEpoch === epoch && !this.#spentInvites.has(device)) {
+    if (inviteEpoch === epoch && !this.#spentInvites.has(device) && !this.isMember(author)) {
       return "invite";
     }
     return false;

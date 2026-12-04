@@ -27,10 +27,10 @@ export function testEventId(bytes: Uint8Array): Promise<string> {
   return sha256Hex(fromUtf8(bytes));
 }
 
-/** Reads the `type` of a test event, as LLD-02's parser would. */
-export function isTestMemberAdded(bytes: Uint8Array): boolean {
-  const value = JSON.parse(fromUtf8(bytes)) as { type?: unknown };
-  return value.type === "MemberAdded";
+/** Whether a test event is a `MemberAdded` for the signing author, as LLD-02's parser would check. */
+export function isTestMemberAdded(bytes: Uint8Array, signer: { readonly author: string }): boolean {
+  const value = JSON.parse(fromUtf8(bytes)) as { type?: unknown; member?: unknown };
+  return value.type === "MemberAdded" && value.member === signer.author;
 }
 
 export interface TestMember {

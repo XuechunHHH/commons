@@ -52,17 +52,17 @@ const BOX_PUBLIC_KEY = "YDRufJEaX2uhVBKRdMr-dbKUrDu9VUljL0jOxiZvhBA";
 const MEMBER_ID = "xeIascn2Ai2Bw7JeNDbLfx33f5ZSrj4TEMKOYh3Ye0w";
 const INVITE_KEY = "_RckOFqgx1tk-3jNYC-h2ZH96_drE8WO1wLqyDXp9hg";
 const BUNDLE_ID = "OxDrNiGwN7-JOM3D1L1jDFFPVE2-ZuL2WUsGGJ6BKHg";
-const PROJECT = "siy4_ff0dCxbT9PzQxzgg5PwIP3si460_80bo4SftuU";
+const PROJECT = "3m37dr8iaW-Rvg_QrJBeC_GAGilr9X3j9glIEp2hXP8";
 const EVENT_ID = "dfa919a6901666e6d433c931524df1f715b9a9eda17fd025dd9380f7196db7a0";
-const KEY_ID = "vDk7H5XbBrQlPXE6skSn9Pqc0q4NKyNe0K52NahFpA0";
+const KEY_ID = "mZw28ES8yvqwrhaqDUvueMqZObkaCbqOAeBaeYvhNY4";
 const ENCODED_FIELDS = "cwAAAAF0cwAAAAJhYm4AAAAIAAAAAAAAAAFiAAAAAv__";
-const ENVELOPE_HASH = "hwaAlSUAVVnFolSZzIaNYyna4KdoNBuFFDNlJn0URZQ";
-const MANIFEST_HASH = "HG481_vVwqTq9owt20PEeoEt17IifNWReHFrlhYR6rM";
+const ENVELOPE_HASH = "_H09v4z3viFyZxAfjHz2yrSyANwj7CnG-u_8E4QIhPE";
+const MANIFEST_HASH = "iX08oQ8B__gTltE4ejIjpqysuNuzaw-O322nbztHsU8";
 const RECOVERY_KEY = "kYTTaebES5nIjtVciQTx1RyAOzGnLWgfjKXNXxMeCz8";
 const INVITE_LINK =
-  "https://commons.example/#join=siy4_ff0dCxbT9PzQxzgg5PwIP3si460_80bo4SftuU.DQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0";
+  "https://commons.example/#join=3m37dr8iaW-Rvg_QrJBeC_GAGilr9X3j9glIEp2hXP8.DQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0";
 const SEALED_KEY_PAYLOAD =
-  '{"device":"iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w","epoch":8,"keyId":"vDk7H5XbBrQlPXE6skSn9Pqc0q4NKyNe0K52NahFpA0","project":"siy4_ff0dCxbT9PzQxzgg5PwIP3si460_80bo4SftuU","projectKey":"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ","v":1}';
+  '{"device":"iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w","epoch":8,"keyId":"mZw28ES8yvqwrhaqDUvueMqZObkaCbqOAeBaeYvhNY4","project":"3m37dr8iaW-Rvg_QrJBeC_GAGilr9X3j9glIEp2hXP8","projectKey":"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ","v":1}';
 
 const GENESIS = {
   v: 1,
@@ -70,11 +70,13 @@ const GENESIS = {
   version: 1,
   prev: null,
   seed: "AwMDAwMDAwMDAwMDAwMDAw",
+  epoch: 0,
+  keyId: null,
   admins: [SIGN_PUBLIC_KEY],
   devices: [SIGN_PUBLIC_KEY],
   invites: [{ key: INVITE_KEY, expiresAt: INVITE_EXPIRES_AT, bundle: BUNDLE_ID }],
   signer: SIGN_PUBLIC_KEY,
-  sig: "5xAHf9QGMjRUwI96Z_9MaewWAnqjNoTbWbaYM7u0B6a1qGkSSX9bpWnC_ZXsoUp-peL9lWpH7MC-_DWtrbeiCw",
+  sig: "Dv2Yd5IVC4w_3Tb67YCVtGHPQMzD_loXfmDrS5UqxJ3JlHMPLTGqyZJHSpvXaUR7OMCp9Mj-UuAIXXEx7x3PBg",
 } as const;
 
 const ENVELOPE = {
@@ -86,8 +88,8 @@ const ENVELOPE = {
   author: MEMBER_ID,
   device: SIGN_PUBLIC_KEY,
   nonce: "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYG",
-  ciphertext: "u3MWV0kowV8mS0sq-jxlIvFery806mTQC6PDWFWawOqLpIYKaaz_xgIYkW00gVICf0nui6JMuwM2gg",
-  sig: "v8zrc8MTts3w3a5mgXuRSi5yePAKNmvyEJ4lxyJrqVRGi8Rjmd-jyHyChsvUJpwg5u10jmWb3ekblCZd0IOYAA",
+  ciphertext: "u3MWV0kowV8mS0sq-jxlIvFery806mTQC6PDWFWawOqLpIYKaaz_xgIY-Q4pJdwBqyp_ITupvDirog",
+  sig: "-wy2SBZ-uxmWvcL1GPFTDyKS6yUys-jyh4d5iVxcA6FHWt3PGvjLUGOMeYdze702g1qJCzIrBmU9a0L0jm4wAA",
 } as const;
 
 const KEY_RECORD = {
@@ -97,8 +99,8 @@ const KEY_RECORD = {
   keyId: KEY_ID,
   device: SIGN_PUBLIC_KEY,
   wrappedKey:
-    "CAgICAgICAgICAgICAgICAgICAgICAgI_nQoGM-CyURknJZ1ENvASngqY1u92oh9RtWDivy0UUJevtJBhs5aRRi8FoJ7KuzR",
-  sig: "bZDjdl5IjQnbgv0-d8B7Lw32NNZYayEBFZ3rv25ydl20I0qs3izjZ-3K7BBKOuuUGE-6VYaduWbaG5d0O-DKDQ",
+    "CAgICAgICAgICAgICAgICAgICAgICAgI_nQoGM-CyURknJZ1ENvASngqY1u92oh9RtWDivy0UUI72Cenxjh-a8mUiHRFJd55",
+  sig: "DH8ps3wMM_3CBGQu1laEodixvpMdP1LMXXc8iW-ve8vUhk2hsjcaatcdB1_S4kzTAf7hNDTjbYRy-TgModvYBA",
 } as const;
 
 const INVITE_BUNDLE = {
@@ -106,7 +108,7 @@ const INVITE_BUNDLE = {
   id: BUNDLE_ID,
   nonce: "Dg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4O",
   ciphertext:
-    "2lMguToX9bNTfX4l-Ao3iDO03BKg9w2HuOrPUWhsM0m84zXLmnpnH5MYC2IWjH0Tjs49bbB00K5wBRHqvLVyGdxcDZ2za8oGI9aE1Lsy0VUqlPHzuqHDixOJldAQjHYNi-XfGWGuS2KCKLYW0phBDY3GjGmeuh_ic2OIyYFWLw_BTcmdbECfSVn6ZcTXpcPjBCno32nREno4K8cVscn_UlSE4C0N71288iTX_R1f7fmUznsvEfqpR0ftgWqiQ70yJvrhNfYp7femOMGZ2moI1iyME9yHpkUz9cUrpdhbXZ-fX2wU2QN1s82pUn7g4jO7neyPGaeg_DTOx44FvJ5JRdFaoKWso4H9jKrPGGUvHZFo2IQsG0btIvS8T6d6Is--T-SWxh12z54Ho0jV8bg8a1ulocd3p50B-yoGX157AdCmldAxAAgpl6foOJvK4CuZWF2MqUziL0HpjZTfM6E4RNTSlutREmk12LRTSP-ELKYfmFfqafpbxBxcH6wTj38zH7sVfNL3BNyU398i11NXYLyv-vduXZFpN2jWPSyk",
+    "2lMguToX9bNTfX4l-Ao3iDO03BKg9w2HuOrPUWhsM0m84zXLmnpnH5MYC2IWjH0Tjs49bbB00K5wBRHqvLVyGdxcDZ2za8oGI9aE1Lsy0VUqlPHzuqHDixOJldAQjHYNi-XfGWGuS2KCKLYW0phBDY3GjGmeuh_ic2OIyYFWLw_BTcmdbECfSVn6ZcTXpcPjBCno32nREno4K8cVscn_UlSE4C0N71288iTX_R1f7fmUznsvEfqpR0ftgWqiQ70yJvrhNfYp7femOMGZ2moI1iyME9yHpkUz9cUrpdhbXZ-fX2wU2QN1s82pUn7g4jO7neyPGaeg_DTOx44FvJ5JRdFaoKWso4H9jKrPGGUvHZFo2IQsG0btIvS8T6d6Is--D-DcxSZikccCtx3l0-YzQHiXmcVTzYo39RNZXg4XBIrAyowaKkxImYvNVZvK4CuZWF2MqUziL0HpjZTfM6E4RNTSlutREmk12LRTSP-ELKYfmFfqafpbxBxcH6wTj38zH7sVfNL3BNyU398i11M3UE0cV8PKqeiE0lVvCke5",
 } as const;
 
 const RECOVERY_KIT = {
@@ -117,7 +119,7 @@ const RECOVERY_KIT = {
   salt: "CwsLCwsLCwsLCwsLCwsLCw",
   nonce: "DAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
   ciphertext:
-    "JslcpI4I5uOOTJCo5r6r41XvJCcJCryBNMphJRnhJkMjT2KlAzNwnQCjbfdJKOamL-CgNge2NLL1gx6V2dTepvdXioQECVBjwQCbfujV7QdnZVWQ8m1ZMsnyi4xjMCaYdcZzpawAkKNQmVodl-FnPzUFeaZt6t73Pfiv1s8nVr6zDQ_Jkn3H-4-dFCUq8GT_3uS-gp5n-VJLs0GzRmSUlNarcguNFls5B5rlQk7kBKXB9HO1kyA78R_Z1ewR5TJdD6B4ITf7ChLmMKHIddyYFodolD-RLFHjg6luuE40ddKzU_jyamjEzfBkCtGhRopNBE_VvA3g-gubabLUj4vcmO3D8BVTk-w8DuyPbYK528TZnPRoKBfskl5VwN8Wtmg1IsFq0klButs05y6HknRMpVPBPMA_1ByqT4AG6YFz21uuz-iQsjW3xAd4cfP_ME7egKMzYbkMF_lDhdFQSXvPUlGzbiTpFyJYMZoIJQ4ok_gOguzbQwKAmriOPjPR1TPAOwE3vzmu8so4N8sfCLAxYCx2tX_aOJw_XL0oP7lz6_4LYbSLc9bErVoJh_Vt-fv6kpYhqydv5KDRXjnXKBrNQTbk2AONrvA0HlCH",
+    "JslcpI4I5uOOTJCo5r6r41XvJCcJCryBNMphJRnhJkMjT2KlAzNwnQCjbfdJKOamL-CgNge2NLL1gx6V2dTepvdXioQECVBjwQCbfujV7QdnZVWQ8m1ZMsnyi4xjMCaYdcZzpawAkKNQmVodl-FnPzUFeaZt6t73Pfiv1s8nVr6zDQ_Jkn3H-4-dFCUq8GT_3uS-gp5n-VJLs0GzRmSUlNarcguNFls5B5rlQk7kBKXB9HO1kyA78R_Z1ewR5TJdD6B4ITf7ChLmMKHIddyYFodolD-RLFHjg6luuE40ddKzU_jyamjEzfBkCtGhRopNBE_VvA3g-gubabLUj4vcmO3D8BVTk-w8DuyPbYK528TZnPRoKBfskl5VwN8Wtmg1IsFq0klButs05y6HknRMpVPBPMA_1ByqT4AG6YFz21uuz-iQsjW3xAd4cfP_ME7egKMzYbkMF_lDhdFQSXvPUlGzbiTpFyJYMZoIJQ4ok_gOguzbQwKAmriOPjPR1TPAOwE3vzmu8so4N8sfSLR7Yxdi6ybfLMkPfuMnFJpB0_wvC6O9fe-brAplgq8LpqfRuNJApQtKiaDRXjmMeIwC_lzxBOc6yB7Iu4il",
 } as const;
 
 // RFC 8032 section 7.1, test 1: the empty message.

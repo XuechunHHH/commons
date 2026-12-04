@@ -28,6 +28,7 @@ import { getSodium } from "./sodium.js";
 import {
   asRecord,
   checkBase64Url,
+  checkEpoch,
   checkProjectId,
   checkSortedKeys,
   checkTime,
@@ -62,6 +63,18 @@ export interface RelayManifestBody {
   readonly prev: string | null;
   /** 16 random bytes, base64url, in version 1 only; null after. */
   readonly seed: string | null;
+  /**
+   * The current key epoch: 0 in the first manifest, the same as the previous
+   * manifest, or one more when this manifest rotates the project key.
+   */
+  readonly epoch: number;
+  /**
+   * The key ID of the project key for `epoch`, set by the manifest that
+   * rotated to it. Null in epoch 0, whose key the project's creator chose
+   * before the project ID existed. Writers seal new events with this key;
+   * the relay's linear chain makes it the one key of its epoch.
+   */
+  readonly keyId: string | null;
   /** Device keys allowed to sign the next manifest. Every admin is also in `devices`. Sorted. */
   readonly admins: readonly string[];
   /** Signing public keys of current member devices. Sorted. */
@@ -113,17 +126,35 @@ export async function createProjectWith(
   const seed = await toBase64Url(seedBytes);
   const project = await projectIdOf({ seed, ...lists, signer: signerId });
   const genesis = await signManifest(
-    { v: MANIFEST_VERSION, project, version: 1, prev: null, seed, ...lists },
+    { v: MANIFEST_VERSION, project, version: 1, prev: null, seed, epoch: 0, keyId: null, ...lists },
     signer,
   );
   return { project, genesis };
 }
 
-/** The manifest after `previous`. `signer` must be an admin of `previous`. */
+/**
+ * The manifest after `previous`, in the same key epoch. `signer` must be an
+ * admin of `previous`. To remove a member, use `rotateProjectKey`, which
+ * makes the next manifest and the new epoch's key together.
+ */
 export async function createNextManifest(
   previous: RelayManifest,
   contents: ManifestContents,
   signer: SigningKeyPair,
+): Promise<RelayManifest> {
+  return createManifestAfter(previous, contents, signer, previous.epoch, previous.keyId);
+}
+
+/**
+ * The manifest after `previous` with a given epoch and key ID. Not exported
+ * from the package: `rotateProjectKey` uses it with the next epoch.
+ */
+export async function createManifestAfter(
+  previous: RelayManifest,
+  contents: ManifestContents,
+  signer: SigningKeyPair,
+  epoch: number,
+  keyId: string | null,
 ): Promise<RelayManifest> {
   return signManifest(
     {
@@ -132,6 +163,8 @@ export async function createNextManifest(
       version: previous.version + 1,
       prev: await manifestHash(previous),
       seed: null,
+      epoch,
+      keyId,
       ...normalizeContents(contents),
     },
     signer,
@@ -155,6 +188,8 @@ async function projectIdOf(fields: {
       version: 1,
       prev: null,
       seed: fields.seed,
+      epoch: 0,
+      keyId: null,
       admins: fields.admins,
       devices: fields.devices,
       invites: fields.invites,
@@ -227,6 +262,14 @@ export async function verifyManifest(
     if (next.prev !== (await manifestHash(previous))) {
       throw new CryptoVerifyError("manifest does not chain to the previous one");
     }
+    const sameEpoch = next.epoch === previous.epoch && next.keyId === previous.keyId;
+    const rotated =
+      next.epoch === previous.epoch + 1 && next.keyId !== null && next.keyId !== previous.keyId;
+    if (!sameEpoch && !rotated) {
+      throw new CryptoVerifyError(
+        "manifest must keep the previous epoch and key ID, or rotate to the next epoch",
+      );
+    }
   }
   const signerKey = await fromBase64Url(next.signer, "signer", SIGN_PUBLIC_KEY_BYTES);
   const sig = await fromBase64Url(next.sig, "sig", SIGNATURE_BYTES);
@@ -267,6 +310,15 @@ export async function parseManifest(value: unknown): Promise<RelayManifest> {
     seed = null;
     prev = await checkBase64Url(record.prev, "prev", HASH_BYTES);
   }
+  const epoch = checkEpoch(record.epoch);
+  const keyId =
+    record.keyId === null ? null : await checkBase64Url(record.keyId, "keyId", HASH_BYTES);
+  if (version === 1 && (epoch !== 0 || keyId !== null)) {
+    throw new CryptoFormatError("the first manifest is epoch 0 with no key ID");
+  }
+  if (epoch > 0 && keyId === null) {
+    throw new CryptoFormatError("a manifest after epoch 0 names its key ID");
+  }
   const devices = await checkSortedKeys(record.devices, "devices", SIGN_PUBLIC_KEY_BYTES);
   const admins = await checkSortedKeys(record.admins, "admins", SIGN_PUBLIC_KEY_BYTES);
   const invites = await inviteList(record.invites);
@@ -287,6 +339,8 @@ export async function parseManifest(value: unknown): Promise<RelayManifest> {
     version,
     prev,
     seed,
+    epoch,
+    keyId,
     admins,
     devices,
     invites,
@@ -522,6 +576,8 @@ function manifestDigest(body: RelayManifestBody, signer: string): Promise<Uint8A
         version: body.version,
         prev: body.prev,
         seed: body.seed,
+        epoch: body.epoch,
+        keyId: body.keyId,
         admins: body.admins,
         devices: body.devices,
         invites: body.invites,

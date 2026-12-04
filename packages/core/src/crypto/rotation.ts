@@ -4,8 +4,13 @@
 //
 // crypto_box_seal does not say who sealed a box: anyone who knows a box
 // public key can seal a key of their choosing to it. So an admin device
-// signs the whole rotation, and a device opens its box only after checking
-// that signature against the admins of the manifest before the rotation.
+// signs the whole rotation, and the rotation names the relay manifest that
+// carries its epoch and key ID. A device opens its box only after checking
+// that the manifest follows the previous one (so its signer is an admin of
+// the previous manifest), that the rotation matches the manifest, and that
+// the boxes go to exactly the manifest's devices. The relay accepts one
+// manifest per version, so each epoch has one key: a second rotation to the
+// same epoch, even by an admin being removed, matches no accepted manifest.
 
 import {
   blake2b256,
@@ -28,6 +33,13 @@ import {
   type SigningKeyPair,
   SYMMETRIC_KEY_BYTES,
 } from "./keys.js";
+import {
+  createManifestAfter,
+  type ManifestContents,
+  manifestHash,
+  type RelayManifest,
+  verifyManifest,
+} from "./manifest.js";
 import { getSodium } from "./sodium.js";
 import {
   asRecord,
@@ -66,6 +78,8 @@ export interface KeyRotation {
   readonly epoch: number;
   /** The key ID of the new project key. */
   readonly keyId: string;
+  /** `manifestHash` of the relay manifest that rotates to this epoch and key ID. */
+  readonly manifest: string;
   /** Sorted by device, one per device. */
   readonly sealedKeys: readonly SealedProjectKey[];
   /** The admin device that signed the rotation. */
@@ -74,29 +88,37 @@ export interface KeyRotation {
 }
 
 export interface RotateProjectKeyInput {
-  readonly project: string;
-  /** The new epoch. Writers must seal new events in the newest epoch they hold. */
-  readonly epoch: number;
+  /** The manifest in force now. The rotation moves to its epoch plus one. */
+  readonly previous: RelayManifest;
+  /** The next manifest's lists, without the removed devices. */
+  readonly contents: ManifestContents;
+  /** One per device in `contents.devices`, exactly. */
   readonly recipients: readonly RotationRecipient[];
-  /** An admin device's signing keys. */
+  /** An admin device of `previous`. */
   readonly signer: SigningKeyPair;
 }
 
 export interface RotatedProjectKey {
+  /** Publish to the relay, then the rotation. */
+  readonly manifest: RelayManifest;
   readonly rotation: KeyRotation;
   readonly projectKey: Uint8Array;
 }
 
 /**
- * Makes the project key for `epoch`, seals it to each recipient, and signs
- * the result. Each sealed payload names the project, epoch, key ID, and
- * device, so a box cannot be replayed into another slot. Pair it with a new
- * relay manifest that drops the removed devices.
+ * Removes devices and rotates the key in one step: makes the next epoch's
+ * project key, the next relay manifest naming its key ID, and the rotation
+ * that seals the key to each of that manifest's devices and names the
+ * manifest. Each sealed payload names the project, epoch, key ID, and device,
+ * so a box cannot be replayed into another slot. Writers seal new events
+ * with the key ID of the newest manifest.
  */
 export async function rotateProjectKey(input: RotateProjectKeyInput): Promise<RotatedProjectKey> {
   const sodium = await getSodium();
-  checkProjectId(input.project);
-  checkEpoch(input.epoch);
+  const project = input.previous.project;
+  const epoch = input.previous.epoch + 1;
+  checkProjectId(project);
+  checkEpoch(epoch);
   if (input.recipients.length > MAX_LIST_LENGTH) {
     throw new CryptoFormatError(`a rotation has at most ${MAX_LIST_LENGTH} recipients`);
   }
@@ -112,16 +134,20 @@ export async function rotateProjectKey(input: RotateProjectKeyInput): Promise<Ro
     }
   }
   const projectKey = sodium.randombytes_buf(SYMMETRIC_KEY_BYTES);
-  const keyId = await projectKeyId(input.project, input.epoch, projectKey);
+  const keyId = await projectKeyId(project, epoch, projectKey);
+  const manifest = await createManifestAfter(
+    input.previous,
+    input.contents,
+    input.signer,
+    epoch,
+    keyId,
+  );
+  if (!sameDevices(manifest.devices, recipients)) {
+    throw new CryptoFormatError("recipients must be exactly the next manifest's devices");
+  }
   const sealedKeys: SealedProjectKey[] = [];
   for (const recipient of recipients) {
-    const payload = await sealedKeyPayload(
-      input.project,
-      input.epoch,
-      keyId,
-      recipient.device,
-      projectKey,
-    );
+    const payload = await sealedKeyPayload(project, epoch, keyId, recipient.device, projectKey);
     const sealed = sodium.crypto_box_seal(payload, recipient.boxPublicKey);
     sodium.memzero(payload);
     sealedKeys.push({ device: recipient.device, sealed: await toBase64Url(sealed) });
@@ -129,14 +155,22 @@ export async function rotateProjectKey(input: RotateProjectKeyInput): Promise<Ro
   const signer = await deviceIdOf(input.signer.publicKey);
   const body = {
     v: KEY_ROTATION_VERSION,
-    project: input.project,
-    epoch: input.epoch,
+    project,
+    epoch,
     keyId,
+    manifest: await manifestHash(manifest),
     sealedKeys,
     signer,
   } as const;
   const sig = sodium.crypto_sign_detached(await rotationDigest(body), input.signer.secretKey);
-  return { rotation: { ...body, sig: await toBase64Url(sig) }, projectKey };
+  return { manifest, rotation: { ...body, sig: await toBase64Url(sig) }, projectKey };
+}
+
+function sameDevices(devices: readonly string[], recipients: readonly { device: string }[]) {
+  return (
+    devices.length === recipients.length &&
+    devices.every((device, i) => recipients[i]?.device === device)
+  );
 }
 
 /**
@@ -160,24 +194,44 @@ export async function sealedKeyPayload(
   });
 }
 
+/** The manifests a rotation is checked against. */
+export interface RotationContext {
+  /** The manifest in force before the rotation: the relay's previous version. */
+  readonly previous: RelayManifest;
+  /** The manifest that rotated to the new epoch: the relay's next version. */
+  readonly manifest: unknown;
+}
+
 /**
- * Checks a rotation's shape and that an admin signed it. `admins` are the
- * admin device keys of the relay manifest in force before the rotation.
- * Returns the parsed rotation. Throws `CryptoVerifyError` on a signer who is
- * not an admin or a bad signature.
+ * Checks a rotation against the manifest it names: the manifest follows
+ * `previous` (so its signer is an admin of `previous`), it moves to the
+ * rotation's epoch and key ID, the rotation names its hash and has its
+ * signer, the boxes go to exactly its devices, and the signature verifies.
+ * Returns the parsed rotation. Throws `CryptoVerifyError` on any mismatch.
  */
 export async function verifyKeyRotation(
   value: unknown,
-  project: string,
-  admins: readonly string[],
+  context: RotationContext,
 ): Promise<KeyRotation> {
   const sodium = await getSodium();
   const rotation = await parseKeyRotation(value);
-  if (rotation.project !== project) {
+  const manifest = await verifyManifest(context.manifest, context.previous);
+  if (rotation.project !== manifest.project) {
     throw new CryptoVerifyError("rotation is for another project");
   }
-  if (!admins.includes(rotation.signer)) {
-    throw new CryptoVerifyError("rotation is not signed by an admin");
+  if (rotation.signer !== manifest.signer) {
+    throw new CryptoVerifyError("rotation is not signed by the admin who signed its manifest");
+  }
+  if (
+    rotation.manifest !== (await manifestHash(manifest)) ||
+    manifest.epoch !== context.previous.epoch + 1 ||
+    rotation.epoch !== manifest.epoch ||
+    rotation.keyId !== manifest.keyId
+  ) {
+    throw new CryptoVerifyError("rotation does not match the manifest that rotates to its epoch");
+  }
+  if (!sameDevices(manifest.devices, rotation.sealedKeys)) {
+    throw new CryptoVerifyError("rotation does not seal the key to exactly the manifest's devices");
   }
   const signerKey = await fromBase64Url(rotation.signer, "signer", SIGN_PUBLIC_KEY_BYTES);
   const sig = await fromBase64Url(rotation.sig, "sig", SIGNATURE_BYTES);
@@ -187,25 +241,22 @@ export async function verifyKeyRotation(
   return rotation;
 }
 
-export interface OpenRotatedKeyInput {
+export interface OpenRotatedKeyInput extends RotationContext {
   readonly rotation: unknown;
-  readonly project: string;
-  /** Admin device keys of the manifest in force before the rotation. */
-  readonly admins: readonly string[];
   /** This device's ID. */
   readonly device: string;
   readonly boxKeys: BoxKeyPair;
 }
 
 /**
- * Verifies the rotation's admin signature, then finds this device's sealed
- * key and opens it. Throws `CryptoVerifyError` if the rotation is not signed
- * by an admin, there is no box for this device (it was removed), the box
- * does not open, or what it holds does not match the rotation.
+ * Verifies the rotation against its manifest (`verifyKeyRotation`), then
+ * finds this device's sealed key and opens it. Throws `CryptoVerifyError` if
+ * the rotation does not verify, there is no box for this device (it was
+ * removed), the box does not open, or what it holds does not match.
  */
 export async function openRotatedProjectKey(input: OpenRotatedKeyInput): Promise<Uint8Array> {
   const sodium = await getSodium();
-  const rotation = await verifyKeyRotation(input.rotation, input.project, input.admins);
+  const rotation = await verifyKeyRotation(input.rotation, input);
   const mine = rotation.sealedKeys.find((entry) => entry.device === input.device);
   if (mine === undefined) {
     throw new CryptoVerifyError("no key was sealed to this device");
@@ -280,6 +331,7 @@ export async function parseKeyRotation(value: unknown): Promise<KeyRotation> {
     project: checkProjectId(record.project),
     epoch: checkEpoch(record.epoch),
     keyId: await checkBase64Url(record.keyId, "keyId", HASH_BYTES),
+    manifest: await checkBase64Url(record.manifest, "manifest", HASH_BYTES),
     sealedKeys,
     signer: await checkBase64Url(record.signer, "signer", SIGN_PUBLIC_KEY_BYTES),
     sig: await checkBase64Url(record.sig, "sig", SIGNATURE_BYTES),
@@ -295,6 +347,7 @@ export function rotationDigest(rotation: Omit<KeyRotation, "sig">): Promise<Uint
         project: rotation.project,
         epoch: rotation.epoch,
         keyId: rotation.keyId,
+        manifest: rotation.manifest,
         sealedKeys: rotation.sealedKeys.map((entry) => ({
           device: entry.device,
           sealed: entry.sealed,
