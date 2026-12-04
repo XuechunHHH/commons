@@ -1,6 +1,6 @@
-// The encrypted, signed envelope that carries one event, and the key record
-// that holds the event's key. They are stored apart: deleting the key record
-// retracts the event without touching the envelope.
+// The encrypted, signed envelope that carries one event, and the signed key
+// record that holds the event's key. They are stored apart: deleting the key
+// record retracts the event without touching the envelope.
 
 import {
   blake2b256,
@@ -9,11 +9,13 @@ import {
   concatBytes,
   encodeFields,
   fromBase64Url,
+  HASH_BYTES,
   toBase64Url,
 } from "./bytes.js";
 import { canonicalBytes } from "./canonical.js";
 import {
   deviceIdOf,
+  projectKeyId,
   SIGN_PUBLIC_KEY_BYTES,
   SIGNATURE_BYTES,
   type SigningKeyPair,
@@ -22,37 +24,45 @@ import {
 import { getSodium } from "./sodium.js";
 import {
   asRecord,
-  checkBase64UrlId,
+  checkBase64Url,
   checkEpoch,
   checkEventId,
   checkLength,
+  checkMemberId,
+  checkProjectId,
   checkString,
 } from "./validate.js";
 
 export const ENVELOPE_VERSION = 1;
+export const KEY_RECORD_VERSION = 1;
 /** XChaCha20-Poly1305 nonce length, in bytes. Random nonces this long never repeat in practice. */
 export const AEAD_NONCE_BYTES = 24;
 /** Poly1305 tag length, in bytes. */
 export const AEAD_TAG_BYTES = 16;
 /** The largest canonical event this module seals or opens, in bytes. */
 export const MAX_EVENT_BYTES = 1024 * 1024;
+/** A wrapped event key: nonce, then the encrypted 32-byte key and its tag. */
+const WRAPPED_KEY_BYTES = AEAD_NONCE_BYTES + SYMMETRIC_KEY_BYTES + AEAD_TAG_BYTES;
 
 /** Domain tags. Each use of a key or signature gets its own, so they never cross. */
 const EVENT_AD_TAG = "commons/event-ad/v1";
 const ENVELOPE_SIG_TAG = "commons/envelope-sig/v1";
-const KEY_RECORD_AD_TAG = "commons/key-record/v1";
+const KEY_RECORD_AD_TAG = "commons/key-record-ad/v1";
+const KEY_RECORD_SIG_TAG = "commons/key-record-sig/v1";
 
 /**
  * One encrypted event. Binary fields are unpadded base64url.
  *
+ * - `keyId` names the project key of `epoch` that wraps the event key.
  * - `ciphertext` is XChaCha20-Poly1305 of the canonical event bytes under the
- *   event key, with associated data binding project, epoch, and event ID.
+ *   event key, with associated data binding project, epoch, key ID, and event ID.
  * - `sig` is Ed25519, by `device`, over BLAKE2b-256 of every other field.
  */
 export interface Envelope {
   readonly v: 1;
   readonly project: string;
   readonly epoch: number;
+  readonly keyId: string;
   readonly eventId: string;
   /** Member ID of the author. */
   readonly author: string;
@@ -63,15 +73,23 @@ export interface Envelope {
   readonly sig: string;
 }
 
-/** An event key, encrypted with the project key of its epoch. */
+/**
+ * An event key, encrypted with the project key `keyId` of `epoch`, and signed
+ * by the same device as the envelope, so no one else can write a key record
+ * for the event.
+ */
 export interface KeyRecord {
+  readonly v: 1;
   readonly eventId: string;
   readonly epoch: number;
+  readonly keyId: string;
+  readonly device: string;
   /** base64url of nonce (24 bytes) followed by the XChaCha20-Poly1305 ciphertext. */
   readonly wrappedKey: string;
+  readonly sig: string;
 }
 
-export interface SealInput {
+export interface SealEnvelopeInput {
   /** The canonical event bytes, from LLD-02. */
   readonly eventBytes: Uint8Array;
   /** The event ID, from LLD-02. `openEnvelope` recomputes it from the plaintext. */
@@ -86,7 +104,7 @@ export interface SealInput {
   readonly projectKey: Uint8Array;
 }
 
-export interface Sealed {
+export interface SealedEnvelope {
   readonly envelope: Envelope;
   readonly keyRecord: KeyRecord;
 }
@@ -99,7 +117,7 @@ export interface SealRandomness {
 }
 
 /** Encrypts and signs one event with a fresh random event key and nonces. */
-export async function sealEnvelope(input: SealInput): Promise<Sealed> {
+export async function sealEnvelope(input: SealEnvelopeInput): Promise<SealedEnvelope> {
   const sodium = await getSodium();
   const randomness = {
     eventKey: sodium.randombytes_buf(SYMMETRIC_KEY_BYTES),
@@ -119,13 +137,13 @@ export async function sealEnvelope(input: SealInput): Promise<Sealed> {
  * key breaks confidentiality, so production code must call `sealEnvelope`.
  */
 export async function sealEnvelopeWith(
-  input: SealInput,
+  input: SealEnvelopeInput,
   randomness: SealRandomness,
-): Promise<Sealed> {
+): Promise<SealedEnvelope> {
   const sodium = await getSodium();
   checkEventId(input.eventId);
-  checkBase64UrlId(input.project, "project");
-  checkBase64UrlId(input.author, "author");
+  checkProjectId(input.project);
+  checkMemberId(input.author);
   checkEpoch(input.epoch);
   checkLength(input.projectKey, SYMMETRIC_KEY_BYTES, "project key");
   checkLength(randomness.eventKey, SYMMETRIC_KEY_BYTES, "event key");
@@ -134,140 +152,198 @@ export async function sealEnvelopeWith(
   if (input.eventBytes.length > MAX_EVENT_BYTES) {
     throw new CryptoFormatError(`event is larger than ${MAX_EVENT_BYTES} bytes`);
   }
+  const keyId = await projectKeyId(input.project, input.epoch, input.projectKey);
+  const device = await deviceIdOf(input.signer.publicKey);
+  const context = { project: input.project, epoch: input.epoch, keyId, eventId: input.eventId };
 
   const ciphertext = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
     input.eventBytes,
-    eventAssociatedData(input.project, input.epoch, input.eventId),
+    eventAssociatedData(context),
     null,
     randomness.nonce,
     randomness.eventKey,
   );
-  const device = await deviceIdOf(input.signer.publicKey);
-  const header = {
+  const header: EnvelopeHeader = {
     v: ENVELOPE_VERSION,
-    project: input.project,
-    epoch: input.epoch,
-    eventId: input.eventId,
+    ...context,
     author: input.author,
     device,
     nonce: await toBase64Url(randomness.nonce),
     ciphertext: await toBase64Url(ciphertext),
-  } as const;
-  const digest = await envelopeDigest(header, randomness.nonce, ciphertext);
-  const sig = sodium.crypto_sign_detached(digest, input.signer.secretKey);
+  };
+  const sig = sodium.crypto_sign_detached(
+    await envelopeDigest(header, randomness.nonce, ciphertext),
+    input.signer.secretKey,
+  );
 
-  const wrapped = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
-    randomness.eventKey,
-    keyRecordAssociatedData(input.project, input.epoch, input.eventId),
-    null,
+  const wrapped = concatBytes([
     randomness.keyNonce,
-    input.projectKey,
+    sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
+      randomness.eventKey,
+      keyRecordAssociatedData(context),
+      null,
+      randomness.keyNonce,
+      input.projectKey,
+    ),
+  ]);
+  const recordSig = sodium.crypto_sign_detached(
+    await keyRecordDigest(input.project, input.epoch, keyId, input.eventId, device, wrapped),
+    input.signer.secretKey,
   );
   return {
     envelope: { ...header, sig: await toBase64Url(sig) },
     keyRecord: {
+      v: KEY_RECORD_VERSION,
       eventId: input.eventId,
       epoch: input.epoch,
-      wrappedKey: await toBase64Url(concatBytes([randomness.keyNonce, wrapped])),
+      keyId,
+      device,
+      wrappedKey: await toBase64Url(wrapped),
+      sig: await toBase64Url(recordSig),
     },
   };
 }
 
 /**
- * Checks the envelope's signature against its `device` key. Needs no secret,
- * so a relay holding the manifest can run it. Returns false on any malformed
- * field rather than throwing.
+ * Checks the envelope's shape and its signature against its `device` key.
+ * Needs no secret, so a relay holding the manifest can run it. Returns false
+ * on any malformed field rather than throwing.
  */
-export async function verifyEnvelopeSignature(envelope: Envelope): Promise<boolean> {
-  const sodium = await getSodium();
+export async function verifyEnvelopeSignature(value: unknown): Promise<boolean> {
   try {
-    const publicKey = await fromBase64Url(envelope.device, "device", SIGN_PUBLIC_KEY_BYTES);
-    const nonce = await fromBase64Url(envelope.nonce, "nonce", AEAD_NONCE_BYTES);
-    const ciphertext = await fromBase64Url(envelope.ciphertext, "ciphertext");
-    const sig = await fromBase64Url(envelope.sig, "sig", SIGNATURE_BYTES);
-    const digest = await envelopeDigest(envelope, nonce, ciphertext);
-    return sodium.crypto_sign_verify_detached(sig, digest, publicKey);
+    return await signatureVerifies(await decodeEnvelope(value));
   } catch {
     return false;
   }
 }
 
-export interface OpenInput {
+/**
+ * Checks a key record's shape and its signature against its own `device`
+ * key, for `project`. A store or relay runs this before keeping a record. It
+ * does not check that the device may write for the event: `openEnvelope`
+ * compares it with the envelope's device.
+ */
+export async function verifyKeyRecord(value: unknown, project: string): Promise<boolean> {
+  try {
+    return await keyRecordSignatureVerifies(await decodeKeyRecord(value), project);
+  } catch {
+    return false;
+  }
+}
+
+/** Which kind of key signed an envelope. */
+export type SignerKind = "device" | "invite";
+
+export interface OpenEnvelopeInput {
   readonly envelope: unknown;
   readonly keyRecord: unknown;
   /** The project the caller expects. An envelope for another project is rejected. */
   readonly project: string;
-  /** Returns the project key of an epoch, or undefined if this device never had it. */
-  readonly projectKeyForEpoch: (epoch: number) => Uint8Array | undefined;
   /**
-   * Whether `device` may sign for `author`: one of the author's devices from
-   * `DeviceAdded` events, or an open invite key for a `MemberAdded`.
+   * Returns the project key with this key ID in this epoch, or undefined if
+   * this device never had it. Its key ID is checked again before use.
    */
-  readonly isAuthorDevice: (author: string, device: string) => boolean | Promise<boolean>;
-  /** Recomputes the event ID from the canonical event bytes. Supplied by LLD-02. */
+  readonly projectKeyFor: (epoch: number, keyId: string) => Uint8Array | undefined;
+  /**
+   * Whether `device` may sign for `author` in `epoch`: "device" for one of the
+   * author's devices that was not removed before `epoch`, "invite" for an
+   * open invite key, or false. `DeviceRegistry.authorize` implements this.
+   */
+  readonly isAuthorDevice: (
+    author: string,
+    device: string,
+    epoch: number,
+  ) => SignerKind | false | Promise<SignerKind | false>;
+  /** Whether the decrypted event is a `MemberAdded`, the only kind an invite key may sign. */
+  readonly isMemberAdded: (eventBytes: Uint8Array) => boolean | Promise<boolean>;
+  /**
+   * Recomputes the event ID from the canonical event bytes. Supplied by
+   * LLD-02. It must be a collision-resistant hash of all of `eventBytes`:
+   * XChaCha20-Poly1305 does not commit to its key, so this check is what stops
+   * an author from making one ciphertext that opens to two events.
+   */
   readonly eventIdOf: (eventBytes: Uint8Array) => string | Promise<string>;
+  /** Whether the event was retracted. A retracted event is never opened. */
+  readonly isRetracted?: (eventId: string) => boolean | Promise<boolean>;
 }
 
-export interface Opened {
+export interface OpenedEnvelope {
   readonly eventBytes: Uint8Array;
   readonly eventId: string;
   readonly author: string;
   readonly device: string;
   readonly epoch: number;
+  readonly keyId: string;
+  readonly via: SignerKind;
 }
 
 /**
  * Verifies, decrypts, and checks one envelope. Throws `CryptoVerifyError` if
- * the signature fails, the device does not belong to the author, the key
- * record does not match, decryption fails, or the event ID does not match the
- * plaintext. Throws `CryptoFormatError` on a malformed input.
+ * the event was retracted, the signature fails, the device may not sign for
+ * the author in this epoch, the key record does not match or is not signed by
+ * the same device, decryption fails, the event ID does not match the
+ * plaintext, or an invite key signed anything but `MemberAdded`. Throws
+ * `CryptoFormatError` on a malformed input.
  */
-export async function openEnvelope(input: OpenInput): Promise<Opened> {
+export async function openEnvelope(input: OpenEnvelopeInput): Promise<OpenedEnvelope> {
   const sodium = await getSodium();
-  const envelope = await parseEnvelope(input.envelope);
-  const keyRecord = await parseKeyRecord(input.keyRecord);
+  const decoded = await decodeEnvelope(input.envelope);
+  const { envelope } = decoded;
   if (envelope.project !== input.project) {
     throw new CryptoVerifyError("envelope is for another project");
   }
-  if (!(await verifyEnvelopeSignature(envelope))) {
+  if (input.isRetracted !== undefined && (await input.isRetracted(envelope.eventId))) {
+    throw new CryptoVerifyError("event was retracted");
+  }
+  const record = await decodeKeyRecord(input.keyRecord);
+  if (!(await signatureVerifies(decoded))) {
     throw new CryptoVerifyError("envelope signature does not verify");
   }
-  if (!(await input.isAuthorDevice(envelope.author, envelope.device))) {
-    throw new CryptoVerifyError("envelope device does not belong to its author");
+  const via = await input.isAuthorDevice(envelope.author, envelope.device, envelope.epoch);
+  if (via !== "device" && via !== "invite") {
+    throw new CryptoVerifyError("envelope device may not sign for its author in this epoch");
   }
-  if (keyRecord.eventId !== envelope.eventId || keyRecord.epoch !== envelope.epoch) {
+  const { keyRecord } = record;
+  if (
+    keyRecord.eventId !== envelope.eventId ||
+    keyRecord.epoch !== envelope.epoch ||
+    keyRecord.keyId !== envelope.keyId ||
+    keyRecord.device !== envelope.device
+  ) {
     throw new CryptoVerifyError("key record does not match the envelope");
   }
-  const projectKey = input.projectKeyForEpoch(envelope.epoch);
+  if (!(await keyRecordSignatureVerifies(record, envelope.project))) {
+    throw new CryptoVerifyError("key record signature does not verify");
+  }
+  const projectKey = input.projectKeyFor(envelope.epoch, envelope.keyId);
   if (projectKey === undefined) {
-    throw new CryptoVerifyError("no project key for this epoch");
+    throw new CryptoVerifyError("no project key for this epoch and key ID");
   }
   checkLength(projectKey, SYMMETRIC_KEY_BYTES, "project key");
-
-  const wrapped = await fromBase64Url(keyRecord.wrappedKey, "wrappedKey");
-  if (wrapped.length !== AEAD_NONCE_BYTES + SYMMETRIC_KEY_BYTES + AEAD_TAG_BYTES) {
-    throw new CryptoFormatError("wrappedKey has the wrong length");
+  if ((await projectKeyId(envelope.project, envelope.epoch, projectKey)) !== envelope.keyId) {
+    throw new CryptoVerifyError("project key does not have the envelope's key ID");
   }
+
+  const context = envelope;
   let eventKey: Uint8Array;
   try {
     eventKey = sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
       null,
-      wrapped.subarray(AEAD_NONCE_BYTES),
-      keyRecordAssociatedData(envelope.project, envelope.epoch, envelope.eventId),
-      wrapped.subarray(0, AEAD_NONCE_BYTES),
+      record.wrapped.subarray(AEAD_NONCE_BYTES),
+      keyRecordAssociatedData(context),
+      record.wrapped.subarray(0, AEAD_NONCE_BYTES),
       projectKey,
     );
   } catch {
     throw new CryptoVerifyError("event key does not decrypt");
   }
-
   let eventBytes: Uint8Array;
   try {
     eventBytes = sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
       null,
-      await fromBase64Url(envelope.ciphertext, "ciphertext"),
-      eventAssociatedData(envelope.project, envelope.epoch, envelope.eventId),
-      await fromBase64Url(envelope.nonce, "nonce", AEAD_NONCE_BYTES),
+      decoded.ciphertext,
+      eventAssociatedData(context),
+      decoded.nonce,
       eventKey,
     );
   } catch {
@@ -276,10 +352,13 @@ export async function openEnvelope(input: OpenInput): Promise<Opened> {
     sodium.memzero(eventKey);
   }
 
-  const recomputed = await input.eventIdOf(eventBytes);
-  if (recomputed !== envelope.eventId) {
+  if ((await input.eventIdOf(eventBytes)) !== envelope.eventId) {
     sodium.memzero(eventBytes);
     throw new CryptoVerifyError("event ID does not match the decrypted event");
+  }
+  if (via === "invite" && !(await input.isMemberAdded(eventBytes))) {
+    sodium.memzero(eventBytes);
+    throw new CryptoVerifyError("an invite key may sign only MemberAdded");
   }
   return {
     eventBytes,
@@ -287,66 +366,131 @@ export async function openEnvelope(input: OpenInput): Promise<Opened> {
     author: envelope.author,
     device: envelope.device,
     epoch: envelope.epoch,
+    keyId: envelope.keyId,
+    via,
   };
 }
 
 /**
- * BLAKE2b-256 of the envelope's canonical JSON, base64url. Snapshots and
- * sync use it. Retraction deletes only the key record, so this hash never
- * changes.
+ * BLAKE2b-256 of the envelope's canonical JSON, base64url, over the known
+ * fields only, so an extra field picked up in storage never changes it.
+ * Retraction deletes only the key record, so this hash never changes.
  */
-export async function envelopeHash(envelope: Envelope): Promise<string> {
+export async function envelopeHash(value: unknown): Promise<string> {
+  const { envelope } = await decodeEnvelope(value);
   return toBase64Url(await blake2b256(canonicalBytes(envelope)));
 }
 
 /** Checks the shape of an untrusted envelope and returns it with only the known fields. */
 export async function parseEnvelope(value: unknown): Promise<Envelope> {
+  return (await decodeEnvelope(value)).envelope;
+}
+
+/** Checks the shape of an untrusted key record and returns it with only the known fields. */
+export async function parseKeyRecord(value: unknown): Promise<KeyRecord> {
+  return (await decodeKeyRecord(value)).keyRecord;
+}
+
+/** An envelope with its binary fields decoded once. */
+export interface DecodedEnvelope {
+  readonly envelope: Envelope;
+  readonly deviceKey: Uint8Array;
+  readonly nonce: Uint8Array;
+  readonly ciphertext: Uint8Array;
+  readonly sig: Uint8Array;
+}
+
+/** Parses an envelope and decodes each binary field once. Not exported from the package. */
+export async function decodeEnvelope(value: unknown): Promise<DecodedEnvelope> {
   const record = asRecord(value, "envelope");
   if (record.v !== ENVELOPE_VERSION) {
     throw new CryptoFormatError("unsupported envelope version");
   }
-  const project = checkBase64UrlId(record.project, "project");
-  const epoch = checkEpoch(record.epoch);
-  const eventId = checkEventId(record.eventId);
-  const author = checkBase64UrlId(record.author, "author");
-  const device = checkString(record.device, "device");
-  const nonce = checkString(record.nonce, "nonce");
-  const ciphertext = checkString(record.ciphertext, "ciphertext");
-  const sig = checkString(record.sig, "sig");
-  await fromBase64Url(device, "device", SIGN_PUBLIC_KEY_BYTES);
-  await fromBase64Url(nonce, "nonce", AEAD_NONCE_BYTES);
-  await fromBase64Url(sig, "sig", SIGNATURE_BYTES);
-  const ciphertextBytes = await fromBase64Url(ciphertext, "ciphertext");
-  if (
-    ciphertextBytes.length < AEAD_TAG_BYTES ||
-    ciphertextBytes.length > MAX_EVENT_BYTES + AEAD_TAG_BYTES
-  ) {
+  const envelope: Envelope = {
+    v: ENVELOPE_VERSION,
+    project: checkProjectId(record.project),
+    epoch: checkEpoch(record.epoch),
+    keyId: await checkBase64Url(record.keyId, "keyId", HASH_BYTES),
+    eventId: checkEventId(record.eventId),
+    author: checkMemberId(record.author),
+    device: checkString(record.device, "device"),
+    nonce: checkString(record.nonce, "nonce"),
+    ciphertext: checkString(record.ciphertext, "ciphertext"),
+    sig: checkString(record.sig, "sig"),
+  };
+  const ciphertext = await fromBase64Url(envelope.ciphertext, "ciphertext");
+  if (ciphertext.length < AEAD_TAG_BYTES || ciphertext.length > MAX_EVENT_BYTES + AEAD_TAG_BYTES) {
     throw new CryptoFormatError("ciphertext has the wrong length");
   }
   return {
-    v: ENVELOPE_VERSION,
-    project,
-    epoch,
-    eventId,
-    author,
-    device,
-    nonce,
+    envelope,
+    deviceKey: await fromBase64Url(envelope.device, "device", SIGN_PUBLIC_KEY_BYTES),
+    nonce: await fromBase64Url(envelope.nonce, "nonce", AEAD_NONCE_BYTES),
     ciphertext,
-    sig,
+    sig: await fromBase64Url(envelope.sig, "sig", SIGNATURE_BYTES),
   };
 }
 
-/** Checks the shape of an untrusted key record. */
-export async function parseKeyRecord(value: unknown): Promise<KeyRecord> {
+interface DecodedKeyRecord {
+  readonly keyRecord: KeyRecord;
+  readonly deviceKey: Uint8Array;
+  readonly wrapped: Uint8Array;
+  readonly sig: Uint8Array;
+}
+
+async function decodeKeyRecord(value: unknown): Promise<DecodedKeyRecord> {
   const record = asRecord(value, "key record");
-  const eventId = checkEventId(record.eventId);
-  const epoch = checkEpoch(record.epoch);
-  const wrappedKey = checkString(record.wrappedKey, "wrappedKey");
-  await fromBase64Url(wrappedKey, "wrappedKey");
-  return { eventId, epoch, wrappedKey };
+  if (record.v !== KEY_RECORD_VERSION) {
+    throw new CryptoFormatError("unsupported key record version");
+  }
+  const keyRecord: KeyRecord = {
+    v: KEY_RECORD_VERSION,
+    eventId: checkEventId(record.eventId),
+    epoch: checkEpoch(record.epoch),
+    keyId: await checkBase64Url(record.keyId, "keyId", HASH_BYTES),
+    device: checkString(record.device, "device"),
+    wrappedKey: checkString(record.wrappedKey, "wrappedKey"),
+    sig: checkString(record.sig, "sig"),
+  };
+  return {
+    keyRecord,
+    deviceKey: await fromBase64Url(keyRecord.device, "device", SIGN_PUBLIC_KEY_BYTES),
+    wrapped: await fromBase64Url(keyRecord.wrappedKey, "wrappedKey", WRAPPED_KEY_BYTES),
+    sig: await fromBase64Url(keyRecord.sig, "sig", SIGNATURE_BYTES),
+  };
+}
+
+async function signatureVerifies(decoded: DecodedEnvelope): Promise<boolean> {
+  const sodium = await getSodium();
+  const digest = await envelopeDigest(decoded.envelope, decoded.nonce, decoded.ciphertext);
+  return sodium.crypto_sign_verify_detached(decoded.sig, digest, decoded.deviceKey);
+}
+
+async function keyRecordSignatureVerifies(
+  decoded: DecodedKeyRecord,
+  project: string,
+): Promise<boolean> {
+  const sodium = await getSodium();
+  const { keyRecord } = decoded;
+  const digest = await keyRecordDigest(
+    project,
+    keyRecord.epoch,
+    keyRecord.keyId,
+    keyRecord.eventId,
+    keyRecord.device,
+    decoded.wrapped,
+  );
+  return sodium.crypto_sign_verify_detached(decoded.sig, digest, decoded.deviceKey);
 }
 
 type EnvelopeHeader = Omit<Envelope, "sig">;
+
+interface EventContext {
+  readonly project: string;
+  readonly epoch: number;
+  readonly keyId: string;
+  readonly eventId: string;
+}
 
 /** BLAKE2b-256 over every envelope field except the signature. Not exported from the package. */
 export function envelopeDigest(
@@ -359,6 +503,7 @@ export function envelopeDigest(
       header.v,
       header.project,
       header.epoch,
+      header.keyId,
       header.eventId,
       header.author,
       header.device,
@@ -368,10 +513,42 @@ export function envelopeDigest(
   );
 }
 
-function eventAssociatedData(project: string, epoch: number, eventId: string): Uint8Array {
-  return encodeFields(EVENT_AD_TAG, [project, epoch, eventId]);
+/** BLAKE2b-256 over every key record field except the signature, plus the project. */
+export function keyRecordDigest(
+  project: string,
+  epoch: number,
+  keyId: string,
+  eventId: string,
+  device: string,
+  wrapped: Uint8Array,
+): Promise<Uint8Array> {
+  return blake2b256(
+    encodeFields(KEY_RECORD_SIG_TAG, [
+      KEY_RECORD_VERSION,
+      project,
+      epoch,
+      keyId,
+      eventId,
+      device,
+      wrapped,
+    ]),
+  );
 }
 
-function keyRecordAssociatedData(project: string, epoch: number, eventId: string): Uint8Array {
-  return encodeFields(KEY_RECORD_AD_TAG, [project, epoch, eventId]);
+function eventAssociatedData(context: EventContext): Uint8Array {
+  return encodeFields(EVENT_AD_TAG, [
+    context.project,
+    context.epoch,
+    context.keyId,
+    context.eventId,
+  ]);
+}
+
+function keyRecordAssociatedData(context: EventContext): Uint8Array {
+  return encodeFields(KEY_RECORD_AD_TAG, [
+    context.project,
+    context.epoch,
+    context.keyId,
+    context.eventId,
+  ]);
 }

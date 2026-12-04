@@ -1,11 +1,10 @@
 // Shape checks for untrusted plain objects. Each throws CryptoFormatError.
 
-import { CryptoFormatError } from "./bytes.js";
+import { EVENT_ID_PATTERN, MEMBER_ID_PATTERN, PROJECT_ID_PATTERN } from "../ids.js";
+import { CryptoFormatError, fromBase64Url } from "./bytes.js";
 
-/** Event IDs come from LLD-02. Any printable ASCII up to 256 characters is accepted. */
-const EVENT_ID_PATTERN = /^[\x21-\x7e]{1,256}$/;
-/** Project and member IDs are base64url. */
-const BASE64URL_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+/** The most entries any list in a signed record may have, so parsing stays cheap. */
+export const MAX_LIST_LENGTH = 1024;
 
 export function asRecord(value: unknown, what: string): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -28,22 +27,77 @@ export function checkEpoch(value: unknown): number {
   return value;
 }
 
-export function checkBase64UrlId(value: unknown, field: string): string {
-  if (typeof value !== "string" || !BASE64URL_ID_PATTERN.test(value)) {
-    throw new CryptoFormatError(`${field} must be a base64url ID`);
+/** A time in ms since the Unix epoch. */
+export function checkTime(value: unknown, field: string): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new CryptoFormatError(`${field} must be a non-negative integer`);
   }
   return value;
 }
 
-export function checkEventId(value: unknown): string {
-  if (typeof value !== "string" || !EVENT_ID_PATTERN.test(value)) {
-    throw new CryptoFormatError("eventId must be 1 to 256 printable ASCII characters");
+export function checkProjectId(value: unknown): string {
+  if (typeof value !== "string" || !PROJECT_ID_PATTERN.test(value)) {
+    throw new CryptoFormatError("project must be a project ID");
   }
   return value;
+}
+
+export function checkMemberId(value: unknown, field = "author"): string {
+  if (typeof value !== "string" || !MEMBER_ID_PATTERN.test(value)) {
+    throw new CryptoFormatError(`${field} must be a member ID`);
+  }
+  return value;
+}
+
+/** Event IDs are LLD-02's: SHA-256 of the canonical event, as lowercase hex. */
+export function checkEventId(value: unknown): string {
+  if (typeof value !== "string" || !EVENT_ID_PATTERN.test(value)) {
+    throw new CryptoFormatError("eventId must be an event ID");
+  }
+  return value;
+}
+
+/** A base64url string that decodes to exactly `length` bytes. Returns the text. */
+export async function checkBase64Url(
+  value: unknown,
+  field: string,
+  length: number,
+): Promise<string> {
+  const text = checkString(value, field);
+  await fromBase64Url(text, field, length);
+  return text;
 }
 
 export function checkLength(bytes: Uint8Array, length: number, what: string): void {
   if (!(bytes instanceof Uint8Array) || bytes.length !== length) {
     throw new CryptoFormatError(`${what} must be ${length} bytes`);
   }
+}
+
+/**
+ * Reads a list of base64url keys that must be strictly increasing, so each
+ * set of keys has one encoding and uniqueness is checked in the same pass.
+ */
+export async function checkSortedKeys(
+  value: unknown,
+  field: string,
+  length: number,
+): Promise<string[]> {
+  if (!Array.isArray(value)) {
+    throw new CryptoFormatError(`${field} must be an array`);
+  }
+  if (value.length > MAX_LIST_LENGTH) {
+    throw new CryptoFormatError(`${field} has more than ${MAX_LIST_LENGTH} entries`);
+  }
+  const keys: string[] = [];
+  let previous: string | undefined;
+  for (const item of value) {
+    const key = await checkBase64Url(item, field, length);
+    if (previous !== undefined && key <= previous) {
+      throw new CryptoFormatError(`${field} must be sorted and unique`);
+    }
+    keys.push(key);
+    previous = key;
+  }
+  return keys;
 }

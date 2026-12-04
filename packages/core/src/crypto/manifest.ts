@@ -1,6 +1,8 @@
 // The relay manifest: the signing public keys a relay accepts envelopes from.
 // It lists keys only, never names. An admin device signs each version, and
-// each version carries the hash of the one before it.
+// each version carries the hash of the one before it. The project ID is the
+// hash of the first manifest, so whoever holds the first manifest can prove
+// the ID is theirs.
 
 import {
   blake2b256,
@@ -9,16 +11,34 @@ import {
   encodeFields,
   fromBase64Url,
   HASH_BYTES,
+  hashFieldsToId,
   toBase64Url,
 } from "./bytes.js";
-import { canonicalBytes, canonicalJson } from "./canonical.js";
-import { type Envelope, parseEnvelope, verifyEnvelopeSignature } from "./envelope.js";
+import { canonicalBytes } from "./canonical.js";
+import {
+  type DecodedEnvelope,
+  decodeEnvelope,
+  type Envelope,
+  envelopeDigest,
+  parseKeyRecord,
+  verifyKeyRecord,
+} from "./envelope.js";
 import { deviceIdOf, SIGN_PUBLIC_KEY_BYTES, SIGNATURE_BYTES, type SigningKeyPair } from "./keys.js";
 import { getSodium } from "./sodium.js";
-import { asRecord, checkBase64UrlId, checkString } from "./validate.js";
+import {
+  asRecord,
+  checkBase64Url,
+  checkProjectId,
+  checkSortedKeys,
+  checkTime,
+  MAX_LIST_LENGTH,
+} from "./validate.js";
 
 export const MANIFEST_VERSION = 1;
+/** Random bytes in the first manifest, so one admin can create many projects. */
+export const PROJECT_SEED_BYTES = 16;
 const MANIFEST_SIG_TAG = "commons/relay-manifest-sig/v1";
+const PROJECT_ID_TAG = "commons/project-id/v1";
 
 /**
  * An open invite: its signing public key, when it stops working (ms since the
@@ -34,15 +54,19 @@ export interface InviteEntry {
 
 export interface RelayManifestBody {
   readonly v: 1;
+  /** The project ID: the hash of the first manifest (see `projectIdOf`). */
   readonly project: string;
   /** 1 for the first manifest, then one more than the previous. */
   readonly version: number;
   /** `manifestHash` of the previous manifest, or null for version 1. */
   readonly prev: string | null;
-  /** Device keys allowed to sign the next manifest. Every admin is also in `devices`. */
+  /** 16 random bytes, base64url, in version 1 only; null after. */
+  readonly seed: string | null;
+  /** Device keys allowed to sign the next manifest. Every admin is also in `devices`. Sorted. */
   readonly admins: readonly string[];
-  /** Signing public keys of current member devices. */
+  /** Signing public keys of current member devices. Sorted. */
   readonly devices: readonly string[];
+  /** Open invites, sorted by key. */
   readonly invites: readonly InviteEntry[];
 }
 
@@ -58,13 +82,41 @@ export interface ManifestContents {
   readonly invites: readonly InviteEntry[];
 }
 
-/** The first manifest of a project. `signer` must be one of `admins`. */
-export function createGenesisManifest(
-  project: string,
+export interface CreatedProject {
+  readonly project: string;
+  readonly genesis: RelayManifest;
+}
+
+/**
+ * Creates a project: its first manifest, signed by `signer`, which must be
+ * one of `admins`, and the project ID derived from it.
+ */
+export async function createProject(
   contents: ManifestContents,
   signer: SigningKeyPair,
-): Promise<RelayManifest> {
-  return signManifest({ project, version: 1, prev: null, ...contents }, signer);
+): Promise<CreatedProject> {
+  const sodium = await getSodium();
+  return createProjectWith(contents, signer, sodium.randombytes_buf(PROJECT_SEED_BYTES));
+}
+
+/** `createProject` with a fixed seed. Not exported from the package: known-answer tests use it. */
+export async function createProjectWith(
+  contents: ManifestContents,
+  signer: SigningKeyPair,
+  seedBytes: Uint8Array,
+): Promise<CreatedProject> {
+  if (seedBytes.length !== PROJECT_SEED_BYTES) {
+    throw new CryptoFormatError(`seed must be ${PROJECT_SEED_BYTES} bytes`);
+  }
+  const signerId = await deviceIdOf(signer.publicKey);
+  const lists = normalizeContents(contents);
+  const seed = await toBase64Url(seedBytes);
+  const project = await projectIdOf({ seed, ...lists, signer: signerId });
+  const genesis = await signManifest(
+    { v: MANIFEST_VERSION, project, version: 1, prev: null, seed, ...lists },
+    signer,
+  );
+  return { project, genesis };
 }
 
 /** The manifest after `previous`. `signer` must be an admin of `previous`. */
@@ -75,78 +127,122 @@ export async function createNextManifest(
 ): Promise<RelayManifest> {
   return signManifest(
     {
+      v: MANIFEST_VERSION,
       project: previous.project,
       version: previous.version + 1,
       prev: await manifestHash(previous),
-      ...contents,
+      seed: null,
+      ...normalizeContents(contents),
     },
     signer,
   );
 }
 
+/**
+ * BLAKE2b-256 over a domain tag and the canonical first manifest without its
+ * `project` and `sig` (which depend on the ID), base64url.
+ */
+async function projectIdOf(fields: {
+  readonly seed: string;
+  readonly signer: string;
+  readonly admins: readonly string[];
+  readonly devices: readonly string[];
+  readonly invites: readonly InviteEntry[];
+}): Promise<string> {
+  return hashFieldsToId(PROJECT_ID_TAG, [
+    canonicalBytes({
+      v: MANIFEST_VERSION,
+      version: 1,
+      prev: null,
+      seed: fields.seed,
+      admins: fields.admins,
+      devices: fields.devices,
+      invites: fields.invites,
+      signer: fields.signer,
+    }),
+  ]);
+}
+
 async function signManifest(
-  fields: Omit<RelayManifestBody, "v">,
+  body: RelayManifestBody,
   signer: SigningKeyPair,
 ): Promise<RelayManifest> {
   const sodium = await getSodium();
-  const body = normalizeBody({ v: MANIFEST_VERSION, ...fields });
   const signerId = await deviceIdOf(signer.publicKey);
-  const digest = await manifestDigest(body, signerId);
-  const sig = sodium.crypto_sign_detached(digest, signer.secretKey);
-  return { ...body, signer: signerId, sig: await toBase64Url(sig) };
+  const sig = sodium.crypto_sign_detached(await manifestDigest(body, signerId), signer.secretKey);
+  const manifest = { ...body, signer: signerId, sig: await toBase64Url(sig) };
+  // Fail at creation, not at the relay, on lists the parser would refuse.
+  await parseManifest(manifest);
+  return manifest;
 }
 
-/** BLAKE2b-256 of the whole signed manifest's canonical JSON, base64url. */
-export async function manifestHash(manifest: RelayManifest): Promise<string> {
+/** BLAKE2b-256 of the signed manifest's canonical JSON, over the known fields only, base64url. */
+export async function manifestHash(value: unknown): Promise<string> {
+  const manifest = await parseManifest(value);
   return toBase64Url(await blake2b256(canonicalBytes(manifest)));
 }
 
 /**
- * Checks that `next` may follow `previous`: a valid signature by an admin of
- * `previous`, the same project, the next version number, and the hash of
- * `previous`. With no previous manifest, `next` must be version 1 and signed
- * by one of its own admins. Throws `CryptoVerifyError` otherwise.
+ * Checks that a manifest may follow `previous`: signed by an admin of
+ * `previous`, the same project, the next version, and the hash of `previous`.
+ * With no previous manifest it must be version 1, signed by one of its own
+ * admins, with a project ID equal to its own hash. The signer is checked
+ * before the signature, so an unknown signer costs nothing. Throws
+ * `CryptoFormatError` on a malformed manifest and `CryptoVerifyError` on a
+ * failed check. Returns the parsed manifest.
  */
 export async function verifyManifest(
-  untrusted: RelayManifest,
+  value: unknown,
   previous: RelayManifest | null,
-): Promise<void> {
+): Promise<RelayManifest> {
   const sodium = await getSodium();
-  const next = await parseManifest(untrusted);
-  const body = normalizeBody(next);
-  if (canonicalJson(body) !== canonicalJson(bodyOf(next))) {
-    throw new CryptoVerifyError("manifest lists are not sorted and unique");
-  }
-  const signerKey = await fromBase64Url(next.signer, "signer", SIGN_PUBLIC_KEY_BYTES);
-  const sig = await fromBase64Url(next.sig, "sig", SIGNATURE_BYTES);
-  const digest = await manifestDigest(body, next.signer);
-  if (!sodium.crypto_sign_verify_detached(sig, digest, signerKey)) {
-    throw new CryptoVerifyError("manifest signature does not verify");
-  }
+  const next = await parseManifest(value);
   if (previous === null) {
-    if (next.version !== 1 || next.prev !== null) {
-      throw new CryptoVerifyError("the first manifest must be version 1 with no previous hash");
+    if (next.version !== 1) {
+      throw new CryptoVerifyError("the first manifest must be version 1");
     }
     if (!next.admins.includes(next.signer)) {
       throw new CryptoVerifyError("the first manifest must be signed by one of its admins");
     }
-    return;
+    const derived = await projectIdOf({
+      seed: next.seed as string,
+      signer: next.signer,
+      admins: next.admins,
+      devices: next.devices,
+      invites: next.invites,
+    });
+    if (derived !== next.project) {
+      throw new CryptoVerifyError("project ID is not the hash of the first manifest");
+    }
+  } else {
+    if (!previous.admins.includes(next.signer)) {
+      throw new CryptoVerifyError("manifest is not signed by an admin of the previous one");
+    }
+    if (next.project !== previous.project) {
+      throw new CryptoVerifyError("manifest is for another project");
+    }
+    if (next.version !== previous.version + 1) {
+      throw new CryptoVerifyError("manifest version does not follow the previous one");
+    }
+    if (next.prev !== (await manifestHash(previous))) {
+      throw new CryptoVerifyError("manifest does not chain to the previous one");
+    }
   }
-  if (next.project !== previous.project) {
-    throw new CryptoVerifyError("manifest is for another project");
+  const signerKey = await fromBase64Url(next.signer, "signer", SIGN_PUBLIC_KEY_BYTES);
+  const sig = await fromBase64Url(next.sig, "sig", SIGNATURE_BYTES);
+  if (
+    !sodium.crypto_sign_verify_detached(sig, await manifestDigest(next, next.signer), signerKey)
+  ) {
+    throw new CryptoVerifyError("manifest signature does not verify");
   }
-  if (next.version !== previous.version + 1) {
-    throw new CryptoVerifyError("manifest version does not follow the previous one");
-  }
-  if (next.prev !== (await manifestHash(previous))) {
-    throw new CryptoVerifyError("manifest does not chain to the previous one");
-  }
-  if (!previous.admins.includes(next.signer)) {
-    throw new CryptoVerifyError("manifest is not signed by an admin of the previous one");
-  }
+  return next;
 }
 
-/** Checks the shape of an untrusted manifest. Does not check its signature. */
+/**
+ * Checks the shape of an untrusted manifest in one pass: each list at most
+ * `MAX_LIST_LENGTH` entries, sorted and unique, every admin a device, and no
+ * invite key that is also a device. Does not check the signature.
+ */
 export async function parseManifest(value: unknown): Promise<RelayManifest> {
   const record = asRecord(value, "manifest");
   if (record.v !== MANIFEST_VERSION) {
@@ -156,118 +252,221 @@ export async function parseManifest(value: unknown): Promise<RelayManifest> {
   if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) {
     throw new CryptoFormatError("manifest version must be a positive integer");
   }
-  const prev = record.prev === null ? null : checkString(record.prev, "prev");
-  const manifest: RelayManifest = {
+  let prev: string | null;
+  let seed: string | null;
+  if (version === 1) {
+    if (record.prev !== null) {
+      throw new CryptoFormatError("the first manifest has no previous hash");
+    }
+    prev = null;
+    seed = await checkBase64Url(record.seed, "seed", PROJECT_SEED_BYTES);
+  } else {
+    if (record.seed !== null) {
+      throw new CryptoFormatError("only the first manifest has a seed");
+    }
+    seed = null;
+    prev = await checkBase64Url(record.prev, "prev", HASH_BYTES);
+  }
+  const devices = await checkSortedKeys(record.devices, "devices", SIGN_PUBLIC_KEY_BYTES);
+  const admins = await checkSortedKeys(record.admins, "admins", SIGN_PUBLIC_KEY_BYTES);
+  const invites = await inviteList(record.invites);
+  const deviceSet = new Set(devices);
+  for (const admin of admins) {
+    if (!deviceSet.has(admin)) {
+      throw new CryptoFormatError("every admin must also be a device");
+    }
+  }
+  for (const invite of invites) {
+    if (deviceSet.has(invite.key)) {
+      throw new CryptoFormatError("an invite key is also a device key");
+    }
+  }
+  return {
     v: MANIFEST_VERSION,
-    project: checkBase64UrlId(record.project, "project"),
+    project: checkProjectId(record.project),
     version,
     prev,
-    admins: await keyList(record.admins, "admins"),
-    devices: await keyList(record.devices, "devices"),
-    invites: await inviteList(record.invites),
-    signer: checkString(record.signer, "signer"),
-    sig: checkString(record.sig, "sig"),
+    seed,
+    admins,
+    devices,
+    invites,
+    signer: await checkBase64Url(record.signer, "signer", SIGN_PUBLIC_KEY_BYTES),
+    sig: await checkBase64Url(record.sig, "sig", SIGNATURE_BYTES),
   };
-  return manifest;
 }
 
-export type GateResult =
+/** Why a relay refused an envelope or key record. */
+export type RelayRejectReason =
+  | "malformed"
+  | "another project"
+  | "signer is not in the manifest"
+  | "invite already used"
+  | "invite expired"
+  | "signature does not verify";
+
+export type RelayGateResult =
   | { readonly accepted: true; readonly via: "device" }
   | {
       readonly accepted: true;
       readonly via: "invite";
-      /** The invite key, now spent. Persist it before storing or forwarding the envelope. */
+      /** The invite key, now spent. */
       readonly invite: string;
       /** The invite bundle to delete now, so the link no longer gives the project key. */
       readonly bundle: string;
     }
-  | { readonly accepted: false; readonly reason: string };
+  | { readonly accepted: false; readonly reason: RelayRejectReason };
+
+/** A spent invite key and its expiry, so the relay can forget it once it has expired. */
+export interface SpentInvite {
+  readonly key: string;
+  readonly expiresAt: number;
+}
 
 /**
- * What a relay runs on each incoming envelope. It holds the latest verified
- * manifest and the invite keys already used. An envelope is accepted only if
- * its signature verifies against a device key in the manifest, or against an
- * open, unexpired, unused invite key, which is then spent. A spent invite
- * stays spent even if a later manifest still lists it.
+ * What a relay runs on each incoming envelope and key record. It holds the
+ * latest verified manifest and the invite keys already used. An envelope is
+ * accepted only if its signature verifies against a device key in the
+ * manifest, or against an open, unexpired, unused invite key, which is then
+ * spent. A spent invite stays spent even if a later manifest still lists it.
  */
 export class RelayGate {
   #manifest: RelayManifest;
-  readonly #spent: Set<string>;
+  #devices: ReadonlySet<string>;
+  #invites: ReadonlyMap<string, InviteEntry>;
+  readonly #spent: Map<string, number>;
 
-  private constructor(manifest: RelayManifest, spent: Iterable<string>) {
+  private constructor(manifest: RelayManifest, spent: readonly SpentInvite[]) {
     this.#manifest = manifest;
-    this.#spent = new Set(spent);
+    this.#devices = new Set(manifest.devices);
+    this.#invites = new Map(manifest.invites.map((entry) => [entry.key, entry]));
+    this.#spent = new Map(spent.map((entry) => [entry.key, entry.expiresAt]));
   }
 
-  /** Starts a new project's gate from its genesis manifest. */
-  static async create(genesis: unknown): Promise<RelayGate> {
-    const manifest = await parseManifest(genesis);
-    await verifyManifest(manifest, null);
+  /**
+   * Starts a project's gate from its first manifest. Refuses a manifest whose
+   * project ID is not its own hash, or not `project`.
+   */
+  static async create(project: string, genesis: unknown): Promise<RelayGate> {
+    const manifest = await verifyManifest(genesis, null);
+    if (manifest.project !== project) {
+      throw new CryptoVerifyError("the first manifest is for another project");
+    }
     return new RelayGate(manifest, []);
   }
 
   /**
-   * Resumes after a restart from the manifest this relay last accepted and
-   * the invite keys it saw used. The caller vouches for `trusted`: it must
-   * come from the relay's own storage, never from a client.
+   * Resumes after a restart from the stored chain of manifests, first to
+   * last, and the stored spent invites. Every link and signature is checked
+   * again, so storage that swapped or forged a manifest is caught. Storage
+   * that drops the newest manifests or clears the spent list is not: keep
+   * those somewhere the storage backend cannot change, or delete invite
+   * bundles as soon as they are spent so a revived invite gives nothing.
    */
-  static async resume(trusted: unknown, spentInvites: Iterable<string>): Promise<RelayGate> {
-    const manifest = await parseManifest(trusted);
-    return new RelayGate(manifest, spentInvites);
+  static async resume(
+    project: string,
+    chain: readonly unknown[],
+    spentInvites: readonly SpentInvite[],
+  ): Promise<RelayGate> {
+    const [first, ...rest] = chain;
+    if (first === undefined) {
+      throw new CryptoFormatError("the manifest chain is empty");
+    }
+    const gate = await RelayGate.create(project, first);
+    for (const next of rest) {
+      await gate.update(next);
+    }
+    for (const entry of spentInvites) {
+      gate.#spent.set(entry.key, checkTime(entry.expiresAt, "expiresAt"));
+    }
+    return gate;
   }
 
   get manifest(): RelayManifest {
     return this.#manifest;
   }
 
-  /** Invite keys that have been used, to persist across restarts. */
-  get spentInvites(): readonly string[] {
-    return [...this.#spent].sort();
+  /** Spent invite keys, to persist across restarts. */
+  get spentInvites(): SpentInvite[] {
+    return [...this.#spent]
+      .map(([key, expiresAt]) => ({ key, expiresAt }))
+      .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   }
 
   /** Replaces the manifest with the next one, after checking the chain. */
   async update(untrusted: unknown): Promise<void> {
     const previous = this.#manifest;
-    const next = await parseManifest(untrusted);
-    await verifyManifest(next, previous);
+    const next = await verifyManifest(untrusted, previous);
     if (this.#manifest !== previous) {
       throw new CryptoVerifyError("manifest changed during the update");
     }
     this.#manifest = next;
+    this.#devices = new Set(next.devices);
+    this.#invites = new Map(next.invites.map((entry) => [entry.key, entry]));
   }
 
-  /** Decides whether to accept an envelope. `now` is ms since the Unix epoch. */
-  async check(value: unknown, now: number): Promise<GateResult> {
+  /**
+   * Decides whether to accept an envelope. `now` is ms since the Unix epoch.
+   * The signer is looked up before the signature is checked, so an unknown
+   * signer costs a map lookup. When an invite is accepted, the relay must
+   * store `spentInvites` durably before it stores or forwards the envelope,
+   * then delete the returned bundle. Otherwise a crash in between lets the
+   * invite work again.
+   */
+  async check(value: unknown, now: number): Promise<RelayGateResult> {
     let envelope: Envelope;
+    let verified: boolean;
+    const devices = this.#devices;
+    const invites = this.#invites;
     try {
-      envelope = await parseEnvelope(value);
+      const decoded = await decodeEnvelope(value);
+      envelope = decoded.envelope;
+      if (envelope.project !== this.#manifest.project) {
+        return reject("another project");
+      }
+      const inviteBefore = invites.get(envelope.device);
+      if (!devices.has(envelope.device)) {
+        if (inviteBefore === undefined) {
+          return reject("signer is not in the manifest");
+        }
+        if (this.#spent.has(inviteBefore.key)) {
+          return reject("invite already used");
+        }
+        if (now >= inviteBefore.expiresAt) {
+          return reject("invite expired");
+        }
+      }
+      verified = await signatureVerifiesFor(decoded);
     } catch {
-      return { accepted: false, reason: "malformed envelope" };
+      return reject("malformed");
     }
-    if (envelope.project !== this.#manifest.project) {
-      return { accepted: false, reason: "envelope is for another project" };
+    if (!verified) {
+      return reject("signature does not verify");
     }
-    if (!(await verifyEnvelopeSignature(envelope))) {
-      return { accepted: false, reason: "signature does not verify" };
-    }
-    // No await below this line, so two envelopes signed by the same invite
-    // key cannot both pass the spent check.
-    const manifest = this.#manifest;
-    if (manifest.devices.includes(envelope.device)) {
+    if (devices.has(envelope.device)) {
       return { accepted: true, via: "device" };
     }
-    const invite = manifest.invites.find((entry) => entry.key === envelope.device);
-    if (invite === undefined) {
-      return { accepted: false, reason: "signer is not in the manifest" };
-    }
+    // The checks are repeated after the await, with no await between them and
+    // the mark, so two envelopes signed by one invite key cannot both pass.
+    const invite = invites.get(envelope.device) as InviteEntry;
     if (this.#spent.has(invite.key)) {
-      return { accepted: false, reason: "invite already used" };
+      return reject("invite already used");
     }
-    if (now >= invite.expiresAt) {
-      return { accepted: false, reason: "invite expired" };
-    }
-    this.#spent.add(invite.key);
+    this.#spent.set(invite.key, invite.expiresAt);
     return { accepted: true, via: "invite", invite: invite.key, bundle: invite.bundle };
+  }
+
+  /**
+   * Decides whether to keep a key record: signed by its own device, for this
+   * project, and that device is a device or invite key in the manifest.
+   */
+  async checkKeyRecord(value: unknown): Promise<boolean> {
+    try {
+      const record = await parseKeyRecord(value);
+      const known = this.#devices.has(record.device) || this.#invites.has(record.device);
+      return known && (await verifyKeyRecord(record, this.#manifest.project));
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -280,82 +479,79 @@ export class RelayGate {
       (entry) => this.#spent.has(entry.key) || now >= entry.expiresAt,
     );
   }
-}
 
-function bodyOf(manifest: RelayManifestBody): RelayManifestBody {
-  return {
-    v: manifest.v,
-    project: manifest.project,
-    version: manifest.version,
-    prev: manifest.prev,
-    admins: manifest.admins,
-    devices: manifest.devices,
-    invites: manifest.invites,
-  };
-}
-
-/** Sorts and checks the lists, so one set of keys always signs the same way. */
-function normalizeBody(manifest: RelayManifestBody): RelayManifestBody {
-  const devices = sortedUnique(manifest.devices);
-  const admins = sortedUnique(manifest.admins);
-  for (const admin of admins) {
-    if (!devices.includes(admin)) {
-      throw new CryptoFormatError("every admin must also be a device");
+  /**
+   * Forgets spent invites that have expired and are no longer in the
+   * manifest, so the spent list does not grow forever. An expired invite is
+   * refused anyway while the manifest lists it.
+   */
+  pruneSpentInvites(now: number): void {
+    for (const [key, expiresAt] of this.#spent) {
+      if (now >= expiresAt && !this.#invites.has(key)) {
+        this.#spent.delete(key);
+      }
     }
   }
-  const invites = [...manifest.invites]
+}
+
+function reject(reason: RelayRejectReason): RelayGateResult {
+  return { accepted: false, reason };
+}
+
+async function signatureVerifiesFor(decoded: DecodedEnvelope): Promise<boolean> {
+  const sodium = await getSodium();
+  const digest = await envelopeDigest(decoded.envelope, decoded.nonce, decoded.ciphertext);
+  return sodium.crypto_sign_verify_detached(decoded.sig, digest, decoded.deviceKey);
+}
+
+/** Sorts the lists and drops duplicate keys, so one set of keys always signs the same way. */
+function normalizeContents(contents: ManifestContents): ManifestContents {
+  const sorted = (keys: readonly string[]) => [...new Set(keys)].sort();
+  const invites = contents.invites
     .map((entry) => ({ key: entry.key, expiresAt: entry.expiresAt, bundle: entry.bundle }))
     .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-  for (let i = 1; i < invites.length; i++) {
-    if (invites[i]?.key === invites[i - 1]?.key) {
-      throw new CryptoFormatError("an invite key is listed twice");
-    }
-  }
-  for (const entry of invites) {
-    if (devices.includes(entry.key)) {
-      throw new CryptoFormatError("an invite key is also a device key");
-    }
-  }
-  return { ...bodyOf(manifest), admins, devices, invites };
-}
-
-function sortedUnique(keys: readonly string[]): string[] {
-  return [...new Set(keys)].sort();
+  return { admins: sorted(contents.admins), devices: sorted(contents.devices), invites };
 }
 
 function manifestDigest(body: RelayManifestBody, signer: string): Promise<Uint8Array> {
-  return blake2b256(encodeFields(MANIFEST_SIG_TAG, [canonicalBytes({ ...body, signer })]));
-}
-
-async function keyList(value: unknown, field: string): Promise<string[]> {
-  if (!Array.isArray(value)) {
-    throw new CryptoFormatError(`${field} must be an array`);
-  }
-  const keys: string[] = [];
-  for (const item of value) {
-    const key = checkString(item, field);
-    await fromBase64Url(key, field, SIGN_PUBLIC_KEY_BYTES);
-    keys.push(key);
-  }
-  return keys;
+  return blake2b256(
+    encodeFields(MANIFEST_SIG_TAG, [
+      canonicalBytes({
+        v: body.v,
+        project: body.project,
+        version: body.version,
+        prev: body.prev,
+        seed: body.seed,
+        admins: body.admins,
+        devices: body.devices,
+        invites: body.invites,
+        signer,
+      }),
+    ]),
+  );
 }
 
 async function inviteList(value: unknown): Promise<InviteEntry[]> {
   if (!Array.isArray(value)) {
     throw new CryptoFormatError("invites must be an array");
   }
+  if (value.length > MAX_LIST_LENGTH) {
+    throw new CryptoFormatError(`invites has more than ${MAX_LIST_LENGTH} entries`);
+  }
   const invites: InviteEntry[] = [];
+  let previous: string | undefined;
   for (const item of value) {
     const record = asRecord(item, "invite");
-    const key = checkString(record.key, "invite key");
-    await fromBase64Url(key, "invite key", SIGN_PUBLIC_KEY_BYTES);
-    const expiresAt = record.expiresAt;
-    if (typeof expiresAt !== "number" || !Number.isSafeInteger(expiresAt) || expiresAt < 0) {
-      throw new CryptoFormatError("invite expiresAt must be a non-negative integer");
+    const key = await checkBase64Url(record.key, "invite key", SIGN_PUBLIC_KEY_BYTES);
+    if (previous !== undefined && key <= previous) {
+      throw new CryptoFormatError("invites must be sorted by key and unique");
     }
-    const bundle = checkString(record.bundle, "invite bundle");
-    await fromBase64Url(bundle, "invite bundle", HASH_BYTES);
-    invites.push({ key, expiresAt, bundle });
+    previous = key;
+    invites.push({
+      key,
+      expiresAt: checkTime(record.expiresAt, "invite expiresAt"),
+      bundle: await checkBase64Url(record.bundle, "invite bundle", HASH_BYTES),
+    });
   }
   return invites;
 }

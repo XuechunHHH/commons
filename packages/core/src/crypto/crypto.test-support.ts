@@ -1,27 +1,36 @@
 // Shared setup for the crypto tests. Excluded from the build.
 
-import { blake2b256, toBase64Url } from "./bytes.js";
-import { type CanonicalValue, canonicalBytes } from "./canonical.js";
+import type { JsonValue } from "../canonical.js";
+import { sha256Hex } from "../hash.js";
+import { fromUtf8 } from "./bytes.js";
+import { canonicalBytes } from "./canonical.js";
+import { DeviceRegistry } from "./devices.js";
 import {
-  type Envelope,
-  type KeyRecord,
-  type Opened,
+  type OpenEnvelopeInput,
+  type OpenedEnvelope,
   openEnvelope,
+  type SealedEnvelope,
   sealEnvelope,
 } from "./envelope.js";
 import {
   type DeviceKeys,
   deviceIdOf,
   generateDeviceKeys,
-  generateProjectId,
   generateProjectKey,
   memberIdOf,
   type SigningKeyPair,
 } from "./keys.js";
+import { createProject, type RelayManifest } from "./manifest.js";
 
-/** Stands in for LLD-02's event ID: a hash of the canonical event bytes. */
-export async function testEventId(bytes: Uint8Array): Promise<string> {
-  return `ev-${await toBase64Url(await blake2b256(bytes))}`;
+/** LLD-02's event ID: SHA-256 of the canonical JSON, as lowercase hex. */
+export function testEventId(bytes: Uint8Array): Promise<string> {
+  return sha256Hex(fromUtf8(bytes));
+}
+
+/** Reads the `type` of a test event, as LLD-02's parser would. */
+export function isTestMemberAdded(bytes: Uint8Array): boolean {
+  const value = JSON.parse(fromUtf8(bytes)) as { type?: unknown };
+  return value.type === "MemberAdded";
 }
 
 export interface TestMember {
@@ -41,11 +50,39 @@ export async function newMember(): Promise<TestMember> {
 
 export interface TestProject {
   readonly project: string;
+  readonly genesis: RelayManifest;
+  readonly admin: TestMember;
+  /** Project keys by epoch. */
   readonly keys: Map<number, Uint8Array>;
+  /** Which devices may sign for which member, as peers track it. */
+  readonly registry: DeviceRegistry;
 }
 
-export async function newProject(): Promise<TestProject> {
-  return { project: await generateProjectId(), keys: new Map([[0, await generateProjectKey()]]) };
+/** A project whose first manifest lists `admin` and `others`, all able to sign from epoch 0. */
+export async function newProject(
+  admin?: TestMember,
+  others: readonly TestMember[] = [],
+): Promise<TestProject> {
+  const owner = admin ?? (await newMember());
+  const { project, genesis } = await createProject(
+    {
+      admins: [owner.deviceId],
+      devices: [owner.deviceId, ...others.map((member) => member.deviceId)],
+      invites: [],
+    },
+    owner.keys.sign,
+  );
+  const registry = new DeviceRegistry();
+  for (const member of [owner, ...others]) {
+    registry.addDevice(member.memberId, member.deviceId, 0);
+  }
+  return {
+    project,
+    genesis,
+    admin: owner,
+    keys: new Map([[0, await generateProjectKey()]]),
+    registry,
+  };
 }
 
 export async function sealTestEvent(
@@ -53,17 +90,16 @@ export async function sealTestEvent(
   epoch: number,
   author: string,
   signer: SigningKeyPair,
-  body: CanonicalValue,
-): Promise<{ envelope: Envelope; keyRecord: KeyRecord; eventBytes: Uint8Array }> {
+  body: JsonValue,
+): Promise<SealedEnvelope & { eventBytes: Uint8Array }> {
   const projectKey = project.keys.get(epoch);
   if (projectKey === undefined) {
     throw new Error(`no test key for epoch ${epoch}`);
   }
   const eventBytes = canonicalBytes(body);
-  const eventId = await testEventId(eventBytes);
   const sealed = await sealEnvelope({
     eventBytes,
-    eventId,
+    eventId: await testEventId(eventBytes),
     project: project.project,
     epoch,
     author,
@@ -73,20 +109,21 @@ export async function sealTestEvent(
   return { ...sealed, eventBytes };
 }
 
-/** Opens with the given keys, trusting any device listed for the author. */
+/** Opens with the given keys and registry. `overrides` replaces any input. */
 export function openTestEvent(
-  project: string,
-  keys: ReadonlyMap<number, Uint8Array>,
-  devicesByAuthor: ReadonlyMap<string, readonly string[]>,
+  project: TestProject,
   envelope: unknown,
   keyRecord: unknown,
-): Promise<Opened> {
+  overrides: Partial<OpenEnvelopeInput> = {},
+): Promise<OpenedEnvelope> {
   return openEnvelope({
     envelope,
     keyRecord,
-    project,
-    projectKeyForEpoch: (epoch) => keys.get(epoch),
-    isAuthorDevice: (author, device) => devicesByAuthor.get(author)?.includes(device) ?? false,
+    project: project.project,
+    projectKeyFor: (epoch) => project.keys.get(epoch),
+    isAuthorDevice: (author, device, epoch) => project.registry.authorize(author, device, epoch),
+    isMemberAdded: isTestMemberAdded,
     eventIdOf: testEventId,
+    ...overrides,
   });
 }

@@ -4,25 +4,30 @@
 // key store's non-extractable wrapping key.
 //
 // Test-only functions that take fixed randomness (`sealEnvelopeWith`,
-// `sealRecoveryKitWith`, `deviceKeysFromSeeds`) are not exported here.
+// `createInviteWith`, `createProjectWith`, `sealRecoveryKitWith`,
+// `deviceKeysFromSeeds`) are not exported here.
 
 export { CryptoFormatError, CryptoVerifyError } from "./bytes.js";
+export { DeviceRegistry } from "./devices.js";
 export {
   AEAD_NONCE_BYTES,
   ENVELOPE_VERSION,
   type Envelope,
   envelopeHash,
+  KEY_RECORD_VERSION,
   type KeyRecord,
   MAX_EVENT_BYTES,
-  type Opened,
-  type OpenInput,
+  type OpenEnvelopeInput,
+  type OpenedEnvelope,
   openEnvelope,
   parseEnvelope,
   parseKeyRecord,
-  type Sealed,
-  type SealInput,
+  type SealEnvelopeInput,
+  type SealedEnvelope,
+  type SignerKind,
   sealEnvelope,
   verifyEnvelopeSignature,
+  verifyKeyRecord,
 } from "./envelope.js";
 export {
   type CreatedInvite,
@@ -31,21 +36,23 @@ export {
   DEFAULT_INVITE_TTL_MS,
   type InviteBundle,
   type InviteContents,
+  type InviteLink,
   inviteBundleId,
   type OpenInviteInput,
   openInviteBundle,
   parseInviteLink,
 } from "./invite.js";
 export {
+  type BoxKeyPair,
   type DeviceKeys,
   deviceIdOf,
   type ExportedDeviceKeys,
   exportDeviceKeys,
   generateDeviceKeys,
-  generateProjectId,
   generateProjectKey,
   importDeviceKeys,
   memberIdOf,
+  projectKeyId,
   type SigningKeyPair,
 } from "./keys.js";
 export {
@@ -60,24 +67,30 @@ export {
 } from "./keystore.js";
 export { IndexedDbSecretStore, type IndexedDbSecretStoreOptions } from "./keystore-indexeddb.js";
 export {
-  createGenesisManifest,
+  type CreatedProject,
   createNextManifest,
-  type GateResult,
+  createProject,
   type InviteEntry,
   type ManifestContents,
   manifestHash,
   parseManifest,
   RelayGate,
+  type RelayGateResult,
   type RelayManifest,
   type RelayManifestBody,
+  type RelayRejectReason,
+  type SpentInvite,
   verifyManifest,
 } from "./manifest.js";
 export {
   createRecoveryCode,
+  type OpenRecoveryKitInput,
   openRecoveryKit,
   parseRecoveryCode,
+  type RecoveredKeys,
   type RecoveredProjectKey,
   type RecoveryKit,
+  type SealRecoveryKitInput,
   sealRecoveryKit,
 } from "./recovery.js";
 export {
@@ -87,10 +100,16 @@ export {
   retractEvent,
 } from "./retraction.js";
 export {
+  type KeyRotation,
+  type OpenRotatedKeyInput,
   openRotatedProjectKey,
-  type Rotation,
+  parseKeyRotation,
+  type RotatedProjectKey,
+  type RotateProjectKeyInput,
   type RotationRecipient,
   rotateProjectKey,
   type SealedProjectKey,
+  verifyKeyRotation,
 } from "./rotation.js";
 export { cryptoReady } from "./sodium.js";
+export { MAX_LIST_LENGTH as MAX_MANIFEST_LIST_LENGTH } from "./validate.js";
