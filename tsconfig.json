@@ -18,6 +18,18 @@
     },
     {
       "path": "packages/bench/tsconfig.test.json"
+    },
+    {
+      "path": "packages/storage-node"
+    },
+    {
+      "path": "packages/storage-node/tsconfig.test.json"
+    },
+    {
+      "path": "packages/storage-s3"
+    },
+    {
+      "path": "packages/storage-s3/tsconfig.test.json"
     }
   ]
 }

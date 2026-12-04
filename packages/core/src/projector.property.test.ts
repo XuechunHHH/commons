@@ -3,8 +3,15 @@
 
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { type Event, TASK_STATUSES } from "./events.js";
 import {
+  type Event,
+  eventId,
+  RETRACTABLE_KINDS,
+  type RetractableKind,
+  TASK_STATUSES,
+} from "./events.js";
+import {
+  makeEvent,
   makeEventWithId,
   nodeMemoryStore,
   openTestProjector,
@@ -36,7 +43,7 @@ const operation = fc.record({
     fc.record({
       k: fc.constant("member"),
       member: fc.constantFrom(...MEMBERS),
-      name: fc.string({ minLength: 1, maxLength: 8 }),
+      name: fc.string({ minLength: 1, maxLength: 8 }).filter((value) => value.trim().length > 0),
     }),
     fc.record({
       k: fc.constant("fact"),
@@ -72,13 +79,23 @@ const operation = fc.record({
       task: ref,
       to: fc.option(fc.constantFrom(...MEMBERS), { nil: undefined }),
     }),
-    fc.record({ k: fc.constant("retract"), target: ref }),
+    fc.record({
+      k: fc.constant("retract"),
+      target: ref,
+      // Sometimes the wrong kind for the target, which must have no effect.
+      targetKind: fc.constantFrom(...RETRACTABLE_KINDS),
+    }),
+    // An event of a newer schema version: stored, never projected.
+    fc.record({ k: fc.constant("future"), title: fc.constantFrom("Later", "Soon") }),
   ),
 });
 
 type Operation = typeof operation extends fc.Arbitrary<infer T> ? T : never;
 
 type Pools = Record<"fact" | "decision" | "workItem" | "task" | "claim" | "any", string[]>;
+
+// The kind of event each ID came from, so a retraction can name it.
+const KIND_OF = new Map<string, string>();
 
 function pick(pool: string[], index: number): string {
   // One slot past the end stands for an event that never arrives.
@@ -128,7 +145,8 @@ async function materialize(operations: Operation[]): Promise<Event[]> {
           withoutUndefined({
             choice: op.choice,
             reason: "Because",
-            supersedes: optionalPick(pools.decision, op.supersedes),
+            supersedes:
+              op.supersedes === undefined ? undefined : [pick(pools.decision, op.supersedes)],
             basedOn: op.basedOn === undefined ? undefined : [pick(pools.fact, op.basedOn)],
             workItem: optionalPick(pools.workItem, op.workItem),
           }),
@@ -191,24 +209,38 @@ async function materialize(operations: Operation[]): Promise<Event[]> {
           withoutUndefined({
             task: pick(pools.task, op.task),
             done: "Some",
-            left: "Rest",
+            remaining: "Rest",
             to: op.to,
           }),
           options,
         );
         break;
-      case "retract":
+      case "retract": {
+        const target = pick(pools.any, op.target);
+        const kind = KIND_OF.get(target);
+        const targetKind: RetractableKind = (RETRACTABLE_KINDS as readonly string[]).includes(
+          kind ?? "",
+        )
+          ? (kind as RetractableKind)
+          : op.targetKind;
         made = await makeEventWithId(
           "Retracted",
-          { target: pick(pools.any, op.target), reason: "Wrong" },
+          { target, targetKind: op.target % 3 === 0 ? op.targetKind : targetKind, reason: "Wrong" },
           options,
         );
         break;
+      }
+      case "future": {
+        const event = { ...makeEvent("TaskCreated", { title: op.title }, options), v: 2 };
+        made = { event: event as unknown as Event, id: await eventId(event as unknown as Event) };
+        break;
+      }
     }
     if (pool !== undefined) {
       pools[pool].push(made.id);
     }
     pools.any.push(made.id);
+    KIND_OF.set(made.id, made.event.kind);
     events.push(made.event);
     for (const sig of sigs) {
       events.push({ ...made.event, sig });
@@ -282,7 +314,12 @@ describe("Projector properties", () => {
           const expected = await one.dump();
           expect(await two.dump()).toBe(expected);
           expect(await twice.dump()).toBe(expected);
-          expect(await one.flags(TEST_EPOCH_MS)).toEqual(await two.flags(TEST_EPOCH_MS));
+          expect(await one.disagreements(TEST_EPOCH_MS)).toEqual(
+            await two.disagreements(TEST_EPOCH_MS),
+          );
+          // Rebuilding from the Event nodes gives the same graph again.
+          await two.rebuild();
+          expect(await two.dump()).toBe(expected);
         },
       ),
       { numRuns: 30 },

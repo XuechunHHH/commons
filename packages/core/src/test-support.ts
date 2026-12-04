@@ -13,6 +13,9 @@ import { type GraphStore, relateNodeStore, relateWasmStore } from "./store.js";
 /** The project every test event belongs to. */
 export const TEST_PROJECT = "billing-rewrite";
 
+/** The member who created the test project. Most test events are theirs. */
+export const TEST_CREATOR = "ana";
+
 /** The clock time of the first test event: 2026-12-04T00:00:00Z. */
 export const TEST_EPOCH_MS = Date.UTC(2026, 11, 4);
 
@@ -22,6 +25,7 @@ export type EventOptions = {
   counter?: number | undefined;
   agent?: string | undefined;
   project?: string | undefined;
+  sig?: string | undefined;
 };
 
 /** Builds and validates an event of `kind`. */
@@ -30,7 +34,7 @@ export function makeEvent<K extends EventKind>(
   body: EventBody<K>,
   options: EventOptions = {},
 ): EventOf<K> {
-  const author = options.author ?? "ana";
+  const author = options.author ?? TEST_CREATOR;
   const event = {
     v: 1,
     kind,
@@ -43,6 +47,7 @@ export function makeEvent<K extends EventKind>(
       member: author,
     }),
     body,
+    ...(options.sig === undefined ? {} : { sig: options.sig }),
   };
   return parseEvent(event) as EventOf<K>;
 }
@@ -82,5 +87,5 @@ export const STORE_BUILDS = [
 
 /** A Projector for the test project on a fresh in-memory Node.js store. */
 export function openTestProjector(store: GraphStore = nodeMemoryStore()): Promise<Projector> {
-  return Projector.open(store, TEST_PROJECT);
+  return Projector.open(store, { project: TEST_PROJECT, creator: TEST_CREATOR });
 }

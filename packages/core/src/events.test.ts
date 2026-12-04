@@ -2,12 +2,20 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   compareEventOrder,
+  EVENT_KINDS,
   type Event,
   EventValidationError,
   eventId,
   eventIdText,
+  eventSchema,
+  MAX_CLAIM_MS,
+  MAX_EVENT_LENGTH,
+  MAX_LIST_LENGTH,
+  MAX_NAME_LENGTH,
+  MAX_SIG_LENGTH,
   MAX_TEXT_LENGTH,
   parseEvent,
+  readEvent,
 } from "./events.js";
 import { makeEvent, TEST_EPOCH_MS } from "./test-support.js";
 
@@ -61,6 +69,9 @@ describe("event IDs", () => {
     const { sig: _sig, ...unsigned } = FIXED_EVENT;
     const reordered = Object.fromEntries(Object.entries(unsigned).reverse());
     expect(await eventId(parseEvent(reordered))).toBe(FIXED_EVENT_ID);
+    expect(await eventId(parseEvent({ ...FIXED_EVENT, sig: "another-signature" }))).toBe(
+      FIXED_EVENT_ID,
+    );
   });
 
   it("change with any field", async () => {
@@ -79,6 +90,10 @@ describe("compareEventOrder", () => {
 });
 
 describe("parseEvent", () => {
+  it("has one schema variant for each event kind", () => {
+    expect(eventSchema.options.map((option) => option.shape.kind.value)).toEqual([...EVENT_KINDS]);
+  });
+
   it("accepts one valid event of each kind", () => {
     const events = [
       makeEvent("MemberAdded", { member: "bob", name: "Bob" }),
@@ -90,10 +105,10 @@ describe("parseEvent", () => {
       makeEvent("TaskStatusChanged", { task: OTHER_ID, status: "blocked", note: "keys" }),
       makeEvent("Claimed", { task: OTHER_ID, until: TEST_EPOCH_MS + 1 }),
       makeEvent("Released", { claim: OTHER_ID }),
-      makeEvent("HandedOff", { task: OTHER_ID, done: "x", left: "y" }),
-      makeEvent("Retracted", { target: OTHER_ID, reason: "wrong" }),
+      makeEvent("HandedOff", { task: OTHER_ID, done: "x", remaining: "y" }),
+      makeEvent("Retracted", { target: OTHER_ID, targetKind: "FactAdded", reason: "wrong" }),
     ];
-    expect(events.map((event) => event.kind)).toHaveLength(11);
+    expect(events.map((event) => event.kind)).toEqual([...EVENT_KINDS]);
   });
 
   it("returns the event unchanged", () => {
@@ -117,6 +132,60 @@ describe("parseEvent", () => {
     ]);
   });
 
+  it.each([
+    ["fact text", "FactAdded", { text: " ", sources: [{ kind: "file", ref: "a" }] }, "body.text"],
+    [
+      "a source ref",
+      "FactAdded",
+      { text: "x", sources: [{ kind: "file", ref: "  " }] },
+      "body.sources.0.ref",
+    ],
+    ["a decision choice", "DecisionMade", { choice: "\t", reason: "y" }, "body.choice"],
+    ["a title", "TaskCreated", { title: " " }, "body.title"],
+    ["a member name", "MemberAdded", { member: "bob", name: "" }, "body.name"],
+    ["handoff text", "HandedOff", { task: OTHER_ID, done: "x", remaining: " " }, "body.remaining"],
+  ] as const)("refuses blank %s", (_name, kind, body, path) => {
+    const event = makeEvent("TaskCreated", { title: "x" });
+    expect(issuesOf({ ...event, kind, body })).toEqual([`${path}: must not be blank`]);
+  });
+
+  it.each([
+    ["text", { title: "x", note: "x".repeat(MAX_TEXT_LENGTH + 1) }],
+    ["a name", { title: "x".repeat(MAX_NAME_LENGTH + 1) }],
+  ])("refuses %s that is too long", (_name, body) => {
+    const event = makeEvent("TaskStatusChanged", { task: OTHER_ID, status: "done" });
+    const input =
+      "note" in body
+        ? withBody(event, { task: OTHER_ID, status: "done", note: body.note })
+        : { ...event, kind: "TaskCreated", body };
+    expect(issuesOf(input)).toHaveLength(1);
+    expect(issuesOf(input)[0]).toMatch(/^body\.(note|title): Too big: expected string to have <=/);
+  });
+
+  it("refuses a list that is too long", () => {
+    const event = makeEvent("FactAdded", { text: "x", sources: [{ kind: "file", ref: "a" }] });
+    const sources = Array.from({ length: MAX_LIST_LENGTH + 1 }, () => ({ kind: "file", ref: "a" }));
+    expect(issuesOf(withBody(event, { text: "x", sources }))).toEqual([
+      `body.sources: Too big: expected array to have <=${MAX_LIST_LENGTH} items`,
+    ]);
+  });
+
+  it("refuses a signature that is too long, and a bad agent name", () => {
+    const event = makeEvent("TaskCreated", { title: "x" });
+    expect(issuesOf({ ...event, sig: "s".repeat(MAX_SIG_LENGTH + 1) })).toEqual([
+      `sig: Too big: expected string to have <=${MAX_SIG_LENGTH} characters`,
+    ]);
+    expect(issuesOf({ ...event, agent: "claude code" })).toEqual(["agent: must be an agent name"]);
+  });
+
+  it("refuses an event longer than the limit, whatever its kind", () => {
+    const event = makeEvent("TaskCreated", { title: "x" });
+    const unknown = { ...event, kind: "Future", body: { blob: "x".repeat(MAX_EVENT_LENGTH) } };
+    expect(issuesOf(unknown)).toEqual([
+      `: the event is longer than ${MAX_EVENT_LENGTH} characters`,
+    ]);
+  });
+
   it("requires the clock's member to be the author", () => {
     const event = makeEvent("TaskCreated", { title: "x" });
     expect(issuesOf({ ...event, author: "bob" })).toEqual([
@@ -124,11 +193,30 @@ describe("parseEvent", () => {
     ]);
   });
 
-  it("requires a claim to end after it was made", () => {
+  it("requires a claim to end after it was made, and within 7 days", () => {
     const event = makeEvent("Claimed", { task: OTHER_ID, until: TEST_EPOCH_MS + 1 });
     expect(issuesOf(withBody(event, { task: OTHER_ID, until: TEST_EPOCH_MS }))).toEqual([
       "body.until: a claim must end after the time it was made",
     ]);
+    expect(
+      issuesOf(withBody(event, { task: OTHER_ID, until: TEST_EPOCH_MS + MAX_CLAIM_MS + 1 })),
+    ).toEqual(["body.until: a claim can last at most 7 days"]);
+    expect(
+      issuesOf(withBody(event, { task: OTHER_ID, until: TEST_EPOCH_MS + MAX_CLAIM_MS })),
+    ).toEqual([]);
+  });
+
+  it("refuses to retract a release or a retraction", () => {
+    const event = makeEvent("Retracted", {
+      target: OTHER_ID,
+      targetKind: "FactAdded",
+      reason: "x",
+    });
+    for (const targetKind of ["Released", "Retracted"]) {
+      expect(issuesOf(withBody(event, { target: OTHER_ID, targetKind, reason: "x" }))).toEqual([
+        "body.targetKind: must be a kind of event that can be retracted",
+      ]);
+    }
   });
 
   it("refuses to move a task into the work item being closed", () => {
@@ -147,15 +235,42 @@ describe("parseEvent", () => {
     ]);
   });
 
-  it("reports a malformed clock as a field issue, with the other issues", () => {
+  it("reports a malformed clock as a field issue", () => {
     const event = makeEvent("TaskCreated", { title: "x" });
     expect(issuesOf({ ...event, hlc: "now" })).toEqual([
       "hlc: must be a hybrid logical clock value",
     ]);
-    expect(issuesOf({ ...event, hlc: "now", body: { title: "" } })).toEqual([
+  });
+
+  it("names each wrong field of the envelope", () => {
+    const event = makeEvent("TaskCreated", { title: "x" });
+    expect(issuesOf({ ...event, v: 0, project: "has space", hlc: "now" })).toEqual([
+      "v: Too small: expected number to be >0",
+      "project: must be a project id",
       "hlc: must be a hybrid logical clock value",
-      "body.title: Too small: expected string to have >=1 characters",
     ]);
+  });
+
+  it("refuses unknown fields without repeating their names", () => {
+    const event = makeEvent("TaskCreated", { title: "x" });
+    const secret = "secret_password_hunter2";
+    expect(issuesOf({ ...event, [secret]: 1 })).toEqual([": unknown field"]);
+    expect(issuesOf(withBody(event, { title: "x", [secret]: 1 }))).toEqual(["body: unknown field"]);
+    expect(() => parseEvent({ ...event, [secret]: 1 })).toThrow(EventValidationError);
+    expect(() => parseEvent({ ...event, [secret]: 1 })).not.toThrow(secret);
+  });
+
+  it("puts field names, not values, in the error message", () => {
+    const event = makeEvent("DecisionMade", { choice: "x", reason: "y" });
+    const secret = "do-not-print-this";
+    expect(() => parseEvent({ ...event, author: secret })).toThrow(EventValidationError);
+    expect(() => parseEvent({ ...event, author: secret })).not.toThrow(secret);
+    expect(() => parseEvent({ ...event, body: { choice: secret, reason: " " } })).toThrow(
+      "body.reason: a decision needs a non-empty reason",
+    );
+    expect(() => parseEvent({ ...event, body: { choice: secret, reason: " " } })).not.toThrow(
+      secret,
+    );
   });
 
   it("refuses text with a lone surrogate", () => {
@@ -165,43 +280,47 @@ describe("parseEvent", () => {
     ).toEqual(["body.sources.0.ref: must be valid Unicode (no lone surrogate)"]);
   });
 
-  it("names each wrong field", () => {
-    const event = makeEvent("TaskCreated", { title: "x" });
-    expect(issuesOf({ ...event, v: 2, project: "has space", hlc: "now" })).toEqual([
-      "v: Invalid input: expected 1",
-      "project: must be a project id",
-      "hlc: must be a hybrid logical clock value",
-    ]);
-  });
-
-  it("refuses unknown fields, because the ID would hash data the graph ignores", () => {
-    const event = makeEvent("TaskCreated", { title: "x" });
-    expect(issuesOf({ ...event, extra: 1 })).toEqual([': Unrecognized key: "extra"']);
-    expect(issuesOf(withBody(event, { title: "x", extra: 1 }))).toEqual([
-      'body: Unrecognized key: "extra"',
-    ]);
-  });
-
-  it("refuses an unknown kind, a malformed reference, and text that is too long", () => {
+  it("refuses a malformed reference", () => {
     const event = makeEvent("TaskStatusChanged", { task: OTHER_ID, status: "done" });
-    expect(issuesOf({ ...event, kind: "Deleted" })[0]).toMatch(/^kind: /);
     expect(issuesOf(withBody(event, { task: "TASK-1", status: "done" }))).toEqual([
       "body.task: must be an event ID (64 lowercase hex digits)",
     ]);
-    const long = "x".repeat(MAX_TEXT_LENGTH + 1);
-    expect(issuesOf(withBody(event, { task: OTHER_ID, status: "done", note: long }))).toHaveLength(
-      1,
-    );
+  });
+});
+
+describe("readEvent", () => {
+  it("reads an event of a newer version as unknown, keeping its extra fields", () => {
+    const event = makeEvent("TaskCreated", { title: "x" });
+    const newer = { ...event, v: 2, priority: "high", body: { title: "x", size: 3 } };
+    expect(readEvent(newer)).toEqual({
+      known: false,
+      event: newer,
+      reason: "schema version 2 is newer than this code",
+    });
   });
 
-  it("puts field names, not values, in the error message", () => {
-    const event = makeEvent("DecisionMade", { choice: "x", reason: "y" });
-    const secret = "do-not-print-this";
-    expect(() => parseEvent({ ...event, author: secret })).toThrow(EventValidationError);
-    try {
-      parseEvent({ ...event, body: { choice: secret, reason: " " } });
-    } catch (error) {
-      expect(String(error)).not.toContain(secret);
-    }
+  it("reads an event of an unknown kind as unknown", () => {
+    const event = makeEvent("TaskCreated", { title: "x" });
+    const read = readEvent({ ...event, kind: "TaskEstimated", body: { hours: 3 } });
+    expect(read).toMatchObject({
+      known: false,
+      reason: "event kind TaskEstimated is unknown to this code",
+    });
+  });
+
+  it("still refuses an unknown event without the fields every event has", () => {
+    const event = makeEvent("TaskCreated", { title: "x" });
+    expect(() => readEvent({ ...event, v: 2, author: "bob" })).toThrow(
+      "hlc: the clock's member id must be the event's author",
+    );
+    expect(() => readEvent({ ...event, kind: "lowercase" })).toThrow("kind: must be an event kind");
+  });
+
+  it("reads a known version and kind strictly", () => {
+    const event = makeEvent("TaskCreated", { title: "x" });
+    expect(readEvent(event)).toEqual({ known: true, event });
+    expect(() => readEvent({ ...event, body: { title: "x", size: 3 } })).toThrow(
+      "body: unknown field",
+    );
   });
 });

@@ -23,6 +23,18 @@ export function isWellFormedString(value: string): boolean {
   return !LONE_SURROGATE.test(value);
 }
 
+/**
+ * Compares two strings by UTF-16 code unit, the order canonical JSON sorts
+ * keys in and the order of clock strings and event IDs. Returns a negative
+ * number, zero, or a positive number.
+ */
+export function compareCodeUnits(a: string, b: string): number {
+  if (a < b) {
+    return -1;
+  }
+  return a > b ? 1 : 0;
+}
+
 /** Thrown when a value has no canonical JSON form. */
 export class CanonicalJsonError extends Error {
   override readonly name = "CanonicalJsonError";
@@ -56,7 +68,9 @@ function encode(value: unknown, path: string): string {
     case "object":
       return Array.isArray(value) ? encodeArray(value, path) : encodeObject(value, path);
     default:
-      throw new CanonicalJsonError(`${path}: a ${typeof value} has no JSON form`);
+      throw new CanonicalJsonError(
+        `${path}: ${value === undefined ? "undefined" : `a ${typeof value}`} has no JSON form`,
+      );
   }
 }
 
@@ -84,8 +98,8 @@ function encodeObject(value: object, path: string): string {
   }
   const record = value as Record<string, unknown>;
   const parts: string[] = [];
-  // Default sort compares UTF-16 code units, which is the order RFC 8785 uses.
-  for (const key of Object.keys(record).sort()) {
+  // UTF-16 code unit order is the order RFC 8785 uses.
+  for (const key of Object.keys(record).sort(compareCodeUnits)) {
     const member = record[key];
     if (member !== undefined) {
       parts.push(`${encodeString(key, path)}:${encode(member, `${path}.${key}`)}`);

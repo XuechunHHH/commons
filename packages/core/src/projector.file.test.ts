@@ -13,9 +13,18 @@ import { dirname, join } from "node:path";
 import { createInterface, type Interface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { eventId } from "./events.js";
 import { Projector } from "./projector.js";
 import type { GraphParams, GraphRow, GraphRun, GraphStore } from "./store.js";
-import { makeEvent, makeEventWithId, TEST_EPOCH_MS, TEST_PROJECT } from "./test-support.js";
+import {
+  makeEvent,
+  makeEventWithId,
+  TEST_CREATOR,
+  TEST_EPOCH_MS,
+  TEST_PROJECT,
+} from "./test-support.js";
+
+const OPTIONS = { project: TEST_PROJECT, creator: TEST_CREATOR };
 
 const PACKAGE_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -53,7 +62,8 @@ type Reply = { rows: GraphRow[]; error?: string };
 class ChildProcessStore implements GraphStore {
   readonly #child: ChildProcessWithoutNullStreams;
   readonly #lines: Interface;
-  readonly #waiting: ((reply: Reply) => void)[] = [];
+  readonly #waiting: { resolve: (reply: Reply) => void; reject: (error: Error) => void }[] = [];
+  #stderr = "";
 
   constructor(file: string) {
     this.#child = spawn(process.execPath, ["--input-type=module", "-e", CHILD_SCRIPT], {
@@ -61,7 +71,16 @@ class ChildProcessStore implements GraphStore {
       env: { ...process.env, RELATE_FILE: file },
     });
     this.#lines = createInterface({ input: this.#child.stdout });
-    this.#lines.on("line", (line) => this.#waiting.shift()?.(JSON.parse(line) as Reply));
+    this.#lines.on("line", (line) => this.#waiting.shift()?.resolve(JSON.parse(line) as Reply));
+    this.#child.stderr.on("data", (chunk) => {
+      this.#stderr += String(chunk);
+    });
+    // If the child dies, fail every waiting request at once, with its stderr.
+    this.#child.on("exit", (code) => {
+      for (const waiting of this.#waiting.splice(0)) {
+        waiting.reject(new Error(`the Relate child process exited (${code}): ${this.#stderr}`));
+      }
+    });
   }
 
   readonly run: GraphRun = (cypher, params) =>
@@ -88,9 +107,11 @@ class ChildProcessStore implements GraphStore {
 
   #send(request: { op: string; cypher?: string; params?: GraphParams }): Promise<GraphRow[]> {
     return new Promise((resolve, reject) => {
-      this.#waiting.push((reply) =>
-        reply.error === undefined ? resolve(reply.rows) : reject(new Error(reply.error)),
-      );
+      this.#waiting.push({
+        resolve: (reply) =>
+          reply.error === undefined ? resolve(reply.rows) : reject(new Error(reply.error)),
+        reject,
+      });
       this.#child.stdin.write(`${JSON.stringify(request)}\n`);
     });
   }
@@ -126,7 +147,7 @@ describe("a project in one .rl file", () => {
     ];
 
     const first = new ChildProcessStore(file);
-    const writer = await Projector.open(first, TEST_PROJECT);
+    const writer = await Projector.open(first, OPTIONS);
     await writer.apply(events.slice(0, 3));
     await writer.apply(events.slice(3));
     const written = await writer.dump();
@@ -134,11 +155,14 @@ describe("a project in one .rl file", () => {
 
     const second = new ChildProcessStore(file);
     try {
-      const reader = await Projector.open(second, TEST_PROJECT);
+      const reader = await Projector.open(second, OPTIONS);
       expect(await reader.dump()).toBe(written);
-      await reader.rebuild();
+      expect(await reader.rebuild()).toEqual({ projected: events.length, skipped: [] });
       expect(await reader.dump()).toBe(written);
-      expect(await reader.apply(events)).toEqual({ applied: [], skipped: expect.any(Array) });
+      const ids = await Promise.all(events.map((event) => eventId(event)));
+      expect(await reader.apply(events)).toEqual({
+        outcomes: ids.map((id) => ({ status: "duplicate", id })),
+      });
     } finally {
       await second.close();
     }
