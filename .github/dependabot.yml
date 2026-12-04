@@ -4,3 +4,12 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      # One pull request a week for all dev dependency updates. Each runtime
+      # dependency update still gets its own pull request.
+      dev-dependencies:
+        dependency-type: development
