@@ -25,13 +25,24 @@ export interface WriteResult {
   events: number;
   batches: number;
   writeMs: number;
+  /** Time spent running statements, summed over the batches. */
+  statementMs: number;
+  /** Time spent committing, summed over the batches (zero where the runtime has no transactions). */
+  commitMs: number;
   eventsPerSecond: number;
   summary: ProjectSummary;
 }
 
+/** Running totals passed to onProgress after each batch. */
+export interface WriteTotals {
+  written: number;
+  statementMs: number;
+  commitMs: number;
+}
+
 export function writeProject(
   store: GraphStore,
-  options: { seed: number; events: number; onProgress?: (written: number) => void },
+  options: { seed: number; events: number; onProgress?: (totals: WriteTotals) => void },
 ): WriteResult {
   const generator = createGenerator({ seed: options.seed, events: options.events });
   for (const statement of setupStatements()) {
@@ -40,22 +51,33 @@ export function writeProject(
   const start = performance.now();
   let written = 0;
   let batches = 0;
+  let statementMs = 0;
+  let commitMs = 0;
   for (const batch of generator.batches(WRITE_BATCH_EVENTS)) {
     const statements = batchStatements(batch);
+    const transactionStart = performance.now();
+    let bodyMs = 0;
     store.transaction(() => {
+      const bodyStart = performance.now();
       for (const statement of statements) {
         store.run(statement);
       }
+      bodyMs = performance.now() - bodyStart;
     });
+    statementMs += bodyMs;
+    // Whatever the transaction took beyond its statements: begin and commit.
+    commitMs += performance.now() - transactionStart - bodyMs;
     written += batch.length;
     batches++;
-    options.onProgress?.(written);
+    options.onProgress?.({ written, statementMs, commitMs });
   }
   const writeMs = performance.now() - start;
   return {
     events: written,
     batches,
     writeMs: round(writeMs),
+    statementMs: round(statementMs),
+    commitMs: round(commitMs),
     eventsPerSecond: Math.round((written / writeMs) * 1000),
     summary: generator.summary(),
   };

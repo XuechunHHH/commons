@@ -3,11 +3,11 @@
 
 import { appendFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { RelateError } from "@relate/relate";
+import { type Connection, RelateError } from "@relate/relate";
 import { PROJECT_OVERVIEW } from "../gen/cypher.js";
 import type { ProjectSummary } from "../gen/generator.js";
 import { round, timeRepeated } from "../gen/timing.js";
-import { countGraph, runQueries, writeProject } from "../gen/workload.js";
+import { countGraph, type GraphStore, runQueries, writeProject } from "../gen/workload.js";
 import { rssMiB } from "./machine.js";
 import { openStore } from "./relate-store.js";
 
@@ -46,6 +46,8 @@ export const PROGRESS_EVERY_EVENTS = 50_000;
 export interface WriteProgress {
   written: number;
   elapsedMs: number;
+  statementMs: number;
+  commitMs: number;
   rssMiB: number;
   storeBytes: number;
 }
@@ -57,7 +59,7 @@ function write(task: Extract<Task, { kind: "write" }>) {
   const result = writeProject(opened.store, {
     seed: task.seed,
     events: task.events,
-    onProgress: (written) => {
+    onProgress: ({ written, statementMs, commitMs }) => {
       const rss = rssMiB();
       peakRssMiB = Math.max(peakRssMiB, rss);
       // Written synchronously, because the write loop never yields to the event loop.
@@ -65,6 +67,8 @@ function write(task: Extract<Task, { kind: "write" }>) {
         const line: WriteProgress = {
           written,
           elapsedMs: Math.round(performance.now() - start),
+          statementMs: Math.round(statementMs),
+          commitMs: Math.round(commitMs),
           rssMiB: rss,
           storeBytes: storeBytes(task.path),
         };
@@ -227,7 +231,77 @@ async function connections(task: Extract<Task, { kind: "connections" }>) {
       nodesFound: interleavedFound,
       lostWrites: 2 * task.writes - interleavedFound,
     },
+    sameNodeUpdates: sameNodeUpdates(opened.store, connectionsList, task.writes),
   };
+}
+
+/**
+ * Both connections read one counter, then both write it back plus one, in
+ * overlapping transactions: the lost-update case. A refused commit retries.
+ */
+function sameNodeUpdates(
+  store: GraphStore,
+  connectionsList: readonly Connection[],
+  rounds: number,
+) {
+  store.run({ cypher: "CREATE (:Counter {id: 'shared', n: 0})", params: {} });
+  const read = "MATCH (c:Counter {id: 'shared'}) RETURN c.n AS n";
+  const write = "MATCH (c:Counter {id: 'shared'}) SET c.n = $n";
+  const errors: Record<string, number> = {};
+  let conflicts = 0;
+  let retries = 0;
+  let gaveUp = 0;
+  const pending = new Set(connectionsList);
+  for (let round = 0; round < rounds; round++) {
+    for (const connection of connectionsList) {
+      pending.add(connection);
+    }
+    for (let attempt = 0; pending.size > 0; attempt++) {
+      // Every pending connection reads before any of them writes.
+      const seen = new Map<Connection, number>();
+      for (const connection of pending) {
+        connection.begin();
+        seen.set(connection, Number(connection.query(read).rows[0]?.n));
+      }
+      for (const connection of [...pending]) {
+        try {
+          connection.query(write, { n: (seen.get(connection) ?? Number.NaN) + 1 });
+          connection.commit();
+          pending.delete(connection);
+        } catch (error) {
+          const code = errorCode(error);
+          errors[code] = (errors[code] ?? 0) + 1;
+          conflicts++;
+          rollbackQuietly(connection);
+          if (!(error instanceof RelateError && error.retryable) || attempt >= MAX_RETRIES) {
+            gaveUp++;
+            pending.delete(connection);
+          } else {
+            retries++;
+          }
+        }
+      }
+    }
+  }
+  const final = Number(store.run({ cypher: read, params: {} })[0]?.n);
+  return {
+    rounds,
+    expected: rounds * connectionsList.length,
+    final,
+    conflicts,
+    retries,
+    gaveUp,
+    errors,
+    lostUpdates: rounds * connectionsList.length - gaveUp - final,
+  };
+}
+
+function rollbackQuietly(connection: Connection): void {
+  try {
+    connection.rollback();
+  } catch {
+    // A failed commit may already have ended the transaction.
+  }
 }
 
 /** One of two processes writing to the same store file. */

@@ -69,6 +69,7 @@ describe("bench smoke run", () => {
         result: {
           autoCommitAsync: { lostWrites: number };
           overlappingTransactions: { lostWrites: number };
+          sameNodeUpdates: { lostUpdates: number; gaveUp: number };
         };
       };
       twoProcesses: { lostWrites: number };
@@ -76,6 +77,10 @@ describe("bench smoke run", () => {
     expect(concurrency.twoConnectionsOneProcess.status).toBe("ok");
     expect(concurrency.twoConnectionsOneProcess.result.autoCommitAsync.lostWrites).toBe(0);
     expect(concurrency.twoConnectionsOneProcess.result.overlappingTransactions.lostWrites).toBe(0);
+    expect(concurrency.twoConnectionsOneProcess.result.sameNodeUpdates).toMatchObject({
+      lostUpdates: 0,
+      gaveUp: 0,
+    });
     expect(concurrency.twoProcesses.lostWrites).toBe(0);
   });
 });

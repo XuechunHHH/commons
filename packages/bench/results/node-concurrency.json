@@ -1,6 +1,6 @@
 {
   "lld": "LLD-01",
-  "measuredAt": "2026-12-04T19:51:09.972Z",
+  "measuredAt": "2026-12-04T20:28:59.674Z",
   "machine": {
     "platform": "darwin",
     "osRelease": "25.6.0",
@@ -17,12 +17,12 @@
   "writesPerWriter": 10000,
   "twoConnectionsOneProcess": {
     "status": "ok",
-    "elapsedMs": 13935,
+    "elapsedMs": 28380,
     "result": {
       "autoCommitAsync": {
         "writers": 2,
         "writesPerWriter": 10000,
-        "elapsedMs": 6660.97,
+        "elapsedMs": 6568.95,
         "tallies": [
           {
             "attempted": 10000,
@@ -60,6 +60,18 @@
         ],
         "nodesFound": 20000,
         "lostWrites": 0
+      },
+      "sameNodeUpdates": {
+        "rounds": 10000,
+        "expected": 20000,
+        "final": 20000,
+        "conflicts": 10000,
+        "retries": 10000,
+        "gaveUp": 0,
+        "errors": {
+          "Neo.TransientError.Transaction.Outdated": 10000
+        },
+        "lostUpdates": 0
       }
     }
   },
@@ -67,11 +79,11 @@
     "writers": [
       {
         "status": "ok",
-        "elapsedMs": 3692,
+        "elapsedMs": 3262,
         "result": {
           "writer": 0,
           "opened": true,
-          "waitedForLeaseMs": 2.33,
+          "waitedForLeaseMs": 2.87,
           "refusals": {},
           "firstRefusal": null,
           "tally": {
@@ -84,13 +96,13 @@
       },
       {
         "status": "ok",
-        "elapsedMs": 10021,
+        "elapsedMs": 7529,
         "result": {
           "writer": 1,
           "opened": true,
-          "waitedForLeaseMs": 3741.16,
+          "waitedForLeaseMs": 3325.21,
           "refusals": {
-            "Neo.DatabaseError.General.UnknownError": 70
+            "Neo.DatabaseError.General.UnknownError": 63
           },
           "firstRefusal": "internal error",
           "tally": {

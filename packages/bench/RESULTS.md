@@ -34,25 +34,27 @@ Events are written 1,000 per batch, one transaction per batch in Node.js. Relate
 
 | Events | Store | Write time | Events per second | Peak memory while writing | File size | Open time (fresh process) | Memory after open |
 |---|---|---|---|---|---|---|---|
-| 100,000 | single `.rl` file | 17.4 s plus 3.9 s checkpoint | 5,740 | 951 MiB | 938 MB | 1.57 s | 1,014 MiB |
-| 100,000 | directory (for comparison) | 17.4 s plus 5.6 s checkpoint | 5,753 | 929 MiB | 417 MB | not measured | not measured |
+| 100,000 | single `.rl` file | 16.9 s plus 4.8 s checkpoint | 5,925 | 956 MiB | 950 MB | 1.53 s | 998 MiB |
+| 100,000 | directory (for comparison) | 18.0 s plus 5.3 s checkpoint | 5,549 | see the JSON | 417 MB | not measured | not measured |
 | 1,000,000 | single `.rl` file | Timed out at the 20-minute limit after 950,000 events (19.8 min) | 429 over the last 50,000 | 4,057 MiB at 950,000 | 7.6 GB at 950,000 | not reached | not reached |
 
-The 1,000,000-event run did not finish within 20 minutes, so it has no checkpoint, open time, or query times. `writeProgress` in `node-1000000.json` records each 50,000 events. Throughput fell from 6,358 events per second for the first 50,000 to 429 for the last, so writes get about 15 times slower as the store grows.
+The 1,000,000-event run did not finish within 20 minutes, so it has no checkpoint, open time, or query times. `writeProgress` in `node-1000000.json` records each 50,000 events. Throughput fell from 6,358 events per second for the first 50,000 to 429 for the last, so 1,000-event bulk transactions get about 15 times slower as the store grows. That run predates the split below, so it does not show which part slowed down.
 
-The `.rl` file is 2.2 times the size of a directory store holding the same graph, and a second checkpoint doesn't shrink it (checked at 10,000 events). Relate's ADR-0074, which defines the single-file format, leaves compaction out.
+The 100,000-event run times statements and commits separately (`statementMs` and `commitMs` in `writeProgress`). Statement time stayed flat at 4.5 s per 50,000 events, and commit time grew from 3.1 s to 4.4 s. The slowdown is in committing each 1,000-event transaction, and the bench did not vary the transaction size or measure single interactive writes on a large store.
+
+The `.rl` file is 2.3 times the size of a directory store holding the same graph, and a second checkpoint doesn't shrink it (checked at 10,000 events). Relate's ADR-0074, which defines the single-file format, leaves compaction out.
 
 ## Question 2: how fast are the queries?
 
-Each query runs once cold, then 20 more times. The table shows the median of those 20, with the cold run in brackets. Node.js is a fresh process that reopened the 100,000-event store. The browser is a fresh dedicated worker that reopened the same project from OPFS.
+Each query runs once, then 20 more times. The table shows the median of those 20, with the first run in brackets. The first run comes after a full count of nodes and relationships, so it is not a cold-cache number. Node.js is a fresh process that reopened the 100,000-event store. The browser is a fresh dedicated worker that reopened the same project from OPFS.
 
 | Query | Node.js, 100,000 events | Browser, 100,000 events |
 |---|---|---|
-| `SUPERSEDES` chain, 50 hops, with each decision's facts | 0.87 ms (1.9 ms) | 1.3 ms (11 ms) |
-| Decisions current as of a time, `OPTIONAL MATCH` form | 16 ms (18 ms) | 42 ms (65 ms) |
-| The same, `NOT EXISTS` subquery form | 403 ms (412 ms) | 1,733 ms (1,761 ms) |
-| 20 newest facts about an entity as of a time | 0.17 ms (1.0 ms) | 0.3 ms (4.3 ms) |
-| Vector search, top 10 of about 60,000 facts, plus author and decisions | 9.8 ms (81 ms) | 63 ms (196 ms) |
+| `SUPERSEDES` chain, 50 hops, with each decision's facts | 0.83 ms (1.6 ms) | 1.3 ms (11 ms) |
+| Decisions current as of a time, `OPTIONAL MATCH` form | 17 ms (19 ms) | 42 ms (65 ms) |
+| The same, `NOT EXISTS` subquery form | 409 ms (400 ms) | 1,733 ms (1,761 ms) |
+| 20 newest facts about an entity as of a time | 0.17 ms (1.8 ms) | 0.3 ms (4.3 ms) |
+| Vector search, top 10 of about 60,000 facts, plus author and decisions | 10 ms (84 ms) | 63 ms (196 ms) |
 
 The all-projects page over 20 stores of 10,000 events each, in Node.js:
 
@@ -68,12 +70,20 @@ Each writer inserts 10,000 uniquely numbered nodes. Lost writes are 20,000 minus
 
 | Setup | Nodes found | Lost writes | Errors |
 |---|---|---|---|
-| One process, two connections, auto-commit writes through `queryAsync` at the same time | 20,000 | 0 | none |
+| One process, two connections, auto-commit writes through `queryAsync` from both at once | 20,000 | 0 | none |
 | One process, two connections, each write in an explicit transaction that overlaps the other connection's | 20,000 | 0 | none |
-| Two processes, one store file | 20,000 | 0 | The second process's open is refused while the first holds the store: 70 refusals over 3.7 s, each `Neo.DatabaseError.General.UnknownError` with the message "internal error". It got the store once the first process exited. |
+| Two processes, one store file | 20,000 | 0, but not concurrent | The second process's open is refused while the first holds the store: 63 refusals over 3.3 s, each `Neo.DatabaseError.General.UnknownError` with the message "internal error". It got the store once the first process exited, so the writes ran one after the other. |
 | Two browser workers, one OPFS store | not applicable | not applicable | The second worker's open fails at once with `storage locked: opfs://bench-100000` |
 
-Relate allows one writer per store. Inside one process, connections share it safely. A second process can't open the store for writing at all, and the refusal is not a distinct error code.
+Inserts of different nodes never conflict, so the bench also updates one shared node. In each of 10,000 rounds, both connections read a counter in their own transaction, then both write it back plus one.
+
+| Setup | Counter afterwards | Lost updates | Errors |
+|---|---|---|---|
+| One process, two connections, overlapping read-then-write on the same node, retrying a refused commit | 20,000 of 20,000 | 0 | Every round, the second commit failed with `Neo.TransientError.Transaction.Outdated`, which is marked retryable (10,000 conflicts, 10,000 retries) |
+
+Relate allows one writer process per store. Inside that process, two connections lose no acknowledged write: when both change the same node, the first commit wins and the second gets a retryable `Outdated` error, so it is refused, never silently lost. The bench doesn't show whether the two `queryAsync` loops ran in parallel inside the engine or one after the other: 20,000 writes took 6.6 s, about the rate of the serial two-process run.
+
+A second process can't open the store while another holds it, and the refusal has no distinct error code. Opening a path whose folder doesn't exist gives the same `UnknownError: internal error`.
 
 ## Question 4: the browser
 
@@ -117,12 +127,14 @@ The bench runs the model with `onnxruntime-web` and `@huggingface/tokenizers` di
 
 ## What this means for the design
 
-- **1,000,000 events per project doesn't fit in the browser, and is slow in Node.js.** WebAssembly memory reaches about 2.2 GiB at 100,000 events, and wasm32 can't address more than 4 GiB. In Node.js, 950,000 events took 20 minutes to write, the last 50,000 at 429 events per second, with a 7.6 GB file and 4 GiB of memory. A sync that has to replay a big backlog would hit the same slowdown. Plan for 100,000 events per project as the supported size, show the size in the app, and archive or split older history before a project gets there.
+- **1,000,000 events per project doesn't fit in the browser, and is slow in Node.js.** WebAssembly memory reaches about 2.2 GiB at 100,000 events, and wasm32 can't address more than 4 GiB. In Node.js, writing 950,000 events in 1,000-event transactions took 20 minutes, the last 50,000 at 429 events per second, with a 7.6 GB file and 4 GiB of memory. At 100,000 events the growing cost was in commits, not statements. Whether bigger transactions or single interactive writes slow down the same way was not measured. Plan for 100,000 events per project as the supported size, show the size in the app, and archive or split older history before a project gets there.
 - **Opening a large project in the browser is slow.** Reopening 100,000 events from OPFS took 17.6 s. The app needs a loading state, and the sample project should stay small.
 - **The browser can't import `.rl` files.** Export, import, snapshots, and moving between the browser and the daemon need a format both builds read. The measured option is a logical export (the graph as JSON) recreated with Cypher. The event log is the better candidate, because the graph is built from it anyway. The committed `data/billing-rewrite.rl` can be opened by the Node.js build and any Relate install, not by the web app.
-- **The `.rl` file is about 9 KB per event and 2.2 times a directory store.** Exports and snapshots should not copy the `.rl` file as it is.
-- **Writers must share one process.** Relate's single-writer lease means the daemon must own the store and agents must write through it, which the HLD already plans. In the browser, the worker that holds the OPFS store must be the only writer, which matches the Web Locks plan. Code that opens a store must treat "internal error" on open as "someone else holds it", because the error has no specific code.
-- **Write queries in the `OPTIONAL MATCH` form.** The time slider query with `NOT EXISTS` was 25 times slower at 100,000 events in Node.js and 41 times slower in the browser.
+- **The `.rl` file is about 9 KB per event and 2.3 times a directory store.** Exports and snapshots should not copy the `.rl` file as it is.
+- **Writers must share one process.** Relate's single-writer lease means the daemon must own the store and agents must write through it, which the HLD already plans. In the browser, the worker that holds the OPFS store must be the only writer, which matches the Web Locks plan.
+- **Don't read "internal error" on open as "someone else holds the store".** Relate 1.5.0 gives the same code and message for a missing folder. Open code needs its own way to tell a held store apart, such as a lock file next to it, and the missing error code is worth raising with Relate.
+- **Every write that updates an existing node needs a retry loop.** Task status, claims, and closing a work item change nodes another connection may change too. The second commit gets a retryable `Outdated` error and must re-read and retry, as the bench does.
+- **Write queries in the `OPTIONAL MATCH` form.** The time slider query with `NOT EXISTS` was 24 times slower at 100,000 events in Node.js and 41 times slower in the browser.
 - **Vector search plus traversal is fast enough.** 10 ms in Node.js and 63 ms in the browser at about 60,000 facts.
 - **The all-projects page works by querying each store**, at 33 ms for 20 projects, but opening 20 stores costs 2.9 s and 1.3 GiB. The daemon should keep stores open, or cache each project's overview.
 - **The embedding model is small and fast on CPU.** 23.7 MB to download once and 10 ms per sentence. If the product uses `@huggingface/transformers`, the owner needs to approve its LGPL `sharp` dependency first. Otherwise, use `onnxruntime-web` and `@huggingface/tokenizers` directly, as this bench does.

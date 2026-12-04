@@ -1,6 +1,6 @@
 {
   "lld": "LLD-01",
-  "measuredAt": "2026-12-04T19:50:05.490Z",
+  "measuredAt": "2026-12-04T20:28:23.669Z",
   "machine": {
     "platform": "darwin",
     "osRelease": "25.6.0",
@@ -18,12 +18,14 @@
   "seed": 20261204,
   "write": {
     "status": "ok",
-    "elapsedMs": 21405,
+    "elapsedMs": 21797,
     "result": {
       "events": 100000,
       "batches": 100,
-      "writeMs": 17420.91,
-      "eventsPerSecond": 5740,
+      "writeMs": 16877.14,
+      "statementMs": 9048.07,
+      "commitMs": 7536.39,
+      "eventsPerSecond": 5925,
       "summary": {
         "events": 100000,
         "counts": {
@@ -40,9 +42,9 @@
         "longChainDecisions": 51,
         "midpointAt": 1794991200000
       },
-      "checkpointMs": 3918.56,
-      "peakRssMiB": 951,
-      "storeBytes": 937680896,
+      "checkpointMs": 4846.26,
+      "peakRssMiB": 956,
+      "storeBytes": 949936128,
       "graph": {
         "nodes": 245606,
         "relationships": 251840
@@ -52,25 +54,29 @@
   "writeProgress": [
     {
       "written": 50000,
-      "elapsedMs": 7732,
-      "rssMiB": 694,
+      "elapsedMs": 7749,
+      "statementMs": 4484,
+      "commitMs": 3105,
+      "rssMiB": 754,
       "storeBytes": 421310464
     },
     {
       "written": 100000,
-      "elapsedMs": 17433,
-      "rssMiB": 887,
-      "storeBytes": 937680896
+      "elapsedMs": 16890,
+      "statementMs": 9048,
+      "commitMs": 7536,
+      "rssMiB": 956,
+      "storeBytes": 835510272
     }
   ],
   "open": {
     "status": "ok",
-    "elapsedMs": 10777,
+    "elapsedMs": 10879,
     "result": {
-      "openMs": 1569.74,
-      "rssBeforeMiB": 57,
-      "rssAfterOpenMiB": 1014,
-      "rssAfterQueriesMiB": 627,
+      "openMs": 1530.62,
+      "rssBeforeMiB": 58,
+      "rssAfterOpenMiB": 998,
+      "rssAfterQueriesMiB": 619,
       "graph": {
         "nodes": 245606,
         "relationships": 251840
@@ -80,9 +86,9 @@
           "description": "Follow SUPERSEDES from the newest decision to the first (50 hops), with each decision's facts",
           "rows": 51,
           "timing": {
-            "coldMs": 1.91,
-            "medianMs": 0.87,
-            "p95Ms": 1.11,
+            "coldMs": 1.61,
+            "medianMs": 0.83,
+            "p95Ms": 1.17,
             "runs": 20
           }
         },
@@ -90,9 +96,9 @@
           "description": "Decisions that were current at the project's midpoint (the time slider), with OPTIONAL MATCH",
           "rows": 1,
           "timing": {
-            "coldMs": 18.48,
-            "medianMs": 16.36,
-            "p95Ms": 18.26,
+            "coldMs": 18.92,
+            "medianMs": 17.12,
+            "p95Ms": 17.78,
             "runs": 20
           }
         },
@@ -100,9 +106,9 @@
           "description": "The same time-slider query written with NOT EXISTS, for comparison",
           "rows": 1,
           "timing": {
-            "coldMs": 411.88,
-            "medianMs": 402.85,
-            "p95Ms": 413.24,
+            "coldMs": 399.81,
+            "medianMs": 408.56,
+            "p95Ms": 424.56,
             "runs": 20
           }
         },
@@ -110,9 +116,9 @@
           "description": "The 20 newest facts about one entity as of the midpoint",
           "rows": 20,
           "timing": {
-            "coldMs": 1.02,
+            "coldMs": 1.83,
             "medianMs": 0.17,
-            "p95Ms": 0.23,
+            "p95Ms": 0.34,
             "runs": 20
           }
         },
@@ -120,9 +126,9 @@
           "description": "Top 10 facts by vector similarity, then each fact's author and the decisions based on it",
           "rows": 10,
           "timing": {
-            "coldMs": 80.69,
-            "medianMs": 9.79,
-            "p95Ms": 10.02,
+            "coldMs": 84.03,
+            "medianMs": 10.05,
+            "p95Ms": 10.87,
             "runs": 20
           }
         }
@@ -131,12 +137,14 @@
   },
   "directoryWrite": {
     "status": "ok",
-    "elapsedMs": 23114,
+    "elapsedMs": 23370,
     "result": {
       "events": 100000,
       "batches": 100,
-      "writeMs": 17381.12,
-      "eventsPerSecond": 5753,
+      "writeMs": 18020.04,
+      "statementMs": 9209.64,
+      "commitMs": 8502.53,
+      "eventsPerSecond": 5549,
       "summary": {
         "events": 100000,
         "counts": {
@@ -153,9 +161,9 @@
         "longChainDecisions": 51,
         "midpointAt": 1794991200000
       },
-      "checkpointMs": 5645.94,
-      "peakRssMiB": 929,
-      "storeBytes": 416890489,
+      "checkpointMs": 5267.76,
+      "peakRssMiB": 978,
+      "storeBytes": 416904617,
       "graph": {
         "nodes": 245606,
         "relationships": 251840
