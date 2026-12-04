@@ -9,21 +9,35 @@
 // Limits: matching is case-insensitive substring search, line by line, on
 // text read as UTF-8. A term split across lines, or in a file that is not
 // UTF-8 text (UTF-16, PDF, images), is not found. Git notes, tags, and
-// commits outside the range are not scanned. The check catches accidents,
-// not adversaries.
+// commits outside the range are not scanned; scripts/check-history.mjs scans
+// every commit and ref name once, before the repo goes public. The check
+// catches accidents, not adversaries.
 //
 // Findings name a location and a denylist line number, never a term. A path
 // that itself matches is shown only by its index in `git ls-files`.
 
 export const DENYLIST_ENV = "DENYLIST";
 export const DENYLIST_FILE = "info/denylist";
+// The `git log` format that parseCommitLog reads.
+export const COMMIT_FORMAT = "--format=%H%x00%an %ae %cn %ce %s %b%x1e";
 
+/** @typedef {{ line: number, term: string }} Term */
+/** @typedef {{ path: string, content: string }} TrackedFile */
+/** @typedef {{ sha: string, text: string }} Commit */
+/** @typedef {{ name: string, text: string }} NamedText */
+
+/**
+ * @param {string} text
+ * @returns {{ terms: Term[], errors: string[] }}
+ */
 export function parseDenylist(text) {
   const lines = text.replace(/\r\n/g, "\n").split("\n");
   if (lines.at(-1) === "") {
     lines.pop();
   }
+  /** @type {Term[]} */
   const terms = [];
+  /** @type {string[]} */
   const errors = [];
   lines.forEach((raw, index) => {
     const line = index + 1;
@@ -42,6 +56,11 @@ export function parseDenylist(text) {
 
 // Returns "fail" when the terms must be present, or "skip" when a missing
 // list is expected: local runs and pull requests from forks, which get no secrets.
+/**
+ * @param {NodeJS.ProcessEnv} env
+ * @param {{ pull_request?: { head?: { repo?: { full_name?: string } } } } | undefined} event
+ * @returns {"fail" | "skip"}
+ */
 export function decideWhenMissing(env, event) {
   if (env.GITHUB_ACTIONS !== "true") {
     return "skip";
@@ -61,6 +80,10 @@ export const ZERO_SHA_PATTERN = /^0+$/;
 // The commits to scan. On a push it is the pushed range, so the commit that
 // lands on the branch (such as a squash merge) is scanned. Otherwise it is
 // everything on the branch since the base branch.
+/**
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {string}
+ */
 export function commitRange(env) {
   if (env.GITHUB_EVENT_NAME === "push") {
     const before = env.PUSH_BEFORE ?? "";
@@ -69,8 +92,14 @@ export function commitRange(env) {
   return `origin/${env.GITHUB_BASE_REF || "main"}..HEAD`;
 }
 
+/**
+ * @param {string} text
+ * @param {Term[]} terms
+ * @returns {number[]}
+ */
 function matchingLines(text, terms) {
   const lower = text.toLowerCase();
+  /** @type {number[]} */
   const hits = [];
   for (const { line, term } of terms) {
     if (lower.includes(term)) {
@@ -80,8 +109,14 @@ function matchingLines(text, terms) {
   return hits;
 }
 
-// Returns a function that names a path in findings without revealing a term.
+/**
+ * Returns a function that names a path in findings without revealing a term.
+ * @param {string[]} paths
+ * @param {Term[]} terms
+ * @returns {(path: string) => string}
+ */
 export function pathLabeler(paths, terms) {
+  /** @type {Map<string, string>} */
   const hidden = new Map();
   paths.forEach((path, index) => {
     if (matchingLines(path, terms).length > 0) {
@@ -91,7 +126,14 @@ export function pathLabeler(paths, terms) {
   return (path) => hidden.get(path) ?? path;
 }
 
+/**
+ * @param {TrackedFile[]} files
+ * @param {Term[]} terms
+ * @param {(path: string) => string} [label]
+ * @returns {string[]}
+ */
 export function findContentMatches(files, terms, label = (path) => path) {
+  /** @type {string[]} */
   const findings = [];
   for (const { path, content } of files) {
     content.split("\n").forEach((text, index) => {
@@ -103,7 +145,14 @@ export function findContentMatches(files, terms, label = (path) => path) {
   return findings;
 }
 
+/**
+ * @param {string[]} paths
+ * @param {Term[]} terms
+ * @param {(path: string) => string} [label]
+ * @returns {string[]}
+ */
 export function findPathMatches(paths, terms, label = (path) => path) {
+  /** @type {string[]} */
   const findings = [];
   for (const path of paths) {
     for (const line of matchingLines(path, terms)) {
@@ -113,8 +162,14 @@ export function findPathMatches(paths, terms, label = (path) => path) {
   return findings;
 }
 
-// Scans named pieces of text, such as the branch name or a pull request title.
+/**
+ * Scans named pieces of text, such as the branch name or a pull request title.
+ * @param {NamedText[]} texts
+ * @param {Term[]} terms
+ * @returns {string[]}
+ */
 export function findTextMatches(texts, terms) {
+  /** @type {string[]} */
   const findings = [];
   for (const { name, text } of texts) {
     for (const line of matchingLines(text.replace(/\n/g, " "), terms)) {
@@ -124,7 +179,13 @@ export function findTextMatches(texts, terms) {
   return findings;
 }
 
+/**
+ * @param {Commit[]} commits
+ * @param {Term[]} terms
+ * @returns {string[]}
+ */
 export function findCommitMatches(commits, terms) {
+  /** @type {string[]} */
   const findings = [];
   for (const { sha, text } of commits) {
     for (const line of matchingLines(text.replace(/\n/g, " "), terms)) {
@@ -134,6 +195,10 @@ export function findCommitMatches(commits, terms) {
   return findings;
 }
 
+/**
+ * @param {{ terms: Term[], files?: TrackedFile[], paths?: string[], commits?: Commit[], texts?: NamedText[] }} input
+ * @returns {string[]}
+ */
 export function findDenylistMatches({ terms, files = [], paths = [], commits = [], texts = [] }) {
   const label = pathLabeler(paths, terms);
   return [
@@ -144,15 +209,21 @@ export function findDenylistMatches({ terms, files = [], paths = [], commits = [
   ];
 }
 
-// Reads each path with `read`. A path deleted in the working tree is skipped;
-// any other read error is thrown.
+/**
+ * Reads each path with `read`. A path deleted in the working tree is skipped;
+ * any other read error is thrown.
+ * @param {string[]} paths
+ * @param {(path: string) => string} read
+ * @returns {TrackedFile[]}
+ */
 export function readTrackedFiles(paths, read) {
+  /** @type {TrackedFile[]} */
   const files = [];
   for (const path of paths) {
     try {
       files.push({ path, content: read(path) });
     } catch (error) {
-      if (error?.code !== "ENOENT") {
+      if (/** @type {NodeJS.ErrnoException} */ (error)?.code !== "ENOENT") {
         throw error;
       }
     }
@@ -160,14 +231,40 @@ export function readTrackedFiles(paths, read) {
   return files;
 }
 
-// Parses `git log --format=%H%x00%an %ae %cn %ce %s %b%x1e` output.
+/**
+ * Parses `git log` output in COMMIT_FORMAT.
+ * @param {string} output
+ * @returns {Commit[]}
+ */
 export function parseCommitLog(output) {
   return output
     .split("\x1e")
     .map((record) => record.replace(/^\n/, ""))
     .filter((record) => record.includes("\0"))
     .map((record) => {
-      const [sha, text] = record.split("\0");
+      const [sha = "", text = ""] = record.split("\0");
       return { sha, text };
     });
+}
+
+/**
+ * Names each ref for findings without revealing it: `branch #2`, `tag #1`, or
+ * `other ref #1`, numbered in the order given, which is `git for-each-ref` order.
+ * Remote-tracking refs count as branches.
+ * @param {string[]} refnames Full ref names, such as `refs/heads/main`.
+ * @returns {NamedText[]}
+ */
+export function refTexts(refnames) {
+  /** @type {Record<string, number>} */
+  const counts = {};
+  return refnames.map((ref) => {
+    const kind =
+      ref.startsWith("refs/heads/") || ref.startsWith("refs/remotes/")
+        ? "branch"
+        : ref.startsWith("refs/tags/")
+          ? "tag"
+          : "other ref";
+    counts[kind] = (counts[kind] ?? 0) + 1;
+    return { name: `${kind} #${counts[kind]}`, text: ref };
+  });
 }

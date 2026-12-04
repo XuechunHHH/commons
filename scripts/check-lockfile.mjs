@@ -21,6 +21,6 @@ try {
   const count = Object.keys(lockfile.packages).length - 1;
   console.log(`Lockfile check passed: ${count} entries.`);
 } catch (error) {
-  console.error(`Lockfile check failed: ${error.message}`);
+  console.error(`Lockfile check failed: ${error instanceof Error ? error.message : error}`);
   process.exit(1);
 }

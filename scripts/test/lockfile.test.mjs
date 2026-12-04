@@ -7,6 +7,10 @@ const good = {
   integrity: "sha512-abc",
 };
 
+/**
+ * @param {Record<string, unknown>} packages
+ * @param {unknown} [lockfileVersion]
+ */
 const lockfileWith = (packages, lockfileVersion = 3) => ({
   lockfileVersion,
   packages: { "": { name: "root" }, ...packages },

@@ -7,9 +7,14 @@ export const MIN_LOCKFILE_VERSION = 2;
 export const INTEGRITY_PREFIX = "sha512-";
 export const WORKSPACE_ROOTS = ["packages/", "apps/"];
 
+/** @param {string} key */
 const isInstalledPackage = (key) =>
   key.startsWith("node_modules/") || key.includes("/node_modules/");
 
+/**
+ * @param {unknown} resolved
+ * @returns {string | undefined}
+ */
 export function findLinkViolation(resolved) {
   if (typeof resolved !== "string") {
     return "is a link without a string resolved";
@@ -26,10 +31,15 @@ export function findLinkViolation(resolved) {
   return undefined;
 }
 
+/**
+ * @param {any} lockfile A parsed package-lock.json, not yet validated.
+ * @returns {string[]}
+ */
 export function findLockfileViolations(lockfile) {
   if (typeof lockfile !== "object" || lockfile === null || Array.isArray(lockfile)) {
     return ["the lockfile is not a JSON object"];
   }
+  /** @type {string[]} */
   const violations = [];
   const version = lockfile.lockfileVersion;
   if (typeof version !== "number" || version < MIN_LOCKFILE_VERSION) {

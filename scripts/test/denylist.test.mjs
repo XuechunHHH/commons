@@ -94,10 +94,11 @@ describe("findDenylistMatches", () => {
 });
 
 describe("readTrackedFiles", () => {
-  const errorWithCode = (code) => Object.assign(new Error(`${code}: test`), { code });
+  const errorWithCode = (/** @type {string} */ code) =>
+    Object.assign(new Error(`${code}: test`), { code });
 
   it("skips a file deleted in the working tree", () => {
-    const read = (path) => {
+    const read = (/** @type {string} */ path) => {
       if (path === "gone.txt") {
         throw errorWithCode("ENOENT");
       }
@@ -118,7 +119,9 @@ describe("readTrackedFiles", () => {
 
 describe("decideWhenMissing", () => {
   const ci = { GITHUB_ACTIONS: "true", GITHUB_REPOSITORY: "owner/repo" };
-  const prFrom = (fullName) => ({ pull_request: { head: { repo: { full_name: fullName } } } });
+  const prFrom = (/** @type {string} */ fullName) => ({
+    pull_request: { head: { repo: { full_name: fullName } } },
+  });
 
   it("skips locally", () => {
     expect(decideWhenMissing({}, undefined)).toBe("skip");

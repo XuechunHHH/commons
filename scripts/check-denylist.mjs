@@ -6,11 +6,10 @@
 // It prints locations and denylist line numbers, never a term, because CI
 // logs become public with the repo.
 
-import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import {
+  COMMIT_FORMAT,
   commitRange,
   DENYLIST_ENV,
   DENYLIST_FILE,
@@ -20,34 +19,18 @@ import {
   parseDenylist,
   readTrackedFiles,
 } from "./lib/denylist.mjs";
+import { gitIn, loadDenylistText, REPO_ROOT } from "./lib/repo.mjs";
 
-const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
-const COMMIT_FORMAT = "--format=%H%x00%an %ae %cn %ce %s %b%x1e";
+/** @import { NamedText } from "./lib/denylist.mjs" */
 
-const git = (...args) =>
-  execFileSync("git", args, {
-    cwd: REPO_ROOT,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-
-function loadDenylistText() {
-  // A missing secret reaches the job as an empty string, so treat "" as unset.
-  // Any other value, even whitespace, is parsed, so a bad secret is reported.
-  const fromEnv = process.env[DENYLIST_ENV];
-  if (fromEnv !== undefined && fromEnv !== "") {
-    return fromEnv;
-  }
-  const commonDir = git("rev-parse", "--git-common-dir").trim();
-  const file = join(isAbsolute(commonDir) ? commonDir : join(REPO_ROOT, commonDir), DENYLIST_FILE);
-  return existsSync(file) ? readFileSync(file, "utf8") : undefined;
-}
+const git = gitIn(REPO_ROOT);
 
 function readEvent() {
   const path = process.env.GITHUB_EVENT_PATH;
   return path && existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : undefined;
 }
 
+/** @param {string} sha */
 function commitExists(sha) {
   try {
     git("rev-parse", "--verify", "--quiet", `${sha}^{commit}`);
@@ -59,18 +42,19 @@ function commitExists(sha) {
 
 function resolveRange() {
   const range = commitRange(process.env);
-  const [from] = range.split("..");
+  const [from = ""] = range.split("..");
   // A force push can name a `before` commit that this clone does not have.
   return from === "HEAD~1" || commitExists(from) ? range : "HEAD~1..HEAD";
 }
 
 function collectTexts() {
   const branch = process.env.GITHUB_HEAD_REF || git("rev-parse", "--abbrev-ref", "HEAD").trim();
+  /** @type {NamedText[]} */
   const texts = [{ name: "branch name", text: branch }];
-  for (const [name, key] of [
+  for (const [name, key] of /** @type {const} */ ([
     ["pull request title", "PR_TITLE"],
     ["pull request body", "PR_BODY"],
-  ]) {
+  ])) {
     const text = process.env[key];
     if (text) {
       texts.push({ name, text });
@@ -80,7 +64,7 @@ function collectTexts() {
 }
 
 function main() {
-  const text = loadDenylistText();
+  const text = loadDenylistText(process.env, REPO_ROOT);
   if (text === undefined) {
     if (decideWhenMissing(process.env, readEvent()) === "fail") {
       console.error(`Denylist check failed: the ${DENYLIST_ENV} secret is not set.`);
@@ -124,6 +108,7 @@ function main() {
 try {
   process.exitCode = main();
 } catch (error) {
-  console.error(`Denylist check failed: ${error.message.split("\n")[0]}`);
+  const message = error instanceof Error ? error.message : String(error);
+  console.error(`Denylist check failed: ${message.split("\n")[0]}`);
   process.exitCode = 1;
 }

@@ -40,7 +40,11 @@ A small fix with no design impact does not need a new LLD. Name its branch `fix-
 Some changes are hard to undo or affect people outside the repo. Ask the owner, and wait for a yes, before any of these:
 
 - deploying anything that is reachable from the internet;
-- changing the repo's visibility or license;
+- changing the repo's visibility or license. Before the repo goes public, run the one-time history scan, because the denylist check scans only the commits in a pull request or push:
+  1. Fetch every ref GitHub will publish, pull request heads included: `git fetch origin --tags --prune '+refs/heads/*:refs/remotes/origin/*' '+refs/pull/*/head:refs/remotes/origin/pull/*'`.
+  2. Run `npm run check:history`. It checks the metadata of every commit that `git log --all` reaches, every branch name, and every tag name. It reads the denylist the same way as the denylist check, fails when it finds none, and prints ref numbers, short commit SHAs, and denylist line numbers, never a term.
+  3. Fix every finding first. A finding in old history means rewriting history, which needs the owner's yes.
+  4. Review by hand what the scan does not cover: pull request titles, bodies, and comments, issues, and releases;
 - adding a dependency that is not MIT, Apache-2.0, BSD, or ISC licensed;
 - adding a dependency that needs an install script, because `.npmrc` sets `ignore-scripts=true`;
 - replacing Relate or adding a second database;
@@ -56,6 +60,7 @@ Some changes are hard to undo or affect people outside the repo. Ask the owner, 
 - Write tests with vitest. Lint and format with biome.
 - Put each named constant in the module that owns it, and import it everywhere else. Do not copy the literal value.
 - Keep `packages/core` free of Node.js modules, because the browser runs it too. Biome fails on a Node.js import there, and its build has no Node types.
+- A package or app is browser-safe when its `tsconfig.json` sets `compilerOptions.types` to a list without `"node"`, as `packages/core` does. Each browser-safe package needs a biome.json override that includes `<dir>/**` and sets `correctness.noNodejsModules` to `"error"`. `npm run check:browser-safe` fails if one is missing.
 - Do not commit secrets or API keys.
 - Do not commit hostnames, links, or names from any private system. The denylist check fails if a term from the denylist is in a tracked path or file, a commit on the branch or pushed to `main`, the branch name, or the pull request title or body. The denylist itself is a CI secret and is never in the repo.
 - Install packages only from the public npm registry. The lockfile check fails on any other registry.
@@ -75,7 +80,7 @@ Some changes are hard to undo or affect people outside the repo. Ask the owner, 
 
 - Put libraries in `packages/` and apps in `apps/`. Each one has a `tsconfig.json` that extends `tsconfig.base.json`.
 - Add every tsconfig file of the package to the `references` in the root `tsconfig.json`. `npm run check` fails if one is missing.
-- List each workspace dependency twice: in the package's tsconfig `references`, and in its `package.json` as `"@commons/core": "*"`.
+- List each workspace dependency twice: in the package's tsconfig `references`, and in its `package.json` as `"@commons/core": "*"`. `npm run check` fails if the two lists differ.
 - Follow the code rules above. Libraries stay on `"module": "NodeNext"`. Only `apps/web` may override to `"module": "ESNext"` and `"moduleResolution": "Bundler"`.
 - Export TypeScript source under the `@commons/source` condition first, as `packages/core/package.json` does, so tests and type checks use source without a build.
 
@@ -90,12 +95,14 @@ Every pull request states the highest level it reached.
 ## Commands
 
 - `npm run check` runs `npm run check:code` and then the denylist check.
-- `npm run check:code` runs the lockfile check, the references check, `tsc -b`, `biome check .`, and `vitest run`.
+- `npm run check:code` runs the lockfile check, the references check, the browser-safe check, `tsc -b`, `biome check .`, and `vitest run`. `tsc -b` also type-checks the `.mjs` files in `scripts/` through `scripts/tsconfig.json`, so give their functions JSDoc types.
 - `npm run check:lockfile` checks that the lockfile is version 2 or later, that every package resolves from `https://registry.npmjs.org/` with a sha512 integrity hash, and that every workspace link points under `packages/` or `apps/`. CI runs it before `npm ci`.
-- `npm run check:references` checks that the root `tsconfig.json` references every package tsconfig.
+- `npm run check:references` checks that the root `tsconfig.json` references every package tsconfig and `scripts/tsconfig.json`, and that each package's `@commons/*` dependencies match the workspace packages its tsconfig files reference.
+- `npm run check:browser-safe` checks that biome's Node.js import rule covers every browser-safe package.
+- `npm run check:history` is the one-time history scan described under "Ask the owner first". It is not part of `npm run check`.
 - `npm run check:denylist` reads the terms from the `DENYLIST` environment variable, or from the untracked file `.git/info/denylist`. Without either, it skips with exit 0 locally and on pull requests from forks, and fails on every other CI run. A local skip scans nothing and prints a warning, so ask the owner for `.git/info/denylist` before you push.
 
-CI runs on Node 22 and Node 24, on every pull request and on every push to `main`. It runs the denylist check as its own step, so only that step sees the secret.
+`.npmrc` sets `engine-strict=true`, so `npm ci` refuses a Node version outside `engines` in `package.json`. CI runs on Node 22 and Node 24, on every pull request and on every push to `main`. It runs the denylist check as its own step, so only that step sees the secret.
 
 ## Decisions
 
