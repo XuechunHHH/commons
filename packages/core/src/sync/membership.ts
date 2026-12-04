@@ -17,7 +17,10 @@ import { compareCodeUnits } from "../canonical.js";
 import { CryptoVerifyError } from "../crypto/bytes.js";
 import type { DeviceRegistry } from "../crypto/devices.js";
 import type { SignerKind } from "../crypto/envelope.js";
+import { type DeviceKeys, deviceIdOf, projectKeyId } from "../crypto/keys.js";
 import { manifestHash, type RelayManifest, verifyManifest } from "../crypto/manifest.js";
+import { MembershipLog, type MembershipRecord } from "../crypto/membership-log.js";
+import { openRotatedProjectKey } from "../crypto/rotation.js";
 
 /**
  * A project's manifest chain as this device verified it, first to last. It
@@ -49,6 +52,11 @@ export class ManifestChain {
 
   get version(): number {
     return this.#chain.length;
+  }
+
+  /** The manifest of `version`, if held. */
+  at(version: number): RelayManifest | undefined {
+    return this.#chain[version - 1];
   }
 
   /** Every manifest after `version`, to send to a relay that is behind. */
@@ -166,4 +174,176 @@ export function membershipAuthorizer(
     }
     return registry.authorize(author, device, epoch);
   };
+}
+
+/** The kinds `MembershipLog` applies. */
+export const MEMBERSHIP_EVENT_KINDS: ReadonlySet<string> = new Set([
+  "MemberAdded",
+  "DeviceAdded",
+  "DeviceRemoved",
+  "KeyRotated",
+]);
+
+export interface SyncMembershipOptions {
+  readonly project: string;
+  /** The verified manifest chain this device holds, first to last. */
+  readonly chain: readonly unknown[];
+  /** This device's keys: the box key opens the project keys of later epochs. */
+  readonly deviceKeys: DeviceKeys;
+  /** Project keys this device already holds, by epoch, such as epoch 0's from the invite. */
+  readonly projectKeys?: ReadonlyMap<number, Uint8Array>;
+}
+
+/**
+ * Membership for sync, rebuilt from the event log (LLD-05's `MembershipLog`)
+ * on top of the manifest chain, plus the project keys this device can open.
+ *
+ * - `authorize` is the epoch rule (`ManifestChain.listedInEpoch`) and the
+ *   log's own check together.
+ * - `apply` feeds each opened membership event to the log. One refused only
+ *   because another has not arrived yet (a `DeviceAdded` before its
+ *   member's `MemberAdded`, or a `KeyRotated` before its manifest) is kept
+ *   and applied again after every change, until nothing more applies.
+ * - An applied `KeyRotated` opens the next epoch's project key with this
+ *   device's box key, so `projectKeyFor` has it.
+ */
+export class SyncMembership {
+  readonly chain: ManifestChain;
+  readonly log: MembershipLog;
+  readonly #deviceKeys: DeviceKeys;
+  readonly #device: string;
+  /** Project keys by key ID. */
+  readonly #keys = new Map<string, Uint8Array>();
+  readonly #waiting = new Map<string, MembershipRecord>();
+
+  private constructor(
+    chain: ManifestChain,
+    log: MembershipLog,
+    deviceKeys: DeviceKeys,
+    device: string,
+  ) {
+    this.chain = chain;
+    this.log = log;
+    this.#deviceKeys = deviceKeys;
+    this.#device = device;
+  }
+
+  static async open(options: SyncMembershipOptions): Promise<SyncMembership> {
+    const chain = await ManifestChain.fromChain(options.project, options.chain);
+    const log = await MembershipLog.create(options.project, options.chain);
+    const membership = new SyncMembership(
+      chain,
+      log,
+      options.deviceKeys,
+      await deviceIdOf(options.deviceKeys.sign.publicKey),
+    );
+    for (const [epoch, key] of options.projectKeys ?? []) {
+      membership.#keys.set(await projectKeyId(options.project, epoch, key), key);
+    }
+    return membership;
+  }
+
+  /** For `OpenEnvelopeInput.isAuthorDevice`. */
+  async authorize(author: string, device: string, epoch: number): Promise<SignerKind | false> {
+    if (!this.chain.listedInEpoch(device, epoch)) {
+      return false;
+    }
+    return this.log.authorize(author, device, epoch);
+  }
+
+  /** The project key with this key ID, if this device holds it. */
+  projectKeyFor(_epoch: number, keyId: string): Uint8Array | undefined {
+    return this.#keys.get(keyId);
+  }
+
+  /**
+   * Brings the log up to the chain, after the client appended verified
+   * manifests to it. Returns whether anything changed that held events may
+   * now need.
+   */
+  async syncManifests(): Promise<boolean> {
+    if (this.log.manifest.version >= this.chain.version) {
+      return false;
+    }
+    for (const manifest of this.chain.after(this.log.manifest.version)) {
+      await this.log.appendManifest(manifest);
+    }
+    await this.#retryWaiting();
+    return true;
+  }
+
+  /**
+   * Applies one opened membership event. Returns whether membership or the
+   * key ring changed, so the caller tries its held events again.
+   */
+  async apply(record: MembershipRecord): Promise<boolean> {
+    if (!MEMBERSHIP_EVENT_KINDS.has(record.event.kind)) {
+      return false;
+    }
+    const outcome = await this.log.apply(record);
+    if (!outcome.applied) {
+      this.#waiting.set(record.id, record);
+      return false;
+    }
+    await this.#afterApplied(record);
+    await this.#retryWaiting();
+    return true;
+  }
+
+  async #afterApplied(record: MembershipRecord): Promise<void> {
+    const { event } = record;
+    if (event.kind !== "KeyRotated") {
+      return;
+    }
+    const manifest = this.chain.at(this.#versionOf(event.body.epoch));
+    if (manifest === undefined) {
+      return;
+    }
+    const previous = this.chain.at(manifest.version - 1);
+    if (previous === undefined) {
+      return;
+    }
+    try {
+      const key = await openRotatedProjectKey({
+        rotation: event.body.rotation,
+        previous,
+        manifest,
+        device: this.#device,
+        boxKeys: this.#deviceKeys.box,
+      });
+      this.#keys.set(await projectKeyId(this.chain.project, event.body.epoch, key), key);
+    } catch {
+      // This device was removed in the rotation, or holds no box in it:
+      // it keeps the keys it had and cannot read the new epoch.
+    }
+  }
+
+  /** The version of the manifest that rotated to `epoch`: the first one of that epoch. */
+  #versionOf(epoch: number): number {
+    for (let version = 1; version <= this.chain.version; version += 1) {
+      if (this.chain.at(version)?.epoch === epoch) {
+        return version;
+      }
+    }
+    return 0;
+  }
+
+  async #retryWaiting(): Promise<void> {
+    let progress = true;
+    while (progress && this.#waiting.size > 0) {
+      progress = false;
+      for (const [id, record] of [...this.#waiting]) {
+        if ((await this.log.apply(record)).applied) {
+          this.#waiting.delete(id);
+          await this.#afterApplied(record);
+          progress = true;
+        }
+      }
+    }
+  }
+
+  /** This device's ID, base64url of its signing key. */
+  get device(): string {
+    return this.#device;
+  }
 }

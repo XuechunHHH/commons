@@ -67,6 +67,8 @@ export type SocketFactory = (url: string) => SyncSocket;
 
 /** `WebSocket.OPEN`. */
 const SOCKET_OPEN = 1;
+/** The WebSocket close code for a normal close. */
+const CLOSE_NORMAL = 1000;
 
 export interface SyncClientOptions {
   /** The relay's base URL, such as `ws://127.0.0.1:8787`. The project path is added. */
@@ -113,6 +115,8 @@ export class SyncClient {
   /** Event IDs this device refused, so it does not ask for them again on this run. */
   readonly #refused = new Set<string>();
   readonly #ackTimes: number[] = [];
+  /** Callers waiting for the relay's answer about an invite bundle, by bundle ID. */
+  readonly #inviteWaiters = new Map<string, ((bundle: Record<string, unknown> | null) => void)[]>();
   /** Retracts sent on the current connection and not yet answered. */
   readonly #retractsInFlight = new Set<string>();
   #socket: SyncSocket | undefined;
@@ -248,6 +252,76 @@ export class SyncClient {
     }
   }
 
+  /**
+   * Publishes the next manifest this device's admin key signed, such as one
+   * from `createNextManifest` or `rotateProjectKey`: verifies it into the
+   * chain, stores it, updates membership, and sends it to the relay now if
+   * live, or on the next connect.
+   */
+  publishManifest(signed: unknown): Promise<void> {
+    return this.#serial(async () => {
+      if (await this.#options.chain.append(signed)) {
+        await this.#options.store.appendManifest(signed);
+        this.#options.onManifest?.(this.#options.chain.version);
+        const outcomes = await this.#options.intake.manifestsChanged();
+        if (outcomes.length > 0) {
+          this.#options.onReceive?.(outcomes);
+        }
+      }
+      if (this.#state === "live") {
+        this.#send({ type: "manifest", signed: { ...(signed as Record<string, unknown>) } });
+      }
+    });
+  }
+
+  /**
+   * Stores an invite bundle on the relay (LLD-05's `createInvite`), after
+   * the manifest that lists the invite reached it. Resolves true once the
+   * relay holds it; false if it refused, or the connection is not live.
+   */
+  putInvite(bundle: { readonly id: string }): Promise<boolean> {
+    if (this.#state !== "live") {
+      return Promise.resolve(false);
+    }
+    const answer = this.#waitForInvite(bundle.id);
+    this.#send({ type: "invite.put", bundle: { ...bundle } });
+    return answer.then((stored) => stored !== null);
+  }
+
+  /** Fetches an open invite's bundle by its ID. Null if the relay has none. */
+  getInvite(id: string): Promise<Record<string, unknown> | null> {
+    const socket = this.#socket;
+    if (socket === undefined || socket.readyState !== SOCKET_OPEN) {
+      return Promise.resolve(null);
+    }
+    const answer = this.#waitForInvite(id);
+    this.#send({ type: "invite.get", id });
+    return answer;
+  }
+
+  #waitForInvite(id: string): Promise<Record<string, unknown> | null> {
+    return new Promise((resolve) => {
+      const waiting = this.#inviteWaiters.get(id) ?? [];
+      waiting.push(resolve);
+      this.#inviteWaiters.set(id, waiting);
+    });
+  }
+
+  #onInvite(id: string, bundle: Record<string, unknown> | null): void {
+    const waiting = this.#inviteWaiters.get(id) ?? [];
+    this.#inviteWaiters.delete(id);
+    for (const resolve of waiting) {
+      resolve(bundle);
+    }
+  }
+
+  /** Answers every waiting invite call with null, when the connection goes. */
+  #dropInviteWaiters(): void {
+    for (const id of [...this.#inviteWaiters.keys()]) {
+      this.#onInvite(id, null);
+    }
+  }
+
   #serial<T>(task: () => Promise<T>): Promise<T> {
     const run = this.#queue.then(task);
     this.#queue = run.then(
@@ -301,6 +375,7 @@ export class SyncClient {
         return;
       }
       this.#socket = undefined;
+      this.#dropInviteWaiters();
       if (this.#state !== "paused" && this.#state !== "stopped") {
         this.#scheduleReconnect();
       }
@@ -311,6 +386,7 @@ export class SyncClient {
   }
 
   #disconnect(): void {
+    this.#dropInviteWaiters();
     clearTimeout(this.#timer);
     clearTimeout(this.#retryTimer);
     this.#timer = undefined;
@@ -322,7 +398,7 @@ export class SyncClient {
       socket.onclose = null;
       socket.onerror = null;
       try {
-        socket.close(1000, "closed by the device");
+        socket.close(CLOSE_NORMAL, "closed by the device");
       } catch {
         // Already closed.
       }
@@ -364,6 +440,11 @@ export class SyncClient {
       return;
     }
     const message = parseRelayMessage(data);
+    if (message.type === "invite") {
+      // Not queued behind sync work, and not needing a joined session.
+      this.#onInvite(message.id, message.bundle);
+      return;
+    }
     switch (message.type) {
       case "challenge":
         return this.#onChallenge(message);
@@ -383,8 +464,6 @@ export class SyncClient {
         return this.#onRetracted();
       case "reject":
         return this.#onReject(message);
-      case "invite":
-        return;
     }
   }
 
@@ -410,6 +489,11 @@ export class SyncClient {
       if (await this.#options.chain.append(signed)) {
         await this.#options.store.appendManifest(signed);
         this.#options.onManifest?.(this.#options.chain.version);
+        // Membership follows the chain, and held events may now open.
+        const outcomes = await this.#options.intake.manifestsChanged();
+        if (outcomes.length > 0) {
+          this.#options.onReceive?.(outcomes);
+        }
       }
     } catch {
       this.#report("the relay sent a manifest that does not follow the verified chain");
@@ -524,7 +608,7 @@ export class SyncClient {
     if (eventId === null) {
       this.#options.onReject?.(null, reason);
       if (reason === "hello refused" || reason === "too many connections") {
-        this.#socket?.close(1000, "refused");
+        this.#socket?.close(CLOSE_NORMAL, "refused");
       }
     }
   }
@@ -588,4 +672,57 @@ export class SyncClient {
 
 function defaultSocket(url: string): SyncSocket {
   return new WebSocket(url) as unknown as SyncSocket;
+}
+
+/** How long `fetchInviteBundle` waits for the relay, in ms. */
+export const INVITE_FETCH_TIMEOUT_MS = 10_000;
+
+/**
+ * Fetches an invite bundle for a device that is joining and has no keys in
+ * the project yet: it opens a connection, sends `invite.get` without a
+ * hello, and closes. Resolves null if the relay has no open invite with
+ * that bundle ID, or does not answer in time. Open the bundle with LLD-05's
+ * `openInviteBundle`.
+ */
+export function fetchInviteBundle(
+  relayUrl: string,
+  project: string,
+  id: string,
+  socketFactory: SocketFactory = defaultSocket,
+  timeoutMs: number = INVITE_FETCH_TIMEOUT_MS,
+): Promise<Record<string, unknown> | null> {
+  return new Promise((resolve) => {
+    const socket = socketFactory(`${relayUrl.replace(/\/+$/, "")}${projectPath(project)}`);
+    let done = false;
+    const finish = (bundle: Record<string, unknown> | null) => {
+      if (done) {
+        return;
+      }
+      done = true;
+      clearTimeout(timer);
+      try {
+        socket.close(CLOSE_NORMAL, "done");
+      } catch {
+        // Already closed.
+      }
+      resolve(bundle);
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    socket.onmessage = (event) => {
+      let message: RelayMessage;
+      try {
+        message = parseRelayMessage(event.data);
+      } catch {
+        finish(null);
+        return;
+      }
+      if (message.type === "challenge") {
+        socket.send(encodeMessage({ type: "invite.get", id }));
+      } else if (message.type === "invite" && message.id === id) {
+        finish(message.bundle);
+      }
+    };
+    socket.onclose = () => finish(null);
+    socket.onerror = () => finish(null);
+  });
 }

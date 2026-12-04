@@ -46,7 +46,7 @@ Some changes are hard to undo or affect people outside the repo. Ask the owner, 
   3. Fix every finding first. A finding in old history means rewriting history, which needs the owner's yes.
   4. Review by hand what the scan does not cover: binary files, pull request titles, bodies, and comments, issues, and releases;
 - adding a dependency that is not MIT, Apache-2.0, BSD, 0BSD, or ISC licensed;
-- adding a dependency that needs an install script, because `.npmrc` sets `ignore-scripts=true`. The owner has approved one exception: `protobufjs`, which `onnxruntime-web` pulls in. It declares an install script, which never runs because of that setting;
+- adding a dependency that needs an install script, because `.npmrc` sets `ignore-scripts=true`. The owner has approved three exceptions: `protobufjs`, which `onnxruntime-web` pulls in, and `workerd` and `esbuild`, the dev dependencies that run and build the Worker relay in `apps/relay-worker`. Each declares an install script, which never runs because of that setting; workerd and esbuild take their binaries from their platform packages instead;
 - replacing Relate or adding a second database;
 - changing the encryption design;
 - changing a tenet;
@@ -55,7 +55,7 @@ Some changes are hard to undo or affect people outside the repo. Ask the owner, 
 ## Code rules
 
 - Write TypeScript in strict mode, as ES modules only.
-- Use named exports. Do not use default exports. Tool config files that match `*.config.ts` are one exception. The other is where a runtime requires one: the Worker entry `apps/relay-worker/src/entry.ts`, and the libsodium loader `apps/relay-worker/src/sodium-shim.ts` that stands in for a module imported by its default export. Each carries a `biome-ignore` comment that says why.
+- Use named exports. Do not use default exports. Tool config files that match `*.config.ts` are one exception. The other, approved by the owner, is where a runtime requires one: the Worker entry `apps/relay-worker/src/entry.ts`, and the libsodium loader `apps/relay-worker/src/sodium-shim.ts` that stands in for a module imported by its default export. Each carries a `biome-ignore` comment that says why.
 - Import what you use at the top of the file. Do not write inline fully qualified names.
 - Write tests with vitest. Lint and format with biome.
 - Put each named constant in the module that owns it, and import it everywhere else. Do not copy the literal value.
@@ -108,4 +108,6 @@ Every pull request states the highest level it reached.
 
 - 0BSD is an allowed license, like MIT (owner decision). `tslib`, which the AWS SDK uses, is 0BSD.
 - `protobufjs` may declare an install script, as the one exception to the rule above (owner decision). `.npmrc` keeps `ignore-scripts=true`, so the script never runs.
+- `workerd` and `esbuild` may declare install scripts too (owner decision, LLD-04). `.npmrc` keeps `ignore-scripts=true`, so neither script runs.
+- Two files may use a default export because their runtime requires it (owner decision, LLD-04): `apps/relay-worker/src/entry.ts` and `apps/relay-worker/src/sodium-shim.ts`.
 - TypeScript 7 ships only the native compiler, without the JavaScript compiler API. A tool that needs that API gets an aliased `typescript5` dev dependency.

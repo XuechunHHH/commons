@@ -21,6 +21,7 @@ import {
   sealEnvelope,
 } from "../crypto/envelope.js";
 import type { SigningKeyPair } from "../crypto/keys.js";
+import { isInviteMemberAdded } from "../crypto/membership-log.js";
 import {
   DEFAULT_FACT_SCOPE,
   type Event,
@@ -30,7 +31,7 @@ import {
 } from "../events.js";
 import { sha256Hex } from "../hash.js";
 import type { ApplyResult } from "../projector.js";
-import { InviteLedger } from "./membership.js";
+import { InviteLedger, MEMBERSHIP_EVENT_KINDS, type SyncMembership } from "./membership.js";
 import type { StoredEnvelope, SyncStore } from "./store.js";
 
 /** The part of `Projector` the intake needs. */
@@ -44,10 +45,17 @@ export interface IntakeOptions {
   readonly creator: string;
   readonly sink: EventSink;
   readonly store: SyncStore;
+  /**
+   * Membership rebuilt from the event log, and the project keys this device
+   * holds. When given, it decides who may sign, supplies the keys, and gets
+   * every applied membership event; `projectKeyFor` and `authorize` are
+   * then not used.
+   */
+  readonly membership?: SyncMembership;
   /** The project key with this key ID in this epoch, if this device holds it. */
-  readonly projectKeyFor: (epoch: number, keyId: string) => Uint8Array | undefined;
+  readonly projectKeyFor?: (epoch: number, keyId: string) => Uint8Array | undefined;
   /** `membershipAuthorizer`, or any function with its contract. */
-  readonly authorize: (
+  readonly authorize?: (
     author: string,
     device: string,
     epoch: number,
@@ -125,11 +133,43 @@ export class EventIntake {
   readonly #options: IntakeOptions;
   readonly #ledger: InviteLedger;
   readonly #now: () => number;
+  readonly #projectKeyFor: (epoch: number, keyId: string) => Uint8Array | undefined;
+  readonly #authorize: (
+    author: string,
+    device: string,
+    epoch: number,
+  ) => SignerKind | false | Promise<SignerKind | false>;
+  /** Whether membership or keys changed since held events were last tried. */
+  #changed = false;
 
   constructor(options: IntakeOptions) {
     this.#options = options;
     this.#ledger = options.ledger ?? new InviteLedger();
     this.#now = options.now ?? Date.now;
+    const { membership } = options;
+    if (membership !== undefined) {
+      this.#projectKeyFor = (epoch, keyId) => membership.projectKeyFor(epoch, keyId);
+      this.#authorize = (author, device, epoch) => membership.authorize(author, device, epoch);
+    } else if (options.projectKeyFor !== undefined && options.authorize !== undefined) {
+      this.#projectKeyFor = options.projectKeyFor;
+      this.#authorize = options.authorize;
+    } else {
+      throw new TypeError("EventIntake needs membership, or projectKeyFor and authorize");
+    }
+  }
+
+  /**
+   * Call after the client appended verified manifests to the chain: brings
+   * membership up to date and tries held events again.
+   */
+  async manifestsChanged(): Promise<IntakeOutcome[]> {
+    if (
+      this.#options.membership !== undefined &&
+      (await this.#options.membership.syncManifests())
+    ) {
+      return this.retryHeld();
+    }
+    return [];
   }
 
   get ledger(): InviteLedger {
@@ -137,9 +177,26 @@ export class EventIntake {
   }
 
   /** Applies a local event and stores its envelope. The caller then queues it in the outbox. */
-  async local(event: Event, sealed: SealedEnvelope): Promise<void> {
+  async local(event: Event, sealed: SealedEnvelope, via: SignerKind = "device"): Promise<void> {
     await this.#options.sink.apply(event);
     await this.#options.store.put({ envelope: sealed.envelope, keyRecord: sealed.keyRecord });
+    await this.#applyMembership(sealed.envelope.eventId, event, sealed.envelope, via);
+  }
+
+  async #applyMembership(
+    id: string,
+    event: Event,
+    envelope: Envelope,
+    via: SignerKind,
+  ): Promise<void> {
+    const membership = this.#options.membership;
+    if (membership === undefined || !MEMBERSHIP_EVENT_KINDS.has(event.kind)) {
+      return;
+    }
+    const record = { id, event, device: envelope.device, epoch: envelope.epoch, via };
+    if (await membership.apply(record)) {
+      this.#changed = true;
+    }
   }
 
   /** Takes in envelopes from sync, in order. One bad envelope never stops the others. */
@@ -148,24 +205,32 @@ export class EventIntake {
     for (const item of items) {
       outcomes.push(await this.#receiveOne(item));
     }
+    // A membership event or a new key may let held events through now.
+    if (this.#changed) {
+      outcomes.push(...(await this.retryHeld()));
+    }
     return outcomes;
   }
 
   /** Tries the held events again, such as after the clock moved on or a key arrived. */
   async retryHeld(): Promise<IntakeOutcome[]> {
     const outcomes: IntakeOutcome[] = [];
-    for (const id of await this.#options.store.held()) {
-      const item = await this.#options.store.get(id);
-      if (item === undefined) {
-        await this.#options.store.release(id);
-        continue;
+    // Repeats while a pass changed membership, which may release more.
+    do {
+      this.#changed = false;
+      for (const id of await this.#options.store.held()) {
+        const item = await this.#options.store.get(id);
+        if (item === undefined) {
+          await this.#options.store.release(id);
+          continue;
+        }
+        const outcome = await this.#open(item, true);
+        if (outcome.status !== "held") {
+          await this.#options.store.release(id);
+        }
+        outcomes.push(outcome);
       }
-      const outcome = await this.#open(item, true);
-      if (outcome.status !== "held") {
-        await this.#options.store.release(id);
-      }
-      outcomes.push(outcome);
-    }
+    } while (this.#changed);
     return outcomes;
   }
 
@@ -219,20 +284,28 @@ export class EventIntake {
     if (keyRecord === undefined) {
       return { eventId: id, status: "stored", reason: "retracted" };
     }
-    if (options.projectKeyFor(envelope.epoch, envelope.keyId) === undefined) {
+    if (this.#projectKeyFor(envelope.epoch, envelope.keyId) === undefined) {
       return { eventId: id, status: "held", reason: "no project key for this epoch" };
     }
     let event: Event | undefined;
     let other: { author: string; project: string } | undefined;
     let via: SignerKind;
+    let unknownSigner = false;
     try {
       const opened = await openEnvelope({
         envelope,
         keyRecord,
         project: options.project,
-        projectKeyFor: options.projectKeyFor,
-        isAuthorDevice: options.authorize,
+        projectKeyFor: this.#projectKeyFor,
+        isAuthorDevice: async (author, device, epoch) => {
+          const kind = await this.#authorize(author, device, epoch);
+          unknownSigner = kind === false;
+          return kind;
+        },
         isMemberAdded: (bytes, signer) => {
+          if (options.membership !== undefined) {
+            return isInviteMemberAdded(bytes, signer);
+          }
           const read = readEvent(JSON.parse(fromUtf8(bytes)));
           return (
             read.known &&
@@ -252,7 +325,12 @@ export class EventIntake {
         other = read.event;
       }
     } catch {
-      return { eventId: id, status: "refused", reason: "does not verify" };
+      // A signer this device does not know yet, such as a device whose
+      // DeviceAdded has not arrived, is held and tried again when
+      // membership changes.
+      return unknownSigner
+        ? { eventId: id, status: "held", reason: "signer not known yet" }
+        : { eventId: id, status: "refused", reason: "does not verify" };
     }
     const named = event ?? other;
     if (named?.author !== envelope.author || named?.project !== options.project) {
@@ -281,6 +359,9 @@ export class EventIntake {
     const outcome = await this.#apply(id, event);
     if (outcome.status === "applied" && event.kind === "Retracted") {
       await this.#retractTarget(event);
+    }
+    if (outcome.status === "applied" || outcome.status === "duplicate") {
+      await this.#applyMembership(id, event, envelope, via);
     }
     return outcome;
   }

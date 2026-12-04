@@ -45,6 +45,7 @@ export const REJECT_REASONS = [
   "signer is not in the manifest",
   "invite already used",
   "invite expired",
+  "invite is for another epoch",
   "signature does not verify",
   // From the relay.
   "event already stored",
@@ -76,6 +77,7 @@ export const PERMANENT_REJECTS: ReadonlySet<RejectReason> = new Set<RejectReason
   "signer is not in the manifest",
   "invite already used",
   "invite expired",
+  "invite is for another epoch",
   "signature does not verify",
   "event already stored",
   "envelope too large",

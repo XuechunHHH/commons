@@ -10,6 +10,7 @@ import {
   membershipAuthorizer,
   type SocketFactory,
   SyncClient,
+  SyncMembership,
 } from "@commons/core/sync";
 import {
   factEvent,
@@ -21,6 +22,7 @@ import { Database } from "@relate/relate";
 
 export interface SyncDevice {
   readonly who: TestDevice;
+  readonly membership: SyncMembership | undefined;
   readonly projector: Projector;
   readonly store: MemorySyncStore;
   readonly client: SyncClient;
@@ -31,6 +33,11 @@ export interface SyncDevice {
 
 export interface SyncDeviceOptions {
   readonly relayUrl: string;
+  /**
+   * Rebuild membership from the event log (`SyncMembership`) instead of the
+   * team's hand-filled registry.
+   */
+  readonly fromLog?: boolean;
   readonly socket?: SocketFactory;
   readonly reconnectInitialMs?: number;
   readonly reconnectMaxMs?: number;
@@ -47,14 +54,27 @@ export async function syncDevice(
   });
   const store = new MemorySyncStore();
   await store.appendManifest(team.genesis);
-  const chain = await ManifestChain.fromChain(team.project, await store.manifests());
+  const membership = options.fromLog
+    ? await SyncMembership.open({
+        project: team.project,
+        chain: await store.manifests(),
+        deviceKeys: who.keys,
+        projectKeys: new Map([[0, team.projectKey]]),
+      })
+    : undefined;
+  const chain =
+    membership?.chain ?? (await ManifestChain.fromChain(team.project, await store.manifests()));
   const intake = new EventIntake({
     project: team.project,
     creator: team.devices[0].member,
     sink: projector,
     store,
-    projectKeyFor: (epoch) => (epoch === 0 ? team.projectKey : undefined),
-    authorize: membershipAuthorizer(team.registry, chain),
+    ...(membership === undefined
+      ? {
+          projectKeyFor: (epoch: number) => (epoch === 0 ? team.projectKey : undefined),
+          authorize: membershipAuthorizer(team.registry, chain),
+        }
+      : { membership }),
   });
   const arrivals = new Map<string, number>();
   const client = new SyncClient({
@@ -78,6 +98,7 @@ export async function syncDevice(
   });
   return {
     who,
+    membership,
     projector,
     store,
     client,

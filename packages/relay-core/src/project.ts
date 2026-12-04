@@ -23,6 +23,7 @@ import {
   RelayGate,
   type RelayManifest,
   verifyEnvelopeSignature,
+  verifyKeyRecord,
   verifyManifest,
 } from "@commons/core";
 import {
@@ -693,7 +694,12 @@ export class RelayProject {
       const missing =
         !(await this.#storage.isRetracted(envelope.eventId)) &&
         (await this.#storage.getKeyRecord(hash)) === undefined;
-      const record = missing ? await this.#selectKeyRecord(envelope, candidates) : undefined;
+      const selected = missing ? await this.#selectKeyRecord(envelope, candidates) : undefined;
+      const record =
+        selected !== undefined &&
+        (await (this.#gate as RelayGate).checkKeyRecord(selected.record, existing.envelope))
+          ? selected
+          : undefined;
       if (record === undefined || this.#usage + record.length > this.limits.maxProjectBytes) {
         return { envelope: existing.envelope, stored: false };
       }
@@ -723,6 +729,9 @@ export class RelayProject {
     const result = await gate.check(envelope, now);
     if (!result.accepted) {
       return result.reason;
+    }
+    if (record !== undefined && !(await gate.checkKeyRecord(record.record, envelope))) {
+      return "key record refused";
     }
     // Read the lists again after the await, before storing anything.
     const devices = gate.manifest.devices;
@@ -775,7 +784,9 @@ export class RelayProject {
       if (!matches || length > this.limits.maxEnvelopeLength) {
         continue;
       }
-      if (await (this.#gate as RelayGate).checkKeyRecord(record)) {
+      // The gate's own check needs the accepted envelope and, for an invite,
+      // the spend; `#acceptEnvelope` runs it again once the envelope passed.
+      if (await verifyKeyRecord(record, this.project)) {
         return { record, length };
       }
     }

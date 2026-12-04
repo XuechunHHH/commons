@@ -12,6 +12,8 @@ export {
 } from "./buckets.js";
 export {
   ACK_TIMES_KEPT,
+  fetchInviteBundle,
+  INVITE_FETCH_TIMEOUT_MS,
   OUTBOX_RETRY_MS,
   RECONNECT_INITIAL_MS,
   RECONNECT_MAX_MS,
@@ -40,7 +42,10 @@ export {
   type InviteSpend,
   inviteWinner,
   ManifestChain,
+  MEMBERSHIP_EVENT_KINDS,
   membershipAuthorizer,
+  SyncMembership,
+  type SyncMembershipOptions,
 } from "./membership.js";
 export {
   CHALLENGE_BYTES,
