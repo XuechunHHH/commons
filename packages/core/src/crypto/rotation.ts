@@ -45,9 +45,9 @@ import { getSodium } from "./sodium.js";
 import {
   asRecord,
   checkBase64Url,
+  checkDerivedProjectId,
   checkEpoch,
   checkLength,
-  checkProjectId,
   checkString,
   MAX_LIST_LENGTH,
 } from "./validate.js";
@@ -118,7 +118,7 @@ export async function rotateProjectKey(input: RotateProjectKeyInput): Promise<Ro
   const sodium = await getSodium();
   const project = input.previous.project;
   const epoch = input.previous.epoch + 1;
-  checkProjectId(project);
+  checkDerivedProjectId(project);
   checkEpoch(epoch);
   if (input.recipients.length > MAX_LIST_LENGTH) {
     throw new CryptoFormatError(`a rotation has at most ${MAX_LIST_LENGTH} recipients`);
@@ -327,7 +327,7 @@ export async function parseKeyRotation(value: unknown): Promise<KeyRotation> {
   }
   return {
     v: KEY_ROTATION_VERSION,
-    project: checkProjectId(record.project),
+    project: checkDerivedProjectId(record.project),
     epoch: checkEpoch(record.epoch),
     keyId: await checkBase64Url(record.keyId, "keyId", HASH_BYTES),
     manifest: await checkBase64Url(record.manifest, "manifest", HASH_BYTES),

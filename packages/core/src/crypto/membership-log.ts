@@ -40,7 +40,7 @@ import type { SignerKind } from "./envelope.js";
 import { memberIdOf, SIGN_PUBLIC_KEY_BYTES } from "./keys.js";
 import { manifestHash, type RelayManifest, verifyManifest } from "./manifest.js";
 import { verifyKeyRotation } from "./rotation.js";
-import { checkProjectId } from "./validate.js";
+import { checkDerivedProjectId } from "./validate.js";
 
 /** A membership event as `openEnvelope` opened it. */
 export interface MembershipRecord {
@@ -96,7 +96,7 @@ export class MembershipLog {
   readonly #applied = new Set<string>();
 
   private constructor(project: string) {
-    this.#project = checkProjectId(project);
+    this.#project = checkDerivedProjectId(project);
   }
 
   /** Starts from the relay's manifest chain, first to last. Every link is verified. */

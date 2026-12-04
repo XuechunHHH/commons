@@ -274,10 +274,12 @@ export interface OpenEnvelopeInput {
   readonly eventIdOf: (eventBytes: Uint8Array) => string | Promise<string>;
   /**
    * Whether the event was retracted. A retracted event is never opened.
-   * Required, so no caller forgets the tombstones; a caller with no
-   * retraction state passes `() => false` on purpose.
+   * Pass it wherever key records can come back by sync: without it, a
+   * re-synced key record opens a retracted event again. It is optional only
+   * because the snapshot loader (LLD-06) checks retraction itself; it
+   * becomes required once that loader passes it.
    */
-  readonly isRetracted: (eventId: string) => boolean | Promise<boolean>;
+  readonly isRetracted?: (eventId: string) => boolean | Promise<boolean>;
 }
 
 export interface OpenedEnvelope {
@@ -305,7 +307,7 @@ export async function openEnvelope(input: OpenEnvelopeInput): Promise<OpenedEnve
   if (envelope.project !== input.project) {
     throw new CryptoVerifyError("envelope is for another project");
   }
-  if (await input.isRetracted(envelope.eventId)) {
+  if (input.isRetracted !== undefined && (await input.isRetracted(envelope.eventId))) {
     throw new CryptoVerifyError("event was retracted");
   }
   const record = await decodeKeyRecord(input.keyRecord);

@@ -30,8 +30,8 @@ import { getSodium } from "./sodium.js";
 import {
   asRecord,
   checkBase64Url,
+  checkDerivedProjectId,
   checkEpoch,
-  checkProjectId,
   checkSortedKeys,
   checkTime,
   MAX_LIST_LENGTH,
@@ -339,7 +339,7 @@ export async function parseManifest(value: unknown): Promise<RelayManifest> {
   }
   return {
     v: MANIFEST_VERSION,
-    project: checkProjectId(record.project),
+    project: checkDerivedProjectId(record.project),
     version,
     prev,
     seed,

@@ -698,6 +698,36 @@ describe("MembershipLog", () => {
     });
   });
 
+  it("requires a derived project ID at project-level entry points, not for single events", async () => {
+    const world = await newWorld();
+    await expect(MembershipLog.create("billing-rewrite", world.chain)).rejects.toThrow(
+      "project must be a derived project ID",
+    );
+    await expect(
+      createInvite({
+        site: SITE,
+        project: "billing-rewrite",
+        epoch: 0,
+        projectKey: world.keys.get(0) as Uint8Array,
+        members: [],
+        now: 0,
+      }),
+    ).rejects.toThrow("project must be a derived project ID");
+    // Sealing one event works for any project ID of LLD-02's shape.
+    const made = makeEvent("WorkItemOpened", { title: "x" });
+    await expect(
+      sealEnvelope({
+        eventBytes: canonicalBytes(made),
+        eventId: await eventId(made),
+        project: made.project,
+        epoch: 0,
+        author: made.author,
+        signer: world.ana.keys.sign,
+        projectKey: world.keys.get(0) as Uint8Array,
+      }),
+    ).resolves.toBeDefined();
+  });
+
   it("refuses a manifest chain that starts with another project", async () => {
     const world = await newWorld();
     const other = await newWorld();
