@@ -1,0 +1,147 @@
+{
+  "lld": "LLD-01",
+  "measuredAt": "2026-12-04T20:13:05.678Z",
+  "machine": {
+    "platform": "darwin",
+    "osRelease": "25.6.0",
+    "arch": "arm64",
+    "cpu": "Apple M4 Pro",
+    "cores": 14,
+    "memoryGiB": 48,
+    "node": "v22.22.2"
+  },
+  "versions": {
+    "relate": "1.5.0",
+    "relateWasm": "1.5.0"
+  },
+  "events": 1000000,
+  "seed": 20261204,
+  "write": {
+    "status": "timeout",
+    "elapsedMs": 1200003,
+    "limitMs": 1200000
+  },
+  "writeProgress": [
+    {
+      "written": 50000,
+      "elapsedMs": 7864,
+      "rssMiB": 771,
+      "storeBytes": 421310464
+    },
+    {
+      "written": 100000,
+      "elapsedMs": 17732,
+      "rssMiB": 877,
+      "storeBytes": 937680896
+    },
+    {
+      "written": 150000,
+      "elapsedMs": 35229,
+      "rssMiB": 1081,
+      "storeBytes": 1300418560
+    },
+    {
+      "written": 200000,
+      "elapsedMs": 56113,
+      "rssMiB": 1303,
+      "storeBytes": 1673166848
+    },
+    {
+      "written": 250000,
+      "elapsedMs": 86359,
+      "rssMiB": 1498,
+      "storeBytes": 2166439936
+    },
+    {
+      "written": 300000,
+      "elapsedMs": 122782,
+      "rssMiB": 1660,
+      "storeBytes": 2535612416
+    },
+    {
+      "written": 350000,
+      "elapsedMs": 162422,
+      "rssMiB": 1762,
+      "storeBytes": 2908532736
+    },
+    {
+      "written": 400000,
+      "elapsedMs": 215035,
+      "rssMiB": 1984,
+      "storeBytes": 3291627520
+    },
+    {
+      "written": 450000,
+      "elapsedMs": 272195,
+      "rssMiB": 2072,
+      "storeBytes": 3784945664
+    },
+    {
+      "written": 500000,
+      "elapsedMs": 327060,
+      "rssMiB": 2374,
+      "storeBytes": 4154380288
+    },
+    {
+      "written": 550000,
+      "elapsedMs": 388828,
+      "rssMiB": 2565,
+      "storeBytes": 4524318720
+    },
+    {
+      "written": 600000,
+      "elapsedMs": 474027,
+      "rssMiB": 2594,
+      "storeBytes": 4908146688
+    },
+    {
+      "written": 650000,
+      "elapsedMs": 549310,
+      "rssMiB": 2796,
+      "storeBytes": 5075931136
+    },
+    {
+      "written": 700000,
+      "elapsedMs": 635258,
+      "rssMiB": 2942,
+      "storeBytes": 5708365824
+    },
+    {
+      "written": 750000,
+      "elapsedMs": 744746,
+      "rssMiB": 3039,
+      "storeBytes": 5966766080
+    },
+    {
+      "written": 800000,
+      "elapsedMs": 839242,
+      "rssMiB": 3370,
+      "storeBytes": 6303899648
+    },
+    {
+      "written": 850000,
+      "elapsedMs": 937331,
+      "rssMiB": 3600,
+      "storeBytes": 6742650880
+    },
+    {
+      "written": 900000,
+      "elapsedMs": 1073287,
+      "rssMiB": 3563,
+      "storeBytes": 7146864640
+    },
+    {
+      "written": 950000,
+      "elapsedMs": 1189854,
+      "rssMiB": 4057,
+      "storeBytes": 7610691584
+    }
+  ],
+  "open": {
+    "status": "skipped",
+    "reason": "the write did not finish"
+  },
+  "directoryWrite": {
+    "status": "skipped"
+  }
+}

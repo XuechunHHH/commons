@@ -1,0 +1,21 @@
+{
+  "name": "@commons/bench",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "description": "LLD-01: measures Relate 1.5.0 in Node.js and in the browser. Not published.",
+  "scripts": {
+    "bench": "tsc -b && node dist/node/cli.js",
+    "bench:browser": "tsc -b && node dist/node/browser-cli.js"
+  },
+  "devDependencies": {
+    "playwright": "1.65.2"
+  },
+  "dependencies": {
+    "@huggingface/tokenizers": "0.2.0",
+    "@relate/relate": "1.5.0",
+    "@relate/relate-wasm": "1.5.0",
+    "onnxruntime-web": "1.31.1"
+  }
+}

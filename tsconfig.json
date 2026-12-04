@@ -11,6 +11,15 @@
       "path": "scripts"
     },
     {
+      "path": "packages/bench"
+    },
+    {
+      "path": "packages/bench/tsconfig.web.json"
+    },
+    {
+      "path": "packages/bench/tsconfig.test.json"
+    },
+    {
       "path": "packages/storage-node"
     },
     {
