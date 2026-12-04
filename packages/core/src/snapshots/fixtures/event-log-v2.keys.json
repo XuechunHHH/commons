@@ -1,7 +1,7 @@
 {
-  "note": "Test fixture only. The project key decrypts nothing but the sample events in event-log-v1.commons.hex.",
-  "projectKey": "oqodkHATysgTvWpXd0kQZH3eElbbYagKYn-1BCYRT8w",
-  "device": "0XirDjStkMuerYjBem7wMcgD_IBlfYK2uK7sLgrNQHg",
+  "note": "Test fixture only. The project key decrypts nothing but the sample events in event-log-v2.commons.hex.",
+  "projectKey": "WSP1Ycm6nnMThqE4c0xA4M9J9vz45pcnojtR4q5Y5nE",
+  "device": "XWqH9RiM9uqnfQQn1H54mQt5zTOb0DLRhF2NUu7FDFc",
   "eventIds": [
     "147ebec2816dcb07ac1c0040b5907898912c45234054fd3fe33ff538e6814a9e",
     "381a52b2ef3e5349da14175bc39ce6346a6f90a69582ee9cda69227839438d0b",

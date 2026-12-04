@@ -10,8 +10,8 @@
 // hundred thousand IDs costs no awaits.
 
 import { EVENT_ID_PATTERN } from "../ids.js";
+import type { HashFunction } from "./hash.js";
 import { concatBytes, fromHex, toHex } from "./hash.js";
-import type { HashFunction } from "./primitives.js";
 
 const LEAF_TAG = Uint8Array.of(0x00);
 const NODE_TAG = Uint8Array.of(0x01);

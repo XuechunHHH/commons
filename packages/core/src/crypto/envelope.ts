@@ -22,6 +22,7 @@ import {
   SYMMETRIC_KEY_BYTES,
 } from "./keys.js";
 import { getSodium } from "./sodium.js";
+import { projectSubkey } from "./subkeys.js";
 import {
   asRecord,
   checkBase64Url,
@@ -34,7 +35,11 @@ import {
 } from "./validate.js";
 
 export const ENVELOPE_VERSION = 1;
-export const KEY_RECORD_VERSION = 1;
+/**
+ * Version 2 wraps the event key with the project key's `eventKeyWrap`
+ * subkey, not the project key itself. Version 1 is no longer read.
+ */
+export const KEY_RECORD_VERSION = 2;
 /** XChaCha20-Poly1305 nonce length, in bytes. Random nonces this long never repeat in practice. */
 export const AEAD_NONCE_BYTES = 24;
 /** Poly1305 tag length, in bytes. */
@@ -47,8 +52,8 @@ const WRAPPED_KEY_BYTES = AEAD_NONCE_BYTES + SYMMETRIC_KEY_BYTES + AEAD_TAG_BYTE
 /** Domain tags. Each use of a key or signature gets its own, so they never cross. */
 const EVENT_AD_TAG = "commons/event-ad/v1";
 const ENVELOPE_SIG_TAG = "commons/envelope-sig/v1";
-const KEY_RECORD_AD_TAG = "commons/key-record-ad/v1";
-const KEY_RECORD_SIG_TAG = "commons/key-record-sig/v1";
+const KEY_RECORD_AD_TAG = "commons/key-record-ad/v2";
+const KEY_RECORD_SIG_TAG = "commons/key-record-sig/v2";
 
 /**
  * One encrypted event. Binary fields are unpadded base64url.
@@ -79,7 +84,7 @@ export interface Envelope {
  * for the event.
  */
 export interface KeyRecord {
-  readonly v: 1;
+  readonly v: 2;
   readonly eventId: string;
   readonly epoch: number;
   readonly keyId: string;
@@ -176,16 +181,22 @@ export async function sealEnvelopeWith(
     input.signer.secretKey,
   );
 
-  const wrapped = concatBytes([
-    randomness.keyNonce,
-    sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
-      randomness.eventKey,
-      keyRecordAssociatedData(context),
-      null,
+  const wrapKey = await projectSubkey(input.projectKey, "eventKeyWrap");
+  let wrapped: Uint8Array;
+  try {
+    wrapped = concatBytes([
       randomness.keyNonce,
-      input.projectKey,
-    ),
-  ]);
+      sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
+        randomness.eventKey,
+        keyRecordAssociatedData(context),
+        null,
+        randomness.keyNonce,
+        wrapKey,
+      ),
+    ]);
+  } finally {
+    sodium.memzero(wrapKey);
+  }
   const recordSig = sodium.crypto_sign_detached(
     await keyRecordDigest(input.project, input.epoch, keyId, input.eventId, device, wrapped),
     input.signer.secretKey,
@@ -274,12 +285,11 @@ export interface OpenEnvelopeInput {
   readonly eventIdOf: (eventBytes: Uint8Array) => string | Promise<string>;
   /**
    * Whether the event was retracted. A retracted event is never opened.
-   * Pass it wherever key records can come back by sync: without it, a
-   * re-synced key record opens a retracted event again. It is optional only
-   * because the snapshot loader (LLD-06) checks retraction itself; it
-   * becomes required once that loader passes it.
+   * Required, so no caller forgets the tombstones: without it, a re-synced
+   * key record opens a retracted event again. A caller with no retraction
+   * state passes `() => false` on purpose.
    */
-  readonly isRetracted?: (eventId: string) => boolean | Promise<boolean>;
+  readonly isRetracted: (eventId: string) => boolean | Promise<boolean>;
 }
 
 export interface OpenedEnvelope {
@@ -307,7 +317,7 @@ export async function openEnvelope(input: OpenEnvelopeInput): Promise<OpenedEnve
   if (envelope.project !== input.project) {
     throw new CryptoVerifyError("envelope is for another project");
   }
-  if (input.isRetracted !== undefined && (await input.isRetracted(envelope.eventId))) {
+  if (await input.isRetracted(envelope.eventId)) {
     throw new CryptoVerifyError("event was retracted");
   }
   const record = await decodeKeyRecord(input.keyRecord);
@@ -339,6 +349,7 @@ export async function openEnvelope(input: OpenEnvelopeInput): Promise<OpenedEnve
     throw new CryptoVerifyError("project key does not have the envelope's key ID");
   }
 
+  const wrapKey = await projectSubkey(projectKey, "eventKeyWrap");
   let eventKey: Uint8Array;
   try {
     eventKey = sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
@@ -346,10 +357,12 @@ export async function openEnvelope(input: OpenEnvelopeInput): Promise<OpenedEnve
       record.wrapped.subarray(AEAD_NONCE_BYTES),
       keyRecordAssociatedData(envelope),
       record.wrapped.subarray(0, AEAD_NONCE_BYTES),
-      projectKey,
+      wrapKey,
     );
   } catch {
     throw new CryptoVerifyError("event key does not decrypt");
+  } finally {
+    sodium.memzero(wrapKey);
   }
   let eventBytes: Uint8Array;
   try {

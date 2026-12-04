@@ -1,5 +1,26 @@
-// Byte helpers for snapshots: hex encoding and concatenation. The hash
-// function itself is BLAKE2b-256 from libsodium (see primitives.ts).
+// The hash function snapshots name in each manifest, and byte helpers: hex
+// encoding and concatenation. BLAKE2b-256 comes from LLD-05's crypto
+// primitives, so libsodium is loaded in one place.
+
+import { cryptoPrimitives } from "../crypto/index.js";
+
+/** The names of the hash functions a manifest may name. Only BLAKE2b-256 today. */
+export const HASH_NAMES = ["blake2b-256"] as const;
+
+/** A hash function's name, as stored in each manifest. */
+export type HashName = (typeof HASH_NAMES)[number];
+
+/** A loaded hash function. `digest` is synchronous, so a Merkle tree costs no awaits. */
+export type HashFunction = {
+  readonly name: HashName;
+  digest(bytes: Uint8Array): Uint8Array;
+};
+
+/** Loads libsodium once (through crypto) and returns BLAKE2b-256. */
+export async function snapshotHash(): Promise<HashFunction> {
+  const primitives = await cryptoPrimitives();
+  return { name: "blake2b-256", digest: primitives.blake2b256 };
+}
 
 /** Bytes as lowercase hex. */
 export function toHex(bytes: Uint8Array): string {

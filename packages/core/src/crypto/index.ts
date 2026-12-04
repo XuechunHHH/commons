@@ -7,7 +7,13 @@
 // `createInviteWith`, `createProjectWith`, `sealRecoveryKitWith`,
 // `deviceKeysFromSeeds`) are not exported here.
 
-export { CryptoFormatError, CryptoVerifyError } from "./bytes.js";
+export {
+  CryptoFormatError,
+  CryptoVerifyError,
+  type EncodedField,
+  MAX_JSON_DEPTH,
+  parseDecryptedJson,
+} from "./bytes.js";
 export { type ProvenDeviceKeys, proveDeviceKeys, verifyDeviceProof } from "./device-proof.js";
 export { DeviceRegistry } from "./devices.js";
 export {
@@ -88,7 +94,15 @@ export {
   MembershipLog,
   type MembershipOutcome,
   type MembershipRecord,
+  type MembershipRefusal,
+  type ReadonlyDeviceRegistry,
 } from "./membership-log.js";
+export {
+  CRYPTO_SIZES,
+  type CryptoPrimitives,
+  cryptoPrimitives,
+  type SealContext,
+} from "./primitives.js";
 export {
   createRecoveryCode,
   type OpenRecoveryKitInput,
@@ -120,4 +134,5 @@ export {
   verifyKeyRotation,
 } from "./rotation.js";
 export { cryptoReady } from "./sodium.js";
+export { PROJECT_SUBKEY, type ProjectSubkeyPurpose, projectSubkey } from "./subkeys.js";
 export { MAX_LIST_LENGTH as MAX_MANIFEST_LIST_LENGTH } from "./validate.js";

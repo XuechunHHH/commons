@@ -39,8 +39,13 @@ import { type SealedEventLoaderOptions, sealedEventLoader } from "./slider.js";
 /** The `format` value in the header line. */
 export const EVENT_LOG_FORMAT = "commons-event-log";
 
-/** The format version this code writes. It reads this version only. */
-export const EVENT_LOG_VERSION = 1;
+/**
+ * The format version this code writes. It reads this version only. Version 2
+ * holds LLD-05 version 2 key records, whose event keys are wrapped with the
+ * project key's `eventKeyWrap` subkey; version 1 files hold key records this
+ * code no longer opens.
+ */
+export const EVENT_LOG_VERSION = 2;
 
 /** The file name extension of an event-log file. */
 export const EVENT_LOG_EXTENSION = ".commons";
@@ -127,6 +132,11 @@ function readHeader(line: string | undefined): { project: string } {
   if (header.v > EVENT_LOG_VERSION) {
     throw new EventLogVersionError(
       `the file is version ${header.v}, made by a newer Commons; this one reads version ${EVENT_LOG_VERSION}`,
+    );
+  }
+  if (header.v < EVENT_LOG_VERSION) {
+    throw new EventLogVersionError(
+      `the file is version ${header.v}, made by an older Commons whose key records this one no longer opens; this one reads version ${EVENT_LOG_VERSION}`,
     );
   }
   if (typeof header.project !== "string" || header.project.length === 0) {

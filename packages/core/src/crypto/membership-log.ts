@@ -36,7 +36,7 @@ import {
 } from "./bytes.js";
 import { verifyDeviceProof } from "./device-proof.js";
 import { DeviceRegistry } from "./devices.js";
-import type { SignerKind } from "./envelope.js";
+import type { OpenedEnvelope, SignerKind } from "./envelope.js";
 import { memberIdOf, SIGN_PUBLIC_KEY_BYTES } from "./keys.js";
 import { manifestHash, type RelayManifest, verifyManifest } from "./manifest.js";
 import { verifyKeyRotation } from "./rotation.js";
@@ -53,9 +53,40 @@ export interface MembershipRecord {
 }
 
 /** What `apply` did with one event. */
+/** Why the log refused a membership event. Callers may branch on these. */
+export type MembershipRefusal =
+  | "a DeviceRemoved must be sealed in the epoch it takes effect from"
+  | "an invite key cannot become a device"
+  | "DeviceAdded is not signed by a current device of the member"
+  | "DeviceRemoved is not signed by a current device"
+  | "device already belongs to another member"
+  | "event is for another project"
+  | "invite is spent, for another epoch, or not an invite"
+  | "member ID is not the hash of the device's signing key"
+  | "MemberAdded has no device keys"
+  | "MemberAdded is signed by neither an invite nor its own listed device"
+  | "MemberAdded must be written by the member it adds"
+  | "not a membership event"
+  | "only an admin removes a device that is not yet added"
+  | "only the member or an admin removes a device"
+  | "the device does not belong to that member"
+  | "the device's proof of holding its key does not verify"
+  | "the event does not parse"
+  | "the record's epoch is not a non-negative integer"
+  | "the relay's chain does not hold the rotation's manifest yet"
+  | "the rotation does not match its manifest"
+  | "the rotation's manifest is malformed";
+
 export type MembershipOutcome =
   | { readonly applied: true }
-  | { readonly applied: false; readonly reason: string };
+  | { readonly applied: false; readonly reason: MembershipRefusal };
+
+/** The registry queries callers may use. Changes go through `apply` only. */
+export interface ReadonlyDeviceRegistry {
+  authorize(author: string, device: string, epoch: number): SignerKind | false;
+  memberOf(device: string): string | undefined;
+  isRemoved(device: string, epoch: number): boolean;
+}
 
 const MEMBERSHIP_KINDS = new Set(["MemberAdded", "DeviceAdded", "DeviceRemoved", "KeyRotated"]);
 
@@ -88,7 +119,7 @@ export async function isInviteMemberAdded(
 }
 
 export class MembershipLog {
-  readonly registry = new DeviceRegistry();
+  readonly #registry = new DeviceRegistry();
   readonly #project: string;
   readonly #chain: RelayManifest[] = [];
   readonly #hashes = new Map<string, number>();
@@ -130,6 +161,32 @@ export class MembershipLog {
     return log;
   }
 
+  /** Read-only queries on who may sign. Only `apply` and `appendManifest` change it. */
+  get registry(): ReadonlyDeviceRegistry {
+    return this.#registry;
+  }
+
+  /**
+   * Applies one membership event as `openEnvelope` returned it: parses the
+   * event from the decrypted bytes and takes the signer, epoch, and signer
+   * kind from the opened envelope.
+   */
+  async applyOpened(opened: OpenedEnvelope): Promise<MembershipOutcome> {
+    let event: Event;
+    try {
+      event = parseEvent(parseDecryptedJson(opened.eventBytes, "event"));
+    } catch {
+      return refused("the event does not parse");
+    }
+    return this.apply({
+      id: opened.eventId,
+      event,
+      device: opened.device,
+      epoch: opened.epoch,
+      via: opened.via,
+    });
+  }
+
   /** The newest manifest. */
   get manifest(): RelayManifest {
     return this.#chain[this.#chain.length - 1] as RelayManifest;
@@ -159,13 +216,13 @@ export class MembershipLog {
     this.#hashes.set(hash, this.#chain.length);
     this.#chain.push(manifest);
     for (const invite of manifest.invites) {
-      this.registry.addInvite(invite.key, invite.epoch);
+      this.#registry.addInvite(invite.key, invite.epoch);
     }
     if (previous !== null && manifest.epoch === previous.epoch + 1) {
       const kept = new Set(manifest.devices);
       for (const device of previous.devices) {
         if (!kept.has(device)) {
-          this.registry.removeDevice(device, manifest.epoch);
+          this.#registry.removeDevice(device, manifest.epoch);
         }
       }
     }
@@ -178,11 +235,11 @@ export class MembershipLog {
    * `MemberAdded`.
    */
   async authorize(author: string, device: string, epoch: number): Promise<SignerKind | false> {
-    const registered = this.registry.authorize(author, device, epoch);
+    const registered = this.#registry.authorize(author, device, epoch);
     if (registered !== false) {
       return registered;
     }
-    if (this.registry.memberOf(device) !== undefined || this.registry.isRemoved(device, epoch)) {
+    if (this.#registry.memberOf(device) !== undefined || this.#registry.isRemoved(device, epoch)) {
       return false;
     }
     if (!this.#listedIn(device, epoch)) {
@@ -254,7 +311,7 @@ export class MembershipLog {
       return refused("an invite key cannot become a device");
     }
     if (record.via === "invite") {
-      if (this.registry.authorize(member, record.device, record.epoch) !== "invite") {
+      if (this.#registry.authorize(member, record.device, record.epoch) !== "invite") {
         return refused("invite is spent, for another epoch, or not an invite");
       }
     } else if (record.device !== device.sign || !this.#listedIn(device.sign, record.epoch)) {
@@ -265,7 +322,7 @@ export class MembershipLog {
       return added;
     }
     if (record.via === "invite") {
-      this.registry.spendInvite(record.device);
+      this.#registry.spendInvite(record.device);
     }
     this.#boxKeys.set(device.sign, device.box);
     return { applied: true };
@@ -285,7 +342,7 @@ export class MembershipLog {
     if (this.#isInviteKey(device.sign)) {
       return refused("an invite key cannot become a device");
     }
-    if (this.registry.memberOf(record.device) === undefined) {
+    if (this.#registry.memberOf(record.device) === undefined) {
       const signer = this.#addDevice(member, record.device, record.epoch);
       if (signer !== undefined) {
         return signer;
@@ -318,7 +375,7 @@ export class MembershipLog {
       return refused("DeviceRemoved is not signed by a current device");
     }
     const byAdmin = this.#manifestFor(fromEpoch)?.admins.includes(record.device) ?? false;
-    const owner = this.registry.memberOf(device);
+    const owner = this.#registry.memberOf(device);
     if (owner !== undefined && owner !== member) {
       return refused("the device does not belong to that member");
     }
@@ -328,7 +385,7 @@ export class MembershipLog {
     if (event.author !== member && !byAdmin) {
       return refused("only the member or an admin removes a device");
     }
-    this.registry.removeDevice(device, fromEpoch);
+    this.#registry.removeDevice(device, fromEpoch);
     return { applied: true };
   }
 
@@ -353,8 +410,8 @@ export class MembershipLog {
     const previous = this.#chain[index - 1] as RelayManifest;
     try {
       await verifyKeyRotation(event.body.rotation, { previous, manifest });
-    } catch (error) {
-      return refused(error instanceof Error ? error.message : "rotation does not verify");
+    } catch {
+      return refused("the rotation does not match its manifest");
     }
     return { applied: true };
   }
@@ -362,11 +419,11 @@ export class MembershipLog {
   /** Adds a device, turning a conflicting claim into a refusal instead of a throw. */
   #addDevice(member: string, device: string, epoch: number): MembershipOutcome | undefined {
     try {
-      this.registry.addDevice(member, device, epoch);
+      this.#registry.addDevice(member, device, epoch);
       return undefined;
     } catch (error) {
       if (error instanceof CryptoVerifyError) {
-        return refused(error.message);
+        return refused("device already belongs to another member");
       }
       throw error;
     }
@@ -396,7 +453,7 @@ export class MembershipLog {
   }
 }
 
-function refused(reason: string): MembershipOutcome {
+function refused(reason: MembershipRefusal): MembershipOutcome {
   return { applied: false, reason };
 }
 

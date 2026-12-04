@@ -1,8 +1,7 @@
 import fc from "fast-check";
 import { beforeAll, describe, expect, it } from "vitest";
-import { concatBytes, fromHex, toHex } from "./hash.js";
+import { concatBytes, fromHex, type HashFunction, snapshotHash, toHex } from "./hash.js";
 import { EventIdError, merkleRoot, sortEventIds } from "./merkle.js";
-import { type HashFunction, snapshotCrypto } from "./primitives.js";
 
 const id = (digit: string) => digit.repeat(64);
 const eventIdArbitrary = fc.uint8Array({ minLength: 32, maxLength: 32 }).map(toHex);
@@ -11,7 +10,7 @@ const NODE = Uint8Array.of(1);
 
 let hash: HashFunction;
 beforeAll(async () => {
-  hash = (await snapshotCrypto()).hash;
+  hash = await snapshotHash();
 });
 
 const leaf = (digit: string) => hash.digest(concatBytes(LEAF, fromHex(id(digit))));

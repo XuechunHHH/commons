@@ -4,7 +4,7 @@ import { memoryStorage } from "../storage/memory.js";
 import { headKey, idsKey, manifestKey } from "../storage/storage.js";
 import { TEST_EPOCH_MS, TEST_PROJECT } from "../test-support.js";
 import { SnapshotIntegrityError, SnapshotKeyError, SnapshotWriteError } from "./errors.js";
-import { toHex } from "./hash.js";
+import { snapshotHash, toHex } from "./hash.js";
 import {
   buildManifest,
   encodeManifest,
@@ -24,7 +24,6 @@ import {
   writeSnapshot,
 } from "./manifest.js";
 import { merkleRoot } from "./merkle.js";
-import { snapshotCrypto } from "./primitives.js";
 import { retractKeyRecord } from "./records.js";
 import { newDevice, projectKeys, type WrittenHistory, writeHistory } from "./test-support.js";
 
@@ -60,15 +59,14 @@ async function plant(
   fields: { at: string; count: number },
   options: { root?: string; prev?: string | null; device?: string; ids?: string[] } = {},
 ): Promise<string> {
-  const crypto = await snapshotCrypto();
+  const hash = await snapshotHash();
   const ids = options.ids;
   const root =
-    options.root ??
-    (ids === undefined ? history.chain[2]?.manifest.root : merkleRoot(ids, crypto.hash));
+    options.root ?? (ids === undefined ? history.chain[2]?.manifest.root : merkleRoot(ids, hash));
   if (ids !== undefined) {
     await history.storage.put(
       idsKey(root as string),
-      sealIdList(crypto, [...ids].sort(), {
+      await sealIdList([...ids].sort(), {
         project: TEST_PROJECT,
         root: root as string,
         epoch: 0,
@@ -77,7 +75,7 @@ async function plant(
       }),
     );
   }
-  const manifest = await buildManifest(crypto, {
+  const manifest = await buildManifest({
     project: TEST_PROJECT,
     root: root as string,
     prev: options.prev === undefined ? (history.chain[2]?.hash ?? null) : options.prev,
@@ -88,10 +86,10 @@ async function plant(
     key: history.keys.current.key,
     signer: history.device.signer,
   });
-  const hash = await manifestHash(manifest);
-  await history.storage.put(manifestKey(hash), encodeManifest(manifest));
-  await history.storage.put(headKey(history.device.device), UTF8.encode(hash));
-  return hash;
+  const stored = await manifestHash(manifest);
+  await history.storage.put(manifestKey(stored), encodeManifest(manifest));
+  await history.storage.put(headKey(history.device.device), UTF8.encode(stored));
+  return stored;
 }
 
 describe("hourOf", () => {
@@ -279,10 +277,10 @@ describe("the chain check fails on any change", () => {
     const history = await writeHistory();
     const manifest = history.chain[2]?.manifest as Manifest;
     const spaced = UTF8.encode(JSON.stringify(manifest, null, 1));
-    const crypto = await snapshotCrypto();
-    const hash = toHex(crypto.hash.digest(spaced));
-    await history.storage.put(manifestKey(hash), spaced);
-    await expect(loadManifest(history.storage, hash)).rejects.toThrow(/canonical form/);
+    const hash = await snapshotHash();
+    const stored = toHex(hash.digest(spaced));
+    await history.storage.put(manifestKey(stored), spaced);
+    await expect(loadManifest(history.storage, stored)).rejects.toThrow(/canonical form/);
   });
 
   it("fails when a manifest is signed by another device's key", async () => {
@@ -338,11 +336,10 @@ describe("the chain check fails on any change", () => {
     }
     const root = history.chain[0]?.manifest.root as string;
     const swapped = [...history.ids.slice(0, 2), NEW_EVENT].sort();
-    const crypto = await snapshotCrypto();
     const keyId = history.chain[0]?.manifest.keyId as string;
     await fresh.put(
       idsKey(root),
-      sealIdList(crypto, swapped, {
+      await sealIdList(swapped, {
         project: TEST_PROJECT,
         root,
         epoch: 0,
@@ -369,9 +366,9 @@ describe("the chain check fails on any change", () => {
 
   it("fails on manifests that are not valid, including a hour that does not exist", async () => {
     const history = await writeHistory();
-    const crypto = await snapshotCrypto();
+    const hash = await snapshotHash();
     for (const bytes of [UTF8.encode("{"), UTF8.encode('{"v":2}'), Uint8Array.of(0xff)]) {
-      const key = toHex(crypto.hash.digest(bytes));
+      const key = toHex(hash.digest(bytes));
       await history.storage.put(manifestKey(key), bytes);
       await expect(loadManifest(history.storage, key)).rejects.toThrow(SnapshotIntegrityError);
     }

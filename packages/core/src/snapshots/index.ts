@@ -20,6 +20,7 @@ export {
   storeEventLog,
 } from "./eventlog.js";
 export { applyInBatches, importProject, readStoredEventIds, readStoredEvents } from "./export.js";
+export { HASH_NAMES, type HashFunction, type HashName, snapshotHash } from "./hash.js";
 export {
   type CurrentProjectKey,
   HOUR_MS,
@@ -39,7 +40,6 @@ export {
   writeSnapshot,
 } from "./manifest.js";
 export { EventIdError, merkleRoot } from "./merkle.js";
-export { HASH_NAMES, type HashFunction, type HashName, snapshotCrypto } from "./primitives.js";
 export {
   isTombstoned,
   readSealed,

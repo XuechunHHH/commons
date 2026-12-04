@@ -108,7 +108,8 @@ async function openAndApply(world: World, log: MembershipLog, sealed: SealedEnve
     via: opened.via,
   };
   world.records.push(record);
-  return { record, outcome: await log.apply(record) };
+  // Peers apply what openEnvelope returned; applyOpened parses it the same way.
+  return { record, outcome: await log.applyOpened(opened) };
 }
 
 /** A record built directly, as if openEnvelope had reported this signer. */
@@ -582,7 +583,7 @@ describe("MembershipLog", () => {
     );
     expect(await log.apply(forged)).toEqual({
       applied: false,
-      reason: "rotation signature does not verify",
+      reason: "the rotation does not match its manifest",
     });
   });
 
@@ -726,6 +727,22 @@ describe("MembershipLog", () => {
         projectKey: world.keys.get(0) as Uint8Array,
       }),
     ).resolves.toBeDefined();
+  });
+
+  it("refuses a deeply nested event from applyOpened as unparsable, not a stack overflow", async () => {
+    const world = await newWorld();
+    const log = await bootstrap(world);
+    const deep = `{"rotation":${"[".repeat(200_000)}${"]".repeat(200_000)}}`;
+    const outcome = await log.applyOpened({
+      eventBytes: new TextEncoder().encode(deep),
+      eventId: "0".repeat(64),
+      author: world.ana.memberId,
+      device: world.ana.deviceId,
+      epoch: 0,
+      keyId: (await newMember()).deviceId,
+      via: "device",
+    });
+    expect(outcome).toEqual({ applied: false, reason: "the event does not parse" });
   });
 
   it("refuses a manifest chain that starts with another project", async () => {
