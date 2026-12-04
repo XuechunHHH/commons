@@ -1,0 +1,86 @@
+// Questions for the person running the agent: permission cards, claim
+// offers, handoff drafts, and the share digest. A question goes to every
+// answerer at once (the terminal, and the web app when it is paired), and the
+// first answer wins.
+
+/** A question with fixed choices. */
+export type Question = {
+  id: string;
+  text: string;
+  choices: { id: string; label: string }[];
+};
+
+/** Something that can answer questions, such as the terminal. */
+export interface Answerer {
+  /** Resolves with a choice id, or rejects when `signal` aborts. */
+  ask(question: Question, signal: AbortSignal): Promise<string>;
+}
+
+/** Sends each question to every answerer and resolves with the first answer. */
+export class QuestionBroker {
+  readonly #answerers = new Set<Answerer>();
+  #next = 0;
+  #queue: Promise<unknown> = Promise.resolve();
+
+  add(answerer: Answerer): () => void {
+    this.#answerers.add(answerer);
+    return () => this.#answerers.delete(answerer);
+  }
+
+  /** A fresh question id. */
+  nextId(prefix: string): string {
+    this.#next += 1;
+    return `${prefix}-${this.#next}`;
+  }
+
+  /**
+   * Asks one question, after any question already being asked, so the
+   * terminal shows one at a time. Resolves with undefined if `signal` aborts
+   * first or no answerer is available.
+   */
+  ask(question: Question, signal?: AbortSignal): Promise<string | undefined> {
+    const result = this.#queue.then(() => this.#askNow(question, signal));
+    this.#queue = result.catch(() => undefined);
+    return result;
+  }
+
+  async #askNow(question: Question, outer?: AbortSignal): Promise<string | undefined> {
+    if (outer?.aborted || this.#answerers.size === 0) {
+      return undefined;
+    }
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    outer?.addEventListener("abort", abort, { once: true });
+    const valid = new Set(question.choices.map((choice) => choice.id));
+    try {
+      return await new Promise<string | undefined>((resolve) => {
+        let pending = this.#answerers.size;
+        controller.signal.addEventListener("abort", () => resolve(undefined), { once: true });
+        for (const answerer of this.#answerers) {
+          answerer.ask(question, controller.signal).then(
+            (choice) => {
+              if (valid.has(choice)) {
+                resolve(choice);
+              }
+            },
+            () => {
+              pending -= 1;
+              if (pending === 0) {
+                resolve(undefined);
+              }
+            },
+          );
+        }
+      });
+    } finally {
+      controller.abort();
+      outer?.removeEventListener("abort", abort);
+    }
+  }
+}
+
+/** Choices for a yes or no question. */
+export const YES_NO = [
+  { id: "yes", label: "Yes" },
+  { id: "no", label: "No" },
+];

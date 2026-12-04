@@ -9,6 +9,12 @@
     },
     {
       "path": "scripts"
+    },
+    {
+      "path": "apps/daemon"
+    },
+    {
+      "path": "apps/daemon/tsconfig.test.json"
     }
   ]
 }
