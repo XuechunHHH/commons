@@ -133,6 +133,8 @@ export type ServiceDeps = {
   sync: SyncClient;
   invites: InviteService;
   summaries: SummarySource;
+  /** The most events one project may hold. EVENT_WINDOW unless a test sets a smaller one. */
+  eventWindow?: number;
 };
 
 /** An error with a code the page can act on. */
@@ -606,12 +608,14 @@ export class CommonsService {
       });
       // The store keeps the project's name, so a lost project list can be rebuilt from it.
       await store.run(
-        "MATCH (p:Project) SET p.name = $name, p.goal = $goal, p.sample = $sample, p.template = $template",
+        "MATCH (p:Project) SET p.name = $name, p.goal = $goal, p.sample = $sample, " +
+          "p.template = $template, p.imported = $imported",
         {
           name: record.name,
           goal: record.goal,
           sample: record.sample,
           template: record.template ?? null,
+          imported: record.imported === true,
         },
       );
     } catch (error) {
@@ -627,10 +631,11 @@ export class CommonsService {
     kind: K,
     body: EventBody<K>,
   ): Promise<string> {
-    if ((await store.counts()).events >= EVENT_WINDOW) {
+    const window = this.#deps.eventWindow ?? EVENT_WINDOW;
+    if ((await store.counts()).events >= window) {
       throw new ServiceError(
         "unavailable",
-        `This project has ${EVENT_WINDOW.toLocaleString("en-US")} events, the most this browser keeps.`,
+        `This project has ${window.toLocaleString("en-US")} events, the most this browser keeps.`,
       );
     }
     let id: string;
@@ -1234,7 +1239,7 @@ export async function recoverRegistry(deps: ServiceDeps): Promise<RegistryData> 
     try {
       const rows = await opened.store.run(
         "MATCH (p:Project) RETURN p.id AS id, p.creator AS creator, p.name AS name, " +
-          "p.goal AS goal, p.sample AS sample, p.template AS template",
+          "p.goal AS goal, p.sample AS sample, p.template AS template, p.imported AS imported",
       );
       const row = rows[0];
       if (row === undefined || typeof row.id !== "string" || typeof row.creator !== "string") {
@@ -1246,6 +1251,9 @@ export async function recoverRegistry(deps: ServiceDeps): Promise<RegistryData> 
         name: typeof row.name === "string" ? row.name : "Recovered project",
         goal: typeof row.goal === "string" ? row.goal : null,
         sample: row.sample === true,
+        // A store that doesn't say whether it was imported is treated as imported,
+        // so a recovered project never loses its "not signed" label.
+        ...(row.sample === true || row.imported === false ? {} : { imported: true }),
         ...(typeof row.template === "string" ? { template: row.template } : {}),
         createdAt: deps.now(),
         lastVisit: null,

@@ -393,3 +393,70 @@ describe("a failed write", () => {
     expect(writeFailure(new GraphStoreError("disk full")).code).toBe("internal");
   });
 });
+
+describe("visits", () => {
+  it("move only on visit, and the same worker keeps comparing against the visit before", async () => {
+    const registry = memoryRegistry();
+    const first = await startTestService({ registry });
+    await first.service.handle("brief", { project: SAMPLE_ID, now: NOW });
+    expect((await registry.load())?.projects.find((p) => p.id === SAMPLE_ID)?.lastVisit).toBeNull();
+    await first.service.handle("visit", { project: SAMPLE_ID, now: NOW });
+    expect((await registry.load())?.projects.find((p) => p.id === SAMPLE_ID)?.lastVisit).toBe(NOW);
+    // This worker still shows what changed since before this session.
+    const same = await first.service.handle("brief", { project: SAMPLE_ID, now: NOW + 1 });
+    expect(same.firstVisit).toBe(true);
+    // A restart compares against the visit just recorded.
+    const restarted = await startTestService({ registry, stores: first.stores });
+    const next = await restarted.service.handle("brief", { project: SAMPLE_ID, now: NOW + 2 });
+    expect(next.firstVisit).toBe(false);
+  });
+});
+
+describe("the event window", () => {
+  it("refuses a write once a project holds the window's events, with a message", async () => {
+    const { service } = await startTestService({ eventWindow: 3 });
+    const { id: project } = await service.handle("createProject", {
+      name: "Small",
+      goal: "",
+      template: "",
+    });
+    const decide = (choice: string) =>
+      service.handle("recordDecision", {
+        project,
+        choice,
+        reason: "A reason.",
+        supersedes: [],
+        basedOn: [],
+        workItem: null,
+      });
+    await decide("One");
+    await decide("Two");
+    await expect(decide("Three")).rejects.toMatchObject({
+      code: "unavailable",
+      message: expect.stringContaining("the most this browser keeps"),
+    });
+  });
+});
+
+describe("recovery and imports", () => {
+  it("keeps an imported project's not-signed label when the list is rebuilt", async () => {
+    const source = await startTestService();
+    const { id } = await source.service.handle("createProject", {
+      name: "From a file",
+      goal: "",
+      template: "",
+    });
+    const file = await source.service.handle("exportProject", { project: id });
+    const device = await startTestService();
+    await device.service.handle("importProject", { bytes: file.bytes });
+    const broken = {
+      load: async () => {
+        throw new RegistryCorruptError("not JSON");
+      },
+      save: async () => undefined,
+    };
+    const recovered = await startTestService({ stores: device.stores, registry: broken });
+    expect((await recovered.service.handle("header", { project: id })).imported).toBe(true);
+    expect((await recovered.service.handle("header", { project: SAMPLE_ID })).imported).toBe(false);
+  });
+});

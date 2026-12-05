@@ -77,7 +77,7 @@ export async function startTestService(
     stores?: Map<string, GraphStore>;
     registry?: RegistryStorage;
     secrets?: InMemorySecretStore;
-    openStore?: ServiceDeps["openStore"];
+    eventWindow?: number;
   } = {},
 ): Promise<TestService> {
   const notices: Notice[] = [];
@@ -111,10 +111,8 @@ export async function startTestService(
     sync: unavailableSync,
     invites: unavailableInvites,
     summaries: noSummaries,
+    ...(options.eventWindow === undefined ? {} : { eventWindow: options.eventWindow }),
   };
   const service = await CommonsService.start(deps);
-  if (options.openStore !== undefined) {
-    deps.openStore = options.openStore;
-  }
   return { service, notices, stores, registry, deps, closed, memory };
 }

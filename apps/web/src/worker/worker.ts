@@ -47,8 +47,12 @@ async function boot(): Promise<CommonsService> {
           names.push(name);
         }
         return names;
-      } catch {
-        return [];
+      } catch (error) {
+        // No folder yet means no stores. Any other failure must not look like an empty device.
+        if (error instanceof DOMException && error.name === "NotFoundError") {
+          return [];
+        }
+        throw error;
       }
     },
     memoryStore: () => {

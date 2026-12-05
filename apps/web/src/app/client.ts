@@ -196,7 +196,12 @@ export function connect(options: ConnectOptions): Client {
           },
         });
       } else if (message.type === "reply" && message.to === tab) {
-        settle(message.reply);
+        // Whatever another version answered, even a result, is not used.
+        const waiting = pending.get(message.reply.id);
+        if (waiting !== undefined) {
+          pending.delete(message.reply.id);
+          waiting.reject(new ApiError("version-mismatch", VERSION_MISMATCH_MESSAGE));
+        }
       } else if (message.type === "owner-ready") {
         for (const [id, entry] of pending) {
           pending.delete(id);
