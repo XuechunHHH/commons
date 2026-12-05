@@ -257,7 +257,8 @@ export type DiffResult = { from: number; to: number; changes: ChangeItem[] };
  * - waiting: joined, and waiting for an admin's device to let this one in.
  */
 export type ProjectSyncView = {
-  state: "live" | "connecting" | "offline" | "paused" | "joining" | "waiting";
+  /** `stopped`: sync couldn't start on this device, so the project takes no writes. */
+  state: "live" | "connecting" | "offline" | "paused" | "joining" | "waiting" | "stopped";
   /** Changes written here that the relay hasn't acknowledged yet. */
   outbox: number;
   /** How long the relay took to acknowledge the last change, in ms. */
@@ -472,7 +473,7 @@ export const METHOD_KINDS = {
  * page asks the person to reload their other windows. Bump it on any change
  * to Api, Reply, or Notice that an older tab could misread.
  */
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 
 /** The params of a method. */
 export type Params<M extends Method> = Api[M]["params"];

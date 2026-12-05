@@ -167,8 +167,8 @@ function SyncSettingsSection() {
   return (
     <div className={styles.form}>
       <p className={styles.muted}>
-        Changes travel encrypted through a relay, which stores them only until your teammates have
-        them, and can't read them.
+        Changes travel encrypted through a relay, which can't read them. The relay keeps them so
+        teammates can catch up, and deletes a project after 30 days with no activity.
       </p>
       <label className={styles.check}>
         <input

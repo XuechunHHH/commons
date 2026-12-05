@@ -1,11 +1,13 @@
 // Two devices of two people, each a full worker service on in-memory stores,
 // syncing through the Node relay on 127.0.0.1 over real WebSockets: create a
 // project, invite, join, admit, sync both ways, pause and resume, survive a
-// reload with the outbox, and merge a sealed `.commons` file.
+// reload while a joiner waits, and merge a sealed `.commons` file.
 
+import type { InMemorySecretStore } from "@commons/core";
 import { type RunningRelay, startRelay } from "@commons/relay";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { CommonsService } from "./service";
+import { readInvitePayload } from "./sync/projectSync";
 import { startTestService, type TestService } from "./test-support";
 
 let relay: RunningRelay;
@@ -155,4 +157,82 @@ describe("sync between two people's browsers", () => {
     const merged = await ana.service.handle("importProject", { bytes: file.bytes });
     expect(merged).toEqual({ id: project, events: 0 });
   }, 60_000);
+
+  it("refuses other writes while joining, and finishes the join on resume", async () => {
+    const ana = await device();
+    const { id: project } = await ana.service.handle("createProject", {
+      name: "Careful",
+      goal: "",
+      template: "",
+    });
+    const { link } = await ana.service.handle("invite", { project, site: SITE });
+    const bo = await device();
+    await bo.service.handle("setSyncPaused", { paused: true });
+    await bo.service.handle("join", { link });
+    // Only Bo's own MemberAdded may carry the invite's signature.
+    await expect(decide(bo.service, project, "Too early")).rejects.toThrow("still joining");
+    await bo.service.handle("setSyncPaused", { paused: false });
+    await waitFor(
+      async () => (await bo.service.handle("header", { project })).sync?.state === "live",
+      "Bo to be let in after resuming",
+    );
+    await decide(bo.service, project, "In time");
+    await waitFor(
+      async () => (await decisions(ana.service, project)).includes("In time"),
+      "Bo's decision to reach Ana",
+    );
+  }, 60_000);
+
+  it("lets in a joiner who arrived while the admin's device was closed", async () => {
+    const ana = await device();
+    const { id: project } = await ana.service.handle("createProject", {
+      name: "Later",
+      goal: "",
+      template: "",
+    });
+    const { link } = await ana.service.handle("invite", { project, site: SITE });
+    ana.service.stop();
+    const bo = await device();
+    await bo.service.handle("join", { link });
+    await waitFor(
+      async () => (await bo.service.handle("header", { project })).sync?.state === "waiting",
+      "Bo's MemberAdded to reach the relay",
+    );
+    // Ana's device opens again on the same storage, and admits Bo from what it stored.
+    const again = await startTestService({
+      realTime: true,
+      stores: ana.stores,
+      registry: ana.registry,
+      secrets: ana.deps.secrets as InMemorySecretStore,
+      syncPlaces: ana.syncPlaces,
+    });
+    await again.service.handle("header", { project });
+    await waitFor(
+      async () => (await bo.service.handle("header", { project })).sync?.state === "live",
+      "Bo to be let in by the reopened admin",
+    );
+    again.service.stop();
+  }, 60_000);
+});
+
+describe("invite payloads", () => {
+  it("read the daemon's shape, with a whole template and an empty goal", () => {
+    const read = readInvitePayload({
+      name: "From the CLI",
+      goal: "",
+      creator: "m-ana",
+      template: { id: "research", name: "Research" },
+      manifests: [{ v: 1 }],
+    });
+    expect(read).toEqual({
+      details: { creator: "m-ana", name: "From the CLI", goal: null, template: "research" },
+      manifests: [{ v: 1 }],
+    });
+  });
+
+  it("refuse the web app's older shape", () => {
+    expect(
+      readInvitePayload({ creator: "m", name: "n", goal: null, template: null, chain: [] }),
+    ).toBeNull();
+  });
 });

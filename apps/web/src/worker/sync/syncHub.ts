@@ -23,7 +23,7 @@ import { fetchInviteBundle, type SocketFactory } from "@commons/core/sync";
 import type { Notice, ProjectSyncView } from "../../shared/protocol";
 import type { ProjectStore } from "../project";
 import type { ProjectRecord } from "../registry";
-import { type InviteDetails, ProjectSync } from "./projectSync";
+import { type InviteDetails, ProjectSync, readInvitePayload } from "./projectSync";
 import { SnapshotSyncStore, type StateFile } from "./syncStore";
 
 export { DEFAULT_RELAY_URL } from "../../shared/relay";
@@ -66,24 +66,13 @@ export type NewSyncedProject = { id: string };
 /** What a redeemed invite gives the joining device. */
 export type Joined = { id: string; details: InviteDetails };
 
-function isInviteDetails(value: unknown): value is InviteDetails {
-  const details = value as Partial<InviteDetails> | null;
-  return (
-    typeof details === "object" &&
-    details !== null &&
-    typeof details.creator === "string" &&
-    typeof details.name === "string" &&
-    (details.goal === null || typeof details.goal === "string") &&
-    (details.template === null || typeof details.template === "string") &&
-    Array.isArray(details.chain)
-  );
-}
-
 /** The hub. */
 export class SyncHub {
   readonly #deps: SyncHubDeps;
   readonly #syncs = new Map<string, ProjectSync>();
   readonly #stores = new Map<string, SnapshotSyncStore>();
+  // Projects whose sync couldn't open, with the reason.
+  readonly #failed = new Map<string, string>();
   // Joining projects whose invite-signed MemberAdded is written, waiting to reach the relay.
   readonly #joinWritten = new Set<string>();
 
@@ -174,7 +163,8 @@ export class SyncHub {
     } catch {
       throw new InviteError("This invite can't be opened. Ask for a new link.");
     }
-    if (!isInviteDetails(contents.members)) {
+    const payload = readInvitePayload(contents.members);
+    if (payload === null) {
       throw new InviteError("This invite is from another version of Commons.");
     }
     await this.#saveKey(parsed.project, contents.epoch, contents.projectKey);
@@ -184,11 +174,11 @@ export class SyncHub {
     );
     const store = await this.#store(await storeNameOf(parsed.project));
     if ((await store.manifests()).length === 0) {
-      for (const manifest of contents.members.chain) {
+      for (const manifest of payload.manifests) {
         await store.appendManifest(manifest);
       }
     }
-    return { id: parsed.project, details: contents.members };
+    return { id: parsed.project, details: payload.details };
   }
 
   async #inviteKeys(project: string): Promise<SigningKeyPair | undefined> {
@@ -284,8 +274,15 @@ export class SyncHub {
     };
   }
 
+  /** Records that a project's sync couldn't open, so its status says so. */
+  failed(project: string, error: unknown): void {
+    this.#failed.set(project, error instanceof Error ? error.message : String(error));
+    this.#deps.notify({ kind: "sync", project, status: this.view(project) as ProjectSyncView });
+  }
+
   /** Stops a project's sync, when its store closes. */
   close(project: string): void {
+    this.#failed.delete(project);
     this.#syncs.get(project)?.stop();
     this.#syncs.delete(project);
   }
@@ -300,6 +297,16 @@ export class SyncHub {
   }
 
   view(project: string): ProjectSyncView | null {
+    const failure = this.#failed.get(project);
+    if (failure !== undefined) {
+      return {
+        state: "stopped",
+        outbox: 0,
+        lastAckMs: null,
+        relayUrl: this.#deps.relayUrl(),
+        lastError: failure,
+      };
+    }
     return this.#syncs.get(project)?.view() ?? null;
   }
 
@@ -307,7 +314,7 @@ export class SyncHub {
     return this.#syncs.get(project)?.isAdmin === true;
   }
 
-  async invite(project: string, site: string, details: Omit<InviteDetails, "chain">) {
+  async invite(project: string, site: string, details: InviteDetails) {
     const sync = this.#syncs.get(project);
     if (sync === undefined) {
       throw new InviteError("Only synced projects can be shared. This one lives on this device.");

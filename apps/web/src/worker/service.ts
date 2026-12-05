@@ -576,7 +576,7 @@ export class CommonsService {
           creator: record.creator,
           name: record.name,
           goal: record.goal,
-          template: record.template ?? null,
+          template: record.template ?? DEFAULT_TEMPLATE,
         });
         return { link };
       } catch (error) {
@@ -815,13 +815,14 @@ export class CommonsService {
             this.#registry.myName,
           );
         } catch (error) {
-          // The project still opens on this device; its sync view stays empty.
-          this.#deps.notify({
-            kind: "loading",
-            project: record.id,
-            phase: "ready",
-          });
-          void error;
+          // The project opens to read, but takes no writes: a write here
+          // would never be sealed, so teammates would never get it.
+          this.#hub.failed(record.id, error);
+          project.publisher = async () => {
+            throw new WriteError(
+              "Sync for this project couldn't start, so the change wasn't saved. Reload to try again.",
+            );
+          };
         }
       }
       // The store keeps the project's name, so a lost project list can be rebuilt from it.

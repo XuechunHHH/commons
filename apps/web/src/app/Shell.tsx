@@ -48,6 +48,11 @@ export function syncText(
       };
     case "connecting":
       return { on: false, text: "Connecting to the relay" };
+    case "stopped":
+      return {
+        on: false,
+        text: "Sync couldn't start, so changes can't be saved. Reload to try again",
+      };
     case "paused":
       return {
         on: false,
