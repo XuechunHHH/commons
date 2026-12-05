@@ -9,6 +9,7 @@ import { failingClient, loadingClient, renderWith, serviceClient } from "../../t
 import { emptyRegistry, memoryRegistry } from "../../worker/registry";
 import { SAMPLE_ID } from "../../worker/sample";
 import { startTestService } from "../../worker/test-support";
+import { digestOf, EMPTY_SESSION, EXAMPLE_SCRIPT, reduceSession } from "../agent/session";
 import { Agent } from "./Agent";
 import { Brief } from "./Brief";
 import { Decision, Decisions } from "./Decisions";
@@ -24,33 +25,35 @@ async function sample() {
 
 async function emptyProject() {
   const { service } = await startTestService();
-  const { id } = await service.handle("createProject", { name: "Empty", goal: "" });
+  const { id } = await service.handle("createProject", { name: "Empty", goal: "", template: "" });
   return { client: serviceClient(service), id };
 }
 
+// Each screen, and the title its empty state shows.
 const SCREENS = [
-  { name: "Brief", ui: (p: string) => <Brief project={p} /> },
-  { name: "Work", ui: (p: string) => <Work project={p} /> },
-  { name: "Decisions", ui: (p: string) => <Decisions project={p} /> },
-  { name: "Time", ui: (p: string) => <Time project={p} /> },
+  { name: "Brief", ui: (p: string) => <Brief project={p} />, empty: "Nothing has changed yet" },
+  { name: "Work", ui: (p: string) => <Work project={p} />, empty: "No work items yet" },
+  { name: "Decisions", ui: (p: string) => <Decisions project={p} />, empty: "No decisions yet" },
+  { name: "Time", ui: (p: string) => <Time project={p} />, empty: "Decisions then" },
+  { name: "Settings", ui: (p: string) => <Settings project={p} />, empty: "Members and invites" },
 ] as const;
 
-describe.each(SCREENS)("$name", ({ ui }) => {
+describe.each(SCREENS)("$name", ({ ui, empty }) => {
   it("shows a loading state, never a blank screen", () => {
     renderWith(loadingClient, ui(SAMPLE_ID));
-    expect(screen.getByRole("status")).toBeTruthy();
+    expect(screen.getAllByRole("status").length).toBeGreaterThan(0);
   });
 
-  it("shows the worker's error", async () => {
+  it("shows the worker's error, never a skeleton that waits forever", async () => {
     renderWith(failingClient, ui(SAMPLE_ID));
-    expect((await screen.findByRole("alert")).textContent).toContain("Another window holds");
+    expect((await screen.findAllByRole("alert"))[0]?.textContent).toContain("Another window holds");
   });
 
   it("shows an empty project calmly", async () => {
     const { client, id } = await emptyProject();
     const { container } = renderWith(client, ui(id));
-    await waitFor(() => expect(container.querySelector('[role="status"]')).toBeNull());
-    expect(container.textContent).toMatch(/No |Nothing/);
+    await waitFor(() => expect(container.querySelector("[data-loading]")).toBeNull());
+    expect(await screen.findByText(empty)).toBeTruthy();
   });
 });
 
@@ -135,6 +138,32 @@ describe("Time", () => {
     renderWith(await sample(), <Time project={SAMPLE_ID} />);
     expect(await screen.findByLabelText("Show the project at")).toBeTruthy();
     expect(await screen.findByText(/rebuilt in/)).toBeTruthy();
+  });
+});
+
+describe("the home page's agents", () => {
+  it("shows one person's two agents sharing the sample's memory", async () => {
+    renderWith(await sample(), <Home />);
+    const card = await screen.findByRole("region", { name: "Two agents, one memory" });
+    expect(card.textContent).toContain("Ana Ruiz's Claude");
+    expect(card.textContent).toContain("Ana Ruiz's Codex");
+    expect(card.textContent).not.toContain("Bob");
+  });
+});
+
+describe("the recorded agent session", () => {
+  it("offers to share exactly what its rows recorded", async () => {
+    let state = EMPTY_SESSION;
+    let digest: unknown;
+    for (const step of EXAMPLE_SCRIPT) {
+      if ("update" in step) {
+        state = reduceSession(state, step.update);
+        if (step.update.kind === "stop") {
+          digest = step.update.digest;
+        }
+      }
+    }
+    expect(digest).toEqual(digestOf(state));
   });
 });
 

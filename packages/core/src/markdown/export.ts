@@ -1,30 +1,38 @@
-// Markdown export: one file per work item, `<date>-<slug>.md`, with the
+// Markdown export: one file per work item, `<date>-<slug>-<id>.md`, with the
 // template's sections, the decisions as a list, and the tasks as a checklist.
 // See format.ts for the shape.
 
 import type { DecisionView, TaskView } from "../projector.js";
 import { DECISIONS_SECTION, TASKS_SECTION, type Template } from "../templates/template.js";
-import { isoDate } from "../workitems/summary.js";
+import { isoDate, oneLine } from "../workitems/text.js";
 import {
   decisionsOf,
   findWorkItem,
+  memberName,
   type ProjectView,
+  sectionKey,
   sectionsOf,
   tasksOf,
 } from "../workitems/view.js";
 import {
-  escapeLine,
+  blockLines,
+  FILE_ID_LENGTH,
   formatMarker,
   ITEM_MARKER_INDENT,
+  isDecisionsHeading,
+  isTasksHeading,
   itemLines,
-  oneLine,
   SUB_ITEM_PREFIX,
   slugOf,
 } from "./format.js";
 
 /** One exported file. */
 export type MarkdownFile = {
-  /** The file name, `<date>-<slug>.md`. */
+  /**
+   * The file name, `<date>-<slug>-<id>.md`: the UTC date the work item was
+   * opened, its title's slug, and the start of its ID. It depends only on
+   * the work item, so it never changes when other work items appear.
+   */
   path: string;
   text: string;
   /** Sections left out of the file, and why. */
@@ -34,16 +42,6 @@ export type MarkdownFile = {
 /** Thrown when a work item to export is not in the view. */
 export class MarkdownExportError extends Error {
   override readonly name = "MarkdownExportError";
-}
-
-/** Whether a heading names the decisions list. */
-export function isDecisionsHeading(heading: string): boolean {
-  return heading.trim().toLowerCase() === DECISIONS_SECTION.toLowerCase();
-}
-
-/** Whether a heading names the task checklist. */
-export function isTasksHeading(heading: string): boolean {
-  return heading.trim().toLowerCase() === TASKS_SECTION.toLowerCase();
 }
 
 /**
@@ -61,27 +59,34 @@ export function exportWorkItem(view: ProjectView, id: string, template: Template
   }
   const warnings: string[] = [];
   const sections = sectionsOf(view, id);
-  const headings = [...template.workItemSections];
+  // A template's own names are one section each when they share a key.
+  const headings = template.workItemSections.filter(
+    (heading, index, all) =>
+      all.findIndex((other) => sectionKey(other) === sectionKey(heading)) === index,
+  );
   if (!headings.some(isDecisionsHeading)) {
     headings.push(DECISIONS_SECTION);
   }
   if (!headings.some(isTasksHeading)) {
     headings.push(TASKS_SECTION);
   }
+  // Headings that differ only in case or spacing are one section, written
+  // as the template spells it.
+  const keys = new Set(headings.map(sectionKey));
   for (const { heading } of sections) {
-    const line = oneLine(heading);
-    if (isDecisionsHeading(line) || isTasksHeading(line)) {
-      warnings.push(`left out a text section named "${line}", which would read as a list`);
-    } else if (!headings.includes(line)) {
-      headings.push(line);
+    if (isDecisionsHeading(heading) || isTasksHeading(heading)) {
+      warnings.push(`left out a text section named "${heading}", which would read as a list`);
+    } else if (!keys.has(sectionKey(heading))) {
+      headings.push(heading);
+      keys.add(sectionKey(heading));
     }
   }
   const lines = [
-    formatMarker("work-item", { id, status: workItem.status }),
+    formatMarker("work-item", { id, status: workItem.status, named: workItem.titleEvent }),
     `# ${oneLine(workItem.title)}`,
   ];
   if (workItem.goal !== null) {
-    lines.push("", ...workItem.goal.split("\n").map(escapeLine));
+    lines.push("", ...blockLines(workItem.goal));
   }
   for (const heading of headings) {
     lines.push("", `## ${heading}`);
@@ -91,37 +96,32 @@ export function exportWorkItem(view: ProjectView, id: string, template: Template
     } else if (isTasksHeading(heading)) {
       body = tasksOf(view, id).flatMap(taskLines);
     } else {
-      const fact = sections.find((section) => oneLine(section.heading) === heading)?.fact;
-      body = fact === undefined ? [] : fact.text.split("\n").map(escapeLine);
+      const fact = sections.find(
+        (section) => sectionKey(section.heading) === sectionKey(heading),
+      )?.fact;
+      if (fact !== undefined) {
+        lines.push(formatMarker("section", { fact: fact.id }));
+      }
+      body = fact === undefined ? [] : blockLines(fact.text);
     }
     if (body.length > 0) {
       lines.push("", ...body);
     }
   }
+  const slug = slugOf(workItem.title);
+  const suffix = id.slice(0, FILE_ID_LENGTH);
   return {
-    path: `${isoDate(workItem.opened)}-${slugOf(workItem.title) || id.slice(0, 12)}.md`,
+    path: `${isoDate(workItem.opened)}-${slug === "" ? suffix : `${slug}-${suffix}`}.md`,
     text: `${lines.join("\n")}\n`,
     warnings,
   };
 }
 
-/**
- * Exports every work item in the view, oldest first. Two files that would
- * have the same name get the start of the work item's ID added.
- */
+/** Exports every work item in the view, oldest first. */
 export function exportProject(view: ProjectView, template: Template): MarkdownFile[] {
-  const files = [...view.workItems]
+  return [...view.workItems]
     .sort((a, b) => a.opened - b.opened || (a.id < b.id ? -1 : 1))
-    .map((workItem) => ({ id: workItem.id, file: exportWorkItem(view, workItem.id, template) }));
-  const counts = new Map<string, number>();
-  for (const { file } of files) {
-    counts.set(file.path, (counts.get(file.path) ?? 0) + 1);
-  }
-  return files.map(({ id, file }) =>
-    (counts.get(file.path) ?? 0) > 1
-      ? { ...file, path: file.path.replace(/\.md$/, `-${id.slice(0, 8)}.md`) }
-      : file,
-  );
+    .map((workItem) => exportWorkItem(view, workItem.id, template));
 }
 
 function taskLines(task: TaskView): string[] {
@@ -135,7 +135,13 @@ function taskLines(task: TaskView): string[] {
   } else if (task.statusNote !== null) {
     lines.push(...itemLines(`${SUB_ITEM_PREFIX}note: `, task.statusNote));
   }
-  lines.push(`${ITEM_MARKER_INDENT}${formatMarker("task", { id: task.id })}`);
+  lines.push(
+    `${ITEM_MARKER_INDENT}${formatMarker("task", {
+      id: task.id,
+      seen: task.statusEvent,
+      named: task.titleEvent,
+    })}`,
+  );
   return lines;
 }
 
@@ -145,7 +151,7 @@ function decisionLines(view: ProjectView, decision: DecisionView): string[] {
     .filter((old): old is DecisionView => old !== undefined);
   return [
     ...itemLines("- ", decision.choice),
-    `${SUB_ITEM_PREFIX}by: ${decision.author}`,
+    `${SUB_ITEM_PREFIX}by: ${oneLine(memberName(view, decision.author))}`,
     `${SUB_ITEM_PREFIX}date: ${isoDate(decision.at)}`,
     ...itemLines(`${SUB_ITEM_PREFIX}reason: `, decision.reason),
     ...replaced.map(

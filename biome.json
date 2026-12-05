@@ -119,7 +119,8 @@
         "!apps/web/src/test-setup.ts",
         "!apps/web/scripts/**",
         "!apps/web/e2e/**",
-        "!apps/web/*.config.ts"
+        "!apps/web/*.config.ts",
+        "!apps/web/vite-licenses.ts"
       ],
       "linter": {
         "rules": {

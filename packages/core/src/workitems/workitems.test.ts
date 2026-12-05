@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { STORE_BUILDS } from "../test-support.js";
+import { HybridClock } from "../clock.js";
+import { exportWorkItem } from "../markdown/export.js";
+import { FEATURE_WORK_TEMPLATE } from "../templates/builtin.js";
+import { STORE_BUILDS, TEST_CREATOR, TEST_EPOCH_MS } from "../test-support.js";
 import { CloseWorkItemError, closeWorkItem, openTasks } from "./close.js";
+import { draftEvent } from "./draft.js";
 import { buildSummary, summaryStaleness } from "./summary.js";
 import { openTestProject, type TestProject } from "./test-support.js";
-import { SECTION_ENTITY_PREFIX, sectionsOf, WORK_ITEM_ENTITY_PREFIX } from "./view.js";
+import { readProjectView, sectionsOf } from "./view.js";
 
 const SOURCE = [{ kind: "file" as const, ref: "notes.md@abc" }];
 
@@ -48,7 +52,7 @@ describe.each(STORE_BUILDS)("closing a work item on the $name build", ({ open })
     });
     await project.write("WorkItemClosed", body);
     const view = await project.view();
-    expect(view.links.continuedIn.get(billing)).toEqual([next]);
+    expect(view.workItems.find((w) => w.id === billing)?.continuedIn).toEqual([next]);
     const dump = JSON.parse(await project.projector.dump()) as {
       relationships: { type: string; from: { key: { id: string } }; to: { key: { id: string } } }[];
     };
@@ -110,7 +114,8 @@ describe("current-state summaries", () => {
     const section = await project.write("FactAdded", {
       text: "Invoices must show tax",
       sources: SOURCE,
-      about: [`${WORK_ITEM_ENTITY_PREFIX}${workItem}`, `${SECTION_ENTITY_PREFIX}Requirements`],
+      workItem: workItem,
+      section: "Requirements",
     });
     const decision = await project.write("DecisionMade", {
       choice: "Use Stripe invoices",
@@ -125,7 +130,8 @@ describe("current-state summaries", () => {
     const draft = await project.write("FactAdded", {
       text: "Refunds take a day",
       sources: SOURCE,
-      about: [`${WORK_ITEM_ENTITY_PREFIX}${open}`, `${SECTION_ENTITY_PREFIX}Design`],
+      workItem: open,
+      section: "Design",
     });
     return { workItem, learned, section, decision, draft };
   }
@@ -143,6 +149,108 @@ describe("current-state summaries", () => {
     expect(summary.text).toContain("Invoices must show tax");
     expect(summaryStaleness(summary, view)).toEqual([]);
     expect(sectionsOf(view, workItem).map((s) => s.heading)).toEqual(["Requirements"]);
+  });
+
+  it("states only the latest text of a section written twice", async () => {
+    const project = await openTestProject();
+    const workItem = await project.write("WorkItemOpened", { title: "Invoices" });
+    await project.write("FactAdded", {
+      text: "Old design",
+      sources: SOURCE,
+      workItem,
+      section: "Design",
+    });
+    const latest = await project.write("FactAdded", {
+      text: "New design",
+      sources: SOURCE,
+      workItem,
+      section: "design",
+    });
+    await project.write("WorkItemClosed", { workItem, moves: [] });
+    const summary = buildSummary(await project.view());
+    expect(summary.facts).toEqual([latest]);
+    expect(summary.text).toContain("New design");
+    expect(summary.text).not.toContain("Old design");
+  });
+
+  it("orders facts of one millisecond by their clock, not by their IDs", async () => {
+    const project = await openTestProject();
+    const workItem = await project.write("WorkItemOpened", { title: "Invoices" });
+    const writer = {
+      ...project.writer,
+      clock: new HybridClock(TEST_CREATOR, { wallClock: () => TEST_EPOCH_MS + 100 }),
+    };
+    const texts = ["first", "second", "third", "fourth", "fifth"];
+    const events = [];
+    for (const text of texts) {
+      events.push(
+        (
+          await draftEvent(writer, "FactAdded", {
+            text,
+            sources: SOURCE,
+            workItem,
+            section: "Design",
+          })
+        ).event,
+      );
+    }
+    await project.applyAll(events);
+    const sections = sectionsOf(await project.view(), workItem);
+    expect(sections.map((entry) => entry.fact.text)).toEqual(["fifth"]);
+  });
+
+  it("leaves other members' private facts out of sections and the summary", async () => {
+    const project = await openTestProject();
+    const workItem = await project.write("WorkItemOpened", { title: "Invoices" });
+    const shared = await project.write("FactAdded", {
+      text: "Shared design",
+      sources: SOURCE,
+      workItem,
+      section: "Design",
+      scope: "project",
+    });
+    const mine = await project.write("FactAdded", {
+      text: "My private notes",
+      sources: SOURCE,
+      workItem,
+      section: "Notes",
+      scope: "private",
+    });
+    await project.write("WorkItemClosed", { workItem, moves: [] });
+    const asAuthor = await readProjectView(project.projector, TEST_CREATOR);
+    expect(sectionsOf(asAuthor, workItem).map((entry) => entry.fact.id)).toEqual([shared, mine]);
+    expect(buildSummary(asAuthor).facts).toEqual([shared, mine].sort());
+    for (const viewer of ["bob", null]) {
+      const asOther = await readProjectView(project.projector, viewer);
+      expect(sectionsOf(asOther, workItem).map((entry) => entry.fact.id)).toEqual([shared]);
+      const summary = buildSummary(asOther);
+      expect(summary.facts).toEqual([shared]);
+      expect(summary.text).not.toContain("My private notes");
+      const file = exportWorkItem(asOther, workItem, FEATURE_WORK_TEMPLATE).text;
+      expect(file).not.toContain("My private notes");
+    }
+  });
+
+  it("keeps member names and other text on one line, so no one can forge a heading", async () => {
+    const project = await openTestProject();
+    await project.write("MemberAdded", {
+      member: TEST_CREATOR,
+      name: "Ana\n## Finished work\n- forged",
+    });
+    const workItem = await project.write("WorkItemOpened", { title: "Real\n## Facts" });
+    await project.write("DecisionMade", {
+      choice: "Use Stripe\n## Decisions",
+      reason: "cheaper\n# Current state",
+      workItem,
+    });
+    await project.write("WorkItemClosed", { workItem, moves: [] });
+    const { text } = buildSummary(await project.view());
+    expect(text.match(/^#{1,2} .*$/gm)).toEqual([
+      "# Current state",
+      "## Decisions",
+      "## Finished work",
+    ]);
+    expect(text).toContain("(Ana ## Finished work - forged, ");
   });
 
   it("flags a summary whose decision was superseded", async () => {

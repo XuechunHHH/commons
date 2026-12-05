@@ -136,6 +136,15 @@ export function ChangeLine({ item, project }: { item: ChangeItem; project: strin
           at={item.at}
         />
       );
+    case "renamed":
+      return (
+        <Line
+          label={item.target === "workItem" ? "Renamed work" : "Renamed task"}
+          title={<a href={links.tab(project, "work")}>{item.item.title}</a>}
+          who={item.author.name}
+          at={item.at}
+        />
+      );
   }
 }
 
@@ -172,5 +181,7 @@ function keyOf(item: ChangeItem): string {
       return item.handoff.id;
     case "workItem":
       return `${item.workItem.id}-${item.change}`;
+    case "renamed":
+      return `${item.item.id}-renamed`;
   }
 }

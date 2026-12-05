@@ -3,25 +3,15 @@
 // links from the current graph, so a renamed member or a later decision shows
 // up correctly, and a retracted item is left out.
 
-import { type Event, parseHlc, type UnknownEvent } from "@commons/core";
+import { EVENT_KINDS, type Event, parseHlc, type UnknownEvent } from "@commons/core";
 import type { ChangeItem, Person } from "../shared/protocol";
 import { claimView, type ProjectGraph, personOf } from "./project";
 
-/** The kinds that make a line. Members, releases, and retractions do not. */
-const LINE_KINDS = new Set([
-  "DecisionMade",
-  "FactAdded",
-  "TaskCreated",
-  "TaskStatusChanged",
-  "Claimed",
-  "HandedOff",
-  "WorkItemOpened",
-  "WorkItemClosed",
-]);
-
 /**
  * The lines for `events` whose clock time is in `[from, to)`, newest first.
- * `ids` maps each event to its ID, because a line looks up what the event made.
+ * Each event comes with its ID, because a line looks up what the event made.
+ * Members, devices, keys, releases, retractions, template choices, and kinds
+ * this code doesn't know make no line.
  */
 export function changeLines(
   events: readonly { event: Event | UnknownEvent; id: string }[],
@@ -33,7 +23,7 @@ export function changeLines(
   const person = (id: string) => personOf(graph.names, id, me);
   const lines: ChangeItem[] = [];
   for (const { event, id } of events) {
-    if (!LINE_KINDS.has(event.kind)) {
+    if (!(EVENT_KINDS as readonly string[]).includes(event.kind)) {
       continue;
     }
     const at = parseHlc(event.hlc).ms;
@@ -116,8 +106,36 @@ export function changeLines(
         }
         break;
       }
-      default:
+      case "WorkItemRenamed":
+      case "TaskRenamed": {
+        const target = known.kind === "WorkItemRenamed" ? "workItem" : "task";
+        const item =
+          known.kind === "WorkItemRenamed"
+            ? graph.workItems.get(known.body.workItem)
+            : graph.tasks.get(known.body.task);
+        if (item !== undefined) {
+          lines.push({
+            kind: "renamed",
+            at,
+            target,
+            item: { id: item.id, title: item.title },
+            author: person(known.author),
+          });
+        }
         break;
+      }
+      case "TemplateChosen":
+      case "MemberAdded":
+      case "DeviceAdded":
+      case "DeviceRemoved":
+      case "KeyRotated":
+      case "Released":
+      case "Retracted":
+        break;
+      default: {
+        const unhandled: never = known;
+        void unhandled;
+      }
     }
   }
   return lines.sort((a, b) => b.at - a.at);

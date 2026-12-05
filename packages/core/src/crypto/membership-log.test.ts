@@ -186,6 +186,7 @@ async function join(world: World, log: MembershipLog) {
       member: joiner.memberId,
       name: "Bob",
       device: await proof(world, joiner.memberId, joiner.keys),
+      invite: await deviceIdOf(inviteKeys.publicKey),
     },
     joiner.memberId,
     inviteKeys,
@@ -248,7 +249,12 @@ describe("MembershipLog", () => {
     const again = await seal(
       world,
       "MemberAdded",
-      { member: secondMember, name: "Cy", device: await proof(world, secondMember, second) },
+      {
+        member: secondMember,
+        name: "Cy",
+        device: await proof(world, secondMember, second),
+        invite: await deviceIdOf(inviteKeys.publicKey),
+      },
       secondMember,
       inviteKeys,
     );
@@ -266,6 +272,7 @@ describe("MembershipLog", () => {
         member: world.ana.memberId,
         name: "Ana",
         device: await proof(world, world.ana.memberId, world.ana.keys),
+        invite: await deviceIdOf(inviteKeys.publicKey),
       },
       world.ana.memberId,
       inviteKeys,
@@ -278,6 +285,7 @@ describe("MembershipLog", () => {
       member: inviteMember,
       name: "Eve",
       device: await proof(world, inviteMember, inviteDevice),
+      invite: await deviceIdOf(inviteKeys.publicKey),
     };
     const sealed = await seal(world, "MemberAdded", asDevice, inviteMember, inviteKeys);
     await expect(openAndApply(world, log, sealed)).rejects.toThrow(
@@ -793,26 +801,33 @@ describe("isInviteMemberAdded", () => {
     const signer = { author: member, device: inviteKey };
     const bytes = (body: EventBody<"MemberAdded">, author = member) =>
       canonicalBytes(makeEvent("MemberAdded", body, { author, project: world.project }));
-    expect(await isInviteMemberAdded(bytes({ member, name: "Bob", device }), signer)).toBe(true);
+    expect(
+      await isInviteMemberAdded(bytes({ member, name: "Bob", device, invite: inviteKey }), signer),
+    ).toBe(true);
+    // It must name the invite key that signed it.
+    expect(await isInviteMemberAdded(bytes({ member, name: "Bob", device }), signer)).toBe(false);
     expect(await isInviteMemberAdded(bytes({ member, name: "Bob" }), signer)).toBe(false);
     expect(
       await isInviteMemberAdded(
-        bytes({ member, name: "Bob", device: { ...device, box: device.sign } }),
+        bytes({ member, name: "Bob", device: { ...device, box: device.sign }, invite: inviteKey }),
         signer,
       ),
     ).toBe(false);
     expect(
-      await isInviteMemberAdded(bytes({ member, name: "Bob", device }), {
+      await isInviteMemberAdded(bytes({ member, name: "Bob", device, invite: device.sign }), {
         author: member,
         device: device.sign,
       }),
     ).toBe(false);
     const other = await memberIdOf((await generateDeviceKeys()).sign.publicKey);
     expect(
-      await isInviteMemberAdded(bytes({ member: other, name: "Eve", device }, other), {
-        author: other,
-        device: inviteKey,
-      }),
+      await isInviteMemberAdded(
+        bytes({ member: other, name: "Eve", device, invite: inviteKey }, other),
+        {
+          author: other,
+          device: inviteKey,
+        },
+      ),
     ).toBe(false);
     expect(await isInviteMemberAdded(canonicalBytes({ kind: "FactAdded" }), signer)).toBe(false);
   });

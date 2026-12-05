@@ -63,15 +63,19 @@ export function useNotices(listener: (notice: Notice) => void): void {
 
 /**
  * Loads `method` with `params`, and again when the worker reports a change to
- * `params.project`. Pass null params to wait. Keeps showing the last result
- * while it reloads, so a change never blanks the screen.
+ * `params.project`. Pass null params to wait. A reload after a change keeps
+ * showing the last result, so the screen never blanks; new params show the
+ * loading state, so an old answer never sits under a new heading.
  */
 export function useApi<M extends Method>(
   method: M,
   params: Params<M> | null,
 ): Loadable<Result<M>> & { reload: () => void } {
   const client = useClient();
-  const [state, setState] = useState<Loadable<Result<M>>>({ state: "loading" });
+  // Each result remembers the params it answers.
+  const [state, setState] = useState<Loadable<Result<M>> & { key?: string | null }>({
+    state: "loading",
+  });
   const [version, setVersion] = useState(0);
   const key = params === null ? null : JSON.stringify(params);
   const reload = useCallback(() => setVersion((v) => v + 1), []);
@@ -96,7 +100,7 @@ export function useApi<M extends Method>(
       .call(method, JSON.parse(key) as Params<M>)
       .then((data) => {
         if (live) {
-          setState({ state: "ready", data });
+          setState({ state: "ready", data, key });
         }
       })
       .catch((error: unknown) => {
@@ -104,6 +108,7 @@ export function useApi<M extends Method>(
           setState({
             state: "error",
             error: error instanceof Error ? error : new Error(String(error)),
+            key,
           });
         }
       });
@@ -112,7 +117,11 @@ export function useApi<M extends Method>(
     };
   }, [client, method, key, version]);
 
-  return { ...state, reload };
+  if (state.state !== "loading" && state.key !== key) {
+    return { state: "loading", reload };
+  }
+  const { key: _answered, ...shown } = state;
+  return { ...(shown as Loadable<Result<M>>), reload };
 }
 
 /** A stable "now" for a screen, refreshed when the screen mounts. */

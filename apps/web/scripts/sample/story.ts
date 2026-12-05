@@ -7,6 +7,8 @@
 // themselves, on 12/4 an agent learns that would take about 4 more days, and
 // the team switches to Stripe invoices, linked to the decision it replaced.
 // Two facts disagree on VAT rounding, so the brief has something to settle.
+// On Dec 4 Ana runs Claude and Codex side by side on the webhook work: Codex
+// finds the timeouts, and Claude decides from what Codex recorded.
 
 import {
   EVENT_SCHEMA_VERSION,
@@ -16,7 +18,6 @@ import {
   formatHlc,
   parseEvent,
 } from "@commons/core";
-import { SECTION_ENTITY_PREFIX, WORK_ITEM_ENTITY_PREFIX } from "@commons/core/work";
 
 /** The sample project's id. */
 export const SAMPLE_PROJECT_ID = "sample-billing-rewrite";
@@ -60,11 +61,11 @@ type Step = {
 
 const r = (ref: string): Ref => ({ ref });
 
-// The entities that make a fact one of a work item's template sections (LLD-08).
-const section = (workItem: string, heading: string): (Ref | string)[] => [
-  { ref: workItem, prefix: WORK_ITEM_ENTITY_PREFIX },
-  `${SECTION_ENTITY_PREFIX}${heading}`,
-];
+// The fields that make a fact one of a work item's template sections (LLD-08).
+const section = (workItem: string, heading: string) => ({
+  workItem: r(workItem),
+  section: heading,
+});
 
 function step(
   at: string,
@@ -177,7 +178,7 @@ const STEPS: Step[] = [
   step("2026-11-23T18:10:00Z", "ana", "FactAdded", {
     text: "Each invoice lists every line item with quantity and unit price, shows tax separately, and comes as a PDF a customer can download.",
     sources: [{ kind: "other", ref: "Agreed with finance in the Nov 23 kickoff" }],
-    about: section("w-invoices", "Requirements"),
+    ...section("w-invoices", "Requirements"),
     scope: "project",
   }),
   step(
@@ -371,7 +372,7 @@ const STEPS: Step[] = [
   step("2026-11-30T17:01:00Z", "ana", "FactAdded", {
     text: "A payment recorded by Stripe is in our ledger within a minute, even when a webhook is delivered twice or late.",
     sources: [{ kind: "other", ref: "Written by Ana when the work item opened" }],
-    about: section("w-payments", "Requirements"),
+    ...section("w-payments", "Requirements"),
     scope: "project",
   }),
   step(
@@ -720,7 +721,7 @@ const STEPS: Step[] = [
       task: r("t-webhooks"),
       scope: "project",
     },
-    { name: "f-event-ids", agent: "claude" },
+    { name: "f-event-ids", agent: "codex" },
   ),
   step(
     "2026-12-04T18:40:00Z",
@@ -735,7 +736,7 @@ const STEPS: Step[] = [
       task: r("t-webhooks"),
       scope: "project",
     },
-    { name: "f-timeouts", agent: "claude" },
+    { name: "f-timeouts", agent: "codex" },
   ),
   step(
     "2026-12-04T19:00:00Z",
