@@ -125,10 +125,24 @@ export class ProjectMemory {
   // ---- Writes ----
 
   /** Adds this device's member to the project. */
-  async addMember(name: string, device?: ProvenDeviceKeys): Promise<RecordedEvent> {
+  /**
+   * Adds this device's member, with a proof of its keys when given. `invite`
+   * is the invite key that signs this MemberAdded, for a device joining by
+   * invite: core requires it on exactly those.
+   */
+  async addMember(
+    name: string,
+    device?: ProvenDeviceKeys,
+    invite?: string,
+  ): Promise<RecordedEvent> {
     return this.#write(
       "MemberAdded",
-      { member: this.me, name, ...(device === undefined ? {} : { device }) },
+      {
+        member: this.me,
+        name,
+        ...(device === undefined ? {} : { device }),
+        ...(invite === undefined ? {} : { invite }),
+      },
       undefined,
     );
   }

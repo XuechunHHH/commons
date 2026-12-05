@@ -18,6 +18,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   createProject,
+  deviceIdOf,
   generateProjectKey,
   inviteBundleId,
   openInviteBundle,
@@ -196,6 +197,7 @@ export async function joinProject(options: {
     await opened.memory.addMember(
       identity.name,
       await proveDeviceKeys(link.project, identity.memberId, identity.keys),
+      await deviceIdOf(contents.inviteKeys.publicKey),
     );
     opened.checkpoint();
     options.onProgress?.({ step: "waiting" });
