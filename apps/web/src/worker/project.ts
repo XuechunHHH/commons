@@ -102,10 +102,6 @@ function maybeText(value: unknown): string | null {
   return value === null || value === undefined ? null : String(value);
 }
 
-function list(value: unknown): string[] {
-  return Array.isArray(value) ? value.map(String) : [];
-}
-
 /** A Person for a member id, named from the graph or the fallback. */
 export function personOf(names: Map<string, string>, id: string, me: Person): Person {
   if (id === me.id) {

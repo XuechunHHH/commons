@@ -4,6 +4,7 @@
 
 import { z } from "zod";
 import { isWellFormedString } from "../canonical.js";
+import { sectionKey } from "../workitems/view.js";
 
 /** The longest template JSON `parseTemplateJson` reads, in UTF-16 code units. */
 export const MAX_TEMPLATE_LENGTH = 100_000;
@@ -126,7 +127,9 @@ const templateSchema = z
   .superRefine((template, context) => {
     const sections = new Set<string>();
     template.workItemSections.forEach((section, index) => {
-      const key = section.toLowerCase();
+      // The same key export and import use, so two names that differ in
+      // case or spacing are one section.
+      const key = sectionKey(section);
       if (sections.has(key)) {
         context.addIssue({
           code: "custom",

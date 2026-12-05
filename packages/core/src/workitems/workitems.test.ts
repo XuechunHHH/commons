@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { STORE_BUILDS } from "../test-support.js";
+import { HybridClock } from "../clock.js";
+import { STORE_BUILDS, TEST_CREATOR, TEST_EPOCH_MS } from "../test-support.js";
 import { CloseWorkItemError, closeWorkItem, openTasks } from "./close.js";
+import { draftEvent } from "./draft.js";
 import { buildSummary, summaryStaleness } from "./summary.js";
 import { openTestProject, type TestProject } from "./test-support.js";
 import { sectionsOf } from "./view.js";
@@ -167,6 +169,32 @@ describe("current-state summaries", () => {
     expect(summary.facts).toEqual([latest]);
     expect(summary.text).toContain("New design");
     expect(summary.text).not.toContain("Old design");
+  });
+
+  it("orders facts of one millisecond by their clock, not by their IDs", async () => {
+    const project = await openTestProject();
+    const workItem = await project.write("WorkItemOpened", { title: "Invoices" });
+    const writer = {
+      ...project.writer,
+      clock: new HybridClock(TEST_CREATOR, { wallClock: () => TEST_EPOCH_MS + 100 }),
+    };
+    const texts = ["first", "second", "third", "fourth", "fifth"];
+    const events = [];
+    for (const text of texts) {
+      events.push(
+        (
+          await draftEvent(writer, "FactAdded", {
+            text,
+            sources: SOURCE,
+            workItem,
+            section: "Design",
+          })
+        ).event,
+      );
+    }
+    await project.applyAll(events);
+    const sections = sectionsOf(await project.view(), workItem);
+    expect(sections.map((entry) => entry.fact.text)).toEqual(["fifth"]);
   });
 
   it("flags a summary whose decision was superseded", async () => {

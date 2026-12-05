@@ -302,7 +302,14 @@ export class EventIntake {
         project: options.project,
         projectKeyFor: this.#projectKeyFor,
         isAuthorDevice: async (author, device, epoch) => {
-          const kind = await this.#authorize(author, device, epoch);
+          let kind = await this.#authorize(author, device, epoch);
+          // A spent invite no longer authorizes, but another spend of it, in
+          // the same epoch, may be the lowest event ID: take it in as an
+          // invite spend, so the graph can pick the winner. `isMemberAdded`
+          // still requires a MemberAdded that names this invite.
+          if (kind === false && this.#ledger.spentIn(device) === epoch) {
+            kind = "invite";
+          }
           unknownSigner = kind === false;
           return kind;
         },
@@ -359,7 +366,7 @@ export class EventIntake {
       return { eventId: id, status: "refused", reason: "names an invite that did not sign it" };
     }
     if (via === "invite") {
-      const spend = this.#ledger.record(envelope.device, id);
+      const spend = this.#ledger.record(envelope.device, id, envelope.epoch);
       // The graph counts only the lowest event ID that spent the invite,
       // whatever the order events arrive in, so a loser is applied too: every
       // peer then holds the same events and the same members. Membership

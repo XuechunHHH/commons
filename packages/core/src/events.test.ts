@@ -129,6 +129,41 @@ describe("parseEvent", () => {
     expect(events.map((event) => event.kind)).toEqual([...EVENT_KINDS]);
   });
 
+  it("refuses an event nested deeper than crypto opens, before anything recursive reads it", () => {
+    let deep: unknown = "x";
+    for (let i = 0; i < 40; i++) {
+      deep = { deeper: deep };
+    }
+    const rotation = (inner: unknown) =>
+      withBody(
+        makeEvent("KeyRotated", {
+          epoch: 1,
+          keyId: KEY_ID,
+          rotation: { epoch: 1, keyId: KEY_ID },
+          manifest: { epoch: 1, keyId: KEY_ID },
+        }),
+        {
+          epoch: 1,
+          keyId: KEY_ID,
+          rotation: { epoch: 1, keyId: KEY_ID, inner },
+          manifest: { epoch: 1, keyId: KEY_ID },
+        },
+      );
+    expect(() => parseEvent(rotation(deep))).toThrow(/nests deeper than 32 levels/);
+    // Even a value far too deep for a recursive walker is refused, not a stack overflow.
+    let abyss: unknown = 0;
+    for (let i = 0; i < 100_000; i++) {
+      abyss = [abyss];
+    }
+    expect(() => parseEvent(rotation(abyss))).toThrow(/nests deeper than 32 levels/);
+    // 31 levels in all still parse: the event, its body, the rotation, and 28 more.
+    let fits: unknown = "x";
+    for (let i = 0; i < 28; i++) {
+      fits = { deeper: fits };
+    }
+    expect(parseEvent(rotation(fits)).kind).toBe("KeyRotated");
+  });
+
   it("checks membership events: device keys, the adder, and the rotation's epoch and key ID", () => {
     const added = makeEvent("MemberAdded", { member: "bob", name: "Bob", device: DEVICE });
     expect(parseEvent(added).body).toEqual({ member: "bob", name: "Bob", device: DEVICE });

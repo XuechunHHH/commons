@@ -2,6 +2,7 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { TASK_STATUSES, type TaskStatus } from "../events.js";
 import { FEATURE_WORK_TEMPLATE, RESEARCH_TEMPLATE, SIMPLE_TEMPLATE } from "../templates/builtin.js";
+import { parseTemplate } from "../templates/template.js";
 import { closeWorkItem } from "../workitems/close.js";
 import { openTestProject, TEST_SOURCE, type TestProject } from "../workitems/test-support.js";
 import { exportProject, exportWorkItem } from "./export.js";
@@ -564,6 +565,33 @@ describe("markdown import", () => {
     const exported = exportWorkItem(after, workItem, FEATURE_WORK_TEMPLATE).text;
     expect(exported.match(/^## Requirements$/gm)).toHaveLength(1);
     expect(exported).not.toContain("## requirements");
+  });
+
+  it("never writes a retracted section's text again", async () => {
+    const { project, workItem, risks } = await billingProject();
+    const file = exportWorkItem(await project.view(), workItem, FEATURE_WORK_TEMPLATE).text;
+    await project.write("Retracted", { target: risks, targetKind: "FactAdded", reason: "secret" });
+    const result = await importWorkItem(file, await project.view(), project.writer, TEST_SOURCE);
+    expect(result.events).toEqual([]);
+    expect(result.warnings.map((warning) => warning.message)).toEqual([
+      "left out a section whose text was retracted",
+    ]);
+  });
+
+  it("round trips a template whose section names differ only in spacing", async () => {
+    const project = await openTestProject();
+    const workItem = await project.write("WorkItemOpened", { title: "W" });
+    await section(project, workItem, "Open questions", "Q1");
+    // The template schema refuses such a template; export still writes each section once.
+    const template = {
+      ...FEATURE_WORK_TEMPLATE,
+      workItemSections: ["Open questions", "Open  questions"],
+    };
+    expect(() => parseTemplate(template)).toThrow(/each section name must be different/);
+    const view = await project.view();
+    const file = exportWorkItem(view, workItem, template).text;
+    expect(file.match(/^## Open/gm)).toHaveLength(1);
+    expect((await importWorkItem(file, view, project.writer, TEST_SOURCE)).events).toEqual([]);
   });
 
   it("refuses files it cannot read, naming the line", async () => {

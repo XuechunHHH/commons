@@ -204,6 +204,13 @@ async function importSections(
     sectionsOf(view, workItem).map(({ heading, fact }) => [sectionKey(heading), { heading, fact }]),
   );
   for (const section of parsed.sections) {
+    if (section.fact !== null && view.retracted.has(section.fact)) {
+      warnings.push({
+        line: section.line,
+        message: "left out a section whose text was retracted",
+      });
+      continue;
+    }
     const existing = current.get(sectionKey(section.heading));
     const fact = existing?.fact;
     if (section.text === "") {

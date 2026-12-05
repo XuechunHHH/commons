@@ -59,7 +59,11 @@ export function exportWorkItem(view: ProjectView, id: string, template: Template
   }
   const warnings: string[] = [];
   const sections = sectionsOf(view, id);
-  const headings = [...template.workItemSections];
+  // A template's own names are one section each when they share a key.
+  const headings = template.workItemSections.filter(
+    (heading, index, all) =>
+      all.findIndex((other) => sectionKey(other) === sectionKey(heading)) === index,
+  );
   if (!headings.some(isDecisionsHeading)) {
     headings.push(DECISIONS_SECTION);
   }

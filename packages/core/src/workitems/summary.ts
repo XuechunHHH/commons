@@ -5,6 +5,7 @@
 // contradicted, or retracted since.
 
 import { compareCodeUnits } from "../canonical.js";
+import { compareEventOrder } from "../events.js";
 import type { DecisionView, FactView } from "../projector.js";
 import { isoDate, oneLine } from "./text.js";
 import { decisionsOf, memberName, type ProjectView, sectionsOf } from "./view.js";
@@ -47,9 +48,7 @@ export function buildSummary(view: ProjectView): Summary {
     .filter((workItem) => workItem.status === "closed")
     .sort((a, b) => (a.closed ?? 0) - (b.closed ?? 0) || compareCodeUnits(a.id, b.id));
   const closedIds = new Set(closed.map((workItem) => workItem.id));
-  const current = view.decisions
-    .filter((decision) => decision.current)
-    .sort((a, b) => a.at - b.at || compareCodeUnits(a.id, b.id));
+  const current = view.decisions.filter((decision) => decision.current).sort(compareEventOrder);
   const taskWorkItem = new Map(view.tasks.map((task) => [task.id, task.workItem]));
   const factsById = new Map(view.facts.map((fact) => [fact.id, fact]));
   const stated = new Set<string>();
@@ -97,7 +96,7 @@ export function buildSummary(view: ProjectView): Summary {
   const factLines = facts
     .map((id) => factsById.get(id))
     .filter((fact): fact is FactView => fact !== undefined)
-    .sort((a, b) => a.at - b.at || compareCodeUnits(a.id, b.id))
+    .sort(compareEventOrder)
     .map((fact) => `- ${oneLine(fact.text)}${fact.estimate ? " (estimate)" : ""}`);
   if (factLines.length > 0) {
     lines.push("", "## Facts", "", ...factLines);

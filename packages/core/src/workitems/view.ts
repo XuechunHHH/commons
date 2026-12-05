@@ -2,7 +2,7 @@
 // Work items, summaries, the markdown files, and the all-projects page are
 // pure functions of this.
 
-import { compareCodeUnits } from "../canonical.js";
+import { compareEventOrder } from "../events.js";
 import type {
   Contradiction,
   DecisionView,
@@ -65,9 +65,7 @@ export function findWorkItem(view: ProjectView, id: string): WorkItemView | unde
 
 /** The tasks a work item holds now, after every move, in the order they were created. */
 export function tasksOf(view: Pick<ProjectView, "tasks">, workItem: string): TaskView[] {
-  return view.tasks
-    .filter((task) => task.workItem === workItem)
-    .sort((a, b) => a.at - b.at || compareCodeUnits(a.id, b.id));
+  return view.tasks.filter((task) => task.workItem === workItem).sort(compareEventOrder);
 }
 
 /** The decisions made in a work item, oldest first. */
@@ -77,7 +75,7 @@ export function decisionsOf(
 ): DecisionView[] {
   return view.decisions
     .filter((decision) => decision.workItem === workItem)
-    .sort((a, b) => a.at - b.at || compareCodeUnits(a.id, b.id));
+    .sort(compareEventOrder);
 }
 
 /** A section fact's work item and heading, or undefined if the fact is not a section. */
@@ -109,7 +107,8 @@ export function sectionsOf(
 ): { heading: string; fact: FactView }[] {
   const facts = view.facts
     .filter((fact) => sectionOf(fact)?.workItem === workItem)
-    .sort((a, b) => a.at - b.at || compareCodeUnits(a.id, b.id));
+    // By clock, not by millisecond: two facts of one millisecond differ in the counter.
+    .sort(compareEventOrder);
   const sections = new Map<string, FactView>();
   // A Map keeps each key where it was first set, so sections stay in the
   // order they first appeared while the latest fact replaces the value.

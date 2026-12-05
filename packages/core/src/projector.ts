@@ -44,6 +44,7 @@ export const GRAPH_LABELS = {
   nameClaim: "NameClaim",
   deviceClaim: "DeviceClaim",
   inviteSpend: "InviteSpend",
+  removalClaim: "RemovalClaim",
 } as const;
 
 /** Relationship types the Projector writes. */
@@ -134,15 +135,17 @@ const INDEXES = [
   [L.deviceClaim, "device"],
   [L.inviteSpend, "id"],
   [L.inviteSpend, "invite"],
+  [L.removalClaim, "id"],
 ] as const;
 
 /**
  * The version of the graph this code builds from events. `Projector.open`
  * rebuilds a store whose graph an older version built, so every store holds
  * what this code would build. Version 2 added the membership claims
- * (NameClaim, DeviceClaim, InviteSpend) that make invite spends order-free.
+ * (NameClaim, DeviceClaim, InviteSpend) that make invite spends order-free;
+ * version 3 added RemovalClaim and each epoch's admins.
  */
-export const GRAPH_VERSION = 2;
+export const GRAPH_VERSION = 3;
 
 /**
  * A Cypher condition that is true when the node `alias` is visible: its own
@@ -240,6 +243,8 @@ export type FactView = {
   workItem: string | null;
   /** The work item section it is, such as "Requirements", read the same way. */
   section: string | null;
+  /** The clock of its event, to order facts written in one millisecond. */
+  hlc: string;
 };
 
 /** A visible decision. */
@@ -256,6 +261,8 @@ export type DecisionView = {
   /** The visible facts it is based on, sorted. */
   basedOn: string[];
   source: SourceView | null;
+  /** The clock of its event. */
+  hlc: string;
 };
 
 /** A visible task. */
@@ -268,6 +275,8 @@ export type TaskView = {
   workItem: string | null;
   /** When it was created, in epoch milliseconds. */
   at: number;
+  /** The clock of its TaskCreated, to order tasks created in one millisecond. */
+  hlc: string;
   /** The event that set its status: its TaskCreated, or the winning TaskStatusChanged. */
   statusEvent: string;
   /** The event that set its title: its TaskCreated, or the winning TaskRenamed. */
@@ -617,7 +626,7 @@ export class Projector {
     const rows = await this.#store.run(
       `MATCH (f:${L.fact}) WHERE ${visibleNode("f")} ` +
         "RETURN f.id AS id, f.text AS text, f.author AS author, f.agent AS agent, f.at AS at, " +
-        "f.scope AS scope, f.estimate AS estimate, f.section AS section, " +
+        "f.scope AS scope, f.estimate AS estimate, f.section AS section, f.hlc AS hlc, " +
         `[(f)-[:${R.sourcedFrom}]->(s:${L.source}) | {kind: s.kind, ref: s.ref}] AS sources, ` +
         `[(f)-[:${R.about}]->(e:${L.entity}) | e.name] AS about, ` +
         `[(f)-[:${R.learnedWhile}]->(t:${L.task}) | t.id] AS tasks, ` +
@@ -642,6 +651,7 @@ export class Projector {
           about,
           task: nullableString(strings(row.tasks)[0]),
           contradicts: strings(row.contradicts).sort(compareCodeUnits),
+          hlc: String(row.hlc),
           workItem: workItem ?? (legacySection === null ? null : legacyWorkItem),
           section:
             workItem === null
@@ -659,6 +669,7 @@ export class Projector {
     const rows = await this.#store.run(
       `MATCH (d:${L.decision}) WHERE ${visibleNode("d")} ` +
         "RETURN d.id AS id, d.choice AS choice, d.reason AS reason, d.author AS author, d.at AS at, " +
+        "d.hlc AS hlc, " +
         `[(d)-[:${R.supersedes}]->(old:${L.decision}) WHERE ${visibleNode("old")} | old.id] AS supersedes, ` +
         `${NOT_SUPERSEDED("d")} AS current, ` +
         `[(w:${L.workItem})-[:${R.decided}]->(d) WHERE ${visibleNode("w")} | w.id] AS workItems, ` +
@@ -677,6 +688,7 @@ export class Projector {
         workItem: nullableString(strings(row.workItems).sort(compareCodeUnits)[0]),
         basedOn: strings(row.basedOn).sort(compareCodeUnits),
         source: sourcesOf(row.sources)[0] ?? null,
+        hlc: String(row.hlc),
       }))
       .sort((a, b) => compareCodeUnits(a.id, b.id));
   }
@@ -686,7 +698,7 @@ export class Projector {
     const rows = await this.#store.run(
       `MATCH (t:${L.task}) WHERE ${visibleNode("t")} ` +
         "RETURN t.id AS id, t.title AS title, t.status AS status, t.statusNote AS statusNote, " +
-        "t.author AS author, t.at AS at, t.statusEvent AS statusEvent, " +
+        "t.author AS author, t.at AS at, t.hlc AS hlc, t.statusEvent AS statusEvent, " +
         "coalesce(t.titleEvent, t.id) AS titleEvent, " +
         `[(w:${L.workItem})-[:${R.has}]->(t) WHERE ${visibleNode("w")} | w.id] AS workItems, ` +
         `[(t)-[:${R.sourcedFrom}]->(s:${L.source}) | {kind: s.kind, ref: s.ref}] AS sources`,
@@ -700,6 +712,7 @@ export class Projector {
         author: String(row.author),
         workItem: nullableString(strings(row.workItems)[0]),
         at: Number(row.at),
+        hlc: String(row.hlc),
         statusEvent: String(row.statusEvent),
         titleEvent: String(row.titleEvent),
         source: sourcesOf(row.sources)[0] ?? null,
@@ -1017,6 +1030,7 @@ async function memberAdded(run: GraphRun, event: EventOf<"MemberAdded">, base: B
   for (const key of devices) {
     await placeDevice(run, key);
   }
+  await placeRemovals(run);
 }
 
 // A member's name is the counting name claim with the latest clock, ties
@@ -1100,48 +1114,125 @@ async function deviceAdded(
 ) {
   await recordDeviceClaim(run, project, member, device, base, null);
   await placeDevice(run, device.sign);
+  await placeRemovals(run);
 }
 
-// Records a removal claim for one (member, device) pair, by the member or the
-// project creator, keeping the earliest epoch. A removal counts only where
-// its member is the device's member, so naming another member's device has
-// no effect: read it as `MATCH (d:Device), (r:DeviceRemoval) WHERE
-// r.device = d.key AND r.member = d.member`. LLD-05's MembershipLog applies
-// its own, stricter rules (an admin of the epoch, sealed in that epoch).
+// Records a removal claim. Which claims count is recomputed by
+// `placeRemovals` whenever membership changes, because whether the author
+// was an admin can depend on a KeyRotated or a device claim that arrives
+// later.
 async function deviceRemoved(run: GraphRun, event: EventOf<"DeviceRemoved">, base: Base) {
   await run(
-    `MERGE (r:${L.deviceRemoval} {id: $member + ':' + $device}) WITH r ` +
-      "WHERE ($author = $member OR $author = $creator) " +
-      "AND (r.fromEpoch IS NULL OR $fromEpoch < r.fromEpoch) " +
-      "SET r.member = $member, r.device = $device, r.fromEpoch = $fromEpoch",
+    `MERGE (c:${L.removalClaim} {id: $id}) ` +
+      "SET c.member = $member, c.device = $device, c.fromEpoch = $fromEpoch, c.author = $author",
     {
-      ...base,
+      id: base.id,
       member: event.body.member,
       device: event.body.device,
       fromEpoch: event.body.fromEpoch,
+      author: base.author,
     },
   );
+  await placeRemovals(run);
+}
+
+/**
+ * One `DeviceRemoval {member, device, fromEpoch}` per (member, device) pair
+ * that a counting claim removes, with the earliest epoch. A claim counts
+ * when its author is the member, or an admin of the manifest for
+ * `fromEpoch`, as LLD-05's MembershipLog requires.
+ *
+ * The Projector reads an epoch's admins from the KeyRotated events of that
+ * epoch: a member is an admin when a device the graph gives them is in the
+ * `admins` of every KeyRotated manifest claimed for the epoch. `fromEpoch`
+ * is at least 1, so the genesis manifest (epoch 0, which is no event) never
+ * decides. What the Projector cannot check, because it sees events and not
+ * their envelopes: which device signed the removal, and that it was sealed
+ * in `fromEpoch`. The MembershipLog checks those before a removal stops a
+ * device from signing; the graph only records which claims an author was
+ * allowed to make.
+ *
+ * A removal counts only where its member is the device's member, so naming
+ * another member's device has no effect: read it as `MATCH (d:Device),
+ * (r:DeviceRemoval) WHERE r.device = d.key AND r.member = d.member`.
+ */
+async function placeRemovals(run: GraphRun): Promise<void> {
+  const claims = await run(
+    `MATCH (c:${L.removalClaim}) ` +
+      "RETURN c.member AS member, c.device AS device, c.fromEpoch AS fromEpoch, c.author AS author",
+  );
+  const placed = await run(`MATCH (r:${L.deviceRemoval}) RETURN r.id AS id`);
+  if (claims.length === 0 && placed.length === 0) {
+    return;
+  }
+  const epochs = await run(`MATCH (k:${L.keyEpoch}) RETURN k.epoch AS epoch, k.admins AS admins`);
+  const devices = await run(
+    `MATCH (d:${L.device}) WHERE d.member IS NOT NULL RETURN d.key AS key, d.member AS member`,
+  );
+  const memberOf = new Map(devices.map((row) => [String(row.key), String(row.member)]));
+  const adminSets = new Map<number, Set<string>[]>();
+  for (const row of epochs) {
+    const epoch = Number(row.epoch);
+    const admins = Array.isArray(row.admins) ? row.admins.map(String) : [];
+    adminSets.set(epoch, [...(adminSets.get(epoch) ?? []), new Set(admins)]);
+  }
+  const isAdmin = (member: string, epoch: number): boolean => {
+    const sets = adminSets.get(epoch) ?? [];
+    return (
+      sets.length > 0 &&
+      sets.every((admins) => [...admins].some((device) => memberOf.get(device) === member))
+    );
+  };
+  const earliest = new Map<string, { member: string; device: string; fromEpoch: number }>();
+  for (const row of claims) {
+    const member = String(row.member);
+    const device = String(row.device);
+    const fromEpoch = Number(row.fromEpoch);
+    const author = String(row.author);
+    if (author !== member && !isAdmin(author, fromEpoch)) {
+      continue;
+    }
+    const key = `${member}:${device}`;
+    const known = earliest.get(key);
+    if (known === undefined || fromEpoch < known.fromEpoch) {
+      earliest.set(key, { member, device, fromEpoch });
+    }
+  }
+  // Removal nodes are derived, like the claims' winners: rewrite them all.
+  await run(`MATCH (r:${L.deviceRemoval}) DELETE r`);
+  for (const [id, removal] of earliest) {
+    await run(
+      `CREATE (:${L.deviceRemoval} {id: $id, member: $member, device: $device, fromEpoch: $fromEpoch})`,
+      { id, ...removal },
+    );
+  }
 }
 
 // One node per (key ID, epoch) a KeyRotated claims, with the rotation's
-// signer. The Projector does not verify rotations; crypto's MembershipLog
-// decides which one counts. The earliest claim sets the author, time, and
-// signer, so the result does not depend on event order.
+// signer and its manifest's admins. The Projector does not verify rotations;
+// crypto's MembershipLog decides which one counts. The earliest claim sets
+// the author, time, signer, and admins, so the result does not depend on
+// event order.
 async function keyRotated(run: GraphRun, event: EventOf<"KeyRotated">, base: Base) {
   const signer = event.body.rotation.signer;
+  const admins = event.body.manifest.admins;
   await run(
     `MERGE (k:${L.keyEpoch} {id: $keyEpochId}) WITH k ` +
       `WHERE ${EARLIEST_WINS("k", "claim")} ` +
       "SET k.keyId = $keyId, k.epoch = $epoch, k.at = $at, k.author = $author, " +
-      "k.signer = $signer, k.claimHlc = $hlc, k.claimEvent = $id",
+      "k.signer = $signer, k.admins = $admins, k.claimHlc = $hlc, k.claimEvent = $id",
     {
       ...base,
       keyEpochId: `${event.body.keyId}/${event.body.epoch}`,
       keyId: event.body.keyId,
       epoch: event.body.epoch,
       signer: typeof signer === "string" ? signer : null,
+      admins: Array.isArray(admins)
+        ? admins.filter((admin): admin is string => typeof admin === "string")
+        : [],
     },
   );
+  await placeRemovals(run);
 }
 
 // Links a node to its sources with SOURCED_FROM.
@@ -1191,7 +1282,7 @@ async function templateChosen(run: GraphRun, event: EventOf<"TemplateChosen">, b
 async function factAdded(run: GraphRun, event: EventOf<"FactAdded">, base: Base) {
   const { body } = event;
   await run(
-    `MERGE (f:${L.fact} {id: $id}) SET f.text = $text, f.at = $at, f.author = $author, ` +
+    `MERGE (f:${L.fact} {id: $id}) SET f.text = $text, f.at = $at, f.hlc = $hlc, f.author = $author, ` +
       "f.agent = $agent, f.scope = $scope, f.estimate = $estimate " +
       AUTHORED_BY("f"),
     {
@@ -1237,7 +1328,8 @@ async function decisionMade(run: GraphRun, event: EventOf<"DecisionMade">, base:
   const { body } = event;
   await run(
     `MERGE (d:${L.decision} {id: $id}) ` +
-      "SET d.choice = $choice, d.reason = $reason, d.at = $at, d.author = $author, d.agent = $agent " +
+      "SET d.choice = $choice, d.reason = $reason, d.at = $at, d.hlc = $hlc, d.author = $author, " +
+      "d.agent = $agent " +
       AUTHORED_BY("d"),
     { ...base, choice: body.choice, reason: body.reason },
   );
@@ -1347,7 +1439,7 @@ async function placeTask(run: GraphRun, task: string): Promise<void> {
 
 async function taskCreated(run: GraphRun, event: EventOf<"TaskCreated">, base: Base) {
   await run(
-    `MERGE (t:${L.task} {id: $id}) SET t.at = $at, t.author = $author, ` +
+    `MERGE (t:${L.task} {id: $id}) SET t.at = $at, t.hlc = $hlc, t.author = $author, ` +
       "t.agent = $agent, t.origin = $origin " +
       AUTHORED_BY("t"),
     { ...base, origin: event.body.workItem ?? null },

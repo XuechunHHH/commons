@@ -9,6 +9,7 @@ import {
   isWellFormedString,
 } from "./canonical.js";
 import { compareHlc, HLC_PATTERN, parseHlc } from "./clock.js";
+import { MAX_JSON_DEPTH } from "./crypto/bytes.js";
 import { sha256Hex } from "./hash.js";
 import {
   AGENT_ID_PATTERN,
@@ -463,6 +464,14 @@ function issuesOf(error: ZodError): EventIssue[] {
  * The event is returned unchanged.
  */
 export function readEvent(input: unknown): ReadEvent {
+  // Before anything recursive (zod, canonical JSON) walks it, so a deep value
+  // cannot overflow the stack, and no event deeper than crypto opens is
+  // ever sealed.
+  if (nestsDeeperThan(input, MAX_JSON_DEPTH)) {
+    throw new EventValidationError([
+      { path: "", message: `the event nests deeper than ${MAX_JSON_DEPTH} levels` },
+    ]);
+  }
   const envelope = envelopeSchema.safeParse(input);
   if (!envelope.success) {
     throw new EventValidationError(issuesOf(envelope.error));
@@ -496,6 +505,32 @@ export function parseEvent(input: unknown): Event {
     throw new EventValidationError([{ path: "", message: read.reason }]);
   }
   return read.event;
+}
+
+// Whether a value nests objects and arrays more than `max` levels deep, the
+// way JSON text counts brackets. One pass with a stack, no recursion, and each
+// object is walked again only from a deeper level, so shared references
+// cannot make it slow.
+function nestsDeeperThan(value: unknown, max: number): boolean {
+  const deepestSeen = new Map<object, number>();
+  const stack: [unknown, number][] = [[value, 1]];
+  while (stack.length > 0) {
+    const [item, depth] = stack.pop() as [unknown, number];
+    if (typeof item !== "object" || item === null) {
+      continue;
+    }
+    if (depth > max) {
+      return true;
+    }
+    if ((deepestSeen.get(item) ?? 0) >= depth) {
+      continue;
+    }
+    deepestSeen.set(item, depth);
+    for (const child of Array.isArray(item) ? item : Object.values(item)) {
+      stack.push([child, depth + 1]);
+    }
+  }
+  return false;
 }
 
 function checkLength(event: UnknownEvent): void {

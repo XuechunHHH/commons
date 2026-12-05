@@ -95,25 +95,39 @@ describe.each(STORE_BUILDS)("Projector on the $name build", ({ open }) => {
     expect(await devices(backward.store)).toEqual(expected);
   });
 
-  it("keeps the earliest removal per member and device, by the member or the creator", async () => {
+  it("keeps the earliest removal per member and device, by the member or an admin of its epoch", async () => {
     const phone = await generateDeviceKeys();
     const phoneProof = await proveDeviceKeys(TEST_PROJECT, "bob", phone);
+    const anaLaptop = await proveDeviceKeys(TEST_PROJECT, TEST_CREATOR, await generateDeviceKeys());
     const removed = (store: GraphStore) =>
       store.run(
         "MATCH (d:Device), (r:DeviceRemoval) WHERE r.device = d.key AND r.member = d.member " +
           "RETURN d.key AS key, r.fromEpoch AS epoch",
       );
-    const events = [
+    const rotation = (epoch: number, admins: string[]) =>
+      makeEvent(
+        "KeyRotated",
+        {
+          epoch,
+          keyId: KEY_ID,
+          rotation: { epoch, keyId: KEY_ID, signer: SIGN_KEY },
+          manifest: { epoch, keyId: KEY_ID, admins },
+        },
+        { ms: TEST_EPOCH_MS + epoch },
+      );
+    const base = [
       makeEvent(
         "MemberAdded",
         { member: "bob", name: "Bob", device: phoneProof },
         { author: "bob" },
       ),
+      makeEvent("MemberAdded", { member: TEST_CREATOR, name: "Ana", device: anaLaptop }),
       makeEvent(
         "DeviceRemoved",
         { member: "bob", device: phoneProof.sign, fromEpoch: 3 },
         { author: "bob" },
       ),
+      // The creator is no admin of epoch 2 until a KeyRotated says so.
       makeEvent("DeviceRemoved", { member: "bob", device: phoneProof.sign, fromEpoch: 2 }),
       // An outsider's removal is ignored, and a removal that names the device
       // under another member counts for nothing.
@@ -127,13 +141,22 @@ describe.each(STORE_BUILDS)("Projector on the $name build", ({ open }) => {
         { member: "mallory", device: phoneProof.sign, fromEpoch: 1 },
         { author: "mallory" },
       ),
+      // An epoch-1 manifest that lists no device of the creator as admin.
+      rotation(1, [phoneProof.sign]),
     ];
+    const before = await setup(open);
+    await before.projector.apply(base);
+    expect(await removed(before.store)).toEqual([{ key: phoneProof.sign, epoch: 3 }]);
+    const events = [...base, rotation(2, [anaLaptop.sign])];
     const forward = await setup(open);
     await forward.projector.apply(events);
     const backward = await setup(open);
-    await backward.projector.apply([...events].reverse());
+    for (const event of [...events].reverse()) {
+      await backward.projector.apply(event);
+    }
     expect(await removed(forward.store)).toEqual([{ key: phoneProof.sign, epoch: 2 }]);
     expect(await removed(backward.store)).toEqual([{ key: phoneProof.sign, epoch: 2 }]);
+    expect(await backward.projector.dump()).toBe(await forward.projector.dump());
   });
 
   it("records each claimed rotation by key ID and epoch, the same in either order", async () => {
@@ -250,6 +273,7 @@ describe.each(STORE_BUILDS)("Projector on the $name build", ({ open }) => {
       contradicts: [other.id],
       workItem: null,
       section: null,
+      hlc: fact.event.hlc,
     });
     expect(facts.find((view) => view.id === other.id)).toMatchObject({
       scope: "private",
@@ -304,6 +328,7 @@ describe.each(STORE_BUILDS)("Projector on the $name build", ({ open }) => {
       workItem: work.id,
       basedOn: [fact.id],
       source: null,
+      hlc: next.event.hlc,
     });
     expect(decisions.find((view) => view.id === old.id)?.current).toBe(false);
   });
