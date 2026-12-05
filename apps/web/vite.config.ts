@@ -1,6 +1,5 @@
 import react from "@vitejs/plugin-react";
 import { defaultClientConditions, defineConfig, type Plugin } from "vite";
-import { ASSISTANT_API_ORIGINS } from "./src/shared/assistant";
 import { licenses } from "./vite-licenses";
 
 /**
@@ -10,9 +9,7 @@ import { licenses } from "./vite-licenses";
  * - `wasm-unsafe-eval` lets Relate and onnxruntime-web compile WebAssembly;
  *   it does not allow eval of JavaScript.
  * - `connect-src` adds `ws://127.0.0.1:*`, the Commons daemon's local live
- *   view (LLD-03), and the built-in assistant's two provider APIs (LLD-09),
- *   which get only the visitor's own key and requests. No other origin can
- *   be fetched.
+ *   view (LLD-03), and nothing else: no other origin can be fetched.
  * - `frame-ancestors 'none'` keeps other sites from framing the app. It works
  *   only as an HTTP header, which the preview server and `_headers` send.
  *
@@ -27,7 +24,7 @@ export const CONTENT_SECURITY_POLICY = [
   "style-src 'self'",
   "img-src 'self' data: blob:",
   "font-src 'self'",
-  `connect-src 'self' ws://127.0.0.1:* ${ASSISTANT_API_ORIGINS.join(" ")}`,
+  "connect-src 'self' ws://127.0.0.1:*",
   "object-src 'none'",
   "base-uri 'none'",
   "form-action 'none'",

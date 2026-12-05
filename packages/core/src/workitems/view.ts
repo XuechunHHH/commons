@@ -13,6 +13,7 @@ import type {
   TemplateChoiceView,
   WorkItemView,
 } from "../projector.js";
+import { oneLine } from "./text.js";
 
 /** One project's work. */
 export type ProjectView = {
@@ -113,7 +114,7 @@ export function sectionOf(fact: FactView): { workItem: string; heading: string }
  * `## open questions` are one section.
  */
 export function sectionKey(heading: string): string {
-  return heading.replace(/\s+/g, " ").trim().toLowerCase();
+  return oneLine(heading).toLowerCase();
 }
 
 /**
@@ -138,7 +139,7 @@ export function sectionsOf(
     sections.set(sectionKey(fact.section ?? ""), fact);
   }
   return [...sections.values()].map((fact) => ({
-    heading: (fact.section ?? "").replace(/\s+/g, " ").trim(),
+    heading: oneLine(fact.section ?? ""),
     fact,
   }));
 }

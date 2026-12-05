@@ -9,7 +9,6 @@ import { fileURLToPath } from "node:url";
 import { type GraphStore, InMemorySecretStore, relateWasmStore } from "@commons/core";
 import { initSync, RelateDb } from "@relate/relate-wasm";
 import type { Notice } from "../shared/protocol";
-import type { AssistantDeps } from "./assistant/sessions";
 import { EMBEDDING_DIMENSIONS, type Embedder } from "./embedder";
 import { plainProjectFile } from "./projectFile";
 import { memoryRegistry, type RegistryStorage } from "./registry";
@@ -78,7 +77,6 @@ export async function startTestService(
     stores?: Map<string, GraphStore>;
     registry?: RegistryStorage;
     secrets?: InMemorySecretStore;
-    assistant?: AssistantDeps;
     eventWindow?: number;
   } = {},
 ): Promise<TestService> {
@@ -113,12 +111,6 @@ export async function startTestService(
     sync: unavailableSync,
     invites: unavailableInvites,
     summaries: noSummaries,
-    // No test reaches a real provider: without a fake one, every call fails here.
-    assistant: options.assistant ?? {
-      fetch: async () => {
-        throw new TypeError("No provider in tests.");
-      },
-    },
     ...(options.eventWindow === undefined ? {} : { eventWindow: options.eventWindow }),
   };
   const service = await CommonsService.start(deps);

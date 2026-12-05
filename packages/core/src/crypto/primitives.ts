@@ -19,6 +19,7 @@ import {
   SYMMETRIC_KEY_BYTES,
 } from "./keys.js";
 import { getSodium } from "./sodium.js";
+import { isProjectSubkey, type ProjectSubkey } from "./subkeys.js";
 
 /** The sizes the primitives use, in bytes. */
 export const CRYPTO_SIZES = {
@@ -43,14 +44,20 @@ export interface CryptoPrimitives {
   /**
    * XChaCha20-Poly1305 with a fresh random nonce, associated data encoded
    * from `context` (`encodeFields(tag, fields)`). Returns nonce || ciphertext.
+   * `key` must be a subkey from `projectSubkey`, never a project key itself:
+   * anything else throws `CryptoFormatError`.
    */
-  seal(message: Uint8Array, context: SealContext, key: Uint8Array): Uint8Array;
+  seal(message: Uint8Array, context: SealContext, key: ProjectSubkey): Uint8Array;
   /** Opens what `seal` returned. Throws `CryptoVerifyError` on any mismatch. */
-  open(sealed: Uint8Array, context: SealContext, key: Uint8Array): Uint8Array;
-  /** Ed25519 over `message`. */
-  signDetached(message: Uint8Array, secretKey: Uint8Array): Uint8Array;
-  /** Whether `signature` is `publicKey`'s Ed25519 over `message`. False on bad lengths. */
-  verifyDetached(signature: Uint8Array, message: Uint8Array, publicKey: Uint8Array): boolean;
+  open(sealed: Uint8Array, context: SealContext, key: ProjectSubkey): Uint8Array;
+  /**
+   * Ed25519 over the BLAKE2b-256 digest of `encodeFields(tag, fields)`, so a
+   * signature made for one use, named by its tag, never verifies for
+   * another. Throws `CryptoFormatError` on a secret key of the wrong length.
+   */
+  signTagged(context: SealContext, secretKey: Uint8Array): Uint8Array;
+  /** Whether `signature` is `publicKey`'s `signTagged` over `context`. False on bad lengths. */
+  verifyTagged(signature: Uint8Array, context: SealContext, publicKey: Uint8Array): boolean;
   toBase64Url(bytes: Uint8Array): string;
   /** Throws `CryptoFormatError` on anything that is not unpadded base64url. */
   fromBase64Url(text: string): Uint8Array;
@@ -68,7 +75,14 @@ export function cryptoPrimitives(): Promise<CryptoPrimitives> {
       if (!(key instanceof Uint8Array) || key.length !== SYMMETRIC_KEY_BYTES) {
         throw new CryptoFormatError(`a key is ${SYMMETRIC_KEY_BYTES} bytes`);
       }
+      if (!isProjectSubkey(key)) {
+        throw new CryptoFormatError(
+          "seal and open take a subkey from projectSubkey, not a project key",
+        );
+      }
     };
+    const digest = (context: SealContext) =>
+      sodium.crypto_generichash(HASH_BYTES, encodeFields(context.tag, context.fields), null);
     const associatedData = (context: SealContext) => encodeFields(context.tag, context.fields);
     return {
       blake2b256: (bytes) => sodium.crypto_generichash(HASH_BYTES, bytes, null),
@@ -101,18 +115,23 @@ export function cryptoPrimitives(): Promise<CryptoPrimitives> {
           throw new CryptoVerifyError("sealed bytes do not open");
         }
       },
-      signDetached(message, secretKey) {
-        if (secretKey.length !== SIGN_SECRET_KEY_BYTES) {
+      signTagged(context, secretKey) {
+        if (!(secretKey instanceof Uint8Array) || secretKey.length !== SIGN_SECRET_KEY_BYTES) {
           throw new CryptoFormatError(`a signing secret key is ${SIGN_SECRET_KEY_BYTES} bytes`);
         }
-        return sodium.crypto_sign_detached(message, secretKey);
+        return sodium.crypto_sign_detached(digest(context), secretKey);
       },
-      verifyDetached(signature, message, publicKey) {
-        if (signature.length !== SIGNATURE_BYTES || publicKey.length !== SIGN_PUBLIC_KEY_BYTES) {
+      verifyTagged(signature, context, publicKey) {
+        if (
+          !(signature instanceof Uint8Array) ||
+          !(publicKey instanceof Uint8Array) ||
+          signature.length !== SIGNATURE_BYTES ||
+          publicKey.length !== SIGN_PUBLIC_KEY_BYTES
+        ) {
           return false;
         }
         try {
-          return sodium.crypto_sign_verify_detached(signature, message, publicKey);
+          return sodium.crypto_sign_verify_detached(signature, digest(context), publicKey);
         } catch {
           return false;
         }

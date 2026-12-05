@@ -27,8 +27,6 @@ export type RegistryData = {
   /** True once the sample project was created, so deleting it later won't bring it back. */
   sampleCreated: boolean;
   assistantProvider: AssistantProvider | null;
-  /** The assistant's model, or null (or absent, in older registries) for the provider's default. */
-  assistantModel?: string | null;
   projects: ProjectRecord[];
 };
 

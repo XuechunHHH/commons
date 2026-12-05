@@ -41,7 +41,7 @@ function Screens() {
           {route.tab === "work" ? <Work project={route.project} /> : null}
           {route.tab === "decisions" ? <Decisions project={route.project} /> : null}
           {route.tab === "time" ? <Time project={route.project} /> : null}
-          {route.tab === "agent" ? <Agent project={route.project} /> : null}
+          {route.tab === "agent" ? <Agent /> : null}
           {route.tab === "settings" ? <Settings project={route.project} /> : null}
         </ProjectLayout>
       );

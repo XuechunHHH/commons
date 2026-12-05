@@ -4,7 +4,13 @@
 // them), so without this any member could claim another member's device.
 
 import { blake2b256, encodeFields, fromBase64Url, toBase64Url } from "./bytes.js";
-import { type DeviceKeys, deviceIdOf, SIGN_PUBLIC_KEY_BYTES, SIGNATURE_BYTES } from "./keys.js";
+import {
+  checkSigningKeyLengths,
+  type DeviceKeys,
+  deviceIdOf,
+  SIGN_PUBLIC_KEY_BYTES,
+  SIGNATURE_BYTES,
+} from "./keys.js";
 import { getSodium } from "./sodium.js";
 
 const DEVICE_PROOF_TAG = "commons/device-proof/v1";
@@ -23,6 +29,7 @@ export async function proveDeviceKeys(
   member: string,
   keys: DeviceKeys,
 ): Promise<ProvenDeviceKeys> {
+  checkSigningKeyLengths(keys.sign, "device");
   const sodium = await getSodium();
   const sign = await deviceIdOf(keys.sign.publicKey);
   const box = await toBase64Url(keys.box.publicKey);
