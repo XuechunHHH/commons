@@ -38,6 +38,8 @@ export type MemoryAction = {
   id: string;
   text: string;
   link: { kind: "decision" | "task" | "fact"; title: string } | null;
+  /** What the action did, so the share digest can be checked against the rows. */
+  effect: "claimed" | "released" | "handedOff" | "learned" | "decided" | "finished";
 };
 
 /** An ACP permission option. */
@@ -125,6 +127,13 @@ export function reduceSession(state: SessionState, update: SessionUpdate): Sessi
   }
 }
 
+/** What the memory rows add up to: the digest a session should offer to share. */
+export function digestOf(state: SessionState): ShareDigest {
+  const count = (effect: MemoryAction["effect"]) =>
+    state.items.filter((item) => item.kind === "memory" && item.action.effect === effect).length;
+  return { learned: count("learned"), decided: count("decided"), finished: count("finished") };
+}
+
 /** Records the person's answer to a permission card. */
 export function answerPermission(
   state: SessionState,
@@ -195,6 +204,7 @@ export const EXAMPLE_SCRIPT: Scripted[] = [
         id: "m1",
         text: "Claimed Webhook retries, until 3 PM",
         link: { kind: "task", title: "Webhook retries" },
+        effect: "claimed",
       },
     },
   },
@@ -250,6 +260,31 @@ export const EXAMPLE_SCRIPT: Scripted[] = [
         id: "m2",
         text: "Recorded a fact: our handler timed out on 2% of invoice.paid events",
         link: { kind: "fact", title: "Webhook timeouts" },
+        effect: "learned",
+      },
+    },
+  },
+  {
+    delayMs: 250,
+    update: {
+      kind: "memory",
+      action: {
+        id: "m2b",
+        text: "Recorded a fact: Stripe retries a failed webhook for up to 3 days",
+        link: { kind: "fact", title: "Stripe retries" },
+        effect: "learned",
+      },
+    },
+  },
+  {
+    delayMs: 250,
+    update: {
+      kind: "memory",
+      action: {
+        id: "m2c",
+        text: "Recorded a fact: every webhook event has an id that marks a duplicate",
+        link: { kind: "fact", title: "Webhook event ids" },
+        effect: "learned",
       },
     },
   },
@@ -318,6 +353,19 @@ export const EXAMPLE_SCRIPT: Scripted[] = [
         id: "m3",
         text: "Recorded a decision: acknowledge webhooks at once, then process them from a queue",
         link: { kind: "decision", title: "Acknowledge webhooks at once" },
+        effect: "decided",
+      },
+    },
+  },
+  {
+    delayMs: 250,
+    update: {
+      kind: "memory",
+      action: {
+        id: "m4",
+        text: "Finished Webhook retries, with a handoff: alert when one event fails 6 times",
+        link: { kind: "task", title: "Webhook retries" },
+        effect: "finished",
       },
     },
   },
@@ -377,6 +425,7 @@ export function exampleSession(script: Scripted[] = EXAMPLE_SCRIPT): SessionSour
     },
     cancel() {
       clearTimeout(timer);
+      // Nothing is shared after a stop, so the digest offers nothing.
       const digest = { learned: 0, decided: 0, finished: 0 };
       emit?.({ kind: "stop", reason: "cancelled", digest });
       emit = null;

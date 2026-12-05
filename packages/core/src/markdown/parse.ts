@@ -4,11 +4,15 @@
 
 import type { TaskStatus } from "../events.js";
 import { EVENT_ID_PATTERN } from "../ids.js";
-import { isDecisionsHeading, isTasksHeading } from "./export.js";
+import { sectionKey } from "../workitems/view.js";
 import {
   CONTINUATION_INDENT,
+  closesFence,
+  fenceOpener,
   ITEM_MARKER_INDENT,
+  isDecisionsHeading,
   isSectionLine,
+  isTasksHeading,
   isTitleLine,
   MARKER_PREFIX,
   MAX_MARKDOWN_LENGTH,
@@ -47,6 +51,9 @@ export type ParsedDecision = {
   replaces: string[];
 };
 
+/** What a marker says the file last saw: an event ID, or null if the marker does not say. */
+export type Seen = string | null;
+
 /** A task as a file states it. */
 export type ParsedTask = {
   line: number;
@@ -54,16 +61,27 @@ export type ParsedTask = {
   title: string;
   status: TaskStatus;
   note: string | null;
+  /** The status event the file last saw (`seen`). */
+  seen: Seen;
+  /** The title event the file last saw (`named`). */
+  named: Seen;
 };
 
-/** A text section as a file states it. */
-export type ParsedSection = { line: number; heading: string; text: string };
+/**
+ * A text section as a file states it. `heading` has single spaces. `fact` is
+ * the section's latest fact when the file was written.
+ */
+export type ParsedSection = { line: number; heading: string; text: string; fact: Seen };
 
 /** A work item file as plain data. Texts are normalized (see normalizeText). */
 export type ParsedWorkItem = {
   id: string | null;
   status: "open" | "closed" | null;
+  /** The title event the file last saw (`named`). */
+  named: Seen;
   title: string;
+  /** The title's line. */
+  titleLine: number;
   goal: string;
   sections: ParsedSection[];
   decisions: ParsedDecision[];
@@ -72,7 +90,9 @@ export type ParsedWorkItem = {
   warnings: MarkdownIssue[];
 };
 
-type Line = { number: number; text: string };
+// `literal` is true inside a code fence that closes: such a line is text,
+// never structure, and is not unescaped.
+type Line = { number: number; text: string; literal: boolean };
 
 /**
  * Reads a work item file.
@@ -89,7 +109,7 @@ export function parseWorkItem(markdown: string): ParsedWorkItem {
   const lines: Line[] = markdown
     .replaceAll("\r\n", "\n")
     .split("\n")
-    .map((text, index) => ({ number: index + 1, text }));
+    .map((text, index) => ({ number: index + 1, text, literal: false }));
   const errors: MarkdownIssue[] = [];
   const warnings: MarkdownIssue[] = [];
   let index = 0;
@@ -101,12 +121,14 @@ export function parseWorkItem(markdown: string): ParsedWorkItem {
   skipBlank();
   let id: string | null = null;
   let status: "open" | "closed" | null = null;
+  let named: Seen = null;
   const first = lines[index];
   const marker = first === undefined ? undefined : parseMarker(first.text);
   if (first !== undefined && marker?.kind === "work-item") {
     id = markerId(marker, first.number, errors);
     const value = marker.attributes.status;
     status = value === "open" || value === "closed" ? value : null;
+    named = seenOf(marker, "named", first.number, errors);
     index++;
     skipBlank();
   }
@@ -121,10 +143,11 @@ export function parseWorkItem(markdown: string): ParsedWorkItem {
     errors.push({ line: titleLine.number, message: "the title is empty" });
   }
   index++;
+  markFences(lines, index);
   const blocks: { heading: Line | null; body: Line[] }[] = [{ heading: null, body: [] }];
   for (; index < lines.length; index++) {
     const line = lines[index] as Line;
-    if (isSectionLine(line.text)) {
+    if (!line.literal && isSectionLine(line.text)) {
       blocks.push({ heading: line, body: [] });
     } else {
       (blocks[blocks.length - 1] as { body: Line[] }).body.push(line);
@@ -134,15 +157,18 @@ export function parseWorkItem(markdown: string): ParsedWorkItem {
   const parsed: ParsedWorkItem = {
     id,
     status,
+    named,
     title,
+    titleLine: titleLine.number,
     goal: textOf(goalBlock?.body ?? [], warnings),
     sections: [],
     decisions: [],
     tasks: [],
     warnings,
   };
+  const sectionsByKey = new Map<string, ParsedSection>();
   for (const { heading, body } of sectionBlocks) {
-    const name = (heading as Line).text.slice(2).trim();
+    const name = (heading as Line).text.slice(2).replace(/\s+/g, " ").trim();
     if (isDecisionsHeading(name)) {
       for (const item of listItems(body, warnings)) {
         parsed.decisions.push(decisionOf(item, errors, warnings));
@@ -154,11 +180,27 @@ export function parseWorkItem(markdown: string): ParsedWorkItem {
     } else if (name === "") {
       errors.push({ line: (heading as Line).number, message: "a section heading is empty" });
     } else {
-      parsed.sections.push({
+      const { fact, rest } = sectionMarker(body, errors);
+      const section = {
         line: (heading as Line).number,
         heading: name,
-        text: textOf(body, warnings),
-      });
+        text: textOf(rest, warnings),
+        fact,
+      };
+      const earlier = sectionsByKey.get(sectionKey(name));
+      if (earlier === undefined) {
+        sectionsByKey.set(sectionKey(name), section);
+        parsed.sections.push(section);
+      } else {
+        // Two sections with one heading are one section, in file order.
+        warnings.push({
+          line: section.line,
+          message: `the heading "${name}" appears twice; its texts are joined`,
+        });
+        earlier.text = normalizeText(
+          [earlier.text, section.text].filter((t) => t !== "").join("\n\n"),
+        );
+      }
     }
   }
   if (errors.length > 0) {
@@ -167,10 +209,66 @@ export function parseWorkItem(markdown: string): ParsedWorkItem {
   return parsed;
 }
 
-// Free text: every line unescaped. A marker line out of place is left out.
+// Marks the lines of each code fence that closes, from `start` on, as
+// literal. Whether a fence closes is known in one backward pass: for each
+// line, the longest closing run of each character after it.
+function markFences(lines: Line[], start: number): void {
+  const longestAfter = {
+    "`": new Array<number>(lines.length),
+    "~": new Array<number>(lines.length),
+  };
+  let backticks = 0;
+  let tildes = 0;
+  for (let i = lines.length - 1; i >= start; i--) {
+    longestAfter["`"][i] = backticks;
+    longestAfter["~"][i] = tildes;
+    const text = (lines[i] as Line).text;
+    if (closesFence("```", text)) {
+      backticks = Math.max(backticks, /^`+/.exec(text)?.[0].length ?? 0);
+    }
+    if (closesFence("~~~", text)) {
+      tildes = Math.max(tildes, /^~+/.exec(text)?.[0].length ?? 0);
+    }
+  }
+  let opener: string | null = null;
+  for (let i = start; i < lines.length; i++) {
+    const line = lines[i] as Line;
+    if (opener !== null) {
+      line.literal = true;
+      if (closesFence(opener, line.text)) {
+        opener = null;
+      }
+      continue;
+    }
+    const open = fenceOpener(line.text);
+    const char = open?.[0] as "`" | "~" | undefined;
+    if (open !== null && char !== undefined && (longestAfter[char][i] ?? 0) >= open.length) {
+      line.literal = true;
+      opener = open;
+    }
+  }
+}
+
+// A text section's marker, if its first non-blank line is one, and the rest.
+function sectionMarker(body: Line[], errors: MarkdownIssue[]): { fact: Seen; rest: Line[] } {
+  const first = body.findIndex((line) => line.text.trim() !== "");
+  const line = body[first];
+  const marker = line === undefined || line.literal ? undefined : parseMarker(line.text);
+  if (line === undefined || marker?.kind !== "section") {
+    return { fact: null, rest: body };
+  }
+  return { fact: seenOf(marker, "fact", line.number, errors), rest: body.slice(first + 1) };
+}
+
+// Free text: every line unescaped, except inside a code fence. A marker line
+// out of place is left out.
 function textOf(body: Line[], warnings: MarkdownIssue[]): string {
   const kept: string[] = [];
   for (const line of body) {
+    if (line.literal) {
+      kept.push(line.text);
+      continue;
+    }
     if (line.text.startsWith(MARKER_PREFIX)) {
       warnings.push({ line: line.number, message: "left out a marker outside a list item" });
       continue;
@@ -188,7 +286,9 @@ type Item = {
   markerLine: number;
 };
 
-const ITEM_START = /^[-*] |^[-*]$/;
+const ITEM_START = /^[-*+] |^[-*+]$/;
+// A sub-item: two spaces, then a bullet. Export writes `-`; people also write `*` and `+`.
+const SUB_ITEM = /^ {2}[-*+] /;
 
 // Splits a list section into items. A line indented by four spaces continues
 // the item's text or its last sub-item; a blank line inside an item counts
@@ -226,8 +326,15 @@ function listItems(body: Line[], warnings: MarkdownIssue[]): Item[] {
       warnings.push({ line: line.number, message: "left out text that is not in a list item" });
       continue;
     }
-    if (text.startsWith(SUB_ITEM_PREFIX)) {
+    if (SUB_ITEM.test(text)) {
       const rest = text.slice(SUB_ITEM_PREFIX.length);
+      if (/^\[[ xX]\](?: |$)/.test(rest)) {
+        warnings.push({
+          line: line.number,
+          message: `nested tasks are not read; left out "${rest.slice(3).trim()}"`,
+        });
+        continue;
+      }
       const colon = rest.indexOf(":");
       const key = (colon < 0 ? rest : rest.slice(0, colon)).trim().toLowerCase();
       const value = colon < 0 ? "" : rest.slice(colon + 1).replace(/^ /, "");
@@ -294,6 +401,10 @@ function taskOf(item: Item, errors: MarkdownIssue[], warnings: MarkdownIssue[]):
     title,
     status,
     note,
+    seen:
+      item.marker?.kind === "task" ? seenOf(item.marker, "seen", item.markerLine, errors) : null,
+    named:
+      item.marker?.kind === "task" ? seenOf(item.marker, "named", item.markerLine, errors) : null,
   };
 }
 
@@ -353,6 +464,19 @@ function itemId(item: Item, kind: "task" | "decision", errors: MarkdownIssue[]):
     return null;
   }
   return markerId(item.marker, item.markerLine, errors);
+}
+
+// A marker attribute that holds an event ID, or null if the marker has none.
+function seenOf(marker: Marker, attribute: string, line: number, errors: MarkdownIssue[]): Seen {
+  const value = marker.attributes[attribute];
+  if (value === undefined) {
+    return null;
+  }
+  if (!EVENT_ID_PATTERN.test(value)) {
+    errors.push({ line, message: `a marker's ${attribute} is not an event ID` });
+    return null;
+  }
+  return value;
 }
 
 function markerId(marker: Marker, line: number, errors: MarkdownIssue[]): string | null {

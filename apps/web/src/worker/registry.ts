@@ -11,6 +11,8 @@ export type ProjectRecord = {
   goal: string | null;
   creator: string;
   sample: boolean;
+  /** The id of the built-in template the project started from, if any. */
+  template?: string;
   /** True for a project created from an imported file, whose events nobody signed. */
   imported?: boolean;
   createdAt: number;
@@ -30,11 +32,23 @@ export type RegistryData = {
   projects: ProjectRecord[];
 };
 
-/** Where the registry is kept. */
+/**
+ * Where the registry is kept. `load` returns undefined only when no registry
+ * was ever saved. It throws RegistryCorruptError for a file that isn't a
+ * registry, and passes any other read error through, so a failing read is
+ * never mistaken for a new device.
+ */
 export type RegistryStorage = {
   load(): Promise<RegistryData | undefined>;
   save(data: RegistryData): Promise<void>;
+  /** Moves an unreadable registry aside, so a rebuilt one doesn't overwrite it. */
+  setAside?(): Promise<void>;
 };
+
+/** Thrown when the registry file exists but isn't a registry. */
+export class RegistryCorruptError extends Error {
+  override readonly name = "RegistryCorruptError";
+}
 
 /** The name a new device starts with, until the person sets their own. */
 export const DEFAULT_MY_NAME = "You";
@@ -63,6 +77,7 @@ export function memoryRegistry(initial?: RegistryData): RegistryStorage {
 
 /** The part of an OPFS directory handle the registry uses, so tests can pass a fake. */
 export type RegistryDirectory = {
+  removeEntry?(name: string): Promise<void>;
   getFileHandle(
     name: string,
     options?: { create?: boolean },
@@ -74,6 +89,15 @@ export type RegistryDirectory = {
 
 /** The registry's file name in OPFS. */
 export const REGISTRY_FILE = "commons-registry.json";
+
+/** Where an unreadable registry is kept, for a person or a later version to recover. */
+export const REGISTRY_ASIDE_FILE = "commons-registry.unreadable.json";
+
+function isNotFound(error: unknown): boolean {
+  return (
+    typeof error === "object" && error !== null && "name" in error && error.name === "NotFoundError"
+  );
+}
 
 function isRegistry(value: unknown): value is RegistryData {
   return (
@@ -88,13 +112,34 @@ function isRegistry(value: unknown): value is RegistryData {
 export function opfsRegistry(directory: RegistryDirectory): RegistryStorage {
   return {
     async load() {
+      let text: string;
       try {
         const file = await directory.getFileHandle(REGISTRY_FILE);
-        const parsed: unknown = JSON.parse(await (await file.getFile()).text());
-        return isRegistry(parsed) ? parsed : undefined;
-      } catch {
-        return undefined;
+        text = await (await file.getFile()).text();
+      } catch (error) {
+        if (isNotFound(error)) {
+          return undefined;
+        }
+        throw error;
       }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        throw new RegistryCorruptError("the project list is not valid JSON");
+      }
+      if (!isRegistry(parsed)) {
+        throw new RegistryCorruptError("the project list has an unknown shape");
+      }
+      return parsed;
+    },
+    async setAside() {
+      const file = await directory.getFileHandle(REGISTRY_FILE);
+      const text = await (await file.getFile()).text();
+      const aside = await directory.getFileHandle(REGISTRY_ASIDE_FILE, { create: true });
+      const writable = await aside.createWritable();
+      await writable.write(text);
+      await writable.close();
     },
     async save(data) {
       const file = await directory.getFileHandle(REGISTRY_FILE, { create: true });

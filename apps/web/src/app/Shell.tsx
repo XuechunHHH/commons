@@ -7,6 +7,9 @@ import styles from "./layout.module.css";
 import { links } from "./router";
 import { formatAgo } from "./ui/format";
 
+/** Where the built site lists every bundled component and its license. */
+export const LICENSES_PATH = "/licenses/index.html";
+
 /** The Commons mark: two overlapping circles, two minds on one memory. */
 export function Mark() {
   return (
@@ -43,7 +46,7 @@ function storageText(persistence: Persistence | undefined): string {
     case "persisted":
       return "Saved in this browser";
     case "refused":
-      return "Saved in this browser, which may clear it when space runs low. Export to keep a copy";
+      return "Saved in this browser, which may clear it if space runs low";
     default:
       return "Saved in this browser";
   }
@@ -68,6 +71,9 @@ export function StatusBar({ lastChange, now }: { lastChange?: number | null; now
         {lastChange ? (
           <span className={styles.statusItem}>Last change {formatAgo(lastChange, now)}</span>
         ) : null}
+        <a className={styles.statusLink} href={LICENSES_PATH}>
+          Licenses
+        </a>
       </div>
     </footer>
   );

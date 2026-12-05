@@ -4,6 +4,7 @@
 
 import { useEffect, useId, useState } from "react";
 import type { ProjectAt, Timeline } from "../../shared/protocol";
+import { localHourEnd, localHourStart } from "../../shared/time";
 import { useApi } from "../api";
 import { links } from "../router";
 import { byline, count, formatDay, formatTime, formatWeekday } from "../ui/format";
@@ -12,13 +13,14 @@ import { ChangeLines } from "./ChangeLines";
 import styles from "./screens.module.css";
 import time from "./time.module.css";
 
-/** The end of the hour that holds `ms`, which the slider snaps to. */
+/** The end of the local hour that holds `ms`, which the slider snaps to. */
 export function endOfHour(ms: number, hour: number): number {
-  return ms - (ms % hour) + hour - 1;
+  return localHourEnd(ms, hour);
 }
 
+// "Thu, Dec 3, 3 PM": the hour shown is the one that just ended.
 function hourLabel(ms: number, hour: number): string {
-  return `${formatWeekday(ms)}, ${formatTime(ms - (ms % hour) + hour)}`;
+  return `${formatWeekday(ms)}, ${formatTime(localHourStart(ms) + hour)}`;
 }
 
 function useDebounced<T>(value: T, ms: number): T {

@@ -41,6 +41,7 @@ const SCRIPT: SessionUpdate[] = [
       id: "tool-2-0",
       text: "Recorded a decision: retry webhooks from a queue",
       link: { kind: "decision", title: "retry webhooks from a queue" },
+      effect: "decided",
     },
   },
   { kind: "message", text: "Recorded the decision." },

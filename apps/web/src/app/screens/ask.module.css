@@ -45,6 +45,8 @@
 }
 
 .suggestion {
+  max-width: 100%;
+  text-align: left;
   padding: var(--s-1) var(--s-3);
   border: 1px solid var(--line);
   border-radius: 999px;

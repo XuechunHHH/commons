@@ -12,8 +12,13 @@
     "vite.config.ts",
     "playwright.config.ts",
     "e2e",
+    "vite-licenses.ts",
     "src/shared/assistant.ts",
     "src/worker/assistant/test-support.ts"
   ],
-  "references": [{ "path": "../../packages/core" }]
+  "references": [
+    {
+      "path": "../../packages/core"
+    }
+  ]
 }

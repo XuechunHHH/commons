@@ -4,6 +4,7 @@
 
 import { z } from "zod";
 import { isWellFormedString } from "../canonical.js";
+import { sectionKey } from "../workitems/view.js";
 
 /** The longest template JSON `parseTemplateJson` reads, in UTF-16 code units. */
 export const MAX_TEMPLATE_LENGTH = 100_000;
@@ -80,12 +81,32 @@ const match = z
      * Case-insensitive.
      */
     paths: z.array(matchValue).min(1).max(MAX_MATCH_VALUES).optional(),
+    /**
+     * Globs of paths `paths` does not cover, such as `.env.example` next to
+     * `.env.*`. A path counts only if it matches `paths` and none of these.
+     */
+    exceptPaths: z.array(matchValue).min(1).max(MAX_MATCH_VALUES).optional(),
     /** Case-insensitive text found anywhere in the request's title, paths, or input. */
     text: z.array(matchValue).min(1).max(MAX_MATCH_VALUES).optional(),
+    /**
+     * Case-insensitive text `text` does not cover, such as `process.env`
+     * next to `.env`. Each whole-token occurrence is cut out of the request
+     * before `text` is looked for: `cat .env; grep process.env` still
+     * matches `.env`, and `.env.example` does not cut `.env.example.local`.
+     */
+    exceptText: z.array(matchValue).min(1).max(MAX_MATCH_VALUES).optional(),
   })
   .refine(
     (value) => value.tools !== undefined || value.paths !== undefined || value.text !== undefined,
     "a rule must match on tools, paths, or text",
+  )
+  .refine(
+    (value) => value.exceptPaths === undefined || value.paths !== undefined,
+    "exceptPaths needs paths",
+  )
+  .refine(
+    (value) => value.exceptText === undefined || value.text !== undefined,
+    "exceptText needs text",
   );
 
 const ruleId = z.string().regex(SLUG, "must be 1 to 40 lowercase letters, digits, or -");
@@ -107,7 +128,9 @@ const templateSchema = z
   .superRefine((template, context) => {
     const sections = new Set<string>();
     template.workItemSections.forEach((section, index) => {
-      const key = section.toLowerCase();
+      // The same key export and import use, so two names that differ in
+      // case or spacing are one section.
+      const key = sectionKey(section);
       if (sections.has(key)) {
         context.addIssue({
           code: "custom",

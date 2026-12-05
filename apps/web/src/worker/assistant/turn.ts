@@ -5,7 +5,7 @@
 // calls with status, memory actions, and the stop with its share digest).
 
 import type { EventKind } from "@commons/core";
-import type { SessionUpdate, ShareDigest, ToolKind } from "../../app/agent/session";
+import type { MemoryAction, SessionUpdate, ShareDigest, ToolKind } from "../../app/agent/session";
 import type { ProviderConversation, ToolResult } from "./provider";
 import { PLAN_TOOL, READ_TOOLS, runTool, type ToolContext, ToolError } from "./tools";
 
@@ -29,6 +29,15 @@ const TOOL_TITLES: Record<string, string> = {
   work: "List work items",
   tasks: "List tasks",
   timeline: "Read the project's timeline",
+};
+
+/** What each write the tools make counts as, in the share digest. */
+const EFFECTS: Partial<Record<EventKind, MemoryAction["effect"]>> = {
+  FactAdded: "learned",
+  DecisionMade: "decided",
+  Claimed: "claimed",
+  Released: "released",
+  HandedOff: "handedOff",
 };
 
 /** What a turn needs. */
@@ -124,7 +133,12 @@ export async function runTurn(options: TurnOptions): Promise<void> {
         for (const [index, effect] of outcome.effects.entries()) {
           emit({
             kind: "memory",
-            action: { id: `${row}-${index}`, text: effect.text, link: effect.link },
+            action: {
+              id: `${row}-${index}`,
+              text: effect.text,
+              link: effect.link,
+              effect: EFFECTS[effect.kind] ?? "learned",
+            },
           });
         }
         if (read) {

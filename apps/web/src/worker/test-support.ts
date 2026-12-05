@@ -64,6 +64,10 @@ export type TestService = {
   stores: Map<string, GraphStore>;
   registry: RegistryStorage;
   deps: ServiceDeps;
+  /** Names of durable stores closed so far, in order. */
+  closed: string[];
+  /** How many in-memory stores for past hours were opened and freed. */
+  memory: { opened: number; freed: number };
 };
 
 /** Starts a service on in-memory stores. `stores` is shared to simulate a reload. */
@@ -75,21 +79,29 @@ export async function startTestService(
     registry?: RegistryStorage;
     secrets?: InMemorySecretStore;
     assistant?: AssistantDeps;
+    eventWindow?: number;
   } = {},
 ): Promise<TestService> {
   const notices: Notice[] = [];
+  const closed: string[] = [];
+  const memory = { opened: 0, freed: 0 };
   const stores = options.stores ?? new Map<string, GraphStore>();
   const registry = options.registry ?? memoryRegistry();
   const deps: ServiceDeps = {
+    // A closed store keeps its data here, as an OPFS store does on disk.
     openStore: async (name) => {
       let store = stores.get(name);
       if (store === undefined) {
         store = wasmMemoryStore();
         stores.set(name, store);
       }
-      return store;
+      return { store, close: () => closed.push(name) };
     },
-    memoryStore: wasmMemoryStore,
+    listStores: async () => [...stores.keys()],
+    memoryStore: () => {
+      memory.opened++;
+      return { store: wasmMemoryStore(), close: () => memory.freed++ };
+    },
     registry,
     secrets: options.secrets ?? new InMemorySecretStore(),
     embedder: options.embedder ?? wordEmbedder,
@@ -107,7 +119,8 @@ export async function startTestService(
         throw new TypeError("No provider in tests.");
       },
     },
+    ...(options.eventWindow === undefined ? {} : { eventWindow: options.eventWindow }),
   };
   const service = await CommonsService.start(deps);
-  return { service, notices, stores, registry, deps };
+  return { service, notices, stores, registry, deps, closed, memory };
 }

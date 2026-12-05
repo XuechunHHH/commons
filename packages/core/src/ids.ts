@@ -15,3 +15,6 @@ export const AGENT_ID_PATTERN = MEMBER_ID_PATTERN;
  * by the ID of the event that created it.
  */
 export const EVENT_ID_PATTERN = /^[0-9a-f]{64}$/;
+
+/** A template's ID, such as `feature-work`: 1 to 40 lowercase letters, digits, or `-`. */
+export const TEMPLATE_ID_PATTERN = /^[a-z0-9-]{1,40}$/;

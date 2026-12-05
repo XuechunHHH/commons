@@ -190,11 +190,9 @@
             "ref": "Agreed with finance in the Nov 23 kickoff"
           }
         ],
-        "about": [
-          "workitem:c46f8a4c32d28e34e63e908c6540ee58845ead8170a4ffbbe686816cc9e173d2",
-          "section:Requirements"
-        ],
-        "scope": "project"
+        "scope": "project",
+        "workItem": "c46f8a4c32d28e34e63e908c6540ee58845ead8170a4ffbbe686816cc9e173d2",
+        "section": "Requirements"
       }
     },
     {
@@ -507,11 +505,9 @@
             "ref": "Written by Ana when the work item opened"
           }
         ],
-        "about": [
-          "workitem:24247ead39006e73e3eefb77124cd257430c156306e2ad38e9dbac91e79c780d",
-          "section:Requirements"
-        ],
-        "scope": "project"
+        "scope": "project",
+        "workItem": "24247ead39006e73e3eefb77124cd257430c156306e2ad38e9dbac91e79c780d",
+        "section": "Requirements"
       }
     },
     {
@@ -1063,7 +1059,7 @@
       "kind": "FactAdded",
       "project": "sample-billing-rewrite",
       "author": "ana",
-      "agent": "claude",
+      "agent": "codex",
       "hlc": "001796409240000-000000-ana",
       "body": {
         "text": "Every webhook event has an id, so storing it lets the handler ignore duplicates.",
@@ -1086,7 +1082,7 @@
       "kind": "FactAdded",
       "project": "sample-billing-rewrite",
       "author": "ana",
-      "agent": "claude",
+      "agent": "codex",
       "hlc": "001796409600000-000000-ana",
       "body": {
         "text": "Our webhook handler timed out on 2% of invoice.paid events, because it waited for the email to send.",
@@ -1115,8 +1111,8 @@
         "reason": "Stripe retries slow handlers, and waiting for email made 2% of our handlers time out.",
         "basedOn": [
           "1f7ef5615cfeea484e32f07294a7c36121aa54a485f03dd50dee02dfe498b66f",
-          "320bbb4be7e4b7f54c2d5988ac2ce08e69a34d2252d98df34ae5aa7b15f92f0b",
-          "7833cbed3d7cc8f88a59fc589064c29d69f38f21ae42ca78068577a7bc2e66cd"
+          "bf213288f0b14994fab58b943f654be0c75061dcec8b4a2fc2caa0eedce3f83d",
+          "80cb21bb2c75da6cb2c1414b1366f5ae6c9580d49c56ae4f7d32ab33fbfd5472"
         ],
         "workItem": "24247ead39006e73e3eefb77124cd257430c156306e2ad38e9dbac91e79c780d"
       }

@@ -1,8 +1,11 @@
-import { InMemorySecretStore } from "@commons/core";
+import { GraphStoreError, InMemorySecretStore } from "@commons/core";
 import { describe, expect, it } from "vitest";
 import { NO_EMBEDDER } from "./embedder";
-import { emptyRegistry, memoryRegistry } from "./registry";
+import { MAX_OPEN_STORES } from "./limits";
+import { WriteError } from "./project";
+import { emptyRegistry, memoryRegistry, RegistryCorruptError } from "./registry";
 import { SAMPLE_ID } from "./sample";
+import { DEFAULT_TEMPLATE, writeFailure } from "./service";
 import { startTestService, wordEmbedder } from "./test-support";
 
 const NOW = Date.UTC(2026, 11, 4, 22, 0);
@@ -84,7 +87,12 @@ describe("the sample project", () => {
       "Refund flow",
       "Rounding rule for VAT",
     ]);
-    expect(overview.agents.map((a) => a.agent).sort()).toEqual(["claude", "codex"]);
+    // Ana runs two agents on the project, and Bob one.
+    expect(overview.agents.map((a) => `${a.member.name}'s ${a.agent}`)).toEqual([
+      "Ana Ruiz's claude",
+      "Ana Ruiz's codex",
+      "Bob Okafor's codex",
+    ]);
   });
 });
 
@@ -94,6 +102,7 @@ describe("a new project", () => {
     const { id: project } = await service.handle("createProject", {
       name: "Launch site",
       goal: "Ship the site",
+      template: "",
     });
     const { id: first } = await service.handle("recordDecision", {
       project,
@@ -121,7 +130,11 @@ describe("a new project", () => {
   it("survives a restart on the same stores", async () => {
     const secrets = new InMemorySecretStore();
     const first = await startTestService({ secrets });
-    const { id } = await first.service.handle("createProject", { name: "Keep me", goal: "" });
+    const { id } = await first.service.handle("createProject", {
+      name: "Keep me",
+      goal: "",
+      template: "",
+    });
     const again = await startTestService({
       secrets,
       stores: first.stores,
@@ -157,7 +170,7 @@ describe("a new project", () => {
   it("refuses a file with events in this device's name, and marks imports as unsigned", async () => {
     const secrets = new InMemorySecretStore();
     const { service } = await startTestService({ secrets });
-    const { id } = await service.handle("createProject", { name: "Mine", goal: "" });
+    const { id } = await service.handle("createProject", { name: "Mine", goal: "", template: "" });
     const file = await service.handle("exportProject", { project: id });
     // Another browser profile that holds the same member's keys, so the file speaks as it.
     const other = await startTestService({ secrets });
@@ -225,5 +238,229 @@ describe("a new project", () => {
     expect(invite.available).toBe(false);
     const sync = await service.handle("setSyncPaused", { paused: true });
     expect(sync.state).toBe("unavailable");
+  });
+});
+
+const DEC_15 = Date.UTC(2026, 11, 15, 18, 0);
+
+describe("time, without any write in between", () => {
+  it("ends a claim once its time passes, and shows recent decisions after a quiet week", async () => {
+    const { service } = await startTestService();
+    const before = await service.handle("brief", { project: SAMPLE_ID, now: NOW });
+    expect(before.liveClaims).toHaveLength(1);
+    const after = await service.handle("brief", { project: SAMPLE_ID, now: DEC_15 });
+    expect(after.liveClaims).toHaveLength(0);
+    const tasks = await service.handle("tasks", { project: SAMPLE_ID, now: DEC_15 });
+    expect(tasks.flatMap((task) => task.claims).every((claim) => !claim.live)).toBe(true);
+    const overview = await service.handle("overview", { now: DEC_15 });
+    expect(overview.decisionsWindow).toBe("recent");
+    expect(overview.decisionsThisWeek[0]?.decision.choice).toBe(
+      "Acknowledge webhooks at once, then process them from a queue",
+    );
+  });
+
+  it("counts an event at the diff's start as already there, and one at its end as a change", async () => {
+    const { service } = await startTestService();
+    const decisions = await service.handle("decisions", { project: SAMPLE_ID });
+    const stripe = decisions.find((d) => d.choice.startsWith("Use Stripe"));
+    const at = stripe?.at ?? 0;
+    const lines = async (from: number, to: number) =>
+      (await service.handle("diff", { project: SAMPLE_ID, from, to })).changes.filter(
+        (c) => c.kind === "decision" && c.decision.id === stripe?.id,
+      );
+    expect(await lines(at, at + 1)).toHaveLength(0);
+    expect(await lines(at - 1, at)).toHaveLength(1);
+  });
+});
+
+describe("memory", () => {
+  it("keeps at most MAX_OPEN_STORES project stores open between requests", async () => {
+    const { service, closed } = await startTestService();
+    const ids: string[] = [];
+    for (let i = 0; i < MAX_OPEN_STORES + 2; i++) {
+      ids.push(
+        (await service.handle("createProject", { name: `P${i}`, goal: "", template: "" })).id,
+      );
+    }
+    expect(service.openStores).toBeLessThanOrEqual(MAX_OPEN_STORES);
+    expect(closed.length).toBeGreaterThan(0);
+    // A closed project opens again with its data.
+    const header = await service.handle("header", { project: ids[0] ?? "" });
+    expect(header.name).toBe("P0");
+  });
+
+  it("frees the store each past hour is built in", async () => {
+    const { service, memory } = await startTestService();
+    await service.handle("timelineAt", { project: SAMPLE_ID, at: Date.UTC(2026, 11, 3, 23) });
+    await service.handle("timelineAt", { project: SAMPLE_ID, at: Date.UTC(2026, 11, 2, 23) });
+    expect(memory).toEqual({ opened: 2, freed: 2 });
+  });
+});
+
+describe("templates", () => {
+  it("lists the default first, and asks a new work item for its template's sections", async () => {
+    const { service } = await startTestService();
+    const templates = await service.handle("templates", {});
+    expect(templates[0]?.id).toBe(DEFAULT_TEMPLATE);
+    const feature = templates.find((t) => t.sections.includes("Requirements"));
+    const { id: project } = await service.handle("createProject", {
+      name: "Feature",
+      goal: "",
+      template: feature?.id ?? "",
+    });
+    expect((await service.handle("header", { project })).template?.sections).toEqual(
+      feature?.sections,
+    );
+    await service.handle("openWorkItem", {
+      project,
+      title: "Login",
+      goal: "",
+      sections: [{ heading: "Requirements", text: "Passkeys first." }],
+    });
+    const [item] = await service.handle("workItems", { project, now: NOW });
+    expect(item?.sections).toEqual([{ heading: "Requirements", text: "Passkeys first." }]);
+    await expect(
+      service.handle("openWorkItem", {
+        project,
+        title: "Bad",
+        goal: "",
+        sections: [{ heading: "Not a section", text: "x" }],
+      }),
+    ).rejects.toThrow("isn't in this project's template");
+    await expect(
+      service.handle("createProject", { name: "X", goal: "", template: "no-such" }),
+    ).rejects.toThrow("Pick one of the templates");
+  });
+});
+
+describe("the project list", () => {
+  it("is rebuilt from the stores when the list file is unreadable", async () => {
+    const first = await startTestService();
+    const { id } = await first.service.handle("createProject", {
+      name: "Kept",
+      goal: "A goal",
+      template: "",
+    });
+    let saved: unknown;
+    const broken = {
+      load: async () => {
+        throw new RegistryCorruptError("not JSON");
+      },
+      save: async (data: unknown) => {
+        saved = data;
+      },
+      setAside: async () => undefined,
+    };
+    const again = await startTestService({ stores: first.stores, registry: broken });
+    const header = await again.service.handle("header", { project: id });
+    expect(header).toMatchObject({ name: "Kept", goal: "A goal" });
+    expect((await again.service.handle("header", { project: SAMPLE_ID })).sample).toBe(true);
+    expect(saved).toBeDefined();
+  });
+
+  it("fails to start, rather than start empty, when the list can't be read", async () => {
+    const failing = {
+      load: async () => {
+        throw new Error("disk error");
+      },
+      save: async () => undefined,
+    };
+    await expect(startTestService({ registry: failing })).rejects.toThrow("disk error");
+  });
+
+  it("leaves no project behind when its store fails to open", async () => {
+    const { service, deps } = await startTestService();
+    const open = deps.openStore;
+    deps.openStore = async () => {
+      throw new Error("storage locked");
+    };
+    await expect(
+      service.handle("createProject", { name: "Orphan", goal: "", template: "" }),
+    ).rejects.toThrow();
+    deps.openStore = open;
+    const overview = await service.handle("overview", { now: NOW });
+    expect(overview.projects.map((p) => p.name)).not.toContain("Orphan");
+  });
+
+  it("refuses method names that aren't requests", async () => {
+    const { service } = await startTestService();
+    await expect(service.handle("constructor" as "hello", {})).rejects.toThrow("Unknown request");
+  });
+});
+
+describe("a failed write", () => {
+  it("is the person's input, a conflict, or the engine's, never all one code", () => {
+    expect(writeFailure(new WriteError("bad")).code).toBe("invalid");
+    expect(writeFailure(new GraphStoreError("Neo.TransientError.Transaction.Outdated")).code).toBe(
+      "conflict",
+    );
+    expect(writeFailure(new GraphStoreError("disk full")).code).toBe("internal");
+  });
+});
+
+describe("visits", () => {
+  it("move only on visit, and the same worker keeps comparing against the visit before", async () => {
+    const registry = memoryRegistry();
+    const first = await startTestService({ registry });
+    await first.service.handle("brief", { project: SAMPLE_ID, now: NOW });
+    expect((await registry.load())?.projects.find((p) => p.id === SAMPLE_ID)?.lastVisit).toBeNull();
+    await first.service.handle("visit", { project: SAMPLE_ID, now: NOW });
+    expect((await registry.load())?.projects.find((p) => p.id === SAMPLE_ID)?.lastVisit).toBe(NOW);
+    // This worker still shows what changed since before this session.
+    const same = await first.service.handle("brief", { project: SAMPLE_ID, now: NOW + 1 });
+    expect(same.firstVisit).toBe(true);
+    // A restart compares against the visit just recorded.
+    const restarted = await startTestService({ registry, stores: first.stores });
+    const next = await restarted.service.handle("brief", { project: SAMPLE_ID, now: NOW + 2 });
+    expect(next.firstVisit).toBe(false);
+  });
+});
+
+describe("the event window", () => {
+  it("refuses a write once a project holds the window's events, with a message", async () => {
+    const { service } = await startTestService({ eventWindow: 3 });
+    const { id: project } = await service.handle("createProject", {
+      name: "Small",
+      goal: "",
+      template: "",
+    });
+    const decide = (choice: string) =>
+      service.handle("recordDecision", {
+        project,
+        choice,
+        reason: "A reason.",
+        supersedes: [],
+        basedOn: [],
+        workItem: null,
+      });
+    await decide("One");
+    await decide("Two");
+    await expect(decide("Three")).rejects.toMatchObject({
+      code: "unavailable",
+      message: expect.stringContaining("the most this browser keeps"),
+    });
+  });
+});
+
+describe("recovery and imports", () => {
+  it("keeps an imported project's not-signed label when the list is rebuilt", async () => {
+    const source = await startTestService();
+    const { id } = await source.service.handle("createProject", {
+      name: "From a file",
+      goal: "",
+      template: "",
+    });
+    const file = await source.service.handle("exportProject", { project: id });
+    const device = await startTestService();
+    await device.service.handle("importProject", { bytes: file.bytes });
+    const broken = {
+      load: async () => {
+        throw new RegistryCorruptError("not JSON");
+      },
+      save: async () => undefined,
+    };
+    const recovered = await startTestService({ stores: device.stores, registry: broken });
+    expect((await recovered.service.handle("header", { project: id })).imported).toBe(true);
+    expect((await recovered.service.handle("header", { project: SAMPLE_ID })).imported).toBe(false);
   });
 });

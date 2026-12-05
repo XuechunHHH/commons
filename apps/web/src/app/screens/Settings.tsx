@@ -38,24 +38,24 @@ function YourName() {
     }
   };
   return (
-    <form className={styles.formRow} onSubmit={submit}>
-      <div style={{ flex: 1, minWidth: 220 }}>
-        <Field label="Your name" hint={message ?? "Shown to teammates next to what you record."}>
-          {(props) => (
+    <form className={styles.form} onSubmit={submit}>
+      <Field label="Your name" hint={message ?? "Shown to teammates next to what you record."}>
+        {(props) => (
+          <span className={styles.inlineField}>
             <input
               {...props}
               className={inputClass}
               value={name}
               onChange={(event) => setName(event.target.value)}
-              maxLength={200}
+              maxLength={hello?.limits.name}
               required
             />
-          )}
-        </Field>
-      </div>
-      <Button type="submit" disabled={name.trim() === ""}>
-        Save
-      </Button>
+            <Button type="submit" disabled={name.trim() === "" || name === hello?.me.name}>
+              Save
+            </Button>
+          </span>
+        )}
+      </Field>
     </form>
   );
 }
@@ -66,8 +66,13 @@ export function Settings({ project }: { project: string }) {
   const hello = useHello();
   const header = useApi("header", { project });
   const [exportMessage, setExportMessage] = useState<string | null>(null);
+  const off = hello?.sync.state === "unavailable";
+  const syncTitle = off ? "Sync is off" : "Sync is on";
   const syncReason =
-    hello?.sync.state === "unavailable" ? hello.sync.reason : "Sync is on for this project.";
+    hello?.sync.state === "unavailable"
+      ? hello.sync.reason
+      : "Changes reach your teammates as you make them.";
+  const template = header.state === "ready" ? header.data.template : null;
   return (
     <div className={`${styles.stack} ${styles.column}`} style={{ gap: "var(--s-7)" }}>
       <section className={styles.section} aria-labelledby="you-title">
@@ -77,20 +82,21 @@ export function Settings({ project }: { project: string }) {
 
       <section className={styles.section} aria-labelledby="members-title">
         <h2 id="members-title">Members and invites</h2>
-        {header.state === "ready" ? (
-          <ul className={styles.lines}>
+        {header.state === "loading" ? (
+          <Skeleton lines={2} label="Loading the members" />
+        ) : header.state === "error" ? (
+          <Note tone="error" title="The members couldn't be read">
+            {header.error.message}
+          </Note>
+        ) : (
+          <ul className={styles.list}>
             {header.data.members.map((member) => (
-              <li key={member.id} className={styles.line}>
-                <span className={styles.lineLabel}>
-                  {member.id === hello?.me.id ? "You" : "Member"}
-                </span>
-                <span className={styles.lineTitle}>{member.name}</span>
-                <span className={styles.lineMeta} />
+              <li key={member.id} className={styles.row}>
+                <span>{member.name}</span>
+                {member.id === hello?.me.id ? <span className={styles.muted}>You</span> : null}
               </li>
             ))}
           </ul>
-        ) : (
-          <Skeleton lines={2} label="Loading the members" />
         )}
         <div className={styles.formRow}>
           <Button variant="primary" disabled aria-describedby="invite-status">
@@ -98,19 +104,33 @@ export function Settings({ project }: { project: string }) {
           </Button>
         </div>
         <p id="invite-status" className={styles.muted}>
-          An invite link lets a teammate join with no account. {syncReason}
+          An invite link lets a teammate join with no account. It arrives with sync.
         </p>
       </section>
 
+      {template !== null ? (
+        <section className={styles.section} aria-labelledby="rules-title">
+          <h2 id="rules-title">Working rules</h2>
+          <p className={styles.muted}>
+            From the {template.name} template. Every agent in this project gets these rules.
+          </p>
+          <ul className={styles.list}>
+            {template.rules.map((rule) => (
+              <li key={rule}>{rule}</li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
       <section className={styles.section} aria-labelledby="sync-title">
         <h2 id="sync-title">Sync</h2>
-        <Note title="Sync is off">{syncReason}</Note>
+        <Note title={syncTitle}>{syncReason}</Note>
         <label
           className={styles.muted}
           style={{ display: "inline-flex", gap: 8, alignItems: "center" }}
         >
           <input type="checkbox" disabled checked={false} onChange={() => undefined} />
-          Pause sync (available once sync is)
+          Pause sync. Available when sync arrives.
         </label>
       </section>
 

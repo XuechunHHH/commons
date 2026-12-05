@@ -52,6 +52,8 @@ const operation = fc.record({
       about: fc.uniqueArray(fc.constantFrom(...ENTITY_NAMES), { maxLength: 2 }),
       task: optionalRef,
       contradicts: optionalRef,
+      workItem: optionalRef,
+      section: fc.constantFrom("Requirements", "Design"),
     }),
     fc.record({
       k: fc.constant("decision"),
@@ -60,7 +62,18 @@ const operation = fc.record({
       basedOn: optionalRef,
       workItem: optionalRef,
     }),
-    fc.record({ k: fc.constant("open"), title: fc.constantFrom("Billing", "Parser") }),
+    fc.record({
+      k: fc.constant("open"),
+      title: fc.constantFrom("Billing", "Parser"),
+      sourced: fc.boolean(),
+    }),
+    fc.record({ k: fc.constant("rename"), workItem: ref, title: fc.constantFrom("A", "B") }),
+    fc.record({ k: fc.constant("renameTask"), task: ref, title: fc.constantFrom("C", "D") }),
+    fc.record({
+      k: fc.constant("template"),
+      template: fc.constantFrom("simple", "feature-work"),
+      version: fc.integer({ min: 1, max: 3 }),
+    }),
     fc.record({
       k: fc.constant("close"),
       workItem: ref,
@@ -134,6 +147,8 @@ async function materialize(operations: Operation[]): Promise<Event[]> {
             task: optionalPick(pools.task, op.task),
             contradicts:
               op.contradicts === undefined ? undefined : [pick(pools.fact, op.contradicts)],
+            workItem: optionalPick(pools.workItem, op.workItem),
+            section: op.workItem === undefined ? undefined : op.section,
           }),
           options,
         );
@@ -155,8 +170,36 @@ async function materialize(operations: Operation[]): Promise<Event[]> {
         pool = "decision";
         break;
       case "open":
-        made = await makeEventWithId("WorkItemOpened", { title: op.title }, options);
+        made = await makeEventWithId(
+          "WorkItemOpened",
+          withoutUndefined({
+            title: op.title,
+            source: op.sourced ? { kind: "file" as const, ref: "a.md" } : undefined,
+          }),
+          options,
+        );
         pool = "workItem";
+        break;
+      case "rename":
+        made = await makeEventWithId(
+          "WorkItemRenamed",
+          { workItem: pick(pools.workItem, op.workItem), title: op.title },
+          options,
+        );
+        break;
+      case "renameTask":
+        made = await makeEventWithId(
+          "TaskRenamed",
+          { task: pick(pools.task, op.task), title: op.title },
+          options,
+        );
+        break;
+      case "template":
+        made = await makeEventWithId(
+          "TemplateChosen",
+          { template: op.template, version: op.version },
+          options,
+        );
         break;
       case "close": {
         const workItem = pick(pools.workItem, op.workItem);

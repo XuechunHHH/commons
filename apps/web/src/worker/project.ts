@@ -64,6 +64,8 @@ export type ClaimRow = {
   agent: string | null;
   at: number;
   until: number;
+  released: boolean;
+  /** Released, or past `until` at the time the graph was read for. */
   ended: boolean;
 };
 
@@ -102,10 +104,6 @@ function maybeText(value: unknown): string | null {
   return value === null || value === undefined ? null : String(value);
 }
 
-function list(value: unknown): string[] {
-  return Array.isArray(value) ? value.map(String) : [];
-}
-
 /** A Person for a member id, named from the graph or the fallback. */
 export function personOf(names: Map<string, string>, id: string, me: Person): Person {
   if (id === me.id) {
@@ -122,7 +120,9 @@ export class ProjectStore {
   readonly projector: Projector;
   readonly #clock: HybridClock;
   readonly #me: Person;
+  readonly #close: () => void;
   #graph: Promise<ProjectGraph> | undefined;
+  #counts: Promise<{ events: number; last: string | null }> | undefined;
   #events: Promise<StoredEvent[]> | undefined;
 
   private constructor(
@@ -132,6 +132,7 @@ export class ProjectStore {
     projector: Projector,
     clock: HybridClock,
     me: Person,
+    close: () => void,
   ) {
     this.id = id;
     this.creator = creator;
@@ -139,6 +140,13 @@ export class ProjectStore {
     this.projector = projector;
     this.#clock = clock;
     this.#me = me;
+    this.#close = close;
+  }
+
+  /** Closes the store and frees its memory. The ProjectStore can't be used after this. */
+  close(): void {
+    this.invalidate();
+    this.#close();
   }
 
   /** Opens a project on `store`, and starts this member's clock after their last event. */
@@ -148,6 +156,8 @@ export class ProjectStore {
     store: GraphStore;
     me: Person;
     now?: () => number;
+    /** Frees the store. Stores in tests and in Node.js may have nothing to free. */
+    close?: () => void;
   }): Promise<ProjectStore> {
     const projector = await Projector.open(options.store, {
       project: options.id,
@@ -169,6 +179,7 @@ export class ProjectStore {
       projector,
       clock,
       options.me,
+      options.close ?? (() => undefined),
     );
   }
 
@@ -176,6 +187,15 @@ export class ProjectStore {
   invalidate(): void {
     this.#graph = undefined;
     this.#events = undefined;
+    this.#counts = undefined;
+  }
+
+  /** How many events the store holds, and the latest clock, without reading them. */
+  counts(): Promise<{ events: number; last: string | null }> {
+    this.#counts ??= this.store
+      .run("MATCH (e:Event) RETURN count(e) AS n, max(e.hlc) AS last")
+      .then((rows) => ({ events: Number(rows[0]?.n ?? 0), last: maybeText(rows[0]?.last) }));
+    return this.#counts;
   }
 
   /** Applies events from elsewhere (the sample, an import), in batches. Returns how many were applied. */
@@ -229,26 +249,51 @@ export class ProjectStore {
     return this.#events;
   }
 
-  /** The graph, read once and cached until the next change. */
-  graph(now: number): Promise<ProjectGraph> {
-    this.#graph ??= readGraph(this.store, this.projector, this.#me, now);
-    return this.#graph;
+  /**
+   * The graph as of `now`. The store is read once and cached until the next
+   * change; what depends on the time (whether each claim has ended) is
+   * worked out on every call, so an expired claim never shows as live.
+   */
+  async graph(now: number): Promise<ProjectGraph> {
+    this.#graph ??= readGraph(this.store, this.projector, this.#me);
+    return atTime(await this.#graph, now, this.#me);
   }
 }
 
-/** Reads the graph from any store holding a projected project. Used for the live store and past hours. */
+/**
+ * The graph with claims judged at `now`: a claim has ended when it was
+ * released or its `until` has passed. Cheap, so it runs on every read.
+ */
+export function atTime(graph: ProjectGraph, now: number, me: Person): ProjectGraph {
+  const person = (id: string) => personOf(graph.names, id, me);
+  const claims = graph.claims.map((claim) => ({
+    ...claim,
+    ended: claim.released || claim.until <= now,
+  }));
+  const tasks = new Map<string, TaskCard>();
+  for (const [id, task] of graph.tasks) {
+    tasks.set(id, {
+      ...task,
+      claims: claims.filter((claim) => claim.task === id).map((claim) => claimView(claim, person)),
+    });
+  }
+  return { ...graph, claims, tasks };
+}
+
+/**
+ * Reads the graph from any store holding a projected project, the live store
+ * or a past hour's. Nothing here depends on the time: pass the result through
+ * `atTime` before using claims.
+ */
 export async function readGraph(
   store: GraphStore,
   projector: Projector,
   me: Person,
-  now: number,
 ): Promise<ProjectGraph> {
-  const memberRows = await store.run("MATCH (m:Member) RETURN m.key AS id, m.name AS name");
   const names = new Map<string, string>();
-  for (const row of memberRows) {
-    const name = maybeText(row.name);
-    if (name !== null) {
-      names.set(text(row.id), name);
+  for (const member of await projector.members()) {
+    if (member.name !== null) {
+      names.set(member.id, member.name);
     }
   }
   const person = (id: string) => personOf(names, id, me);
@@ -267,27 +312,17 @@ export async function readGraph(
     });
   }
 
+  // DecisionView has no agent yet, so that one field is read from the graph.
   const agentRows = await store.run(
     "MATCH (d:Decision) WHERE d.author IS NOT NULL AND d.retracted IS NULL " +
-      "OPTIONAL MATCH (d)-[:BASED_ON]->(f:Fact) " +
-      "OPTIONAL MATCH (w:WorkItem)-[:DECIDED]->(d) " +
-      "RETURN d.id AS id, d.agent AS agent, collect(DISTINCT f.id) AS facts, collect(DISTINCT w.id) AS workItems",
+      "RETURN d.id AS id, d.agent AS agent",
   );
   const decisionAgents = new Map<string, string | null>();
+  for (const row of agentRows) {
+    decisionAgents.set(text(row.id), maybeText(row.agent));
+  }
   const basedOn = new Map<string, string[]>();
   const decidedIn = new Map<string, string>();
-  for (const row of agentRows) {
-    const id = text(row.id);
-    decisionAgents.set(id, maybeText(row.agent));
-    basedOn.set(
-      id,
-      list(row.facts).filter((factId) => facts.has(factId)),
-    );
-    const workItem = list(row.workItems)[0];
-    if (workItem !== undefined) {
-      decidedIn.set(id, workItem);
-    }
-  }
 
   const decisions = new Map<string, DecisionCard>();
   const supersedes = new Map<string, string[]>();
@@ -302,6 +337,10 @@ export async function readGraph(
       current: decision.current,
     });
     supersedes.set(decision.id, decision.supersedes);
+    basedOn.set(decision.id, decision.basedOn);
+    if (decision.workItem !== null) {
+      decidedIn.set(decision.id, decision.workItem);
+    }
   }
 
   const claimRows = await store.run(
@@ -316,7 +355,8 @@ export async function readGraph(
     agent: maybeText(row.agent),
     at: Number(row.at),
     until: Number(row.until),
-    ended: row.released === true || Number(row.until) <= now,
+    released: row.released === true,
+    ended: row.released === true,
   }));
 
   const learnedRows = await store.run(
@@ -333,24 +373,18 @@ export async function readGraph(
       status: task.status,
       statusNote: task.statusNote,
       workItem: task.workItem,
-      claims: claims
-        .filter((claim) => claim.task === task.id)
-        .map((claim) => claimView(claim, person)),
+      claims: [],
       factsLearned: learned.get(task.id) ?? 0,
     });
   }
 
   const workItems: ProjectGraph["workItems"] = new Map();
+  const continuedIn = new Map<string, string[]>();
   for (const workItem of await projector.workItems()) {
     workItems.set(workItem.id, workItem);
-  }
-  const continuedRows = await store.run(
-    "MATCH (a:WorkItem)-[:CONTINUED_IN]->(b:WorkItem) RETURN a.id AS from, b.id AS to",
-  );
-  const continuedIn = new Map<string, string[]>();
-  for (const row of continuedRows) {
-    const from = text(row.from);
-    continuedIn.set(from, [...(continuedIn.get(from) ?? []), text(row.to)]);
+    if (workItem.continuedIn.length > 0) {
+      continuedIn.set(workItem.id, workItem.continuedIn);
+    }
   }
 
   const handoffRows = await store.run(
@@ -370,7 +404,8 @@ export async function readGraph(
       at: Number(row.at),
     }));
 
-  const { contradictions } = await projector.disagreements(now);
+  // Contradictions don't depend on the time; only claim overlaps do.
+  const { contradictions } = await projector.disagreements(0);
 
   return {
     names,

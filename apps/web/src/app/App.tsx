@@ -30,7 +30,7 @@ function Screens() {
       return <Join />;
     case "decision":
       return (
-        <ProjectLayout project={route.project} tab={null}>
+        <ProjectLayout project={route.project} tab="decisions">
           <Decision project={route.project} id={route.id} />
         </ProjectLayout>
       );
