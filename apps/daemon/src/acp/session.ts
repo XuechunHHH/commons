@@ -469,7 +469,11 @@ export class AgentSession {
     });
     if (answer === "share") {
       await outbox.add(written.map((item) => item.id));
-      this.view.notice("Queued to share. Nothing leaves this device until sync is available.");
+      this.view.notice("Shared with the project. Private facts stay on this device.");
+    } else {
+      this.view.notice(
+        "Kept on this device. Run `commons share` to share what your agents wrote later.",
+      );
     }
   }
 }

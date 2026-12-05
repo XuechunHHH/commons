@@ -35,7 +35,13 @@ export class CommonsHome {
     );
   }
 
-  get identityFile(): string {
+  /** This device's keys, its name, and the project keys it holds (mode 0600). */
+  get keysFile(): string {
+    return join(this.root, "keys.json");
+  }
+
+  /** The placeholder identity of earlier versions, which keys.json replaces. */
+  get legacyIdentityFile(): string {
     return join(this.root, "identity.json");
   }
 
@@ -69,6 +75,21 @@ export class CommonsHome {
   /** The project's local settings: name, goal, and template. */
   projectFile(project: string): string {
     return join(this.projectsDir, `${project}.json`);
+  }
+
+  /** A project's own folder, for what sync keeps. */
+  projectDir(project: string): string {
+    return join(this.projectsDir, project);
+  }
+
+  /** Sync's records for a project: envelopes, outbox, tombstones, manifests, and invites. */
+  syncDir(project: string): string {
+    return join(this.projectDir(project), "sync");
+  }
+
+  /** The sync state the process holding the store writes, for `commons status`. */
+  syncStatusFile(project: string): string {
+    return join(this.syncDir(project), "status.json");
   }
 
   /** This device's own bookkeeping for a project, such as each agent's brief cursor. */
