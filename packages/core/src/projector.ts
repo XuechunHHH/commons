@@ -150,9 +150,10 @@ const INDEXES = [
  * (NameClaim, DeviceClaim, InviteSpend) that make invite spends order-free;
  * version 3 added RemovalClaim and each epoch's admins; version 4 added
  * TitleClaim (renames by the item's author or the creator, retractable)
- * and each work item's opening title.
+ * and each work item's opening title; version 5 purges the text of
+ * retracted renames, which version 4 kept.
  */
-export const GRAPH_VERSION = 4;
+export const GRAPH_VERSION = 5;
 
 /**
  * Thrown by `Projector.open` when a newer version of Commons built the
