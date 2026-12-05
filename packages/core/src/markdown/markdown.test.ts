@@ -2,19 +2,23 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { TASK_STATUSES, type TaskStatus } from "../events.js";
 import { FEATURE_WORK_TEMPLATE, RESEARCH_TEMPLATE, SIMPLE_TEMPLATE } from "../templates/builtin.js";
+import { parseTemplate } from "../templates/template.js";
 import { closeWorkItem } from "../workitems/close.js";
 import { openTestProject, TEST_SOURCE, type TestProject } from "../workitems/test-support.js";
-import { SECTION_ENTITY_PREFIX, WORK_ITEM_ENTITY_PREFIX } from "../workitems/view.js";
 import { exportProject, exportWorkItem } from "./export.js";
 import { escapeLine, normalizeText, unescapeLine } from "./format.js";
 import { importWorkItem } from "./import.js";
 import { MarkdownImportError, parseWorkItem } from "./parse.js";
 
+const FILE_SOURCE = { kind: "file", ref: "work/billing.md@0123abc" };
+const NOTES_SOURCE = { kind: "file", ref: "notes/search.md" };
+
 async function section(project: TestProject, workItem: string, heading: string, text: string) {
   return project.write("FactAdded", {
     text,
     sources: [{ kind: "file", ref: "seed" }],
-    about: [`${WORK_ITEM_ENTITY_PREFIX}${workItem}`, `${SECTION_ENTITY_PREFIX}${heading}`],
+    workItem,
+    section: heading,
     scope: "project",
   });
 }
@@ -25,17 +29,25 @@ async function billingProject() {
     title: "Billing rewrite",
     goal: "Bill customers monthly.\n# not a title",
   });
-  await section(project, workItem, "Requirements", "Invoices show tax.\n## Not a heading");
-  await section(project, workItem, "Risks", "Stripe fees may rise.");
+  const requirements = await section(
+    project,
+    workItem,
+    "Requirements",
+    "Invoices show tax.\n## Not a heading",
+  );
+  const risks = await section(project, workItem, "Risks", "Stripe fees may rise.");
   const parser = await project.write("TaskCreated", { title: "Parser speed", workItem });
   const tax = await project.write("TaskCreated", { title: "Tax rounding", workItem });
-  await project.write("TaskStatusChanged", {
+  const taxStatus = await project.write("TaskStatusChanged", {
     task: tax,
     status: "blocked",
     note: "waiting on finance",
   });
   const webhooks = await project.write("TaskCreated", { title: "Webhook retries", workItem });
-  await project.write("TaskStatusChanged", { task: webhooks, status: "done" });
+  const webhooksStatus = await project.write("TaskStatusChanged", {
+    task: webhooks,
+    status: "done",
+  });
   const pdfs = await project.write("DecisionMade", {
     choice: "Render PDFs ourselves",
     reason: "No vendor needed",
@@ -47,24 +59,38 @@ async function billingProject() {
     supersedes: [pdfs],
     workItem,
   });
-  return { project, workItem, parser, tax, webhooks, pdfs, stripe };
+  return {
+    project,
+    workItem,
+    requirements,
+    risks,
+    parser,
+    tax,
+    taxStatus,
+    webhooks,
+    webhooksStatus,
+    pdfs,
+    stripe,
+  };
 }
 
 describe("markdown export", () => {
   it("writes sections, decisions with author, date, reason, and replaced decision, and a checklist", async () => {
-    const { project, workItem, parser, tax, webhooks, stripe, pdfs } = await billingProject();
+    const b = await billingProject();
+    const { project, workItem, parser, tax, webhooks, stripe, pdfs } = b;
     const file = exportWorkItem(await project.view(), workItem, FEATURE_WORK_TEMPLATE);
-    expect(file.path).toBe("2026-12-04-billing-rewrite.md");
+    expect(file.path).toBe(`2026-12-04-billing-rewrite-${workItem.slice(0, 8)}.md`);
     expect(file.warnings).toEqual([]);
     expect(file.text).toBe(
       [
-        `<!-- commons:work-item id=${workItem} status=open -->`,
+        `<!-- commons:work-item id=${workItem} status=open named=${workItem} -->`,
         "# Billing rewrite",
         "",
         "Bill customers monthly.",
         "\\# not a title",
         "",
         "## Requirements",
+        `<!-- commons:section fact=${b.requirements} -->`,
         "",
         "Invoices show tax.",
         "\\## Not a heading",
@@ -74,12 +100,12 @@ describe("markdown export", () => {
         "## Tasks",
         "",
         "- [ ] Parser speed",
-        `  <!-- commons:task id=${parser} -->`,
+        `  <!-- commons:task id=${parser} seen=${parser} named=${parser} -->`,
         "- [ ] Tax rounding",
         "  - blocked: waiting on finance",
-        `  <!-- commons:task id=${tax} -->`,
+        `  <!-- commons:task id=${tax} seen=${b.taxStatus} named=${tax} -->`,
         "- [x] Webhook retries",
-        `  <!-- commons:task id=${webhooks} -->`,
+        `  <!-- commons:task id=${webhooks} seen=${b.webhooksStatus} named=${webhooks} -->`,
         "",
         "## Decisions",
         "",
@@ -98,6 +124,7 @@ describe("markdown export", () => {
         `  <!-- commons:decision id=${stripe} supersedes=${pdfs} -->`,
         "",
         "## Risks",
+        `<!-- commons:section fact=${b.risks} -->`,
         "",
         "Stripe fees may rise.",
         "",
@@ -105,16 +132,18 @@ describe("markdown export", () => {
     );
   });
 
-  it("names files by date and slug, and keeps two of the same name apart", async () => {
+  it("names each file by date, slug, and ID, so no other work item changes it", async () => {
     const project = await openTestProject();
     const a = await project.write("WorkItemOpened", { title: "Équipe: 计划!" });
+    const before = exportProject(await project.view(), SIMPLE_TEMPLATE).map((file) => file.path);
     const b = await project.write("WorkItemOpened", { title: "Équipe 计划" });
-    await project.write("WorkItemOpened", { title: "!!!" });
+    const bang = await project.write("WorkItemOpened", { title: "!!!" });
     const files = exportProject(await project.view(), SIMPLE_TEMPLATE);
+    expect(before).toEqual([`2026-12-04-equipe-计划-${a.slice(0, 8)}.md`]);
     expect(files.map((file) => file.path)).toEqual([
       `2026-12-04-equipe-计划-${a.slice(0, 8)}.md`,
       `2026-12-04-equipe-计划-${b.slice(0, 8)}.md`,
-      expect.stringMatching(/^2026-12-04-[0-9a-f]{12}\.md$/),
+      `2026-12-04-${bang.slice(0, 8)}.md`,
     ]);
   });
 });
@@ -157,12 +186,14 @@ describe("markdown import", () => {
     expect(design?.body).toEqual({
       text: "Use a queue.",
       sources: [{ kind: "file", ref: "work/billing.md@0123abc" }],
-      about: [`workitem:${workItem}`, "section:Design"],
+      workItem,
+      section: "Design",
       scope: "project",
     });
     expect(questions?.body).toMatchObject({
       text: "Who owns tax?",
-      about: [`workitem:${workItem}`, "section:Questions"],
+      workItem,
+      section: "Questions",
     });
     expect(status?.body).toEqual({ task: parser, status: "done" });
     expect(replaced?.body).toEqual({
@@ -170,11 +201,13 @@ describe("markdown import", () => {
       reason: "It is cheaper",
       supersedes: [stripe],
       workItem,
+      source: FILE_SOURCE,
     });
     expect(added?.body).toEqual({
       choice: "Retry webhooks 5 times",
       reason: "Stripe retries 3",
       workItem,
+      source: FILE_SOURCE,
     });
     // Applied, the project matches the file, so a second import makes nothing.
     await project.applyAll(result.events);
@@ -219,7 +252,7 @@ describe("markdown import", () => {
     });
     expect(result.warnings).toEqual([]);
     expect(result.events.map((event) => [event.kind, event.body])).toEqual([
-      ["WorkItemOpened", { title: "Search", goal: "Find things fast." }],
+      ["WorkItemOpened", { title: "Search", goal: "Find things fast.", source: NOTES_SOURCE }],
       [
         "FactAdded",
         expect.objectContaining({
@@ -231,14 +264,18 @@ describe("markdown import", () => {
         "FactAdded",
         expect.objectContaining({
           text: "Ana thinks BM25.",
-          about: [`workitem:${result.workItem}`, "section:Notes from the call"],
+          workItem: result.workItem,
+          section: "Notes from the call",
         }),
       ],
-      ["TaskCreated", { title: "Build the index", workItem: result.workItem }],
+      [
+        "TaskCreated",
+        { title: "Build the index", workItem: result.workItem, source: NOTES_SOURCE },
+      ],
       ["TaskStatusChanged", { task: expect.any(String), status: "doing", note: "half done" }],
-      ["TaskCreated", { title: "Pick a library", workItem: result.workItem }],
+      ["TaskCreated", { title: "Pick a library", workItem: result.workItem, source: NOTES_SOURCE }],
       ["TaskStatusChanged", { task: expect.any(String), status: "done" }],
-      ["TaskCreated", { title: "Tune ranking", workItem: result.workItem }],
+      ["TaskCreated", { title: "Tune ranking", workItem: result.workItem, source: NOTES_SOURCE }],
       ["TaskStatusChanged", { task: expect.any(String), status: "blocked" }],
       [
         "DecisionMade",
@@ -247,6 +284,7 @@ describe("markdown import", () => {
           reason: "no server",
           supersedes: [old],
           workItem: result.workItem,
+          source: NOTES_SOURCE,
         },
       ],
     ]);
@@ -257,8 +295,12 @@ describe("markdown import", () => {
     expect(twice).toEqual({ workItem: result.workItem, events: [], warnings: [] });
     // Export keeps the unknown section as text, after the template's.
     const exported = exportWorkItem(view, result.workItem, RESEARCH_TEMPLATE).text;
-    expect(exported).toContain("## Questions\n\nWhich ranking?\n\n## Findings\n\n## Decisions");
-    expect(exported).toContain("## Notes from the call\n\nAna thinks BM25.\n");
+    expect(exported).toMatch(
+      /## Questions\n<!-- commons:section fact=[0-9a-f]{64} -->\n\nWhich ranking\?\n\n## Findings\n\n## Decisions/,
+    );
+    expect(exported).toMatch(
+      /## Notes from the call\n<!-- commons:section fact=[0-9a-f]{64} -->\n\nAna thinks BM25\.\n/,
+    );
     expect((await importWorkItem(exported, view, project.writer, TEST_SOURCE)).events).toEqual([]);
   });
 
@@ -280,14 +322,16 @@ describe("markdown import", () => {
       .replace("- [x] Webhook retries", "- [x] Webhooks")
       .replace("- Render PDFs ourselves\n", "- Render PDFs ourselves\n  - mood: sad\n");
     const result = await importWorkItem(edited, await project.view(), project.writer, TEST_SOURCE);
-    expect(result.events).toEqual([]);
+    // Titles are renamed, because the project still has the titles the file saw.
+    expect(result.events.map((event) => [event.kind, event.body])).toEqual([
+      ["WorkItemRenamed", { workItem, title: "Billing v2" }],
+      ["TaskRenamed", { task: expect.any(String), title: "Webhooks" }],
+    ]);
     expect(result.warnings.map((warning) => warning.message)).toEqual([
       'left out an unknown decision line "mood"',
-      "the title differs, and import does not rename work items",
       "the file says closed; close the work item in Commons, which asks where its open tasks go",
       "the section is empty here; import keeps its earlier text as history",
       "left out a task that was retracted",
-      "the task's title differs, and import does not rename tasks",
       "left out a decision that was retracted",
     ]);
     // A closed work item exports as closed; its moved task is in the next one.
@@ -344,6 +388,210 @@ describe("markdown import", () => {
     const started = performance.now();
     expect(parseWorkItem(markdown).tasks.map((task) => task.title)).toEqual(["a"]);
     expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
+  it("never lets an older file undo newer work, and warns about each conflict", async () => {
+    const { project, workItem, parser, requirements } = await billingProject();
+    const old = exportWorkItem(await project.view(), workItem, FEATURE_WORK_TEMPLATE).text;
+    // In Commons, after the file was written: the task is done, the section
+    // is rewritten, and the title changes.
+    await project.write("TaskStatusChanged", { task: parser, status: "done" });
+    await section(project, workItem, "Requirements", "Invoices show tax and VAT.");
+    await project.write("WorkItemRenamed", { workItem, title: "Billing, renamed" });
+    // Someone edits the old file too.
+    const edited = old
+      .replace("# Billing rewrite", "# Billing (file)")
+      .replace("Invoices show tax.", "Invoices show tax in the file.")
+      .replace("- [ ] Parser speed", "- [ ] Parser speed\n  - doing");
+    const result = await importWorkItem(edited, await project.view(), project.writer, TEST_SOURCE);
+    expect(result.events).toEqual([]);
+    expect(result.warnings.map((warning) => warning.message)).toEqual([
+      "the title was changed in Commons since this file was written, so the file's change is left out",
+      "the section was changed in Commons since this file was written, so the file's change is left out",
+      "the task's status was changed in Commons since this file was written, so the file's change is left out",
+    ]);
+    // The unedited old file only differs from the project; it writes nothing either.
+    const unedited = await importWorkItem(old, await project.view(), project.writer, TEST_SOURCE);
+    expect(unedited.events).toEqual([]);
+    expect(requirements).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("adds no tasks to a closed work item and reopens none", async () => {
+    const { project, workItem, tax, parser, webhooks } = await billingProject();
+    const next = await project.write("WorkItemOpened", { title: "Next" });
+    await project.write("TaskStatusChanged", { task: parser, status: "done" });
+    await project.write("WorkItemClosed", { workItem, moves: [{ task: tax, to: next }] });
+    const view = await project.view();
+    const file = exportWorkItem(view, workItem, FEATURE_WORK_TEMPLATE).text;
+    const edited = file
+      .replace(`- [x] Webhook retries`, "- [ ] Webhook retries")
+      .replace("## Tasks\n", "## Tasks\n\n- [ ] A new task\n");
+    const result = await importWorkItem(edited, view, project.writer, TEST_SOURCE);
+    expect(result.events).toEqual([]);
+    expect(result.warnings.map((warning) => warning.message)).toEqual([
+      "left out a new task: the work item is closed; add it to an open one",
+      "left out reopening a task: the work item is closed; reopen it in Commons",
+    ]);
+    expect(webhooks).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("leaves out tasks and decisions of another work item", async () => {
+    const { project, tax, stripe } = await billingProject();
+    const other = await project.write("WorkItemOpened", { title: "Other" });
+    const markdown = [
+      `<!-- commons:work-item id=${other} status=open -->`,
+      "# Other",
+      "",
+      "## Tasks",
+      "",
+      "- [x] Tax rounding",
+      `  <!-- commons:task id=${tax} -->`,
+      "",
+      "## Decisions",
+      "",
+      "- Use something else",
+      "  - reason: why not",
+      `  <!-- commons:decision id=${stripe} -->`,
+      "",
+    ].join("\n");
+    const result = await importWorkItem(
+      markdown,
+      await project.view(),
+      project.writer,
+      TEST_SOURCE,
+    );
+    expect(result.events).toEqual([]);
+    expect(result.warnings.map((warning) => warning.message)).toEqual([
+      "left out a task of another work item; change it in that work item's file",
+      "left out a decision of another work item; change it in that work item's file",
+    ]);
+  });
+
+  it("does not edit a replaced decision, which would bring it back", async () => {
+    const { project, workItem } = await billingProject();
+    const file = exportWorkItem(await project.view(), workItem, FEATURE_WORK_TEMPLATE).text;
+    const edited = file.replace(
+      "  - reason: No vendor needed",
+      "  - reason: No vendor needed at all",
+    );
+    const result = await importWorkItem(edited, await project.view(), project.writer, TEST_SOURCE);
+    expect(result.events).toEqual([]);
+    expect(result.warnings.map((warning) => warning.message)).toEqual([
+      "left out an edit to a decision that was replaced; edit the decision that replaced it",
+    ]);
+  });
+
+  it("keeps code fences as they are, and reads headings inside them as text", async () => {
+    const project = await openTestProject();
+    const markdown = [
+      "# Build",
+      "",
+      "## Design",
+      "",
+      "Steps:",
+      "",
+      "```sh",
+      "# install",
+      "npm ci",
+      "## build step",
+      "```",
+      "",
+      "more",
+      "",
+      "## Tasks",
+      "",
+      "- [ ] Ship",
+      "",
+    ].join("\n");
+    const result = await importWorkItem(
+      markdown,
+      await project.view(),
+      project.writer,
+      TEST_SOURCE,
+    );
+    const facts = result.events.filter((event) => event.kind === "FactAdded");
+    expect(facts.map((event) => event.body)).toEqual([
+      expect.objectContaining({
+        section: "Design",
+        text: "Steps:\n\n```sh\n# install\nnpm ci\n## build step\n```\n\nmore",
+      }),
+    ]);
+    await project.applyAll(result.events);
+    const exported = exportWorkItem(
+      await project.view(),
+      result.workItem,
+      FEATURE_WORK_TEMPLATE,
+    ).text;
+    expect(exported).toContain("```sh\n# install\nnpm ci\n## build step\n```");
+    expect(
+      (await importWorkItem(exported, await project.view(), project.writer, TEST_SOURCE)).events,
+    ).toEqual([]);
+  });
+
+  it("escapes a fence that does not close, so it cannot swallow the next heading", async () => {
+    const project = await openTestProject();
+    const workItem = await project.write("WorkItemOpened", { title: "W" });
+    await section(project, workItem, "Design", "```\n## not a heading");
+    await section(project, workItem, "Risks", "None");
+    const view = await project.view();
+    const exported = exportWorkItem(view, workItem, FEATURE_WORK_TEMPLATE).text;
+    expect(exported).toContain("\\```\n\\## not a heading");
+    const parsed = parseWorkItem(exported);
+    expect(parsed.sections.map(({ heading, text }) => [heading, text])).toEqual([
+      ["Requirements", ""],
+      ["Design", "```\n## not a heading"],
+      ["Risks", "None"],
+    ]);
+    expect((await importWorkItem(exported, view, project.writer, TEST_SOURCE)).events).toEqual([]);
+  });
+
+  it("treats headings that differ in case or spacing as one section, and joins repeated ones", async () => {
+    const { project, workItem } = await billingProject();
+    const view = await project.view();
+    const file = exportWorkItem(view, workItem, FEATURE_WORK_TEMPLATE).text;
+    const edited = file
+      .replace("## Requirements", "## requirements")
+      .replace("## Risks", "## Open  questions\n\nWhy?\n\n## open questions\n\nWhen?\n\n## risks");
+    const result = await importWorkItem(edited, view, project.writer, TEST_SOURCE);
+    expect(result.warnings.map((warning) => warning.message)).toEqual([
+      'the heading "open questions" appears twice; its texts are joined',
+    ]);
+    expect(result.events.map((event) => event.body)).toEqual([
+      expect.objectContaining({ section: "Open questions", text: "Why?\n\nWhen?" }),
+    ]);
+    await project.applyAll(result.events);
+    const after = await project.view();
+    expect((await importWorkItem(edited, after, project.writer, TEST_SOURCE)).events).toEqual([]);
+    const exported = exportWorkItem(after, workItem, FEATURE_WORK_TEMPLATE).text;
+    expect(exported.match(/^## Requirements$/gm)).toHaveLength(1);
+    expect(exported).not.toContain("## requirements");
+  });
+
+  it("never writes a retracted section's text again", async () => {
+    const { project, workItem, risks } = await billingProject();
+    const file = exportWorkItem(await project.view(), workItem, FEATURE_WORK_TEMPLATE).text;
+    await project.write("Retracted", { target: risks, targetKind: "FactAdded", reason: "secret" });
+    const result = await importWorkItem(file, await project.view(), project.writer, TEST_SOURCE);
+    expect(result.events).toEqual([]);
+    expect(result.warnings.map((warning) => warning.message)).toEqual([
+      "left out a section whose text was retracted",
+    ]);
+  });
+
+  it("round trips a template whose section names differ only in spacing", async () => {
+    const project = await openTestProject();
+    const workItem = await project.write("WorkItemOpened", { title: "W" });
+    await section(project, workItem, "Open questions", "Q1");
+    // The template schema refuses such a template; export still writes each section once.
+    const template = {
+      ...FEATURE_WORK_TEMPLATE,
+      workItemSections: ["Open questions", "Open  questions"],
+    };
+    expect(() => parseTemplate(template)).toThrow(/each section name must be different/);
+    const view = await project.view();
+    const file = exportWorkItem(view, workItem, template).text;
+    expect(file.match(/^## Open/gm)).toHaveLength(1);
+    expect((await importWorkItem(file, view, project.writer, TEST_SOURCE)).events).toEqual([]);
   });
 
   it("refuses files it cannot read, naming the line", async () => {
@@ -407,6 +655,11 @@ const tricky = fc.constantFrom(
   "計劃 ✓ émoji 🎉",
   "line\r",
   "tab\there",
+  "```",
+  "```js",
+  "~~~~",
+  "\\```",
+  "<!-- commons:section fact=abc -->",
 );
 const line = fc.oneof(fc.string({ unit: "grapheme", maxLength: 20 }), tricky);
 const text = fc
@@ -526,7 +779,8 @@ describe("markdown round trip", () => {
       }),
       { numRuns: 60 },
     );
-  });
+    // Each run opens two projects; CI machines are slower.
+  }, 60_000);
 });
 
 describe("normalizeText", () => {

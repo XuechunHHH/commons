@@ -72,7 +72,11 @@ export type IntakeStatus =
   | "duplicate"
   /** Stored, but not applied yet: the clock is too far ahead, or the key is missing. */
   | "held"
-  /** Stored for sync, but never applied: retracted, or an invite's losing `MemberAdded`. */
+  /**
+   * Stored for sync, but not counted: retracted (never applied), or an
+   * invite's losing `MemberAdded`, which the graph keeps so every peer holds
+   * the same events, and does not count.
+   */
   | "stored"
   /** Not stored: it failed a check. */
   | "refused";
@@ -298,7 +302,14 @@ export class EventIntake {
         project: options.project,
         projectKeyFor: this.#projectKeyFor,
         isAuthorDevice: async (author, device, epoch) => {
-          const kind = await this.#authorize(author, device, epoch);
+          let kind = await this.#authorize(author, device, epoch);
+          // A spent invite no longer authorizes, but another spend of it, in
+          // the same epoch, may be the lowest event ID: take it in as an
+          // invite spend, so the graph can pick the winner. `isMemberAdded`
+          // still requires a MemberAdded that names this invite.
+          if (kind === false && this.#ledger.spentIn(device) === epoch) {
+            kind = "invite";
+          }
           unknownSigner = kind === false;
           return kind;
         },
@@ -351,11 +362,25 @@ export class EventIntake {
       // A newer version or kind: apply it anyway, so every peer keeps the same events.
       return this.#apply(id, other);
     }
+    if (event.kind === "MemberAdded" && event.body.invite !== undefined && via !== "invite") {
+      // Only an invite's own signature may name it, so no one can outrank a spend.
+      return { eventId: id, status: "refused", reason: "names an invite that did not sign it" };
+    }
     if (via === "invite") {
-      const spend = this.#ledger.record(envelope.device, id);
+      const spend = this.#ledger.record(envelope.device, id, envelope.epoch);
+      // The graph counts only the lowest event ID that spent the invite,
+      // whatever the order events arrive in, so a loser is applied too: every
+      // peer then holds the same events and the same members. Membership
+      // (who may sign) follows only the winner.
+      const outcome = await this.#apply(id, event);
+      if (outcome.status === "refused") {
+        return outcome;
+      }
       if (spend.winner !== id) {
         return { eventId: id, status: "stored", reason: "another MemberAdded spent this invite" };
       }
+      await this.#applyMembership(id, event, envelope, via);
+      return outcome;
     }
     const outcome = await this.#apply(id, event);
     if (outcome.status === "applied" && event.kind === "Retracted") {

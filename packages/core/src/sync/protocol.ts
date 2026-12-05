@@ -125,6 +125,8 @@ export const CLOSE_CODES = {
   tryAgainLater: 1013,
   /** This device's key left the project's manifest. */
   removed: 4003,
+  /** This invite left the manifest or expired, usually because an admin let its device in. */
+  inviteClosed: 4004,
   helloTimeout: 4008,
   tooManyConnections: 4029,
   expired: 4040,

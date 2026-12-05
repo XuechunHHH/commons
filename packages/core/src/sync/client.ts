@@ -380,7 +380,7 @@ export class SyncClient {
     for (const id of await this.#options.store.outbox()) {
       this.#writtenAt.set(id, now);
     }
-    for (const refusal of await this.#options.store.refusals()) {
+    for (const refusal of (await this.#options.store.refusals?.()) ?? []) {
       this.#refused.set(refusal.eventId, refusal);
       this.#index.add(refusal.author, refusal.eventId);
     }
@@ -420,7 +420,15 @@ export class SyncClient {
       this.#dropInviteWaiters();
       this.#stopConnectionTimers();
       if ((event as { code?: unknown } | null)?.code === CLOSE_CODES.removed) {
-        this.#markRemoved();
+        // A relay older than the invite close code also uses 4003 for an invite
+        // connection: only a key this device's chain lists as an invite is spared.
+        void this.#serial(async () => {
+          if (await this.#signsWithInvite()) {
+            this.#scheduleReconnect();
+          } else {
+            this.#markRemoved();
+          }
+        });
         return;
       }
       if (this.#state !== "paused" && this.#state !== "stopped" && this.#state !== "removed") {
@@ -612,7 +620,7 @@ export class SyncClient {
       if (all || now >= refusal.until) {
         this.#refused.delete(id);
         this.#index.remove(refusal.author, id);
-        await this.#options.store.forgetRefusal(id);
+        await this.#options.store.forgetRefusal?.(id);
       }
     }
   }
@@ -666,7 +674,7 @@ export class SyncClient {
           };
           this.#refused.set(refusal.eventId, refusal);
           this.#index.add(refusal.author, refusal.eventId);
-          await this.#options.store.refuse(refusal);
+          await this.#options.store.refuse?.(refusal);
         }
         continue;
       }
@@ -749,16 +757,25 @@ export class SyncClient {
 
   /**
    * Whether this device was removed: an earlier verified manifest listed its
-   * key, as a device or an invite, and the newest does not. A key no
+   * key as a device, and the newest does not. A key no
    * manifest ever listed is a device still waiting for an admin to add it,
    * such as a new member's after joining, so it keeps retrying.
    */
   async #wasRemoved(): Promise<boolean> {
+    // Only device listings count: an invite key that leaves the manifest has
+    // been spent or has expired, which is how a join finishes, not a removal.
     const device = await deviceIdOf(this.#options.signer.publicKey);
-    const lists = (manifest: RelayManifest) =>
-      manifest.devices.includes(device) || manifest.invites.some((invite) => invite.key === device);
+    const lists = (manifest: RelayManifest) => manifest.devices.includes(device);
     const chain = this.#options.chain;
     return !lists(chain.latest) && chain.after(0).some(lists);
+  }
+
+  /** Whether this client signs with a key the verified chain lists as an invite. */
+  async #signsWithInvite(): Promise<boolean> {
+    const key = await deviceIdOf(this.#options.signer.publicKey);
+    return this.#options.chain
+      .after(0)
+      .some((manifest) => manifest.invites.some((invite) => invite.key === key));
   }
 
   #scheduleOutboxRetry(): void {

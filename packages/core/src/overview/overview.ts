@@ -55,7 +55,7 @@ export type Overview = {
 
 /**
  * Reads every project and returns the page's rows, most urgent first:
- * blocked tasks, decisions made in the last 7 days before `now`, open tasks
+ * blocked tasks, current decisions made in the last 7 days before `now`, open tasks
  * left in closed work items, stale summaries, then open work items. A project
  * that fails to read is listed in `failures`, and the others still show.
  */
@@ -97,7 +97,10 @@ async function readOverviewView(projector: Projector): Promise<OverviewView> {
   return { workItems, tasks, decisions, facts, contradictions: disagreements.contradictions };
 }
 
-type OverviewView = Omit<ProjectView, "links">;
+type OverviewView = Pick<
+  ProjectView,
+  "workItems" | "tasks" | "decisions" | "facts" | "contradictions"
+>;
 
 /** The page's rows for one project, unsorted. Exported for callers that already hold a view. */
 export function itemsOf(project: OverviewProject, view: OverviewView, now: number): OverviewItem[] {
@@ -114,7 +117,8 @@ export function itemsOf(project: OverviewProject, view: OverviewView, now: numbe
     }
   }
   for (const decision of view.decisions) {
-    if (decision.at > now - WEEK_MS && decision.at <= now) {
+    // Only current decisions: one replaced since shows through the decision that replaced it.
+    if (decision.current && decision.at > now - WEEK_MS && decision.at <= now) {
       items.push({ ...base, kind: "decision-this-week", decision });
     }
   }

@@ -59,11 +59,13 @@ export interface SyncStore {
    * Envelopes this device refused, with their author, until `until` (ms
    * since the Unix epoch). The client counts them in its bucket hashes, so
    * buckets match the relay's, and asks for them again after `until` or
-   * when membership changes.
+   * when membership changes. Optional: a store without them keeps
+   * refusals in memory for one run, so a restart asks for them again. A
+   * persistent store should implement all three.
    */
-  refusals(): Promise<Refusal[]>;
-  refuse(refusal: Refusal): Promise<void>;
-  forgetRefusal(eventId: string): Promise<void>;
+  refusals?(): Promise<Refusal[]>;
+  refuse?(refusal: Refusal): Promise<void>;
+  forgetRefusal?(eventId: string): Promise<void>;
 
   /** The manifest chain this device verified, first to last. */
   manifests(): Promise<unknown[]>;

@@ -2,7 +2,8 @@
 // ProjectMemory over it. Relate 1.5.0 lets only one process open a file, and
 // has no close: the store stays open until the process ends.
 
-import { type GraphStore, Projector, relateNodeStore } from "@commons/core";
+import { type GraphStore, Projector, relateNodeStore, type SigningKeyPair } from "@commons/core";
+import type { SocketFactory } from "@commons/core/sync";
 import { Database } from "@relate/relate";
 import { EventWriter } from "./event-writer.js";
 import { type CommonsHome, readJsonFile, writePrivateJson } from "./home.js";
@@ -10,6 +11,7 @@ import type { DeviceIdentity } from "./identity.js";
 import { type BriefCursors, ProjectMemory } from "./memory.js";
 import { isRunning } from "./processes.js";
 import type { ProjectSettings } from "./project.js";
+import { ProjectSync } from "./sync/service.js";
 
 /** Thrown when another process holds the project's store open. */
 export class StoreBusyError extends Error {
@@ -24,10 +26,13 @@ export class StoreOpenError extends Error {
 // The message Relate 1.5.0 gives when another process holds the file.
 const RELATE_LOCKED_MESSAGE = "internal error";
 
-/** An open project: its memory, and a way to flush the store to disk. */
+/** An open project: its memory, sync if it has it, and a way to flush the store to disk. */
 export type OpenProject = {
   memory: ProjectMemory;
   store: GraphStore;
+  projector: Projector;
+  /** Sync, for a project made with sync, unless `sync: false` was passed. Not started yet. */
+  sync: ProjectSync | undefined;
   checkpoint(): void;
 };
 
@@ -38,6 +43,12 @@ export async function openProject(options: {
   identity: DeviceIdentity;
   file?: string;
   now?: () => number;
+  /** Whether to set up sync for a project that has it. True by default. */
+  sync?: boolean;
+  /** For sync: the key that signs hello, such as an invite key while joining. */
+  signer?: SigningKeyPair;
+  socket?: SocketFactory;
+  onNotice?: (text: string) => void;
 }): Promise<OpenProject> {
   const file = options.file ?? options.home.storeFile(options.settings.id);
   let database: Database;
@@ -76,12 +87,28 @@ export async function openProject(options: {
       database.checkpoint();
     }
   };
+  const sync =
+    options.sync !== false && options.settings.sync !== undefined
+      ? await ProjectSync.open({
+          home: options.home,
+          settings: options.settings,
+          identity: options.identity,
+          projector,
+          store,
+          afterReceive: checkpoint,
+          ...(options.signer === undefined ? {} : { signer: options.signer }),
+          ...(options.socket === undefined ? {} : { socket: options.socket }),
+          ...(options.onNotice === undefined ? {} : { onNotice: options.onNotice }),
+          ...(options.now === undefined ? {} : { now: options.now }),
+        })
+      : undefined;
   const writer = await EventWriter.open({
     store,
     projector,
     project: options.settings.id,
     author: options.identity.memberId,
     afterWrite: checkpoint,
+    ...(sync === undefined ? {} : { publish: (event) => sync.write(event) }),
     ...(options.now === undefined ? {} : { wallClock: options.now }),
   });
   const cursors =
@@ -96,7 +123,7 @@ export async function openProject(options: {
     cursors,
     ...(options.now === undefined ? {} : { now: options.now }),
   });
-  return { memory, store, checkpoint };
+  return { memory, store, projector, sync, checkpoint };
 }
 
 /** Brief cursors kept in memory only. */

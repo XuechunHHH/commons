@@ -608,7 +608,13 @@ export class RelayProject {
     }
     for (const session of [...this.#sessions]) {
       if (session.joined && !this.#mayStay(session, now)) {
-        session.close(CLOSE_CODES.removed, "removed from the manifest");
+        // An invite session closes because its invite closed, usually because
+        // an admin let the new device in: not a removal.
+        if (session.state.via === "invite") {
+          session.close(CLOSE_CODES.inviteClosed, "invite closed");
+        } else {
+          session.close(CLOSE_CODES.removed, "removed from the manifest");
+        }
         this.#sessions.delete(session);
       }
     }

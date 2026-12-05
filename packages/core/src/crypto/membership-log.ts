@@ -93,7 +93,8 @@ const MEMBERSHIP_KINDS = new Set(["MemberAdded", "DeviceAdded", "DeviceRemoved",
 /**
  * Whether decrypted event bytes are a `MemberAdded` that adds its own
  * signing author, with the new device's keys, and a member ID that is the
- * hash of the device's signing key. Pass it to `openEnvelope` as
+ * hash of the device's signing key, and that names the invite key that
+ * signed it as `invite`. Pass it to `openEnvelope` as
  * `isMemberAdded`: it is the only event an invite key may sign.
  */
 export async function isInviteMemberAdded(
@@ -112,6 +113,7 @@ export async function isInviteMemberAdded(
   return (
     event.author === signer.author &&
     event.body.member === signer.author &&
+    event.body.invite === signer.device &&
     event.body.device.sign !== signer.device &&
     (await memberIdFromKey(event.body.device.sign)) === event.body.member &&
     (await verifyDeviceProof(event.project, event.body.member, event.body.device))
