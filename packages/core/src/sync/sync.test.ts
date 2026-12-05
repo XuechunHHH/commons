@@ -211,6 +211,25 @@ describe("intake", () => {
     );
   });
 
+  it("holds an event of an unknown kind whose clock is too far ahead", async () => {
+    let now = NOW;
+    const { admin, project, store, intake } = await setup(() => now);
+    const ahead = NOW + MAX_CLOCK_DRIFT_MS + 60_000;
+    const future = {
+      v: 1,
+      kind: "SomethingNewer",
+      project: project.project,
+      author: admin.memberId,
+      hlc: formatHlc({ ms: ahead, counter: 0, member: admin.memberId }),
+      body: { anything: true },
+    };
+    const sealed = await sealRaw(project, admin, admin.memberId, future);
+    expect((await intake.receive([sealed]))[0]?.status).toBe("held");
+    expect(await store.held()).toEqual([sealed.envelope.eventId]);
+    now = ahead;
+    expect((await intake.retryHeld())[0]?.status).toBe("applied");
+  });
+
   it("holds an event whose clock is too far ahead, and applies it once the clock is plausible", async () => {
     let now = NOW;
     const { admin, project, projector, store, intake } = await setup(() => now);

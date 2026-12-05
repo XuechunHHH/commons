@@ -1,0 +1,200 @@
+// Relay behavior from the LLD-04 review follow-ups: catch-up of a device
+// behind on manifests, the hello timeout, what an invite session may not
+// do, strikes on the project rate limit, the cost of want, and deleting
+// expired invites' bundles.
+
+import { createInvite, createNextManifest, type RelayManifest } from "@commons/core";
+import { CLOSE_CODES, REJECT_MESSAGES, REJECT_REASONS } from "@commons/core/sync";
+import { beforeEach, describe, expect, it } from "vitest";
+import { RelayProject } from "./project.js";
+import { MemoryProjectStorage } from "./storage.js";
+import {
+  factEvent,
+  newDevice,
+  newTeam,
+  type RawClient,
+  rawClient,
+  sealFor,
+  type TestDevice,
+  type TestTeam,
+} from "./test-support.js";
+
+let team: TestTeam;
+let storage: MemoryProjectStorage;
+
+beforeEach(async () => {
+  team = await newTeam();
+  storage = new MemoryProjectStorage();
+});
+
+async function joined(relay: RelayProject, who: TestDevice = team.devices[0]): Promise<RawClient> {
+  const client = await rawClient(relay);
+  if (relay.manifestVersion === 0) {
+    await client.send({ type: "manifest", signed: { ...team.genesis } });
+  }
+  await client.hello(who);
+  expect(client.of("need")).toHaveLength(1);
+  return client;
+}
+
+function rejects(client: RawClient): string[] {
+  return client.of("reject").map((message) => message.reason);
+}
+
+async function next(previous: RelayManifest, invites: RelayManifest["invites"] = []) {
+  return createNextManifest(
+    previous,
+    { admins: [team.devices[0].device], devices: team.devices.map((d) => d.device), invites },
+    team.devices[0].keys.sign,
+  );
+}
+
+describe("relay follow-ups", () => {
+  it("sends a device that is behind every manifest after its version, from memory", async () => {
+    const relay = await RelayProject.open(team.project, storage);
+    const ana = await joined(relay);
+    const second = await next(team.genesis);
+    await ana.send({ type: "manifest", signed: { ...second } });
+    let loads = 0;
+    const load = storage.load.bind(storage);
+    storage.load = async () => {
+      loads += 1;
+      return load();
+    };
+    const bo = await rawClient(relay);
+    await bo.hello(team.devices[1], {}, 1);
+    expect(bo.of("manifest").map((m) => m.signed)).toEqual([second]);
+    expect(loads).toBe(0);
+  });
+
+  it("closes a connection that sent no hello", async () => {
+    const relay = await RelayProject.open(team.project, storage);
+    const silent = await rawClient(relay);
+    relay.closeUnjoined(silent.session);
+    expect(silent.closed?.code).toBe(CLOSE_CODES.helloTimeout);
+    expect(relay.connections).toBe(0);
+  });
+
+  it("lets an invite session do nothing but its own MemberAdded", async () => {
+    const relay = await RelayProject.open(team.project, storage);
+    const ana = await joined(relay);
+    const invite = await createInvite({
+      site: "https://commons.example",
+      project: team.project,
+      epoch: 0,
+      projectKey: team.projectKey,
+      members: [],
+      now: Date.now(),
+    });
+    await ana.send({
+      type: "manifest",
+      signed: { ...(await next(team.genesis, [invite.manifestEntry])) },
+    });
+    const inviteDevice = { ...(await newDevice("invite")), device: invite.manifestEntry.key };
+    const joiner = await rawClient(relay);
+    // The hello is signed by the invite's key, which only the bundle holds; use the
+    // relay's view of it: a session whose state says "invite".
+    joiner.session.state = {
+      nonce: joiner.session.state.nonce,
+      device: inviteDevice.device,
+      via: "invite",
+    };
+    await joiner.send({ type: "retract", eventIds: ["a".repeat(64)] });
+    await joiner.send({ type: "invite.put", bundle: { ...invite.bundle } });
+    const foreign = await sealFor(
+      team,
+      team.devices[1],
+      factEvent(team, team.devices[1], "not mine"),
+    );
+    await joiner.send({
+      type: "put",
+      envelopes: [{ ...foreign.envelope }],
+      keyRecords: [{ ...foreign.keyRecord }],
+    });
+    expect(rejects(joiner)).toEqual([
+      "invite key may not do this",
+      "invite key may not do this",
+      "invite key may not do this",
+    ]);
+  });
+
+  it("closes a connection that keeps hitting the project's rate limit", async () => {
+    const relay = await RelayProject.open(team.project, storage, {
+      limits: { projectBurst: 1, projectPerSecond: 0.001, maxStrikes: 3 },
+    });
+    const ana = await joined(relay);
+    for (let i = 0; i < 5 && ana.closed === undefined; i += 1) {
+      const sealed = await sealFor(
+        team,
+        team.devices[0],
+        factEvent(team, team.devices[0], `f${i}`),
+      );
+      await ana.send({
+        type: "put",
+        envelopes: [{ ...sealed.envelope }],
+        keyRecords: [{ ...sealed.keyRecord }],
+      });
+    }
+    expect(ana.closed?.code).toBe(CLOSE_CODES.policy);
+  });
+
+  it("charges want per envelope, beyond what the device's catch-up was granted", async () => {
+    const relay = await RelayProject.open(team.project, storage, {
+      limits: { servedBurst: 2, servedPerSecond: 0.001 },
+    });
+    const ana = await joined(relay);
+    const ids: string[] = [];
+    for (let i = 0; i < 4; i += 1) {
+      const sealed = await sealFor(
+        team,
+        team.devices[0],
+        factEvent(team, team.devices[0], `w${i}`),
+      );
+      ids.push(sealed.envelope.eventId);
+      await ana.send({
+        type: "put",
+        envelopes: [{ ...sealed.envelope }],
+        keyRecords: [{ ...sealed.keyRecord }],
+      });
+    }
+    // A device that joins now is granted the 4 envelopes of its catch-up, once.
+    const bo = await joined(relay, team.devices[1]);
+    await bo.send({ type: "want", eventIds: ids });
+    expect(bo.of("put").flatMap((p) => p.envelopes)).toHaveLength(4);
+    // Then the burst of 2 is left: two more, and the next want is refused whole.
+    await bo.send({ type: "want", eventIds: ids.slice(0, 2) });
+    expect(bo.of("put").flatMap((p) => p.envelopes)).toHaveLength(6);
+    await bo.send({ type: "want", eventIds: ids.slice(0, 1) });
+    expect(rejects(bo)).toEqual(["rate limited"]);
+  });
+
+  it("deletes an expired invite's bundle at the next hourly activity, with no new manifest", async () => {
+    let now = Date.now();
+    const relay = await RelayProject.open(team.project, storage, { now: () => now });
+    const ana = await joined(relay);
+    const invite = await createInvite({
+      site: "https://commons.example",
+      project: team.project,
+      epoch: 0,
+      projectKey: team.projectKey,
+      members: [],
+      now,
+      ttlMs: 60_000,
+    });
+    await ana.send({
+      type: "manifest",
+      signed: { ...(await next(team.genesis, [invite.manifestEntry])) },
+    });
+    await ana.send({ type: "invite.put", bundle: { ...invite.bundle } });
+    expect(await storage.getBundle(invite.bundle.id)).toBeDefined();
+    now += relay.limits.touchEveryMs;
+    await ana.send({ type: "want", eventIds: [] });
+    expect(await storage.getBundle(invite.bundle.id)).toBeUndefined();
+  });
+
+  it("has a message the app can show for every reject reason", () => {
+    for (const reason of REJECT_REASONS) {
+      expect(REJECT_MESSAGES[reason].length).toBeGreaterThan(10);
+    }
+  });
+});

@@ -2,7 +2,7 @@
 // upgrades to that project's Durable Object, and answers nothing else. It
 // never lists projects.
 
-import { encodeMessage, projectFromPath } from "@commons/core/sync";
+import { CLOSE_CODES, encodeMessage, projectFromPath } from "@commons/core/sync";
 import { askRegistry } from "./registry.js";
 
 /** The header the Worker uses to tell a Durable Object which project it serves. */
@@ -12,8 +12,6 @@ export const PROJECT_HEADER = "x-commons-project";
 export const CLIENT_IP_HEADER = "CF-Connecting-IP";
 /** Clients without the header share one limit: fail closed, never unlimited. */
 const UNKNOWN_IP = "unknown";
-/** WebSocket close code 1013, "try again later". */
-const CLOSE_TRY_AGAIN = 1013;
 
 /**
  * Refusals this Worker instance remembers, by IP address, with the time to
@@ -50,7 +48,7 @@ function refuse(retryAfterMs: number): Response {
       retryAfterMs: Math.max(0, Math.ceil(retryAfterMs)),
     }),
   );
-  server.close(CLOSE_TRY_AGAIN, "relay busy");
+  server.close(CLOSE_CODES.tryAgainLater, "relay busy");
   return new Response(null, { status: 101, webSocket: client });
 }
 

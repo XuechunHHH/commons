@@ -141,6 +141,7 @@ export class RelayProjectObject implements DurableObject {
       await relay.expire();
       this.#relay = undefined;
     } else {
+      await relay.cleanup();
       await this.#ctx.storage.setAlarm(Date.now() + relay.limits.touchEveryMs);
     }
   }

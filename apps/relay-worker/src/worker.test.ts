@@ -12,7 +12,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import type { SealedEnvelope } from "@commons/core";
+import {
+  createInvite,
+  createNextManifest,
+  formatHlc,
+  openInviteBundle,
+  parseEvent,
+  parseInviteLink,
+  type SealedEnvelope,
+} from "@commons/core";
 import {
   bucketHash,
   bucketOf,
@@ -21,10 +29,12 @@ import {
   parseRelayMessage,
   projectPath,
   type RelayMessage,
+  sealForSync,
   signHello,
 } from "@commons/core/sync";
 import {
   factEvent,
+  newDevice,
   newTeam,
   sealFor,
   type TestDevice,
@@ -336,5 +346,76 @@ describe("the hosted relay's abuse limits, in local workerd", () => {
     expect(reject?.retryAfterMs).toBeGreaterThan(60_000);
     expect(reject?.retryAfterMs).toBeLessThanOrEqual(24 * 60 * 60 * 1000);
     ana.close();
+  });
+});
+
+describe("invites on the Worker", () => {
+  it("keeps a spent invite spent across a hard restart", async () => {
+    await restartWith({});
+    const ana = await connect();
+    await joinProject(ana, team.devices[0]);
+    const now = Date.now();
+    const invite = await createInvite({
+      site: "https://commons.example",
+      project: team.project,
+      epoch: 0,
+      projectKey: team.projectKey,
+      members: [],
+      now,
+    });
+    ana.send({
+      type: "manifest",
+      signed: {
+        ...(await createNextManifest(
+          team.genesis,
+          {
+            admins: [team.devices[0].device],
+            devices: team.devices.map((d) => d.device),
+            invites: [invite.manifestEntry],
+          },
+          team.devices[0].keys.sign,
+        )),
+      },
+    });
+    ana.send({ type: "invite.put", bundle: { ...invite.bundle } });
+    await waitFor(() => ana.of("invite").length > 0, 10_000, "bundle stored");
+    const contents = await openInviteBundle({
+      bundle: invite.bundle,
+      ...(await parseInviteLink(invite.link)),
+      now,
+    });
+    const inviteKeys = {
+      ...team.devices[0],
+      keys: { ...team.devices[0].keys, sign: contents.inviteKeys },
+    };
+    const joiner = await newDevice("dee");
+    const memberAdded = parseEvent({
+      v: 1,
+      kind: "MemberAdded",
+      project: team.project,
+      author: joiner.member,
+      hlc: formatHlc({ ms: now, counter: 0, member: joiner.member }),
+      body: { member: joiner.member, name: "Dee" },
+    });
+    const sealed = await sealForSync(memberAdded, {
+      project: team.project,
+      epoch: 0,
+      projectKey: team.projectKey,
+      signer: contents.inviteKeys,
+    });
+    const first = await connect();
+    await joinProject(first, inviteKeys);
+    expect(first.of("need")[0]?.via).toBe("invite");
+    put(first, sealed);
+    await waitFor(() => first.of("ack").length > 0, 10_000, "invite spent");
+    first.close();
+    ana.close();
+
+    await stopWorkerd();
+    await startWorkerd();
+    const again = await connect();
+    await joinProject(again, inviteKeys);
+    expect(again.of("reject").map((r) => r.reason)).toEqual(["hello refused"]);
+    again.close();
   });
 });

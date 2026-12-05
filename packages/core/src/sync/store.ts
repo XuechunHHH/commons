@@ -14,6 +14,13 @@ export interface StoredEnvelope {
   readonly keyRecord?: KeyRecord | undefined;
 }
 
+/** An envelope this device refused, and until when it does not ask for it again. */
+export interface Refusal {
+  readonly eventId: string;
+  readonly author: string;
+  readonly until: number;
+}
+
 export interface SyncStore {
   /** Every envelope held, for the bucket index at start. */
   list(): Promise<StoredEnvelope[]>;
@@ -48,6 +55,16 @@ export interface SyncStore {
   removePendingRetract(eventId: string): Promise<void>;
   isRetracted(eventId: string): Promise<boolean>;
 
+  /**
+   * Envelopes this device refused, with their author, until `until` (ms
+   * since the Unix epoch). The client counts them in its bucket hashes, so
+   * buckets match the relay's, and asks for them again after `until` or
+   * when membership changes.
+   */
+  refusals(): Promise<Refusal[]>;
+  refuse(refusal: Refusal): Promise<void>;
+  forgetRefusal(eventId: string): Promise<void>;
+
   /** The manifest chain this device verified, first to last. */
   manifests(): Promise<unknown[]>;
   appendManifest(manifest: unknown): Promise<void>;
@@ -59,6 +76,7 @@ export class MemorySyncStore implements SyncStore {
   readonly #held = new Set<string>();
   readonly #tombstones = new Set<string>();
   readonly #pendingRetracts = new Set<string>();
+  readonly #refusals = new Map<string, Refusal>();
   readonly #manifests: unknown[] = [];
 
   async list(): Promise<StoredEnvelope[]> {
@@ -131,6 +149,18 @@ export class MemorySyncStore implements SyncStore {
 
   async isRetracted(eventId: string): Promise<boolean> {
     return this.#tombstones.has(eventId);
+  }
+
+  async refusals(): Promise<Refusal[]> {
+    return [...this.#refusals.values()];
+  }
+
+  async refuse(refusal: Refusal): Promise<void> {
+    this.#refusals.set(refusal.eventId, refusal);
+  }
+
+  async forgetRefusal(eventId: string): Promise<void> {
+    this.#refusals.delete(eventId);
   }
 
   async manifests(): Promise<unknown[]> {

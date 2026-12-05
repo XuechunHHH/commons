@@ -118,6 +118,16 @@ async function reopen(request: Extract<WorkerRequest, { step: "reopen" }>) {
   };
 }
 
+/** Frees every open store, so its OPFS files are released as on a clean shutdown. */
+function closeStores() {
+  const start = performance.now();
+  const closed = openStores.length;
+  for (const db of openStores.splice(0)) {
+    db.free();
+  }
+  return { closed, closeMs: round(performance.now() - start) };
+}
+
 async function lockProbe(request: Extract<WorkerRequest, { step: "lockProbe" }>) {
   const { module } = await loadRelate();
   try {
@@ -417,6 +427,8 @@ async function handle(request: WorkerRequest): Promise<unknown> {
       return reopen(request);
     case "lockProbe":
       return lockProbe(request);
+    case "close":
+      return closeStores();
     case "rlImport":
       return rlImport(request);
     case "embed":

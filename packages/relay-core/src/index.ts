@@ -2,9 +2,9 @@
 // against a small storage interface (LLD-04). The Node adapter (apps/relay)
 // and the Cloudflare Worker adapter (apps/relay-worker) wrap it.
 
+export { CLOSE_CODES } from "@commons/core/sync";
 export { DEFAULT_LIMITS, IDLE_EXPIRY_MS, type RelayLimits, TokenBucket } from "./limits.js";
 export {
-  CLOSE_CODES,
   type RelayBudget,
   RelayProject,
   type RelayProjectOptions,
