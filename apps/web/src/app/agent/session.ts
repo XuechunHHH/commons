@@ -39,7 +39,7 @@ export type MemoryAction = {
   text: string;
   link: { kind: "decision" | "task" | "fact"; title: string } | null;
   /** What the action did, so the share digest can be checked against the rows. */
-  effect: "claimed" | "learned" | "decided" | "finished";
+  effect: "claimed" | "released" | "handedOff" | "learned" | "decided" | "finished";
 };
 
 /** An ACP permission option. */

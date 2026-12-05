@@ -221,8 +221,12 @@ describe("a new project", () => {
 
   it("keeps the assistant key out of every answer", async () => {
     const { service } = await startTestService();
-    const saved = await service.handle("saveAssistant", { provider: "anthropic", key: "sk-test" });
-    expect(saved).toEqual({ provider: "anthropic", hasKey: true });
+    const saved = await service.handle("saveAssistant", {
+      provider: "anthropic",
+      key: "sk-test",
+      model: null,
+    });
+    expect(saved).toEqual({ provider: "anthropic", hasKey: true, model: null });
     expect(JSON.stringify(saved)).not.toContain("sk-test");
     const cleared = await service.handle("clearAssistant", {});
     expect(cleared.hasKey).toBe(false);
