@@ -1,18 +1,41 @@
-// This device's member identity. Until LLD-05 adds device keys, it is a
-// placeholder: a random member id in ~/.commons/identity.json (mode 0600).
-// Callers use the DeviceIdentityStore interface, so LLD-05 can replace the
-// file without changing them.
+// This device's identity: its device keys (LLD-05) and the name teammates
+// see. Both live in ~/.commons/keys.json (mode 0600), next to the project
+// keys this device holds. The member id is derived from the signing key
+// (`memberIdOf`), so it is the same on every peer.
+//
+// keys.json replaces the placeholder identity.json of earlier versions. A
+// folder that still holds only identity.json is refused, not migrated: its
+// member id was random, so nothing it wrote can be signed for (the same
+// choice LLD-05 made for older formats, since no real data existed).
 
-import { randomBytes } from "node:crypto";
-import { isWellFormedString, MAX_NAME_LENGTH, MEMBER_ID_PATTERN } from "@commons/core";
+import { existsSync } from "node:fs";
+import {
+  CRYPTO_SIZES,
+  type DeviceKeys,
+  deviceIdOf,
+  generateDeviceKeys,
+  isWellFormedString,
+  loadDeviceKeys,
+  loadProjectKey,
+  MAX_NAME_LENGTH,
+  memberIdOf,
+  projectKeyId,
+  type SecretStore,
+  type SigningKeyPair,
+  saveDeviceKeys,
+  saveProjectKey,
+} from "@commons/core";
 import { type CommonsHome, readJsonFile, writePrivateJson } from "./home.js";
 
 /** Who this device writes as. */
 export type DeviceIdentity = {
-  /** The member id every event from this device carries as `author`. */
+  /** The member id every event from this device carries as `author`: `memberIdOf` of its signing key. */
   memberId: string;
+  /** This device's id in manifests: base64url of its signing key. */
+  deviceId: string;
   /** The name shown to teammates. */
   name: string;
+  keys: DeviceKeys;
 };
 
 /** Loads or creates this device's identity. */
@@ -29,6 +52,11 @@ export class MemberNameError extends Error {
   override readonly name = "MemberNameError";
 }
 
+/** Thrown when keys.json is damaged, or the folder holds an identity from an earlier version. */
+export class IdentityFileError extends Error {
+  override readonly name = "IdentityFileError";
+}
+
 /** A member name, trimmed, or MemberNameError. */
 export function checkMemberName(name: string): string {
   const trimmed = name.trim();
@@ -38,43 +66,111 @@ export function checkMemberName(name: string): string {
   return trimmed;
 }
 
-/** Thrown when identity.json exists but is not a valid identity. */
-export class IdentityFileError extends Error {
-  override readonly name = "IdentityFileError";
+const SIGN_PUBLIC_KEY_BYTES = CRYPTO_SIZES.signPublicKey;
+const SIGN_SECRET_KEY_BYTES = CRYPTO_SIZES.signSecretKey;
+
+function inviteKeyName(project: string): string {
+  return `invite-key/${project}`;
 }
 
-const MEMBER_ID_BYTES = 16;
+/** The version of keys.json. */
+const KEY_FILE_VERSION = 1;
 
-/** A random member id: 16 random bytes as base64url, 22 characters. */
-export function randomMemberId(): string {
-  return randomBytes(MEMBER_ID_BYTES).toString("base64url");
-}
+type KeyFile = { v: number; name: string; secrets: Record<string, string> };
 
-/** The placeholder identity: a random member id, no keys. */
-export class PlaceholderIdentityStore implements DeviceIdentityStore {
+/**
+ * A `SecretStore` in keys.json: each secret as base64url, written with mode
+ * 0600 through a temporary file and a rename.
+ */
+export class KeyFileSecretStore implements SecretStore {
   readonly #home: CommonsHome;
 
   constructor(home: CommonsHome) {
     this.#home = home;
   }
 
-  async load(): Promise<DeviceIdentity | undefined> {
-    const value = await readJsonFile(this.#home.identityFile);
+  async get(name: string): Promise<Uint8Array | undefined> {
+    const value = (await this.#read())?.secrets[name];
+    return value === undefined ? undefined : new Uint8Array(Buffer.from(value, "base64url"));
+  }
+
+  async put(name: string, value: Uint8Array): Promise<void> {
+    const file = (await this.#read()) ?? { v: KEY_FILE_VERSION, name: "", secrets: {} };
+    file.secrets[name] = Buffer.from(value).toString("base64url");
+    await this.#write(file);
+  }
+
+  async delete(name: string): Promise<void> {
+    const file = await this.#read();
+    if (file !== undefined && name in file.secrets) {
+      delete file.secrets[name];
+      await this.#write(file);
+    }
+  }
+
+  /** The name in keys.json, or undefined if there is no file. */
+  async name(): Promise<string | undefined> {
+    return (await this.#read())?.name;
+  }
+
+  async setName(name: string): Promise<void> {
+    const file = (await this.#read()) ?? { v: KEY_FILE_VERSION, name, secrets: {} };
+    file.name = name;
+    await this.#write(file);
+  }
+
+  async #read(): Promise<KeyFile | undefined> {
+    const value = (await readJsonFile(this.#home.keysFile)) as Partial<KeyFile> | undefined;
     if (value === undefined) {
       return undefined;
     }
-    const record = value as Partial<DeviceIdentity> | null;
     if (
-      typeof record?.memberId !== "string" ||
-      !MEMBER_ID_PATTERN.test(record.memberId) ||
-      typeof record.name !== "string" ||
-      record.name.trim() === ""
+      value.v !== KEY_FILE_VERSION ||
+      typeof value.name !== "string" ||
+      typeof value.secrets !== "object" ||
+      value.secrets === null
     ) {
       throw new IdentityFileError(
-        `${this.#home.identityFile} is not a valid identity. Move it away and run "commons connect" again.`,
+        `${this.#home.keysFile} is not a valid key file. Move it away and run "commons connect" again.`,
       );
     }
-    return { memberId: record.memberId, name: record.name };
+    return { v: value.v, name: value.name, secrets: { ...value.secrets } };
+  }
+
+  async #write(file: KeyFile): Promise<void> {
+    await this.#home.ensure();
+    await writePrivateJson(this.#home.keysFile, file);
+  }
+}
+
+/** This device's identity, from keys.json. */
+export class KeyFileIdentityStore implements DeviceIdentityStore {
+  readonly #home: CommonsHome;
+  readonly secrets: KeyFileSecretStore;
+
+  constructor(home: CommonsHome) {
+    this.#home = home;
+    this.secrets = new KeyFileSecretStore(home);
+  }
+
+  async load(): Promise<DeviceIdentity | undefined> {
+    this.#refuseLegacy();
+    const name = await this.secrets.name();
+    if (name === undefined) {
+      return undefined;
+    }
+    let keys: DeviceKeys | undefined;
+    try {
+      keys = await loadDeviceKeys(this.secrets);
+    } catch {
+      keys = undefined;
+    }
+    if (keys === undefined || name.trim() === "") {
+      throw new IdentityFileError(
+        `${this.#home.keysFile} has no valid device keys. Move it away and run "commons connect" again.`,
+      );
+    }
+    return identityOf(name, keys);
   }
 
   async loadOrCreate(name: string): Promise<DeviceIdentity> {
@@ -82,10 +178,11 @@ export class PlaceholderIdentityStore implements DeviceIdentityStore {
     if (existing !== undefined) {
       return existing;
     }
-    await this.#home.ensure();
-    const identity = { memberId: randomMemberId(), name: checkMemberName(name) };
-    await writePrivateJson(this.#home.identityFile, { ...identity, kind: "placeholder" });
-    return identity;
+    const checked = checkMemberName(name);
+    const keys = await generateDeviceKeys();
+    await this.secrets.setName(checked);
+    await saveDeviceKeys(this.secrets, keys);
+    return identityOf(checked, keys);
   }
 
   async rename(name: string): Promise<DeviceIdentity> {
@@ -93,8 +190,64 @@ export class PlaceholderIdentityStore implements DeviceIdentityStore {
     if (existing === undefined) {
       return this.loadOrCreate(name);
     }
-    const identity = { memberId: existing.memberId, name: checkMemberName(name) };
-    await writePrivateJson(this.#home.identityFile, { ...identity, kind: "placeholder" });
-    return identity;
+    const checked = checkMemberName(name);
+    await this.secrets.setName(checked);
+    return { ...existing, name: checked };
   }
+
+  /** Stores a project key this device holds. */
+  async saveProjectKey(project: string, epoch: number, key: Uint8Array): Promise<string> {
+    const keyId = await projectKeyId(project, epoch, key);
+    await saveProjectKey(this.secrets, project, epoch, keyId, key);
+    return keyId;
+  }
+
+  async loadProjectKey(
+    project: string,
+    epoch: number,
+    keyId: string,
+  ): Promise<Uint8Array | undefined> {
+    return loadProjectKey(this.secrets, project, epoch, keyId);
+  }
+
+  /** Keeps the one-time invite key of a project this device is joining, until an admin lets it in. */
+  async saveInviteKey(project: string, keys: SigningKeyPair): Promise<void> {
+    const bytes = new Uint8Array(keys.publicKey.length + keys.secretKey.length);
+    bytes.set(keys.publicKey, 0);
+    bytes.set(keys.secretKey, keys.publicKey.length);
+    await this.secrets.put(inviteKeyName(project), bytes);
+  }
+
+  async loadInviteKey(project: string): Promise<SigningKeyPair | undefined> {
+    const bytes = await this.secrets.get(inviteKeyName(project));
+    if (bytes === undefined || bytes.length !== SIGN_PUBLIC_KEY_BYTES + SIGN_SECRET_KEY_BYTES) {
+      return undefined;
+    }
+    return {
+      publicKey: bytes.slice(0, SIGN_PUBLIC_KEY_BYTES),
+      secretKey: bytes.slice(SIGN_PUBLIC_KEY_BYTES),
+    };
+  }
+
+  async deleteInviteKey(project: string): Promise<void> {
+    await this.secrets.delete(inviteKeyName(project));
+  }
+
+  #refuseLegacy(): void {
+    if (existsSync(this.#home.legacyIdentityFile) && !existsSync(this.#home.keysFile)) {
+      throw new IdentityFileError(
+        `${this.#home.root} holds a placeholder identity from an earlier version of Commons, which cannot sync. ` +
+          'Move that folder away, then run "commons connect" again.',
+      );
+    }
+  }
+}
+
+async function identityOf(name: string, keys: DeviceKeys): Promise<DeviceIdentity> {
+  return {
+    memberId: await memberIdOf(keys.sign.publicKey),
+    deviceId: await deviceIdOf(keys.sign.publicKey),
+    name,
+    keys,
+  };
 }

@@ -7,6 +7,7 @@
 // Needs the build (`tsc -b`), which `npm run check` runs first.
 
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -24,6 +25,9 @@ const DIST = join(APP_DIR, "dist");
 const CLI = join(DIST, "cli.js");
 const FAKE_ADAPTER = join(SRC, "acp", "fake-adapter.fixture.mjs");
 
+/** A relay URL nothing listens on. */
+const CLOSED_RELAY = "ws://127.0.0.1:9";
+
 let home: CommonsHome;
 let cleanup: () => Promise<void>;
 
@@ -40,7 +44,8 @@ type Result = { code: number | null; stdout: string; stderr: string };
 function start(args: string[], env: Record<string, string> = {}): ChildProcessWithoutNullStreams {
   return spawn(process.execPath, [CLI, ...args], {
     cwd: APP_DIR,
-    env: { ...process.env, COMMONS_HOME: home.root, ...env },
+    // A relay on a closed port, so these tests never reach the hosted one.
+    env: { ...process.env, COMMONS_HOME: home.root, COMMONS_RELAY: CLOSED_RELAY, ...env },
     // Its own process group, like a terminal's foreground job, so the test
     // can send SIGINT to the whole group the way Ctrl-C does.
     detached: process.platform !== "win32",
@@ -95,7 +100,7 @@ async function connect(): Promise<string> {
   ]);
   expect(connected.code, connected.stderr).toBe(0);
   expect(connected.stdout).toContain('from the "Feature work" template.');
-  const project = /\(([A-Za-z0-9_-]{16})\)/.exec(connected.stdout)?.[1];
+  const project = /\(([A-Za-z0-9_-]{43})\)/.exec(connected.stdout)?.[1];
   expect(project).toBeDefined();
   return String(project);
 }
@@ -150,7 +155,7 @@ describe("commons CLI", () => {
     const blankAs = await cli(["connect", "--as", ""]);
     expect(blankAs.code).toBe(2);
     expect(blankAs.stderr).toBe("--as: A name must be 1 to 200 characters, not blank.\n");
-    expect(existsSync(home.identityFile)).toBe(false);
+    expect(existsSync(home.keysFile)).toBe(false);
 
     const unknown = await cli(["run", "gemini"]);
     expect(unknown.code).toBe(2);
@@ -174,12 +179,21 @@ describe("commons CLI", () => {
     expect((await cli(["connect", "--as", "Ana Lopez"])).stdout).toContain(
       "This device writes as Ana Lopez",
     );
-    const identity = JSON.parse(readFileSync(home.identityFile, "utf8")) as { name: string };
+    const identity = JSON.parse(readFileSync(home.keysFile, "utf8")) as { name: string };
     expect(identity.name).toBe("Ana Lopez");
 
-    const invite = await cli(["connect", `https://commons.example/#join=${project}.secret`]);
-    expect(invite.code).toBe(1);
-    expect(invite.stderr).toContain("needs sync, which Commons does not have yet");
+    const secret = "A".repeat(43);
+    const again = await cli(["connect", `https://commons.example/#join=${project}.${secret}`]);
+    expect(again.code).toBe(1);
+    expect(again.stderr).toBe(`This device already has project ${project}.\n`);
+    // No relay answers, so there is no invite to fetch.
+    const unknown = randomBytes(32).toString("base64url");
+    const other = await cli(["connect", `https://commons.example/#join=${unknown}.${secret}`]);
+    expect(other.code).toBe(1);
+    expect(other.stderr).toContain("has no open invite for this link");
+    expect((await cli(["connect", "https://commons.example/#join=nope"])).stderr).toContain(
+      "That is not a Commons invite link.",
+    );
   }, 30_000);
 
   it("explains an adapter that cannot start", async () => {
@@ -227,8 +241,11 @@ describe("commons CLI", () => {
     await client.connect(
       new StdioClientTransport({
         command: process.execPath,
-        args: [CLI, "mcp", "--project", project, "--agent", "codex"],
-        env: { ...process.env, COMMONS_HOME: home.root } as Record<string, string>,
+        args: [CLI, "mcp", `--project=${project}`, "--agent", "codex"],
+        env: { ...process.env, COMMONS_HOME: home.root, COMMONS_RELAY: CLOSED_RELAY } as Record<
+          string,
+          string
+        >,
         cwd: APP_DIR,
       }),
     );

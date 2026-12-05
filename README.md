@@ -46,11 +46,17 @@ npm ci --registry=https://registry.npmjs.org/
 npx tsc -b
 node apps/daemon/dist/cli.js connect --new "Billing rewrite" --goal "Move invoicing to Stripe" --as Ana
 node apps/daemon/dist/cli.js run claude     # or: run codex
+node apps/daemon/dist/cli.js invite         # prints a one-time link for a teammate
 ```
+
+The teammate runs `commons connect "<link>" --as Bo` on their machine.
 
 Once it is published, the same commands are `npx @commons-memory/cli connect …` and `commons run claude`. Any other MCP agent can use a project through `commons mcp --project <id>` over stdio.
 
-- `connect` sets up this device and creates a local project. Joining a teammate's project by invite link arrives with sync.
+- `connect` creates this device's keys, then creates a project (`--new`) or joins one by invite link. Joining waits for an admin's device to let the new device in, so an admin needs a Commons process running for the project, such as `commons sync`.
+- Projects sync end-to-end encrypted through a relay, the hosted one at `wss://commons-relay.commons-memory.workers.dev` unless `--relay` or `COMMONS_RELAY` names another. The relay holds only ciphertext. Sync runs while a Commons process holds the project: `commons run`, an agent's `commons mcp`, or `commons sync`, which only syncs. A private fact never leaves the device.
+- `invite` prints a link that works once, for 7 days. Only an admin's device can invite.
+- `status` shows each project's sync state, when it was last in sync, and what waits to send.
 - `run` starts the agent through its ACP adapter, already connected to the project's memory. It shows the agent's plan, tool calls, and memory actions in the terminal. The project's template rules answer the agent's permission requests where they apply, and you answer the rest. A rule can reject a request or send it to you, never allow it. New projects get the "Feature work" template, which rejects changes to credential files and commands that touch credentials; `connect --template simple` or `research` picks another.
 - The first `run` of an agent installs its adapter into `~/.commons/adapters` with `npm ci`, from a lockfile in this repo, from the public npm registry, with install scripts off. The Claude adapter includes Anthropic's Claude Agent SDK, which comes under Anthropic's own terms.
 - During a turn, Ctrl-C stops the turn. Press it again, or type `/exit` at the prompt, to end the session.
@@ -63,9 +69,10 @@ The sample project "Billing rewrite" is two weeks of a team's history in [data/s
 
 On your machine, the `commons` command keeps everything in `~/.commons`. The folders are mode 0700 and the files 0600. `COMMONS_HOME` moves the folder.
 
-- `identity.json` is this device's member identity.
+- `keys.json` holds this device's keys, its name, and the project keys it holds. The member id is derived from the device's signing key.
 - `projects/<id>.rl` is a project's store.
-- `projects/<id>.json` holds the project's name, goal, creator, and template.
+- `projects/<id>.json` holds the project's name, goal, creator, template, and relay.
+- `projects/<id>/sync/` holds what sync keeps: the sealed envelopes, the outbox, tombstones of retracted events, the verified manifest chain, the invite ledger, and `status.json`.
 - `live.json` holds the token for the local live view.
 - `run/` holds the socket other local Commons processes use to reach a project that is already open.
 

@@ -22,6 +22,7 @@ import { createMcpServer } from "./mcp.js";
 import type { ProjectMemory } from "./memory.js";
 import { type OpenProject, openProject } from "./open-project.js";
 import type { ProjectSettings } from "./project.js";
+import { type ProjectSync, SyncError, type SyncStatusFile } from "./sync/service.js";
 import { randomToken, sameSecret } from "./tokens.js";
 
 /** The longest handshake line the host reads. */
@@ -30,8 +31,114 @@ const MAX_HANDSHAKE_BYTES = 1_024;
 /** How long either side waits for the other's handshake line. */
 const HANDSHAKE_TIMEOUT_MS = 5_000;
 
-/** What a client sends first: the token, and optionally its agent name and origin tag. */
-type Handshake = { token: string; agent?: string; origin?: string };
+/**
+ * What a client sends first: the token, and optionally its agent name and
+ * origin tag, or `control: true` for the control requests.
+ */
+type Handshake = { token: string; agent?: string; origin?: string; control?: true };
+
+/** A request on a control connection: one JSON line, answered by one line. */
+export type ControlRequest = { op: "invite"; site: string } | { op: "status" };
+
+/** The answer to a control request. */
+export type ControlReply =
+  | { ok: true; link: string; expiresAt: number }
+  | { ok: true; status: SyncStatusFile | null }
+  | { ok: false; error: string };
+
+/** The longest control request line the host reads. */
+const MAX_CONTROL_BYTES = 1_024;
+
+// Answers control requests, one JSON line each, until the client closes.
+function serveControl(socket: Socket, project: OpenProject): void {
+  let buffered = "";
+  socket.setEncoding("utf8");
+  socket.on("data", (chunk: string) => {
+    buffered += chunk;
+    if (buffered.length > MAX_CONTROL_BYTES && !buffered.includes("\n")) {
+      socket.destroy();
+      return;
+    }
+    let end = buffered.indexOf("\n");
+    while (end !== -1) {
+      const line = buffered.slice(0, end);
+      buffered = buffered.slice(end + 1);
+      void answerControl(line, project).then((reply) => {
+        if (!socket.destroyed) {
+          socket.write(`${JSON.stringify(reply)}\n`);
+        }
+      });
+      end = buffered.indexOf("\n");
+    }
+  });
+}
+
+async function answerControl(line: string, project: OpenProject): Promise<ControlReply> {
+  let request: Partial<ControlRequest> | null;
+  try {
+    request = JSON.parse(line) as Partial<ControlRequest> | null;
+  } catch {
+    return { ok: false, error: "not a control request" };
+  }
+  const sync = project.sync;
+  if (request?.op === "status") {
+    return { ok: true, status: sync?.status() ?? null };
+  }
+  if (request?.op === "invite" && typeof request.site === "string") {
+    if (sync === undefined) {
+      return { ok: false, error: "This project was made without sync, so it cannot invite." };
+    }
+    try {
+      return { ok: true, ...(await sync.invite(request.site)) };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof SyncError ? error.message : "Commons could not create the invite.",
+      };
+    }
+  }
+  return { ok: false, error: "not a control request" };
+}
+
+/**
+ * Sends one control request to the host of a project. Resolves undefined
+ * when no host is running.
+ */
+export async function controlRequest(
+  home: CommonsHome,
+  project: string,
+  request: ControlRequest,
+): Promise<ControlReply | undefined> {
+  const connection = await connectToHost(home, project, undefined, undefined, true);
+  if (connection === undefined) {
+    return undefined;
+  }
+  const { socket } = connection;
+  return new Promise((resolve) => {
+    let buffered = connection.rest.toString("utf8");
+    const finish = (reply: ControlReply) => {
+      socket.destroy();
+      resolve(reply);
+    };
+    const onData = (chunk: Buffer) => {
+      buffered += chunk.toString("utf8");
+      const end = buffered.indexOf("\n");
+      if (end !== -1) {
+        try {
+          finish(JSON.parse(buffered.slice(0, end)) as ControlReply);
+        } catch {
+          finish({ ok: false, error: "the Commons process sent a bad reply" });
+        }
+      }
+    };
+    socket.on("data", onData);
+    socket.once("close", () =>
+      finish({ ok: false, error: "the Commons process closed the connection" }),
+    );
+    socket.resume();
+    socket.write(`${JSON.stringify(request)}\n`);
+  });
+}
 
 /** Holds a project's store open and serves MCP to local Commons processes. */
 export class StoreHost {
@@ -67,10 +174,13 @@ export class StoreHost {
     home: CommonsHome;
     settings: ProjectSettings;
     identity: DeviceIdentity;
+    onNotice?: (text: string) => void;
+    /** A project this process already opened, such as right after creating or joining it. */
+    opened?: OpenProject;
   }): Promise<StoreHost> {
     const { home, settings } = options;
     await home.ensure();
-    const project = await openProject(options);
+    const project = options.opened ?? (await openProject(options));
     const socketPath = home.socketPath(settings.id);
     const tokenFile = home.socketTokenFile(settings.id);
     const token = randomToken();
@@ -82,7 +192,7 @@ export class StoreHost {
     const server = createServer((socket) => {
       sockets.add(socket);
       socket.once("close", () => sockets.delete(socket));
-      acceptConnection(socket, token, project.memory);
+      acceptConnection(socket, token, project);
     });
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
@@ -95,6 +205,8 @@ export class StoreHost {
       await chmod(socketPath, PRIVATE_FILE_MODE);
     }
     await writePrivateJson(tokenFile, { token, pid: process.pid });
+    // Sync connects once other local processes can reach this one.
+    await project.sync?.start();
     return new StoreHost(project, server, sockets, socketPath, tokenFile);
   }
 
@@ -123,12 +235,19 @@ export class StoreHost {
     if (process.platform !== "win32") {
       await rm(this.#socketPath, { force: true });
     }
+    await this.project.sync?.stop();
     this.project.checkpoint();
+  }
+
+  /** The project's sync, if it has one. */
+  get sync(): ProjectSync | undefined {
+    return this.project.sync;
   }
 }
 
-// Reads the handshake line, checks the token, then serves MCP on the socket.
-function acceptConnection(socket: Socket, token: string, memory: ProjectMemory): void {
+// Reads the handshake line, checks the token, then serves MCP on the socket,
+// or the control requests of `commons invite` and `commons status`.
+function acceptConnection(socket: Socket, token: string, project: OpenProject): void {
   let buffered = Buffer.alloc(0);
   const timer = setTimeout(() => socket.destroy(), HANDSHAKE_TIMEOUT_MS);
   const onData = (chunk: Buffer) => {
@@ -153,7 +272,12 @@ function acceptConnection(socket: Socket, token: string, memory: ProjectMemory):
       socket.unshift(rest);
     }
     socket.write(`${JSON.stringify({ ok: true })}\n`);
-    const server = createMcpServer(memory, {
+    if (handshake.control === true) {
+      serveControl(socket, project);
+      socket.resume();
+      return;
+    }
+    const server = createMcpServer(project.memory, {
       ...(handshake.agent === undefined ? {} : { agent: handshake.agent }),
       ...(handshake.origin === undefined ? {} : { origin: handshake.origin }),
     });
@@ -181,8 +305,12 @@ function parseHandshake(line: string): Handshake | undefined {
   if (!optional(value.agent) || !optional(value.origin)) {
     return undefined;
   }
+  if (value.control !== undefined && value.control !== true) {
+    return undefined;
+  }
   return {
     token: value.token,
+    ...(value.control === true ? { control: true } : {}),
     ...(typeof value.agent === "string" ? { agent: value.agent } : {}),
     ...(typeof value.origin === "string" ? { origin: value.origin } : {}),
   };
@@ -206,6 +334,7 @@ export async function connectToHost(
   project: string,
   agent: string | undefined,
   origin?: string,
+  control = false,
 ): Promise<{ socket: Socket; rest: Buffer } | undefined> {
   const tokenFile = await readJsonFile(home.socketTokenFile(project));
   const token = (tokenFile as { token?: unknown } | undefined)?.token;
@@ -224,6 +353,7 @@ export async function connectToHost(
     token,
     ...(agent === undefined ? {} : { agent }),
     ...(origin === undefined ? {} : { origin }),
+    ...(control ? { control: true as const } : {}),
   };
   socket.write(`${JSON.stringify(handshake)}\n`);
   return new Promise((resolve) => {

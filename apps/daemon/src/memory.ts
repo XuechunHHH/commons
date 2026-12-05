@@ -20,6 +20,7 @@ import {
   liveClaim,
   MAX_LIST_LENGTH,
   type Projector,
+  type ProvenDeviceKeys,
   parseHlc,
   RELATIONSHIPS,
   type SOURCE_KINDS,
@@ -124,8 +125,12 @@ export class ProjectMemory {
   // ---- Writes ----
 
   /** Adds this device's member to the project. */
-  async addMember(name: string): Promise<RecordedEvent> {
-    return this.#write("MemberAdded", { member: this.me, name }, undefined);
+  async addMember(name: string, device?: ProvenDeviceKeys): Promise<RecordedEvent> {
+    return this.#write(
+      "MemberAdded",
+      { member: this.me, name, ...(device === undefined ? {} : { device }) },
+      undefined,
+    );
   }
 
   /** Records a fact. */

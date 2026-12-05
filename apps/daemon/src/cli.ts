@@ -9,9 +9,12 @@ import {
   AgentStartError,
   connectCommand,
   type Io,
+  inviteCommand,
   mcpCommand,
   NotReadyError,
   runCommand,
+  statusCommand,
+  syncCommand,
   UsageError,
 } from "./commands.js";
 import { CommonsHome } from "./home.js";
@@ -26,11 +29,21 @@ const USAGE_HEADER = "commons, from the npm package @commons-memory/cli";
 
 /** Help for each command. */
 export const COMMAND_USAGE = {
-  connect: `  commons connect [<invite link>] [--new <name> [--goal <text>] [--template <id>]]
-                  [--as <your name>]
-      Sets up this device, and joins a project or creates a local one.
-      --template is feature-work (the default), simple, or research.
-      --as sets or changes the name teammates see.`,
+  connect: `  commons connect [<invite link> | --new <name> [--goal <text>] [--template <id>]]
+                  [--as <your name>] [--relay <ws url>] [--wait <minutes>]
+      Sets up this device's keys, then joins a project by invite link, or creates one.
+      Joining waits up to --wait minutes (2 by default) for an admin's device to let
+      this device in. --template is feature-work (the default), simple, or research.
+      --as sets or changes the name teammates see. --relay names the sync relay
+      (the hosted relay by default; COMMONS_RELAY overrides it for every project).`,
+  invite: `  commons invite [--project <id>] [--site <origin>] [--wait <minutes>]
+      Creates a one-time invite link (admins only). If no Commons process holds the
+      project, this one does, and waits up to --wait minutes (10 by default) to let
+      the new member in.`,
+  status: `  commons status [--project <id>]
+      Shows each project's sync state, the last time it was in sync, and what waits to send.`,
+  sync: `  commons sync [--project <id>]
+      Holds the project and keeps it synced until Ctrl-C. Agents' commons mcp pass through it.`,
   run: `  commons run <claude|codex> [--project <id>] [--prompt <text>] [--cwd <dir>]
                              [--adapter <command>] [--show-thinking]
       Starts an agent already connected to the project's memory, and shows its work.
@@ -63,6 +76,18 @@ const EXPECTED_ERRORS = [
 
 const HELP_OPTION = { help: { type: "boolean", short: "h" } } as const;
 
+/** A --wait value in minutes, as milliseconds. */
+function minutes(value: string): number {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number < 0 || number > MAX_WAIT_MINUTES) {
+    throw new UsageError(`--wait must be a number of minutes from 0 to ${MAX_WAIT_MINUTES}.`);
+  }
+  return number * 60_000;
+}
+
+/** The longest --wait. */
+const MAX_WAIT_MINUTES = 24 * 60;
+
 /** This package's version. */
 export function version(): string {
   const manifest = JSON.parse(
@@ -91,6 +116,8 @@ export async function main(args: readonly string[], io: Io, cliPath: string): Pr
             goal: { type: "string" },
             as: { type: "string" },
             template: { type: "string" },
+            relay: { type: "string" },
+            wait: { type: "string" },
           },
         });
         if (values.help === true) {
@@ -107,6 +134,8 @@ export async function main(args: readonly string[], io: Io, cliPath: string): Pr
             ...(values.goal === undefined ? {} : { goal: values.goal }),
             ...(values.as === undefined ? {} : { as: values.as }),
             ...(values.template === undefined ? {} : { template: values.template }),
+            ...(values.relay === undefined ? {} : { relay: values.relay }),
+            ...(values.wait === undefined ? {} : { waitMs: minutes(values.wait) }),
           },
           io,
         );
@@ -147,6 +176,43 @@ export async function main(args: readonly string[], io: Io, cliPath: string): Pr
           },
           io,
         );
+      }
+      case "invite": {
+        const { values } = parseArgs({
+          args: rest,
+          options: {
+            ...HELP_OPTION,
+            project: { type: "string" },
+            site: { type: "string" },
+            wait: { type: "string" },
+          },
+        });
+        if (values.help === true) {
+          return help(COMMAND_USAGE.invite);
+        }
+        return await inviteCommand(
+          home,
+          {
+            ...(values.project === undefined ? {} : { project: values.project }),
+            ...(values.site === undefined ? {} : { site: values.site }),
+            ...(values.wait === undefined ? {} : { waitMs: minutes(values.wait) }),
+          },
+          io,
+        );
+      }
+      case "status":
+      case "sync": {
+        const { values } = parseArgs({
+          args: rest,
+          options: { ...HELP_OPTION, project: { type: "string" } },
+        });
+        if (values.help === true) {
+          return help(COMMAND_USAGE[command]);
+        }
+        const projectOption = values.project === undefined ? {} : { project: values.project };
+        return command === "status"
+          ? await statusCommand(home, projectOption, io)
+          : await syncCommand(home, projectOption, io);
       }
       case "mcp": {
         const { values } = parseArgs({

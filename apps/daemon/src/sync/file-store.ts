@@ -1,0 +1,325 @@
+// What sync keeps for one project, in ~/.commons/projects/<id>/sync/ (a 0700
+// folder, 0600 files), so the outbox, held events, retractions, and the
+// verified manifest chain survive a restart (LLD-04, "On each device"):
+//
+// - envelopes.jsonl: one line per stored envelope, and one per key record
+//   that arrived after its envelope. Appended as they come. A retraction
+//   rewrites the file without the retracted key record, so the record is
+//   gone from disk, not only from memory.
+// - state.json: the outbox, held events, pending retracts, and tombstones.
+// - manifests.json: the verified manifest chain, first to last.
+// - invites.json: every invite-signed MemberAdded seen, for the invite rule.
+//
+// Only the process that holds the project's store open uses these files
+// (see host.ts), so there is one writer.
+
+import { appendFile, chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { Envelope, KeyRecord } from "@commons/core";
+import {
+  InviteLedger,
+  type InviteSpend,
+  type StoredEnvelope,
+  type SyncStore,
+} from "@commons/core/sync";
+import {
+  isNotFound,
+  PRIVATE_DIR_MODE,
+  PRIVATE_FILE_MODE,
+  readJsonFile,
+  writePrivateJson,
+} from "../home.js";
+
+const ENVELOPES_FILE = "envelopes.jsonl";
+const STATE_FILE = "state.json";
+const MANIFESTS_FILE = "manifests.json";
+const INVITES_FILE = "invites.json";
+
+type EnvelopeLine = { e: Envelope; k?: KeyRecord } | { id: string; k: KeyRecord };
+
+type State = {
+  outbox: string[];
+  held: string[];
+  pendingRetracts: string[];
+  tombstones: string[];
+};
+
+/** A `SyncStore` in files, loaded into memory when opened. */
+export class FileSyncStore implements SyncStore {
+  readonly #dir: string;
+  readonly #items = new Map<string, StoredEnvelope>();
+  readonly #outbox = new Set<string>();
+  readonly #held = new Set<string>();
+  readonly #pendingRetracts = new Set<string>();
+  readonly #tombstones = new Set<string>();
+  readonly #manifests: unknown[] = [];
+  #queue: Promise<unknown> = Promise.resolve();
+
+  private constructor(dir: string) {
+    this.#dir = dir;
+  }
+
+  /** Opens the store in `dir`, creating the folder if needed. */
+  static async open(dir: string): Promise<FileSyncStore> {
+    await mkdir(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
+    await chmod(dir, PRIVATE_DIR_MODE);
+    const store = new FileSyncStore(dir);
+    await store.#load();
+    return store;
+  }
+
+  async list(): Promise<StoredEnvelope[]> {
+    return [...this.#items.values()];
+  }
+
+  async get(eventId: string): Promise<StoredEnvelope | undefined> {
+    return this.#items.get(eventId);
+  }
+
+  async put(item: StoredEnvelope): Promise<boolean> {
+    const id = item.envelope.eventId;
+    if (this.#items.has(id)) {
+      return false;
+    }
+    const kept = this.#tombstones.has(id) ? { envelope: item.envelope } : item;
+    this.#items.set(id, kept);
+    await this.#append(
+      kept.keyRecord === undefined ? { e: kept.envelope } : { e: kept.envelope, k: kept.keyRecord },
+    );
+    return true;
+  }
+
+  async putKeyRecord(eventId: string, keyRecord: KeyRecord): Promise<boolean> {
+    const item = this.#items.get(eventId);
+    if (item === undefined || item.keyRecord !== undefined || this.#tombstones.has(eventId)) {
+      return false;
+    }
+    this.#items.set(eventId, { envelope: item.envelope, keyRecord });
+    await this.#append({ id: eventId, k: keyRecord });
+    return true;
+  }
+
+  async outbox(): Promise<string[]> {
+    return [...this.#outbox];
+  }
+
+  async addToOutbox(eventId: string): Promise<void> {
+    this.#outbox.add(eventId);
+    await this.#saveState();
+  }
+
+  async removeFromOutbox(eventId: string): Promise<void> {
+    if (this.#outbox.delete(eventId)) {
+      await this.#saveState();
+    }
+  }
+
+  async held(): Promise<string[]> {
+    return [...this.#held];
+  }
+
+  async hold(eventId: string): Promise<void> {
+    this.#held.add(eventId);
+    await this.#saveState();
+  }
+
+  async release(eventId: string): Promise<void> {
+    if (this.#held.delete(eventId)) {
+      await this.#saveState();
+    }
+  }
+
+  async retract(eventId: string): Promise<void> {
+    this.#tombstones.add(eventId);
+    this.#pendingRetracts.add(eventId);
+    const item = this.#items.get(eventId);
+    if (item !== undefined) {
+      this.#items.set(eventId, { envelope: item.envelope });
+    }
+    await this.#saveState();
+    // The key record must leave the disk too: rewrite the log without it.
+    if (item?.keyRecord !== undefined) {
+      await this.#compact();
+    }
+  }
+
+  async pendingRetracts(): Promise<string[]> {
+    return [...this.#pendingRetracts];
+  }
+
+  async removePendingRetract(eventId: string): Promise<void> {
+    if (this.#pendingRetracts.delete(eventId)) {
+      await this.#saveState();
+    }
+  }
+
+  async isRetracted(eventId: string): Promise<boolean> {
+    return this.#tombstones.has(eventId);
+  }
+
+  async manifests(): Promise<unknown[]> {
+    return [...this.#manifests];
+  }
+
+  async appendManifest(manifest: unknown): Promise<void> {
+    this.#manifests.push(manifest);
+    await this.#serial(() => writePrivateJson(join(this.#dir, MANIFESTS_FILE), this.#manifests));
+  }
+
+  /** An invite ledger that keeps every spend in invites.json, seeded from it. */
+  async ledger(): Promise<PersistentInviteLedger> {
+    return PersistentInviteLedger.open(join(this.#dir, INVITES_FILE));
+  }
+
+  async #load(): Promise<void> {
+    let text = "";
+    try {
+      text = await readFile(join(this.#dir, ENVELOPES_FILE), "utf8");
+    } catch (error) {
+      if (!isNotFound(error)) {
+        throw error;
+      }
+    }
+    const state = ((await readJsonFile(join(this.#dir, STATE_FILE))) as State | undefined) ?? {
+      outbox: [],
+      held: [],
+      pendingRetracts: [],
+      tombstones: [],
+    };
+    for (const id of state.tombstones) {
+      this.#tombstones.add(id);
+    }
+    for (const line of text.split("\n")) {
+      if (line.trim() === "") {
+        continue;
+      }
+      const record = JSON.parse(line) as EnvelopeLine;
+      if ("e" in record) {
+        const id = record.e.eventId;
+        if (!this.#items.has(id)) {
+          this.#items.set(
+            id,
+            record.k === undefined || this.#tombstones.has(id)
+              ? { envelope: record.e }
+              : { envelope: record.e, keyRecord: record.k },
+          );
+        }
+      } else {
+        const item = this.#items.get(record.id);
+        if (
+          item !== undefined &&
+          item.keyRecord === undefined &&
+          !this.#tombstones.has(record.id)
+        ) {
+          this.#items.set(record.id, { envelope: item.envelope, keyRecord: record.k });
+        }
+      }
+    }
+    for (const id of state.outbox) {
+      this.#outbox.add(id);
+    }
+    for (const id of state.held) {
+      this.#held.add(id);
+    }
+    for (const id of state.pendingRetracts) {
+      this.#pendingRetracts.add(id);
+    }
+    const manifests = (await readJsonFile(join(this.#dir, MANIFESTS_FILE))) as
+      | unknown[]
+      | undefined;
+    this.#manifests.push(...(manifests ?? []));
+  }
+
+  #append(line: EnvelopeLine): Promise<void> {
+    return this.#serial(async () => {
+      const path = join(this.#dir, ENVELOPES_FILE);
+      await appendFile(path, `${JSON.stringify(line)}\n`, { mode: PRIVATE_FILE_MODE });
+    });
+  }
+
+  #saveState(): Promise<void> {
+    return this.#serial(() =>
+      writePrivateJson(join(this.#dir, STATE_FILE), {
+        outbox: [...this.#outbox],
+        held: [...this.#held],
+        pendingRetracts: [...this.#pendingRetracts],
+        tombstones: [...this.#tombstones],
+      } satisfies State),
+    );
+  }
+
+  // Rewrites the envelope log from memory, which holds no retracted key record.
+  #compact(): Promise<void> {
+    return this.#serial(async () => {
+      const path = join(this.#dir, ENVELOPES_FILE);
+      const temporary = `${path}.tmp`;
+      const lines = [...this.#items.values()].map((item) =>
+        JSON.stringify(
+          item.keyRecord === undefined
+            ? { e: item.envelope }
+            : { e: item.envelope, k: item.keyRecord },
+        ),
+      );
+      await writeFile(temporary, lines.length === 0 ? "" : `${lines.join("\n")}\n`, {
+        mode: PRIVATE_FILE_MODE,
+      });
+      await rename(temporary, path);
+    });
+  }
+
+  // File writes run one at a time, in the order they were asked for.
+  #serial<T>(work: () => Promise<T>): Promise<T> {
+    const result = this.#queue.then(work);
+    this.#queue = result.catch(() => undefined);
+    return result;
+  }
+}
+
+/** An `InviteLedger` that keeps every recorded spend in a file, so the invite rule holds across restarts. */
+export class PersistentInviteLedger extends InviteLedger {
+  readonly #path: string;
+  readonly #records: { invite: string; eventId: string }[] = [];
+  #loading = false;
+  // Writes run one after another, each with every record so far, so a
+  // later write never lands before an earlier one and loses a record.
+  #writes: Promise<void> = Promise.resolve();
+
+  private constructor(path: string) {
+    super();
+    this.#path = path;
+  }
+
+  static async open(path: string): Promise<PersistentInviteLedger> {
+    const ledger = new PersistentInviteLedger(path);
+    const records =
+      ((await readJsonFile(path)) as { invite: string; eventId: string }[] | undefined) ?? [];
+    ledger.#loading = true;
+    for (const { invite, eventId } of records) {
+      ledger.record(invite, eventId);
+    }
+    ledger.#loading = false;
+    return ledger;
+  }
+
+  /** Resolves once every recorded spend is on disk. */
+  flushed(): Promise<void> {
+    return this.#writes;
+  }
+
+  override record(invite: string, eventId: string): InviteSpend {
+    const spend = super.record(invite, eventId);
+    if (!this.#records.some((entry) => entry.invite === invite && entry.eventId === eventId)) {
+      this.#records.push({ invite, eventId });
+      if (!this.#loading) {
+        // Core's record() is synchronous, so the write starts here and is not
+        // awaited. A crash before it lands loses only this record, and the
+        // stored envelope brings it back when membership is rebuilt at start.
+        const snapshot = [...this.#records];
+        this.#writes = this.#writes
+          .then(() => writePrivateJson(this.#path, snapshot))
+          .catch(() => undefined);
+      }
+    }
+    return spend;
+  }
+}
