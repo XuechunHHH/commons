@@ -3,7 +3,7 @@
 // person running the agent; the project keeps only facts, decisions, tasks,
 // claims, and handoffs, never thinking or transcripts.
 
-import { useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { useEffect, useMemo, useReducer, useState } from "react";
 import {
   answerPermission,
   EMPTY_SESSION,
@@ -15,6 +15,7 @@ import {
   type SessionUpdate,
   type ToolKind,
 } from "../agent/session";
+import { count } from "../ui/format";
 import { Button, Note, Tag } from "../ui/ui";
 import styles from "./agent.module.css";
 import screens from "./screens.module.css";
@@ -211,7 +212,7 @@ export function SessionView({
           <p id="digest-title" className={styles.digestText}>
             {state.stop.reason === "cancelled"
               ? "Stopped. Nothing new to share."
-              : `I learned ${digest.learned} things, made ${digest.decided} decision, finished ${digest.finished} task. Share them with the project?`}
+              : `I learned ${count(digest.learned, "thing")}, made ${count(digest.decided, "decision")}, finished ${count(digest.finished, "task")}. Share them with the project?`}
           </p>
           {state.stop.reason === "end_turn" ? (
             <div className={styles.options}>
@@ -263,12 +264,11 @@ export function Agent({ makeExample = exampleSession }: { makeExample?: () => Se
   const [run, setRun] = useState(0);
   const source = useMemo(() => (run === 0 ? null : makeExample()), [run, makeExample]);
   const { state, answer } = useSession(source);
-  const heading = useRef<HTMLHeadingElement>(null);
   const running = source !== null && state.stop === null;
   return (
     <div className={`${screens.stack} ${screens.column}`} style={{ gap: "var(--s-6)" }}>
       <section className={screens.section} style={{ gap: "var(--s-3)" }}>
-        <h2 ref={heading}>Watch an agent work</h2>
+        <h2>Watch an agent work</h2>
         <p className={screens.muted}>
           The live view is private to you, on your own devices. The project keeps only the facts,
           decisions, tasks, claims, and handoffs you share, never thinking or transcripts.

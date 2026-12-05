@@ -32,10 +32,8 @@
 
 .blockTitle {
   font-family: var(--font-text);
-  font-size: var(--t-xs);
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-size: var(--t-sm);
+  font-weight: 550;
   color: var(--ink-3);
 }
 

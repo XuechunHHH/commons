@@ -219,46 +219,64 @@ export function Dialog({
 /** The class name for a dialog's row of actions. */
 export const dialogActionsClass = styles.dialogActions;
 
+// Sentence-case labels. A source of kind "other" is already a sentence, such
+// as "Said by finance in the Nov 27 billing review", so it gets no label.
 const SOURCE_KIND_LABELS: Record<string, string> = {
   file: "File",
   url: "Link",
   command: "Command",
-  other: "Said",
 };
 
-/** Whether a source ref is safe to render as a link: http or https only. */
+/**
+ * Whether a source ref is safe to render as a link: http or https, with no
+ * user name or password, which can make a link look like another site's.
+ */
 export function isSafeLink(ref: string): boolean {
   try {
     const url = new URL(ref);
-    return url.protocol === "https:" || url.protocol === "http:";
+    return (
+      (url.protocol === "https:" || url.protocol === "http:") &&
+      url.username === "" &&
+      url.password === ""
+    );
   } catch {
     return false;
   }
 }
 
-/** A fact's sources. Only http and https links are clickable. */
+/** How a link reads: its host and path, and "not secure" for plain http. */
+export function linkText(ref: string): string {
+  const url = new URL(ref);
+  const path = `${url.pathname === "/" ? "" : url.pathname}${url.search}${url.hash}`;
+  return `${url.host}${path}${url.protocol === "http:" ? " (not secure)" : ""}`;
+}
+
+/** A fact's sources. Only http and https links are clickable; commands read as code. */
 export function Sources({ sources }: { sources: SourceView[] }) {
   return (
     <ul className={styles.sources} aria-label="Sources">
-      {sources.map((source) => (
-        <li key={`${source.kind}:${source.ref}`} className={styles.source}>
-          <span className={styles.sourceKind}>
-            {SOURCE_KIND_LABELS[source.kind] ?? source.kind}
-          </span>
-          {source.kind === "url" && isSafeLink(source.ref) ? (
-            <a
-              className={styles.sourceRef}
-              href={source.ref}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              {source.ref.replace(/^https?:\/\//, "")}
-            </a>
-          ) : (
-            <span className={styles.sourceRef}>{source.ref}</span>
-          )}
-        </li>
-      ))}
+      {sources.map((source) => {
+        const label = SOURCE_KIND_LABELS[source.kind];
+        return (
+          <li key={`${source.kind}:${source.ref}`} className={styles.source}>
+            {label ? <span className={styles.sourceKind}>{label}</span> : null}
+            {source.kind === "url" && isSafeLink(source.ref) ? (
+              <a
+                className={styles.sourceRef}
+                href={source.ref}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {linkText(source.ref)}
+              </a>
+            ) : source.kind === "command" ? (
+              <code className={styles.sourceCode}>{source.ref}</code>
+            ) : (
+              <span className={styles.sourceRef}>{source.ref}</span>
+            )}
+          </li>
+        );
+      })}
     </ul>
   );
 }
