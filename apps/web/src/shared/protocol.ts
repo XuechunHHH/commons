@@ -3,6 +3,10 @@
 // they cross a worker boundary or a BroadcastChannel unchanged.
 
 import type { TaskStatus } from "@commons/core";
+import type { SessionUpdate } from "../app/agent/session";
+import type { AssistantProvider } from "./assistant";
+
+export { ASSISTANT_PROVIDERS, type AssistantProvider } from "./assistant";
 
 /** The device's own member. */
 export type Me = { id: string; name: string };
@@ -233,13 +237,9 @@ export type Unavailable = { available: false; reason: string };
 export type AssistantSettings = {
   provider: AssistantProvider | null;
   hasKey: boolean;
+  /** The model picked in settings, or null for the provider's default. */
+  model: string | null;
 };
-
-/** The vendors the optional assistant can use. */
-export const ASSISTANT_PROVIDERS = ["anthropic", "openai"] as const;
-
-/** One of ASSISTANT_PROVIDERS. */
-export type AssistantProvider = (typeof ASSISTANT_PROVIDERS)[number];
 
 /** A project file the page downloads, and its name. */
 export type ExportedFile = { fileName: string; bytes: Uint8Array; eventCount: number };
@@ -315,11 +315,22 @@ export type Api = {
   join: { params: { link: string }; result: Unavailable };
   setSyncPaused: { params: { paused: boolean }; result: SyncStatus };
   assistant: { params: Record<string, never>; result: AssistantSettings };
+  /** Saves the provider, model, and key. An empty key keeps the saved key of the same provider. */
   saveAssistant: {
-    params: { provider: AssistantProvider; key: string };
+    params: { provider: AssistantProvider; key: string; model: string | null };
     result: AssistantSettings;
   };
   clearAssistant: { params: Record<string, never>; result: AssistantSettings };
+  /**
+   * Starts one assistant turn on a project. The page picks the session id, so
+   * it can listen for the session's notices before the turn starts.
+   */
+  assistantStart: {
+    params: { project: string; session: string; prompt: string };
+    result: { session: string };
+  };
+  /** Stops a running assistant turn. */
+  assistantCancel: { params: { session: string }; result: { cancelled: boolean } };
 };
 
 /** A method name. */
@@ -356,7 +367,9 @@ export type Reply =
 export type Notice =
   | { kind: "changed"; project: string; at: number }
   | { kind: "sync"; status: SyncStatus }
-  | { kind: "loading"; project: string; phase: "opening" | "building" | "ready" };
+  | { kind: "loading"; project: string; phase: "opening" | "building" | "ready" }
+  /** One update of a built-in assistant session, in the agent view's shape. */
+  | { kind: "assistant"; session: string; update: SessionUpdate };
 
 /** Any message from the worker. */
 export type WorkerMessage = { type: "reply"; reply: Reply } | { type: "notice"; notice: Notice };

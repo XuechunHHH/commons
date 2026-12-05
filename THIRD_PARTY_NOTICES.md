@@ -5,7 +5,7 @@ Commons uses the components below. Each one is used under its own license, and c
 | Component | Used for | License |
 |---|---|---|
 | [Relate](https://github.com/relatedb/relate) | The graph database, in the browser (WebAssembly) and in Node.js (dev dependency of `@commons/core`, which takes a store from its caller; runtime in the apps) | Apache-2.0 |
-| [zod](https://github.com/colinhacks/zod) | Validating events in `@commons/core`, and settings, templates, and tool arguments in `apps/daemon` | MIT |
+| [zod](https://github.com/colinhacks/zod) | Validating events in `@commons/core`, settings, templates, and tool arguments in `apps/daemon`, and the built-in assistant's tool arguments in the web app's worker | MIT |
 | [koffi](https://github.com/Koromix/koffi) | Loads the native Relate library for `@relate/relate` in Node.js (dev dependency of `@commons/core`; runtime in `apps/daemon`). It declares an install script, which never runs because `.npmrc` sets `ignore-scripts=true`; its prebuilt binary comes from the `@koromix/koffi-<platform>` package instead. | MIT |
 | [AWS SDK for JavaScript v3](https://github.com/aws/aws-sdk-js-v3) (`@aws-sdk/client-s3` and the `@aws-sdk/*`, `@aws/lambda-invoke-store`, and `@smithy/*` packages it uses) | The S3-compatible snapshot storage plugin in `@commons/storage-s3` | Apache-2.0 |
 | [bowser](https://github.com/bowser-js/bowser) | Browser detection inside the AWS SDK, used by `@commons/storage-s3` | MIT |
@@ -29,6 +29,9 @@ Commons uses the components below. Each one is used under its own license, and c
 | [happy-dom](https://github.com/capricorn86/happy-dom) | The DOM for the web app's component tests (dev dependency) | MIT |
 | [Testing Library](https://github.com/testing-library) (`@testing-library/react`, `@testing-library/dom`, `@testing-library/user-event`) | The web app's component tests (dev dependency) | MIT |
 | [Playwright Test](https://github.com/microsoft/playwright) (`@playwright/test`) | The web app's browser tests (dev dependency) | Apache-2.0 |
+| [axe-core](https://github.com/dequelabs/axe-core) and [@axe-core/playwright](https://github.com/dequelabs/axe-core-npm) | The accessibility scan in the web app's browser tests (dev dependency) | MPL-2.0 |
+
+The web app's built-in assistant calls Anthropic's Messages API or OpenAI's Responses API from the browser, with plain `fetch` and the visitor's own key. It uses no SDK from either provider, and each provider's API is used under that provider's own terms.
 
 `commons run` also starts an agent's ACP adapter, which is not a dependency of Commons and does not ship with it. The first time the person runs that agent, `npm ci` installs it from the public npm registry into `~/.commons/adapters`, from the lockfile in `apps/daemon/adapters/<agent>`. The adapters are [claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp) (Apache-2.0, which uses Anthropic's Claude Agent SDK under Anthropic's own terms) and [codex-acp](https://github.com/agentclientprotocol/codex-acp) (Apache-2.0).
 

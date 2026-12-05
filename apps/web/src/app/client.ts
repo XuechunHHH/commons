@@ -38,6 +38,8 @@ export const WRITE_METHODS: ReadonlySet<Method> = new Set<Method>([
   "renameMe",
   "saveAssistant",
   "clearAssistant",
+  "assistantStart",
+  "assistantCancel",
 ]);
 
 /** An error the worker sent back. */

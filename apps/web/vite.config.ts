@@ -1,10 +1,13 @@
 import react from "@vitejs/plugin-react";
 import { defaultClientConditions, defineConfig, type Plugin } from "vite";
+import { ASSISTANT_API_ORIGINS } from "./src/shared/assistant";
 
 /**
  * The Content Security Policy of the built site. Scripts, workers, the model,
  * and fonts come only from the site itself, and nothing can be fetched from
- * any other origin. `wasm-unsafe-eval` lets Relate and onnxruntime-web
+ * any other origin, except the built-in assistant's two provider APIs
+ * (LLD-09), which get only the visitor's own key and requests.
+ * `wasm-unsafe-eval` lets Relate and onnxruntime-web
  * compile WebAssembly; it does not allow eval of JavaScript. It is added at
  * build time only, because the dev server injects an inline script for hot reload.
  */
@@ -15,7 +18,7 @@ export const CONTENT_SECURITY_POLICY = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self'",
-  "connect-src 'self'",
+  `connect-src 'self' ${ASSISTANT_API_ORIGINS.join(" ")}`,
   "object-src 'none'",
   "base-uri 'none'",
   "form-action 'none'",

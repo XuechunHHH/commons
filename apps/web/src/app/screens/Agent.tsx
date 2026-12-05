@@ -3,7 +3,7 @@
 // person running the agent; the project keeps only facts, decisions, tasks,
 // claims, and handoffs, never thinking or transcripts.
 
-import { useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import {
   answerPermission,
   EMPTY_SESSION,
@@ -15,6 +15,7 @@ import {
   type SessionUpdate,
   type ToolKind,
 } from "../agent/session";
+import { AssistantPanel, SHARE_NOTE } from "../assistant/AssistantPanel";
 import { Button, Note, Tag } from "../ui/ui";
 import styles from "./agent.module.css";
 import screens from "./screens.module.css";
@@ -148,12 +149,15 @@ export function SessionView({
   live,
   onAnswer,
   onStop,
+  shareNote,
 }: {
   state: SessionState;
   running: boolean;
   live: boolean;
   onAnswer: (request: string, option: string) => void;
   onStop: () => void;
+  /** Shown instead of the share buttons, for a session whose writes are already in the project. */
+  shareNote?: string | undefined;
 }) {
   const { digest } = state.stop ?? { digest: null };
   return (
@@ -211,9 +215,11 @@ export function SessionView({
           <p id="digest-title" className={styles.digestText}>
             {state.stop.reason === "cancelled"
               ? "Stopped. Nothing new to share."
-              : `I learned ${digest.learned} things, made ${digest.decided} decision, finished ${digest.finished} task. Share them with the project?`}
+              : `I learned ${digest.learned} things, made ${digest.decided} decision, finished ${digest.finished} task.${shareNote === undefined ? " Share them with the project?" : ""}`}
           </p>
-          {state.stop.reason === "end_turn" ? (
+          {state.stop.reason === "end_turn" && shareNote !== undefined ? (
+            <p className={screens.muted}>{shareNote}</p>
+          ) : state.stop.reason === "end_turn" ? (
             <div className={styles.options}>
               <Button variant="primary" disabled={!live}>
                 Share with the project
@@ -258,10 +264,18 @@ function useSession(source: SessionSource | null) {
   };
 }
 
-/** The agent screen. With no daemon connected, it offers the recorded example. */
-export function Agent({ makeExample = exampleSession }: { makeExample?: () => SessionSource }) {
-  const [run, setRun] = useState(0);
-  const source = useMemo(() => (run === 0 ? null : makeExample()), [run, makeExample]);
+/**
+ * The agent screen. On a project it offers the built-in assistant (LLD-09),
+ * and with no daemon connected, the recorded example.
+ */
+export function Agent({
+  project,
+  makeExample = exampleSession,
+}: {
+  project?: string;
+  makeExample?: () => SessionSource;
+}) {
+  const [source, setSource] = useState<SessionSource | null>(null);
   const { state, answer } = useSession(source);
   const heading = useRef<HTMLHeadingElement>(null);
   const running = source !== null && state.stop === null;
@@ -274,6 +288,13 @@ export function Agent({ makeExample = exampleSession }: { makeExample?: () => Se
           decisions, tasks, claims, and handoffs you share, never thinking or transcripts.
         </p>
       </section>
+      {project === undefined ? null : (
+        <AssistantPanel
+          project={project}
+          running={running && source?.live === true}
+          onStart={setSource}
+        />
+      )}
       {source === null ? (
         <>
           <Note title="No agent is connected">
@@ -282,17 +303,15 @@ export function Agent({ makeExample = exampleSession }: { makeExample?: () => Se
             happens.
           </Note>
           <div>
-            <Button variant="primary" onClick={() => setRun((n) => n + 1)}>
-              Play a recorded example
-            </Button>
+            <Button onClick={() => setSource(makeExample())}>Play a recorded example</Button>
           </div>
         </>
       ) : (
         <>
           <div className={styles.banner}>
             <span>{source.label}</span>
-            {!running ? (
-              <Button size="small" variant="quiet" onClick={() => setRun((n) => n + 1)}>
+            {!running && !source.live ? (
+              <Button size="small" variant="quiet" onClick={() => setSource(makeExample())}>
                 Play again
               </Button>
             ) : null}
@@ -306,6 +325,7 @@ export function Agent({ makeExample = exampleSession }: { makeExample?: () => Se
               source.respond(request, option);
             }}
             onStop={() => source.cancel()}
+            shareNote={source.live ? SHARE_NOTE : undefined}
           />
         </>
       )}

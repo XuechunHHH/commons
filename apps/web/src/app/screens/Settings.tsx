@@ -3,17 +3,12 @@
 // encrypted with a key scripts cannot export, and never shown again.
 
 import { type FormEvent, useState } from "react";
-import { ASSISTANT_PROVIDERS, type AssistantProvider } from "../../shared/protocol";
 import { useApi, useClient, useHello } from "../api";
+import { AssistantSettings } from "../assistant/AssistantSettings";
 import { count } from "../ui/format";
 import { Button, Field, inputClass, Note, Skeleton } from "../ui/ui";
 import { ImportButton } from "./ImportButton";
 import styles from "./screens.module.css";
-
-const PROVIDER_LABELS: Record<AssistantProvider, string> = {
-  anthropic: "Anthropic",
-  openai: "OpenAI",
-};
 
 function download(fileName: string, bytes: Uint8Array): void {
   const url = URL.createObjectURL(
@@ -61,88 +56,6 @@ function YourName() {
       <Button type="submit" disabled={name.trim() === ""}>
         Save
       </Button>
-    </form>
-  );
-}
-
-function Assistant() {
-  const client = useClient();
-  const settings = useApi("assistant", {});
-  const [provider, setProvider] = useState<AssistantProvider>("anthropic");
-  const [key, setKey] = useState("");
-  const [message, setMessage] = useState<string | null>(null);
-  if (settings.state !== "ready") {
-    return <Skeleton lines={2} label="Loading the assistant settings" />;
-  }
-  const save = async (event: FormEvent) => {
-    event.preventDefault();
-    try {
-      await client.call("saveAssistant", { provider, key });
-      setKey("");
-      setMessage("Saved in this browser. It goes only to the provider you picked.");
-      settings.reload();
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error));
-    }
-  };
-  return (
-    <form className={styles.form} onSubmit={save}>
-      <p className={styles.muted}>
-        The optional assistant uses your own key. Commons stores it encrypted in this browser and
-        sends it only to the provider. The assistant itself arrives in a later build.
-      </p>
-      {settings.data.hasKey ? (
-        <Note title={`A ${PROVIDER_LABELS[settings.data.provider ?? "anthropic"]} key is saved`}>
-          <Button
-            size="small"
-            onClick={async () => {
-              await client.call("clearAssistant", {});
-              setMessage("Removed.");
-              settings.reload();
-            }}
-          >
-            Remove the key
-          </Button>
-        </Note>
-      ) : null}
-      <div className={styles.formRow}>
-        <div style={{ minWidth: 160 }}>
-          <Field label="Provider">
-            {(props) => (
-              <select
-                {...props}
-                className={inputClass}
-                value={provider}
-                onChange={(event) => setProvider(event.target.value as AssistantProvider)}
-              >
-                {ASSISTANT_PROVIDERS.map((name) => (
-                  <option key={name} value={name}>
-                    {PROVIDER_LABELS[name]}
-                  </option>
-                ))}
-              </select>
-            )}
-          </Field>
-        </div>
-        <div style={{ flex: 1, minWidth: 220 }}>
-          <Field label="API key" hint={message ?? undefined}>
-            {(props) => (
-              <input
-                {...props}
-                className={inputClass}
-                type="password"
-                value={key}
-                onChange={(event) => setKey(event.target.value)}
-                autoComplete="off"
-                spellCheck={false}
-              />
-            )}
-          </Field>
-        </div>
-        <Button type="submit" disabled={key.trim() === ""}>
-          Save key
-        </Button>
-      </div>
     </form>
   );
 }
@@ -233,7 +146,7 @@ export function Settings({ project }: { project: string }) {
 
       <section className={styles.section} aria-labelledby="assistant-title">
         <h2 id="assistant-title">Assistant</h2>
-        <Assistant />
+        <AssistantSettings />
       </section>
     </div>
   );
