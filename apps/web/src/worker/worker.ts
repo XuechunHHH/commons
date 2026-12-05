@@ -3,6 +3,7 @@
 // worker open a store and the page thread cannot open one at all.
 
 import { IndexedDbSecretStore, relateWasmStore } from "@commons/core";
+import { type OpfsDirectoryHandle, opfsStorage } from "@commons/core/storage";
 import initRelate, { RelateDb } from "@relate/relate-wasm";
 import relateWasmUrl from "@relate/relate-wasm/relate_bg.wasm?url";
 import sampleUrl from "../../../../data/sample-events.json?url";
@@ -11,12 +12,57 @@ import { browserEmbedder } from "./embedder";
 import { plainProjectFile } from "./projectFile";
 import { opfsRegistry, type RegistryDirectory } from "./registry";
 import { CommonsService, isStorageLocked, type SampleData, ServiceError } from "./service";
-import { noSummaries, unavailableInvites, unavailableSync } from "./stubs";
+import { noSummaries } from "./stubs";
+import type { StateFile } from "./sync/syncStore";
 
 declare const self: DedicatedWorkerGlobalScope;
 
 /** The OPFS folder Relate's WebAssembly build keeps its stores in. */
 const RELATE_OPFS_FOLDER = "relate";
+
+/** The OPFS folder each project's sync store lives in, one folder per store name. */
+const SYNC_OPFS_FOLDER = "commons-sync";
+
+/** The sync store's state file, next to its envelopes. */
+const SYNC_STATE_FILE = "state.json";
+
+function isNotFound(error: unknown): boolean {
+  return error instanceof DOMException && error.name === "NotFoundError";
+}
+
+async function removeFolder(parent: FileSystemDirectoryHandle, folder: string, name: string) {
+  try {
+    const dir = await parent.getDirectoryHandle(folder);
+    await dir.removeEntry(name, { recursive: true });
+  } catch (error) {
+    if (!isNotFound(error)) {
+      throw error;
+    }
+  }
+}
+
+// A text file in an OPFS folder: missing reads as undefined, a write replaces it whole.
+function stateFile(dir: FileSystemDirectoryHandle): StateFile {
+  return {
+    async read() {
+      try {
+        return await (await (await dir.getFileHandle(SYNC_STATE_FILE)).getFile()).text();
+      } catch (error) {
+        if (isNotFound(error)) {
+          return undefined;
+        }
+        throw error;
+      }
+    },
+    async write(text) {
+      const writable = await (
+        await dir.getFileHandle(SYNC_STATE_FILE, { create: true })
+      ).createWritable();
+      await writable.write(text);
+      await writable.close();
+    },
+  };
+}
 
 function post(message: WorkerMessage, transfer: Transferable[] = []): void {
   self.postMessage(message, transfer);
@@ -49,11 +95,20 @@ async function boot(): Promise<CommonsService> {
         return names;
       } catch (error) {
         // No folder yet means no stores. Any other failure must not look like an empty device.
-        if (error instanceof DOMException && error.name === "NotFoundError") {
+        if (isNotFound(error)) {
           return [];
         }
         throw error;
       }
+    },
+    deleteStore: async (name) => {
+      await removeFolder(root, RELATE_OPFS_FOLDER, name);
+      await removeFolder(root, SYNC_OPFS_FOLDER, name);
+    },
+    syncPlace: async (name) => {
+      const folder = await root.getDirectoryHandle(SYNC_OPFS_FOLDER, { create: true });
+      const dir = await folder.getDirectoryHandle(name, { create: true });
+      return { storage: opfsStorage(dir as unknown as OpfsDirectoryHandle), state: stateFile(dir) };
     },
     memoryStore: () => {
       const db = new RelateDb();
@@ -73,9 +128,11 @@ async function boot(): Promise<CommonsService> {
     notify: (notice) => post({ type: "notice", notice }),
     now: Date.now,
     projectFile: plainProjectFile,
-    sync: unavailableSync,
-    invites: unavailableInvites,
     summaries: noSummaries,
+    // The L3 build names a local relay here, so browser tests never reach the hosted one.
+    ...(import.meta.env.VITE_COMMONS_RELAY_URL
+      ? { defaultRelayUrl: String(import.meta.env.VITE_COMMONS_RELAY_URL) }
+      : {}),
   });
 }
 

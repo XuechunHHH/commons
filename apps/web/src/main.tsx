@@ -1,5 +1,11 @@
-// The page entry: asks the browser to keep this site's storage, connects to
-// the worker that owns the stores, and renders the app.
+// The page entry: takes an invite link's secret out of the address bar, asks
+// the browser to keep this site's storage, connects to the worker that owns
+// the stores, and renders the app.
+
+import { takeJoinLinkFromAddress } from "./app/joinLink";
+
+// First, before the worker or React start: an invite link's secret leaves the address bar.
+takeJoinLinkFromAddress(window.location, window.history);
 
 import "@fontsource-variable/newsreader/opsz.css";
 import "./app/styles/global.css";

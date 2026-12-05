@@ -111,7 +111,7 @@ function list(value: unknown): string[] {
 /** A Person for a member id, named from the graph or the fallback. */
 export function personOf(names: Map<string, string>, id: string, me: Person): Person {
   if (id === me.id) {
-    return { id, name: names.get(id) ?? me.name };
+    return { id, name: names.get(id) ?? me.name, me: true };
   }
   return { id, name: names.get(id) ?? "A teammate" };
 }
@@ -125,6 +125,12 @@ export class ProjectStore {
   readonly #clock: HybridClock;
   readonly #me: Person;
   readonly #close: () => void;
+  /**
+   * For a synced project: seals a local event and hands it to sync, which
+   * applies it through the intake and sends it to the relay. Unset for a
+   * project that lives only on this device.
+   */
+  publisher: ((event: Event) => Promise<void>) | undefined;
   #graph: Promise<ProjectGraph> | undefined;
   #counts: Promise<{ events: number; last: string | null }> | undefined;
   #events: Promise<StoredEvent[]> | undefined;
@@ -229,6 +235,11 @@ export class ProjectStore {
       hlc: this.#clock.tick(),
       body,
     });
+    if (this.publisher !== undefined) {
+      await this.publisher(event);
+      this.invalidate();
+      return eventId(event);
+    }
     const { outcomes } = await retryOutdated(() => this.projector.apply(event));
     const outcome = outcomes[0];
     this.invalidate();

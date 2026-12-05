@@ -12,7 +12,8 @@ import type { Plugin } from "vite";
 /** Where the licenses go in the built site. */
 export const LICENSES_DIR = "licenses";
 
-const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const APP_DIR = dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = join(APP_DIR, "..", "..");
 
 // The Apache License 2.0 text, from the repo's own LICENSE file.
 const APACHE_TEXT = () => readFileSync(join(REPO_ROOT, "LICENSE"), "utf8");
@@ -49,6 +50,44 @@ const LICENSE_FALLBACKS: Record<string, () => string> = {
   "onnxruntime-web": () => MIT_TEXT("Microsoft Corporation"),
 };
 
+/**
+ * Third-party code inside a package's binary, as its own notices file. Each
+ * entry gets a page under /licenses/ and a link from the index.
+ *
+ * - Relate's WebAssembly build is made from Rust crates; Relate publishes
+ *   their licenses and copyright notices as THIRDPARTY-NOTICES.md, copied
+ *   here unchanged from its v1.5.0 release (apps/web/notices/).
+ * - onnxruntime-web's npm package ships no notices file. Its WebAssembly
+ *   binary includes Eigen (MPL-2.0) and other components, whose notices are
+ *   onnxruntime's ThirdPartyNotices.txt at the same version, linked here.
+ */
+const THIRD_PARTY_NOTICES: Record<string, (version: string) => string> = {
+  "@relate/relate-wasm": (version) => {
+    const file = join(APP_DIR, "notices", `relate-${version}-THIRDPARTY-NOTICES.md`);
+    if (!existsSync(file)) {
+      throw new Error(
+        `apps/web/notices has no third-party notices for Relate ${version}; copy THIRDPARTY-NOTICES.md from that release`,
+      );
+    }
+    return readFileSync(file, "utf8");
+  },
+  "onnxruntime-web": (version) => `Third-party notices for onnxruntime-web ${version}
+
+The WebAssembly binary of onnxruntime-web includes third-party components,
+used unmodified under their own licenses. Among them:
+
+- Eigen, MPL-2.0. Source: https://gitlab.com/libeigen/eigen
+- RE2, BSD-3-Clause. Source: https://github.com/google/re2
+- Abseil, Apache-2.0. Source: https://github.com/abseil/abseil-cpp
+- Protocol Buffers, BSD-3-Clause. Source: https://github.com/protocolbuffers/protobuf
+
+The npm package carries no notices file. The complete notices, with every
+license text, are onnxruntime's own ThirdPartyNotices.txt for this version:
+
+https://github.com/microsoft/onnxruntime/blob/v${version}/ThirdPartyNotices.txt
+`,
+};
+
 /** Components the site serves that are not npm packages. */
 const EXTRA_COMPONENTS = [
   {
@@ -61,7 +100,15 @@ const EXTRA_COMPONENTS = [
   },
 ];
 
-type Component = { name: string; version: string; license: string; file: string; text: string };
+type Component = {
+  name: string;
+  version: string;
+  license: string;
+  file: string;
+  text: string;
+  /** The page of third-party notices inside the component, if it has one. */
+  notices?: { file: string; text: string };
+};
 
 const LICENSE_FILE = /^(licen[cs]e|copying)(\.(md|txt))?$/i;
 
@@ -86,6 +133,7 @@ function readComponent(root: string): Component {
   };
   const found = readdirSync(root).find((file) => LICENSE_FILE.test(file));
   const fallback = LICENSE_FALLBACKS[manifest.name];
+  const notices = THIRD_PARTY_NOTICES[manifest.name];
   if (found === undefined && fallback === undefined) {
     throw new Error(
       `${manifest.name} ships no license file; add its license text to LICENSE_FALLBACKS in vite-licenses.ts`,
@@ -98,6 +146,14 @@ function readComponent(root: string): Component {
     file: `${manifest.name.replace(/^@/, "").replace(/\//g, "-")}.txt`,
     text:
       found === undefined ? (fallback as () => string)() : readFileSync(join(root, found), "utf8"),
+    ...(notices === undefined
+      ? {}
+      : {
+          notices: {
+            file: `${manifest.name.replace(/^@/, "").replace(/\//g, "-")}-third-party.txt`,
+            text: notices(manifest.version),
+          },
+        }),
   };
 }
 
@@ -116,7 +172,7 @@ function indexPage(components: Component[]): string {
   const rows = components
     .map(
       (c) =>
-        `<tr><td>${escapeHtml(c.name)}</td><td>${escapeHtml(c.version)}</td><td><a href="./${escapeHtml(c.file)}">${escapeHtml(c.license)}</a></td></tr>`,
+        `<tr><td>${escapeHtml(c.name)}</td><td>${escapeHtml(c.version)}</td><td><a href="./${escapeHtml(c.file)}">${escapeHtml(c.license)}</a></td><td>${c.notices === undefined ? "" : `<a href="./${escapeHtml(c.notices.file)}">Third-party notices</a>`}</td></tr>`,
     )
     .join("\n");
   return `<!doctype html>
@@ -128,7 +184,7 @@ function indexPage(components: Component[]): string {
 <body>
 <h1>Open-source licenses</h1>
 <p>Commons is Apache-2.0. The site includes these components, each under its own license.</p>
-<table><thead><tr><th>Component</th><th>Version</th><th>License</th></tr></thead>
+<table><thead><tr><th>Component</th><th>Version</th><th>License</th><th>Includes</th></tr></thead>
 <tbody>
 ${rows}
 </tbody></table>
@@ -175,7 +231,7 @@ export function licenses(): { collect: () => Plugin; emit: Plugin } {
           byName.set(component.name, component);
         }
       }
-      const components = [
+      const components: Component[] = [
         ...[...byName.values()].sort((a, b) => a.name.localeCompare(b.name)),
         ...EXTRA_COMPONENTS.map((extra) => ({ ...extra, text: extra.text() })),
       ];
@@ -185,6 +241,13 @@ export function licenses(): { collect: () => Plugin; emit: Plugin } {
           fileName: `${LICENSES_DIR}/${component.file}`,
           source: component.text,
         });
+        if (component.notices !== undefined) {
+          this.emitFile({
+            type: "asset",
+            fileName: `${LICENSES_DIR}/${component.notices.file}`,
+            source: component.notices.text,
+          });
+        }
       }
       this.emitFile({
         type: "asset",

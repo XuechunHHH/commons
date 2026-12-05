@@ -3,6 +3,12 @@ import { defineConfig, devices } from "@playwright/test";
 /** The preview server's port. It binds 127.0.0.1 only. */
 export const PREVIEW_PORT = 4180;
 
+/**
+ * The local relay's port. L3 builds the site with this relay as its default
+ * (VITE_COMMONS_RELAY_URL), so browser tests never reach the hosted relay.
+ */
+export const RELAY_PORT = 8791;
+
 // L3 tests run against the production build, served by Vite's preview server
 // on 127.0.0.1. Run `npm run assets -w apps/web` first so the embedding model
 // is on the site; without it, search falls back to keywords and the vector
@@ -19,10 +25,20 @@ export default defineConfig({
     trace: "retain-on-failure",
   },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
-  webServer: {
-    command: `npx vite build && npx vite preview --host 127.0.0.1 --port ${PREVIEW_PORT} --strictPort`,
-    url: `http://127.0.0.1:${PREVIEW_PORT}`,
-    reuseExistingServer: false,
-    timeout: 120_000,
-  },
+  webServer: [
+    {
+      // apps/relay, the Node relay, in memory, on 127.0.0.1.
+      command: `npx tsc -b ../relay && node ../relay/dist/cli.js --host 127.0.0.1 --port ${RELAY_PORT}`,
+      port: RELAY_PORT,
+      reuseExistingServer: false,
+      timeout: 120_000,
+    },
+    {
+      command: `npx vite build && npx vite preview --host 127.0.0.1 --port ${PREVIEW_PORT} --strictPort`,
+      url: `http://127.0.0.1:${PREVIEW_PORT}`,
+      env: { VITE_COMMONS_RELAY_URL: `ws://127.0.0.1:${RELAY_PORT}` },
+      reuseExistingServer: false,
+      timeout: 120_000,
+    },
+  ],
 });

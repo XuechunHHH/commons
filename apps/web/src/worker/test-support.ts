@@ -7,13 +7,19 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type GraphStore, InMemorySecretStore, relateWasmStore } from "@commons/core";
+import { memoryStorage } from "@commons/core/storage";
+import type { SocketFactory } from "@commons/core/sync";
 import { initSync, RelateDb } from "@relate/relate-wasm";
 import type { Notice } from "../shared/protocol";
 import { EMBEDDING_DIMENSIONS, type Embedder } from "./embedder";
 import { plainProjectFile } from "./projectFile";
 import { memoryRegistry, type RegistryStorage } from "./registry";
 import { CommonsService, type SampleData, type ServiceDeps } from "./service";
-import { noSummaries, unavailableInvites, unavailableSync } from "./stubs";
+import { noSummaries } from "./stubs";
+import type { SyncPlace } from "./sync/syncHub";
+
+/** The relay tests use unless they start one: nothing listens on the discard port. */
+export const UNREACHABLE_RELAY = "ws://127.0.0.1:9";
 
 let wasmReady = false;
 
@@ -65,6 +71,9 @@ export type TestService = {
   deps: ServiceDeps;
   /** Names of durable stores closed so far, in order. */
   closed: string[];
+  /** Names of durable stores deleted, after a project failed to be added. */
+  deleted: string[];
+  syncPlaces: Map<string, SyncPlace>;
   /** How many in-memory stores for past hours were opened and freed. */
   memory: { opened: number; freed: number };
 };
@@ -78,10 +87,17 @@ export async function startTestService(
     registry?: RegistryStorage;
     secrets?: InMemorySecretStore;
     eventWindow?: number;
+    realTime?: boolean;
+    /** A relay to sync through: `memoryLink(relay).factory` from relay-core's test support. */
+    socket?: SocketFactory;
+    /** Shared to simulate a reload, as `stores` is. */
+    syncPlaces?: Map<string, SyncPlace>;
   } = {},
 ): Promise<TestService> {
   const notices: Notice[] = [];
   const closed: string[] = [];
+  const deleted: string[] = [];
+  const syncPlaces = options.syncPlaces ?? new Map<string, SyncPlace>();
   const memory = { opened: 0, freed: 0 };
   const stores = options.stores ?? new Map<string, GraphStore>();
   const registry = options.registry ?? memoryRegistry();
@@ -106,13 +122,38 @@ export async function startTestService(
     loadSample: async () => readSample(),
     persist: async () => "persisted",
     notify: (notice) => notices.push(notice),
-    now: () => options.now ?? Date.UTC(2026, 11, 4, 22, 0),
+    // Sync tests use the real clock, because the relay checks invite expiry with it.
+    now: options.realTime === true ? Date.now : () => options.now ?? Date.UTC(2026, 11, 4, 22, 0),
     projectFile: plainProjectFile,
-    sync: unavailableSync,
-    invites: unavailableInvites,
+    // Each store name keeps its sync store across a simulated reload, as OPFS does.
+    syncPlace: async (name) => {
+      let place = syncPlaces.get(name);
+      if (place === undefined) {
+        let text: string | undefined;
+        place = {
+          storage: memoryStorage(),
+          state: {
+            read: async () => text,
+            write: async (next) => {
+              text = next;
+            },
+          },
+        };
+        syncPlaces.set(name, place);
+      }
+      return place;
+    },
+    deleteStore: async (name) => {
+      stores.delete(name);
+      syncPlaces.delete(name);
+      deleted.push(name);
+    },
+    ...(options.socket === undefined ? {} : { socket: options.socket, reconnectMaxMs: 200 }),
     summaries: noSummaries,
+    // A port nothing listens on: a test that doesn't set a relay never reaches the hosted one.
+    defaultRelayUrl: UNREACHABLE_RELAY,
     ...(options.eventWindow === undefined ? {} : { eventWindow: options.eventWindow }),
   };
   const service = await CommonsService.start(deps);
-  return { service, notices, stores, registry, deps, closed, memory };
+  return { service, notices, stores, registry, deps, closed, deleted, memory, syncPlaces };
 }

@@ -1,5 +1,6 @@
 import react from "@vitejs/plugin-react";
 import { defaultClientConditions, defineConfig, type Plugin } from "vite";
+import { DEFAULT_RELAY_URL } from "./src/shared/relay";
 import { licenses } from "./vite-licenses";
 
 /**
@@ -8,8 +9,10 @@ import { licenses } from "./vite-licenses";
  *
  * - `wasm-unsafe-eval` lets Relate and onnxruntime-web compile WebAssembly;
  *   it does not allow eval of JavaScript.
- * - `connect-src` adds `ws://127.0.0.1:*`, the Commons daemon's local live
- *   view (LLD-03), and nothing else: no other origin can be fetched.
+ * - `connect-src` adds the hosted relay (LLD-04), and `ws://127.0.0.1:*` for
+ *   the Commons daemon's local live view (LLD-03) and a relay run on this
+ *   computer. A relay the person names in Settings elsewhere needs the site's
+ *   policy to allow it, so self-hosters build with their relay here.
  * - `frame-ancestors 'none'` keeps other sites from framing the app. It works
  *   only as an HTTP header, which the preview server and `_headers` send.
  *
@@ -24,7 +27,7 @@ export const CONTENT_SECURITY_POLICY = [
   "style-src 'self'",
   "img-src 'self' data: blob:",
   "font-src 'self'",
-  "connect-src 'self' ws://127.0.0.1:*",
+  `connect-src 'self' ${DEFAULT_RELAY_URL} ws://127.0.0.1:*`,
   "object-src 'none'",
   "base-uri 'none'",
   "form-action 'none'",

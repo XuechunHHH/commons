@@ -127,12 +127,12 @@ export const plainProjectFile: ProjectFileFormat = {
 };
 
 /** A file name for a project: its name in lowercase words, and the extension. */
-export function projectFileName(name: string): string {
+export function projectFileName(name: string, extension: string = PROJECT_FILE_EXTENSION): string {
   const slug = name
     .toLowerCase()
     .normalize("NFKD")
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 60);
-  return `${slug || "project"}${PROJECT_FILE_EXTENSION}`;
+  return `${slug || "project"}${extension}`;
 }

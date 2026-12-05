@@ -8,7 +8,13 @@
     "types": ["node"],
     "tsBuildInfoFile": "dist/.tsbuildinfo.tools"
   },
-  "include": ["vite.config.ts", "playwright.config.ts", "e2e", "vite-licenses.ts"],
+  "include": [
+    "vite.config.ts",
+    "playwright.config.ts",
+    "e2e",
+    "vite-licenses.ts",
+    "src/shared/relay.ts"
+  ],
   "references": [
     {
       "path": "../../packages/core"

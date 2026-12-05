@@ -1,11 +1,11 @@
 // The frame every screen sits in: the top bar, the content, and the status bar.
 
 import type { ReactNode } from "react";
-import type { Persistence, SyncStatus } from "../shared/protocol";
+import type { Persistence, ProjectSyncView, SyncSettings } from "../shared/protocol";
 import { useHello } from "./api";
 import styles from "./layout.module.css";
 import { links } from "./router";
-import { formatAgo } from "./ui/format";
+import { count, formatAgo, formatDuration } from "./ui/format";
 
 /** Where the built site lists every bundled component and its license. */
 export const LICENSES_PATH = "/licenses/index.html";
@@ -20,24 +20,48 @@ export function Mark() {
   );
 }
 
-function syncText(status: SyncStatus | undefined): { on: boolean; text: string } {
-  switch (status?.state) {
-    case "synced":
+/** How the status bar says one project's sync state. `on` lights the dot. */
+export function syncText(
+  sync: ProjectSyncView | null | undefined,
+  settings: SyncSettings | undefined,
+): { on: boolean; text: string } {
+  if (sync === undefined) {
+    // Not on a project's screen: the device's setting.
+    return settings?.paused === true
+      ? { on: false, text: "Sync paused on this device" }
+      : { on: true, text: "Sync on" };
+  }
+  if (sync === null) {
+    return { on: false, text: "This project lives only on this device" };
+  }
+  const waiting = count(sync.outbox, "change");
+  switch (sync.state) {
+    case "live":
       return {
         on: true,
         text:
-          status.lastSyncMs === null
-            ? "Synced"
-            : `Synced, last change in ${(status.lastSyncMs / 1000).toFixed(1)} s`,
+          sync.outbox > 0
+            ? `Syncing, ${waiting} to send`
+            : sync.lastAckMs === null
+              ? "Synced"
+              : `Synced. The last change reached the relay in ${formatDuration(sync.lastAckMs)}`,
       };
-    case "paused":
-      return { on: false, text: "Sync paused" };
     case "connecting":
-      return { on: false, text: "Connecting" };
+      return { on: false, text: "Connecting to the relay" };
+    case "paused":
+      return {
+        on: false,
+        text: sync.outbox > 0 ? `Sync paused, ${waiting} waiting` : "Sync paused",
+      };
     case "offline":
-      return { on: false, text: `Offline, ${status.pending} to send` };
-    default:
-      return { on: false, text: "Sync off: this build has no relay yet" };
+      return {
+        on: false,
+        text: sync.outbox > 0 ? `Offline, ${waiting} waiting to be sent` : "Offline",
+      };
+    case "joining":
+      return { on: false, text: "Sending your request to join" };
+    case "waiting":
+      return { on: false, text: "Waiting for the project's creator to let this device in" };
   }
 }
 
@@ -53,9 +77,17 @@ function storageText(persistence: Persistence | undefined): string {
 }
 
 /** The status bar: where data lives, sync state, and the last change. */
-export function StatusBar({ lastChange, now }: { lastChange?: number | null; now: number }) {
+export function StatusBar({
+  lastChange,
+  now,
+  sync: projectSync,
+}: {
+  lastChange?: number | null;
+  now: number;
+  sync?: ProjectSyncView | null | undefined;
+}) {
   const hello = useHello();
-  const sync = syncText(hello?.sync);
+  const sync = syncText(projectSync, hello?.sync);
   return (
     <footer className={styles.statusbar}>
       <div className={styles.statusInner}>
@@ -65,7 +97,9 @@ export function StatusBar({ lastChange, now }: { lastChange?: number | null; now
         </span>
         <span className={styles.statusItem}>
           <span className={`${styles.dot} ${sync.on ? styles.dotOn : ""}`} aria-hidden="true" />
-          {sync.text}
+          <span role="status" aria-live="polite" data-testid="sync-status">
+            {sync.text}
+          </span>
         </span>
         <span className={styles.statusSpacer} />
         {lastChange ? (
@@ -86,12 +120,15 @@ export function Shell({
   children,
   lastChange,
   now,
+  sync,
 }: {
   crumb?: ReactNode;
   actions?: ReactNode;
   children: ReactNode;
   lastChange?: number | null;
   now: number;
+  /** The project's sync on a project's screens; undefined elsewhere. */
+  sync?: ProjectSyncView | null | undefined;
 }) {
   return (
     <div className={styles.shell}>
@@ -113,7 +150,7 @@ export function Shell({
       <main id="main" className={styles.main} tabIndex={-1}>
         {children}
       </main>
-      <StatusBar lastChange={lastChange ?? null} now={now} />
+      <StatusBar lastChange={lastChange ?? null} now={now} sync={sync} />
     </div>
   );
 }

@@ -1,0 +1,368 @@
+// Every synced project's sync on this device: their keys, their persisted
+// sync stores, and their relay connections. The service asks the hub to open
+// sync when it opens a synced project, to make a new synced project, to make
+// or redeem an invite, and to export or import a sealed `.commons` file.
+
+import {
+  createProject,
+  type DeviceKeys,
+  deviceIdOf,
+  generateProjectKey,
+  inviteBundleId,
+  openInviteBundle,
+  parseInviteLink,
+  projectKeyId,
+  proveDeviceKeys,
+  type SecretStore,
+  type SigningKeyPair,
+  saveProjectKey,
+} from "@commons/core";
+import { exportEventLog, importEventLog } from "@commons/core/snapshots";
+import type { SnapshotStorage } from "@commons/core/storage";
+import { fetchInviteBundle, type SocketFactory } from "@commons/core/sync";
+import type { Notice, ProjectSyncView } from "../../shared/protocol";
+import type { ProjectStore } from "../project";
+import type { ProjectRecord } from "../registry";
+import { type InviteDetails, ProjectSync } from "./projectSync";
+import { SnapshotSyncStore, type StateFile } from "./syncStore";
+
+export { DEFAULT_RELAY_URL } from "../../shared/relay";
+
+/** The key epoch every project starts in. Removing a member (key rotation) is not in the web app yet. */
+export const FIRST_EPOCH = 0;
+
+/** The most epochs whose keys the hub looks for when it opens a project. */
+const MAX_EPOCHS = 64;
+
+/** The secret a joining device keeps its invite key under, until an admin lets it in. */
+export const inviteKeySecret = (project: string) => `invite-key/${project}`;
+
+/** Where one project's sync store lives: its snapshot storage and its state file. */
+export type SyncPlace = { storage: SnapshotStorage; state: StateFile };
+
+/** What the hub needs from the worker. */
+export type SyncHubDeps = {
+  secrets: SecretStore;
+  /** The sync store's place for a project's store name. */
+  syncPlace(storeName: string): Promise<SyncPlace>;
+  relayUrl(): string;
+  paused(): boolean;
+  notify(notice: Notice): void;
+  socket?: SocketFactory;
+  now(): number;
+  device: DeviceKeys;
+  member: string;
+  reconnectMaxMs?: number;
+};
+
+/** Thrown when an invite can't be used. The message is for the person. */
+export class InviteError extends Error {
+  override readonly name = "InviteError";
+}
+
+/** A brand-new synced project: its derived id and the store it needs filled. */
+export type NewSyncedProject = { id: string };
+
+/** What a redeemed invite gives the joining device. */
+export type Joined = { id: string; details: InviteDetails };
+
+function isInviteDetails(value: unknown): value is InviteDetails {
+  const details = value as Partial<InviteDetails> | null;
+  return (
+    typeof details === "object" &&
+    details !== null &&
+    typeof details.creator === "string" &&
+    typeof details.name === "string" &&
+    (details.goal === null || typeof details.goal === "string") &&
+    (details.template === null || typeof details.template === "string") &&
+    Array.isArray(details.chain)
+  );
+}
+
+/** The hub. */
+export class SyncHub {
+  readonly #deps: SyncHubDeps;
+  readonly #syncs = new Map<string, ProjectSync>();
+  readonly #stores = new Map<string, SnapshotSyncStore>();
+  // Joining projects whose invite-signed MemberAdded is written, waiting to reach the relay.
+  readonly #joinWritten = new Set<string>();
+
+  constructor(deps: SyncHubDeps) {
+    this.#deps = deps;
+  }
+
+  async #store(storeName: string): Promise<SnapshotSyncStore> {
+    let store = this.#stores.get(storeName);
+    if (store === undefined) {
+      const place = await this.#deps.syncPlace(storeName);
+      store = await SnapshotSyncStore.open(place.storage, place.state);
+      this.#stores.set(storeName, store);
+    }
+    return store;
+  }
+
+  /** Every project key this device holds for `project`, by epoch. */
+  async #projectKeys(project: string): Promise<Map<number, Uint8Array>> {
+    const keys = new Map<number, Uint8Array>();
+    for (let epoch = FIRST_EPOCH; epoch < MAX_EPOCHS; epoch++) {
+      const name = epochKeySecret(project, epoch);
+      const key = await this.#deps.secrets.get(name);
+      if (key === undefined) {
+        break;
+      }
+      keys.set(epoch, key);
+    }
+    return keys;
+  }
+
+  async #saveKey(project: string, epoch: number, key: Uint8Array): Promise<void> {
+    // Core's key store, plus a lookup by epoch, so opening a project needs no key id.
+    await saveProjectKey(
+      this.#deps.secrets,
+      project,
+      epoch,
+      await projectKeyId(project, epoch, key),
+      key,
+    );
+    await this.#deps.secrets.put(epochKeySecret(project, epoch), key);
+  }
+
+  /**
+   * Makes a new synced project: a first manifest that lists this device as
+   * its admin, and a fresh project key. Returns the project's derived id.
+   */
+  async create(storeNameOf: (project: string) => Promise<string>): Promise<NewSyncedProject> {
+    const device = this.#deps.device;
+    const id = await deviceIdOf(device.sign.publicKey);
+    const { project, genesis } = await createProject(
+      { admins: [id], devices: [id], invites: [] },
+      device.sign,
+    );
+    await this.#saveKey(project, FIRST_EPOCH, await generateProjectKey());
+    const store = await this.#store(await storeNameOf(project));
+    await store.appendManifest(genesis);
+    return { id: project };
+  }
+
+  /**
+   * Redeems an invite link: fetches its bundle from the relay, opens it with
+   * the secret from the link, and keeps the project key, the manifest chain,
+   * and the one-time invite key. The service then opens the project, and its
+   * first write, this device's MemberAdded, is signed by the invite key.
+   */
+  async redeem(link: string, storeNameOf: (project: string) => Promise<string>): Promise<Joined> {
+    let parsed: { project: string; secret: Uint8Array };
+    try {
+      parsed = await parseInviteLink(link);
+    } catch {
+      throw new InviteError("That isn't a Commons invite link.");
+    }
+    const bundle = await fetchInviteBundle(
+      this.#deps.relayUrl(),
+      parsed.project,
+      await inviteBundleId(parsed.secret),
+      ...(this.#deps.socket === undefined ? [] : [this.#deps.socket]),
+    );
+    if (bundle === null) {
+      throw new InviteError(
+        "This invite has been used, has expired, or the relay can't be reached right now.",
+      );
+    }
+    let contents: Awaited<ReturnType<typeof openInviteBundle>>;
+    try {
+      contents = await openInviteBundle({ bundle, ...parsed, now: this.#deps.now() });
+    } catch {
+      throw new InviteError("This invite can't be opened. Ask for a new link.");
+    }
+    if (!isInviteDetails(contents.members)) {
+      throw new InviteError("This invite is from another version of Commons.");
+    }
+    await this.#saveKey(parsed.project, contents.epoch, contents.projectKey);
+    await this.#deps.secrets.put(
+      inviteKeySecret(parsed.project),
+      new Uint8Array([...contents.inviteKeys.publicKey, ...contents.inviteKeys.secretKey]),
+    );
+    const store = await this.#store(await storeNameOf(parsed.project));
+    if ((await store.manifests()).length === 0) {
+      for (const manifest of contents.members.chain) {
+        await store.appendManifest(manifest);
+      }
+    }
+    return { id: parsed.project, details: contents.members };
+  }
+
+  async #inviteKeys(project: string): Promise<SigningKeyPair | undefined> {
+    const bytes = await this.#deps.secrets.get(inviteKeySecret(project));
+    if (bytes === undefined) {
+      return undefined;
+    }
+    return {
+      publicKey: bytes.slice(0, PUBLIC_KEY_BYTES),
+      secretKey: bytes.slice(PUBLIC_KEY_BYTES),
+    };
+  }
+
+  /**
+   * Opens sync for a synced project that the service just opened, and
+   * starts it unless sync is paused. While joining, writes this device's
+   * MemberAdded with the invite key first.
+   */
+  async open(record: ProjectRecord, store: ProjectStore, storeName: string, myName: string) {
+    const syncStore = await this.#store(storeName);
+    const inviteKeys = await this.#inviteKeys(record.id);
+    const sync = await ProjectSync.open({
+      project: record.id,
+      creator: record.creator,
+      device: this.#deps.device,
+      member: this.#deps.member,
+      store: syncStore,
+      sink: store.projector,
+      graph: store.store,
+      projectKeys: await this.#projectKeys(record.id),
+      relayUrl: this.#deps.relayUrl(),
+      ...(this.#deps.socket === undefined ? {} : { socket: this.#deps.socket }),
+      ...(inviteKeys === undefined ? {} : { inviteKeys }),
+      ...(this.#deps.reconnectMaxMs === undefined
+        ? {}
+        : { reconnectMaxMs: this.#deps.reconnectMaxMs }),
+      now: this.#deps.now,
+      onReceive: () => {
+        store.invalidate();
+        this.#deps.notify({ kind: "changed", project: record.id, at: this.#deps.now() });
+      },
+      onStatus: () => {
+        this.#deps.notify({ kind: "sync", project: record.id, status: sync.view() });
+        if (
+          this.#joinWritten.has(record.id) &&
+          sync.flushed &&
+          this.#syncs.get(record.id) === sync
+        ) {
+          this.#joinWritten.delete(record.id);
+          void this.#finishJoin(record.id, sync);
+        }
+      },
+    });
+    this.#syncs.set(record.id, sync);
+    store.publisher = (event) => sync.publish(event);
+    if (!this.#deps.paused()) {
+      await sync.start();
+    } else {
+      sync.pause();
+    }
+    if (inviteKeys !== undefined) {
+      // A joining device's first write is its own MemberAdded, signed by the
+      // invite. After a reload it may already be written, and only waiting.
+      const rows = await store.store.run(
+        "MATCH (m:Member {key: $me}) WHERE m.name IS NOT NULL RETURN count(m) AS n",
+        { me: this.#deps.member },
+      );
+      if (Number(rows[0]?.n ?? 0) === 0) {
+        await store.write("MemberAdded", await this.ownMemberAdded(record.id, myName));
+      }
+      this.#joinWritten.add(record.id);
+    }
+    return sync;
+  }
+
+  // Once the invite-signed MemberAdded reached the relay: forget the invite
+  // key, and connect with this device's own key.
+  async #finishJoin(project: string, sync: ProjectSync): Promise<void> {
+    await this.#deps.secrets.delete(inviteKeySecret(project));
+    await sync.finishJoin();
+  }
+
+  /** The announcement a new synced project's creator writes first. */
+  async ownMemberAdded(project: string, name: string) {
+    return {
+      member: this.#deps.member,
+      name,
+      device: await proveDeviceKeys(project, this.#deps.member, this.#deps.device),
+    };
+  }
+
+  /** Stops a project's sync, when its store closes. */
+  close(project: string): void {
+    this.#syncs.get(project)?.stop();
+    this.#syncs.delete(project);
+  }
+
+  /** Stops every project's sync, so each reconnects to a new relay when it opens again. */
+  closeAll(): string[] {
+    const projects = [...this.#syncs.keys()];
+    for (const project of projects) {
+      this.close(project);
+    }
+    return projects;
+  }
+
+  view(project: string): ProjectSyncView | null {
+    return this.#syncs.get(project)?.view() ?? null;
+  }
+
+  canInvite(project: string): boolean {
+    return this.#syncs.get(project)?.isAdmin === true;
+  }
+
+  async invite(project: string, site: string, details: Omit<InviteDetails, "chain">) {
+    const sync = this.#syncs.get(project);
+    if (sync === undefined) {
+      throw new InviteError("Only synced projects can be shared. This one lives on this device.");
+    }
+    if (!sync.isAdmin) {
+      throw new InviteError("Only the project's creator can invite people in this version.");
+    }
+    return sync.invite(site, details);
+  }
+
+  async setPaused(paused: boolean): Promise<void> {
+    await Promise.all(
+      [...this.#syncs.values()].map(async (sync) => {
+        if (paused) {
+          sync.pause();
+        } else {
+          await sync.resume();
+        }
+      }),
+    );
+  }
+
+  /** The sealed `.commons` event log of a synced project (LLD-06). */
+  async export(project: string, storeName: string): Promise<Uint8Array> {
+    const store = await this.#store(storeName);
+    return exportEventLog(store.storage, project);
+  }
+
+  /**
+   * Merges a sealed `.commons` file into a synced project this device is a
+   * member of. Every record's signature, author, and key are checked first.
+   */
+  async import(
+    bytes: Uint8Array,
+    record: ProjectRecord,
+    store: ProjectStore,
+    storeName: string,
+  ): Promise<number> {
+    const sync = this.#syncs.get(record.id);
+    if (sync === undefined) {
+      throw new InviteError("Open the project with its invite link first, then import its file.");
+    }
+    const syncStore = await this.#store(storeName);
+    const result = await importEventLog({
+      bytes,
+      project: record.id,
+      creator: record.creator,
+      projectKeyFor: (epoch, keyId) => sync.membership.projectKeyFor(epoch, keyId),
+      isAuthorDevice: (author, device, epoch) => sync.membership.authorize(author, device, epoch),
+      target: store.projector,
+      storage: syncStore.storage,
+    });
+    store.invalidate();
+    return result.outcomes.filter((outcome) => outcome.status === "applied").length;
+  }
+}
+
+/** The length of an Ed25519 public key, which the stored invite key starts with. */
+const PUBLIC_KEY_BYTES = 32;
+
+/** The secret a project's key for one epoch is also kept under, so opening needs no key id. */
+export const epochKeySecret = (project: string, epoch: number) => `epoch-key/${project}/${epoch}`;

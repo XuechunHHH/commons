@@ -3,6 +3,7 @@
 // code runs in the browser worker (OPFS) and in tests (in-memory stores).
 
 import {
+  type DeviceKeys,
   type EventBody,
   type EventKind,
   EventValidationError,
@@ -23,7 +24,8 @@ import {
   TASK_STATUSES,
   type TaskStatus,
 } from "@commons/core";
-import { HOUR_MS } from "@commons/core/snapshots";
+import { EVENT_LOG_EXTENSION, HOUR_MS, readEventLog } from "@commons/core/snapshots";
+import type { SocketFactory } from "@commons/core/sync";
 import {
   BUILT_IN_TEMPLATES,
   DECISIONS_SECTION,
@@ -59,7 +61,7 @@ import type {
   WorkItemDetail,
 } from "../shared/protocol";
 import { ASSISTANT_PROVIDERS } from "../shared/protocol";
-import { localDayStart, localHourStart } from "../shared/time";
+import { localDayBefore, localHourStart } from "../shared/time";
 import { askProject, embedMissing, VECTOR_INDEX_STATEMENTS } from "./ask";
 import { chainFromHead } from "./chain";
 import { changeLines } from "./changes";
@@ -88,7 +90,8 @@ import {
   type RegistryData,
   type RegistryStorage,
 } from "./registry";
-import type { InviteService, SummarySource, SyncClient } from "./stubs";
+import type { SummarySource } from "./stubs";
+import { DEFAULT_RELAY_URL, InviteError, SyncHub, type SyncPlace } from "./sync/syncHub";
 
 /** One day, in milliseconds: 24 of snapshots' HOUR_MS. */
 export const DAY_MS = 24 * HOUR_MS;
@@ -120,8 +123,21 @@ export type ServiceDeps = {
   openStore(name: string): Promise<OpenedStore>;
   /** The names of every durable store, so a lost project list can be rebuilt. */
   listStores(): Promise<string[]>;
+  /** Deletes a durable store and its sync store, after a project failed to be added. */
+  deleteStore(name: string): Promise<void>;
   /** A fresh, empty in-memory store, for past hours. */
   memoryStore(): OpenedStore;
+  /** Where a project's sync store lives, by its store name. */
+  syncPlace(name: string): Promise<SyncPlace>;
+  /** How sync opens a WebSocket. The browser's by default; tests pass their own. */
+  socket?: SocketFactory;
+  /** The longest wait between reconnects, in ms. Tests shorten it. */
+  reconnectMaxMs?: number;
+  /**
+   * The relay a device uses until the person picks one: the hosted relay
+   * unless the build or the tests name another, so tests never reach it.
+   */
+  defaultRelayUrl?: string;
   registry: RegistryStorage;
   secrets: SecretStore;
   embedder: Embedder;
@@ -130,8 +146,6 @@ export type ServiceDeps = {
   notify(notice: Notice): void;
   now(): number;
   projectFile: ProjectFileFormat;
-  sync: SyncClient;
-  invites: InviteService;
   summaries: SummarySource;
   /** The most events one project may hold. EVENT_WINDOW unless a test sets a smaller one. */
   eventWindow?: number;
@@ -215,6 +229,7 @@ export class CommonsService {
   readonly #deps: ServiceDeps;
   #registry: RegistryData;
   readonly #me: { id: string };
+  readonly #hub: SyncHub;
   readonly #open = new Map<string, Promise<ProjectStore>>();
   // The visit each project's brief compares against in this worker's lifetime.
   readonly #briefSince = new Map<string, number | null>();
@@ -236,12 +251,41 @@ export class CommonsService {
     deps: ServiceDeps,
     registry: RegistryData,
     me: { id: string },
+    keys: DeviceKeys,
     persistence: Persistence,
   ) {
     this.#deps = deps;
     this.#registry = registry;
     this.#me = me;
     this.#persistence = persistence;
+    this.#hub = new SyncHub({
+      secrets: deps.secrets,
+      syncPlace: deps.syncPlace,
+      relayUrl: () => this.#relayUrl(),
+      paused: () => this.#registry.syncPaused === true,
+      notify: deps.notify,
+      ...(deps.socket === undefined ? {} : { socket: deps.socket }),
+      ...(deps.reconnectMaxMs === undefined ? {} : { reconnectMaxMs: deps.reconnectMaxMs }),
+      now: deps.now,
+      device: keys,
+      member: me.id,
+    });
+  }
+
+  #relayUrl(): string {
+    return this.#registry.relayUrl ?? this.#defaultRelayUrl();
+  }
+
+  #defaultRelayUrl(): string {
+    return this.#deps.defaultRelayUrl ?? DEFAULT_RELAY_URL;
+  }
+
+  #syncSettings() {
+    return {
+      relayUrl: this.#relayUrl(),
+      defaultRelayUrl: this.#defaultRelayUrl(),
+      paused: this.#registry.syncPaused === true,
+    };
   }
 
   /**
@@ -268,12 +312,17 @@ export class CommonsService {
       await deps.registry.save(registry);
     }
     const persistence = await deps.persist();
-    const service = new CommonsService(deps, registry, me, persistence);
+    const service = new CommonsService(deps, registry, me, keys, persistence);
     if (!registry.sampleCreated) {
       await service.#createSample();
     }
     service.#modelTask = service.#track(() => service.#loadModel());
     return service;
+  }
+
+  /** Stops every project's sync, as when the worker ends. */
+  stop(): void {
+    this.#hub.closeAll();
   }
 
   get me(): Me {
@@ -308,10 +357,20 @@ export class CommonsService {
     }
   }
 
+  // Inside a request that opens one project after another (the model's
+  // first pass, the home page, a rename): close the extra stores between
+  // projects when nothing else is running, so the cap holds there too.
+  async #betweenProjects(): Promise<void> {
+    if (this.#inFlight <= 1) {
+      await this.#closeExtraStores();
+    }
+  }
+
   async #closeExtraStores(): Promise<void> {
     while (this.#open.size > MAX_OPEN_STORES) {
       const [oldest, opened] = this.#open.entries().next().value as [string, Promise<ProjectStore>];
       this.#open.delete(oldest);
+      this.#hub.close(oldest);
       try {
         (await opened).close();
       } catch {
@@ -463,6 +522,16 @@ export class CommonsService {
       const record = this.#record(project);
       const store = await this.#project(project);
       const events = (await store.events()).map(({ event }) => event);
+      if (record.synced === true) {
+        // The sealed event log (LLD-06): envelopes and key records, readable
+        // only with the project key, so any member's device can merge it.
+        const bytes = await this.#hub.export(project, await storeNameOf(project));
+        return {
+          fileName: projectFileName(record.name, EVENT_LOG_EXTENSION),
+          bytes,
+          eventCount: events.length,
+        };
+      }
       const bytes = this.#deps.projectFile.encode({
         project: { id: record.id, name: record.name, goal: record.goal, creator: record.creator },
         events,
@@ -480,18 +549,53 @@ export class CommonsService {
       for (const record of this.#registry.projects) {
         const store = await this.#project(record.id);
         await this.#write(store, "MemberAdded", { member: this.#me.id, name: next });
+        await this.#betweenProjects();
       }
       return this.me;
     },
-    invite: async ({ project }) => {
-      this.#record(project);
-      return this.#deps.invites.invite(project);
+    invite: async ({ project, site }) => {
+      const record = this.#record(project);
+      await this.#project(project);
+      try {
+        const link = await this.#hub.invite(project, site, {
+          creator: record.creator,
+          name: record.name,
+          goal: record.goal,
+          template: record.template ?? null,
+        });
+        return { link };
+      } catch (error) {
+        throw inviteFailure(error);
+      }
     },
-    join: async ({ link }) => this.#deps.invites.join(link),
+    join: async ({ link }) => this.#join(link),
     setSyncPaused: async ({ paused }) => {
-      const status = this.#deps.sync.setPaused(paused);
-      this.#deps.notify({ kind: "sync", status });
-      return status;
+      this.#registry = { ...this.#registry, syncPaused: paused };
+      await this.#saveRegistry();
+      await this.#hub.setPaused(paused);
+      const settings = this.#syncSettings();
+      this.#deps.notify({ kind: "settings", settings });
+      return settings;
+    },
+    setRelayUrl: async ({ url }) => {
+      const trimmed = url.trim();
+      if (trimmed !== "" && !isRelayUrl(trimmed)) {
+        throw new ServiceError(
+          "invalid",
+          "A relay address starts with wss:// (or ws:// on this computer).",
+        );
+      }
+      this.#registry = { ...this.#registry, relayUrl: trimmed === "" ? null : trimmed };
+      await this.#saveRegistry();
+      // Each synced project reconnects to the new relay when it opens again.
+      for (const project of this.#hub.closeAll()) {
+        const opened = this.#open.get(project);
+        this.#open.delete(project);
+        void opened?.then((store) => store.close()).catch(() => undefined);
+      }
+      const settings = this.#syncSettings();
+      this.#deps.notify({ kind: "settings", settings });
+      return settings;
     },
     assistant: async () => this.#assistant(),
     saveAssistant: async ({ provider, key }) => {
@@ -517,7 +621,7 @@ export class CommonsService {
       me: this.me,
       persistence: this.#persistence,
       model: this.#model,
-      sync: this.#deps.sync.status(),
+      sync: this.#syncSettings(),
       limits: {
         text: MAX_TEXT_LENGTH,
         name: MAX_NAME_LENGTH,
@@ -542,6 +646,7 @@ export class CommonsService {
       for (const record of this.#registry.projects) {
         const store = await this.#project(record.id);
         await embedMissing(store.store, this.#deps.embedder);
+        await this.#betweenProjects();
       }
     } catch {
       this.#model = { available: false, note: "The search model failed to load." };
@@ -606,6 +711,24 @@ export class CommonsService {
         now: this.#deps.now,
         close: opened.close,
       });
+      if (record.synced === true) {
+        try {
+          await this.#hub.open(
+            record,
+            project,
+            await storeNameOf(record.id),
+            this.#registry.myName,
+          );
+        } catch (error) {
+          // The project still opens on this device; its sync view stays empty.
+          this.#deps.notify({
+            kind: "loading",
+            project: record.id,
+            phase: "ready",
+          });
+          void error;
+        }
+      }
       // The store keeps the project's name, so a lost project list can be rebuilt from it.
       await store.run(
         "MATCH (p:Project) SET p.name = $name, p.goal = $goal, p.sample = $sample, " +
@@ -693,7 +816,9 @@ export class CommonsService {
     if (!BUILT_IN_TEMPLATES.some((item) => item.id === templateId)) {
       throw new ServiceError("invalid", "Pick one of the templates.");
     }
-    const id = randomProjectId();
+    // A new project gets keys and a first manifest (LLD-05), so it can sync
+    // and be shared. Its id is the hash of that manifest.
+    const { id } = await this.#hub.create(storeNameOf);
     await this.#adding(
       {
         id,
@@ -701,15 +826,17 @@ export class CommonsService {
         goal: trimmedGoal === "" ? null : trimmedGoal,
         creator: this.#me.id,
         sample: false,
+        synced: true,
         template: templateId,
         createdAt: this.#deps.now(),
         lastVisit: null,
       },
       async (store) => {
-        await this.#write(store, "MemberAdded", {
-          member: this.#me.id,
-          name: this.#registry.myName,
-        });
+        await this.#write(
+          store,
+          "MemberAdded",
+          await this.#hub.ownMemberAdded(id, this.#registry.myName),
+        );
       },
     );
     return { id };
@@ -731,7 +858,14 @@ export class CommonsService {
       this.#registry.projects = this.#registry.projects.filter((item) => item.id !== record.id);
       const opened = this.#open.get(record.id);
       this.#open.delete(record.id);
-      void opened?.then((store) => store.close()).catch(() => undefined);
+      this.#hub.close(record.id);
+      try {
+        (await opened)?.close();
+      } catch {
+        // It never opened.
+      }
+      // Nothing of the failed project stays on disk, so recovery can't bring it back.
+      await this.#deps.deleteStore(await storeNameOf(record.id)).catch(() => undefined);
       throw error;
     }
     await this.#saveRegistry();
@@ -750,6 +884,8 @@ export class CommonsService {
       sample: record.sample,
       imported: record.imported === true,
       template: this.#template(record),
+      sync: this.#hub.view(record.id),
+      canInvite: this.#hub.canInvite(record.id),
       members: members.sort((a, b) => a.name.localeCompare(b.name)),
       eventCount: counts.events,
       lastChange: counts.last === null ? null : parseHlc(counts.last).ms,
@@ -815,7 +951,7 @@ export class CommonsService {
       this.#briefSince.set(project, record.lastVisit);
     }
     const lastVisit = this.#briefSince.get(project) ?? null;
-    const latestDay = header.lastChange === null ? now : localDayStart(header.lastChange) - DAY_MS;
+    const latestDay = header.lastChange === null ? now : localDayBefore(header.lastChange);
     const events = await store.events();
     let since = lastVisit ?? latestDay;
     let changes = changeLines(
@@ -1043,6 +1179,7 @@ export class CommonsService {
     const parts: ProjectOverview[] = [];
     for (const record of this.#registry.projects) {
       parts.push(await this.#projectOverview(record));
+      await this.#betweenProjects();
     }
     const decisions = parts
       .flatMap((part) => part.decisions)
@@ -1066,7 +1203,7 @@ export class CommonsService {
     const hours = new Set<number>();
     for (const { event } of events) {
       const ms = parseHlc(event.hlc).ms;
-      hours.add(localHourStart(ms));
+      hours.add(localHourStart(ms, HOUR_MS));
     }
     const first = events[0];
     const last = events.at(-1);
@@ -1129,7 +1266,75 @@ export class CommonsService {
     return result;
   }
 
+  /**
+   * Joins the project an invite link names. The project opens at once from
+   * the invite's key and manifest chain; its first write, this device's
+   * MemberAdded, goes up signed by the invite, and the rest of the project
+   * arrives from the relay once an admin's device lets this one in.
+   */
+  async #join(link: string): Promise<{ id: string }> {
+    let joined: Awaited<ReturnType<SyncHub["redeem"]>>;
+    try {
+      joined = await this.#hub.redeem(link, storeNameOf);
+    } catch (error) {
+      throw inviteFailure(error);
+    }
+    const { id, details } = joined;
+    if (this.#registry.projects.some((record) => record.id === id)) {
+      return { id };
+    }
+    const template = BUILT_IN_TEMPLATES.some((item) => item.id === details.template)
+      ? { template: details.template as string }
+      : {};
+    await this.#adding(
+      {
+        id,
+        name: requireText(details.name, "The project's name", MAX_NAME_LENGTH),
+        goal: details.goal,
+        creator: details.creator,
+        sample: false,
+        synced: true,
+        ...template,
+        createdAt: this.#deps.now(),
+        lastVisit: null,
+      },
+      // Opening the store opens sync, which writes the invite-signed MemberAdded.
+      async () => undefined,
+    );
+    this.#changed(id);
+    return { id };
+  }
+
+  /** Merges a sealed `.commons` file into a synced project this device is a member of. */
+  async #importSealed(bytes: Uint8Array, project: string): Promise<{ id: string; events: number }> {
+    const record = this.#registry.projects.find((item) => item.id === project);
+    if (record === undefined || record.synced !== true) {
+      throw new ServiceError(
+        "unavailable",
+        "This file is sealed with the project's key. Join the project with its invite link first, then import the file to merge it.",
+      );
+    }
+    const store = await this.#project(project);
+    let applied: number;
+    try {
+      applied = await this.#hub.import(bytes, record, store, await storeNameOf(project));
+    } catch (error) {
+      throw new ServiceError(
+        "invalid",
+        error instanceof InviteError
+          ? error.message
+          : `The file couldn't be merged: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    this.#changed(project);
+    return { id: project, events: applied };
+  }
+
   async #import(bytes: Uint8Array): Promise<{ id: string; events: number }> {
+    const sealed = await readEventLog(bytes).catch(() => undefined);
+    if (sealed !== undefined) {
+      return this.#importSealed(bytes, sealed.project);
+    }
     let contents: ReturnType<ProjectFileFormat["decode"]>;
     try {
       contents = this.#deps.projectFile.decode(bytes);
@@ -1235,7 +1440,14 @@ export async function recoverRegistry(deps: ServiceDeps): Promise<RegistryData> 
     if (!name.startsWith(STORE_PREFIX)) {
       continue;
     }
-    const opened = await deps.openStore(name);
+    let opened: OpenedStore;
+    try {
+      opened = await deps.openStore(name);
+    } catch {
+      // One damaged store must not keep every other project out of reach.
+      // It stays on disk, and comes back once it opens again.
+      continue;
+    }
     try {
       const rows = await opened.store.run(
         "MATCH (p:Project) RETURN p.id AS id, p.creator AS creator, p.name AS name, " +
@@ -1266,4 +1478,29 @@ export async function recoverRegistry(deps: ServiceDeps): Promise<RegistryData> 
     }
   }
   return registry;
+}
+
+/** Whether a relay address is one sync can use: wss://, or ws:// to this computer. */
+export function isRelayUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.protocol === "wss:" ||
+      (parsed.protocol === "ws:" &&
+        (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost"))
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** The error an invite problem becomes: the hub's own messages are for the person. */
+function inviteFailure(error: unknown): ServiceError {
+  if (error instanceof InviteError) {
+    return new ServiceError("unavailable", error.message);
+  }
+  if (error instanceof ServiceError) {
+    return error;
+  }
+  return new ServiceError("internal", `The invite couldn't be made: ${String(error)}`);
 }

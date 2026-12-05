@@ -1,12 +1,13 @@
-import { GraphStoreError, InMemorySecretStore } from "@commons/core";
+import { formatHlc, GraphStoreError, InMemorySecretStore, parseEvent } from "@commons/core";
 import { describe, expect, it } from "vitest";
 import { NO_EMBEDDER } from "./embedder";
 import { MAX_OPEN_STORES } from "./limits";
 import { WriteError } from "./project";
+import { plainProjectFile } from "./projectFile";
 import { emptyRegistry, memoryRegistry, RegistryCorruptError } from "./registry";
 import { SAMPLE_ID } from "./sample";
 import { DEFAULT_TEMPLATE, writeFailure } from "./service";
-import { startTestService, wordEmbedder } from "./test-support";
+import { startTestService, UNREACHABLE_RELAY, wordEmbedder } from "./test-support";
 
 const NOW = Date.UTC(2026, 11, 4, 22, 0);
 
@@ -168,15 +169,23 @@ describe("a new project", () => {
   });
 
   it("refuses a file with events in this device's name, and marks imports as unsigned", async () => {
-    const secrets = new InMemorySecretStore();
-    const { service } = await startTestService({ secrets });
-    const { id } = await service.handle("createProject", { name: "Mine", goal: "", template: "" });
-    const file = await service.handle("exportProject", { project: id });
-    // Another browser profile that holds the same member's keys, so the file speaks as it.
-    const other = await startTestService({ secrets });
-    await expect(other.service.handle("importProject", { bytes: file.bytes })).rejects.toThrow(
-      "in your name",
-    );
+    const { service } = await startTestService();
+    // A plain file, as an older device exports a local project, that speaks as this device.
+    const me = service.me.id;
+    const file = plainProjectFile.encode({
+      project: { id: "local-project", name: "Mine", goal: null, creator: me },
+      events: [
+        parseEvent({
+          v: 1,
+          kind: "MemberAdded",
+          project: "local-project",
+          author: me,
+          hlc: formatHlc({ ms: NOW, counter: 0, member: me }),
+          body: { member: me, name: "Me" },
+        }),
+      ],
+    });
+    await expect(service.handle("importProject", { bytes: file })).rejects.toThrow("in your name");
     const sample = await service.handle("exportProject", { project: SAMPLE_ID });
     // A device that never created the sample.
     const fresh = await startTestService({
@@ -228,12 +237,27 @@ describe("a new project", () => {
     expect(cleared.hasKey).toBe(false);
   });
 
-  it("reports invites and sync as unavailable, not as working", async () => {
+  it("says the sample can't be shared, since it lives only on this device", async () => {
     const { service } = await startTestService();
-    const invite = await service.handle("invite", { project: SAMPLE_ID });
-    expect(invite.available).toBe(false);
-    const sync = await service.handle("setSyncPaused", { paused: true });
-    expect(sync.state).toBe("unavailable");
+    const header = await service.handle("header", { project: SAMPLE_ID });
+    expect(header).toMatchObject({ sync: null, canInvite: false });
+    await expect(
+      service.handle("invite", { project: SAMPLE_ID, site: "http://127.0.0.1" }),
+    ).rejects.toThrow("lives on this device");
+    const settings = await service.handle("setSyncPaused", { paused: true });
+    expect(settings).toMatchObject({ paused: true, relayUrl: UNREACHABLE_RELAY });
+  });
+
+  it("refuses a relay address that isn't wss://, or ws:// on this computer", async () => {
+    const { service } = await startTestService();
+    await expect(service.handle("setRelayUrl", { url: "http://evil.example" })).rejects.toThrow(
+      "wss://",
+    );
+    await expect(service.handle("setRelayUrl", { url: "ws://evil.example" })).rejects.toThrow();
+    expect((await service.handle("setRelayUrl", { url: "wss://relay.example" })).relayUrl).toBe(
+      "wss://relay.example",
+    );
+    expect((await service.handle("setRelayUrl", { url: "" })).relayUrl).toBe(UNREACHABLE_RELAY);
   });
 });
 
@@ -440,14 +464,13 @@ describe("the event window", () => {
 
 describe("recovery and imports", () => {
   it("keeps an imported project's not-signed label when the list is rebuilt", async () => {
+    // The sample lives only on its device, so its export is a plain, unsigned file.
     const source = await startTestService();
-    const { id } = await source.service.handle("createProject", {
-      name: "From a file",
-      goal: "",
-      template: "",
+    const file = await source.service.handle("exportProject", { project: SAMPLE_ID });
+    const id = SAMPLE_ID;
+    const device = await startTestService({
+      registry: memoryRegistry({ ...emptyRegistry(), sampleCreated: true }),
     });
-    const file = await source.service.handle("exportProject", { project: id });
-    const device = await startTestService();
     await device.service.handle("importProject", { bytes: file.bytes });
     const broken = {
       load: async () => {
@@ -457,6 +480,5 @@ describe("recovery and imports", () => {
     };
     const recovered = await startTestService({ stores: device.stores, registry: broken });
     expect((await recovered.service.handle("header", { project: id })).imported).toBe(true);
-    expect((await recovered.service.handle("header", { project: SAMPLE_ID })).imported).toBe(false);
   });
 });
