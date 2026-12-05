@@ -8,22 +8,20 @@ import { oneLine } from "../workitems/text.js";
 import { sectionKey } from "../workitems/view.js";
 import {
   CONTINUATION_INDENT,
-  closesFence,
-  closingRun,
-  fenceOpener,
-  headingText,
+  CURRENT_RULES,
+  closesFenceBy,
+  FORMAT_1_RULES,
   ITEM_MARKER_INDENT,
   isDecisionsHeading,
-  isSectionLine,
   isTasksHeading,
-  isTitleLine,
+  MARKDOWN_FORMAT,
   MARKER_PREFIX,
   MAX_MARKDOWN_LENGTH,
   type Marker,
   normalizeText,
   parseMarker,
+  type StructureRules,
   SUB_ITEM_PREFIX,
-  unescapeLine,
 } from "./format.js";
 
 /** A problem found while reading a file, with its 1-based line number. */
@@ -82,6 +80,8 @@ export type ParsedWorkItem = {
   status: "open" | "closed" | null;
   /** The title event the file last saw (`named`). */
   named: Seen;
+  /** The markdown format the file was exported as, or null for a hand-written file. */
+  format: number | null;
   title: string;
   /** The title's line. */
   titleLine: number;
@@ -125,6 +125,9 @@ export function parseWorkItem(markdown: string): ParsedWorkItem {
   let id: string | null = null;
   let status: "open" | "closed" | null = null;
   let named: Seen = null;
+  // A file without a work-item marker is hand-written: today's rules.
+  let rules: StructureRules = CURRENT_RULES;
+  let fileFormat: number | null = null;
   const first = lines[index];
   const marker = first === undefined ? undefined : parseMarker(first.text);
   if (first !== undefined && marker?.kind === "work-item") {
@@ -132,25 +135,40 @@ export function parseWorkItem(markdown: string): ParsedWorkItem {
     const value = marker.attributes.status;
     status = value === "open" || value === "closed" ? value : null;
     named = seenOf(marker, "named", first.number, errors);
+    const format = marker.attributes.format;
+    fileFormat = format === undefined ? 1 : MARKDOWN_FORMAT;
+    if (format === undefined) {
+      rules = FORMAT_1_RULES;
+    } else if (format !== String(MARKDOWN_FORMAT)) {
+      throw new MarkdownImportError([
+        {
+          line: first.number,
+          message:
+            /^[0-9]+$/.test(format) && Number(format) > MARKDOWN_FORMAT
+              ? `the file is markdown format ${format}, newer than this Commons reads (${MARKDOWN_FORMAT})`
+              : "the marker's format is not a format this Commons reads",
+        },
+      ]);
+    }
     index++;
     skipBlank();
   }
   const titleLine = lines[index];
-  if (titleLine === undefined || !isTitleLine(titleLine.text)) {
+  if (titleLine === undefined || !rules.isTitleLine(titleLine.text)) {
     throw new MarkdownImportError([
       { line: titleLine?.number ?? lines.length, message: "the file must start with a # title" },
     ]);
   }
-  const title = oneLine(headingText(titleLine.text));
+  const title = oneLine(rules.headingText(titleLine.text));
   if (title === "") {
     errors.push({ line: titleLine.number, message: "the title is empty" });
   }
   index++;
-  markFences(lines, index);
+  markFences(lines, index, rules);
   const blocks: { heading: Line | null; body: Line[] }[] = [{ heading: null, body: [] }];
   for (; index < lines.length; index++) {
     const line = lines[index] as Line;
-    if (!line.literal && isSectionLine(line.text)) {
+    if (!line.literal && rules.isSectionLine(line.text)) {
       blocks.push({ heading: line, body: [] });
     } else {
       (blocks[blocks.length - 1] as { body: Line[] }).body.push(line);
@@ -161,9 +179,10 @@ export function parseWorkItem(markdown: string): ParsedWorkItem {
     id,
     status,
     named,
+    format: fileFormat,
     title,
     titleLine: titleLine.number,
-    goal: textOf(goalBlock?.body ?? [], warnings),
+    goal: textOf(goalBlock?.body ?? [], warnings, rules),
     sections: [],
     decisions: [],
     tasks: [],
@@ -185,7 +204,7 @@ export function parseWorkItem(markdown: string): ParsedWorkItem {
     return true;
   };
   for (const { heading, body } of sectionBlocks) {
-    const name = oneLine(headingText((heading as Line).text));
+    const name = oneLine(rules.headingText((heading as Line).text));
     if (isDecisionsHeading(name)) {
       for (const item of listItems(body, warnings)) {
         const decision = decisionOf(item, errors, warnings);
@@ -207,7 +226,7 @@ export function parseWorkItem(markdown: string): ParsedWorkItem {
       const section = {
         line: (heading as Line).number,
         heading: name,
-        text: textOf(rest, warnings),
+        text: textOf(rest, warnings, rules),
         fact,
       };
       const earlier = sectionsByKey.get(sectionKey(name));
@@ -235,7 +254,7 @@ export function parseWorkItem(markdown: string): ParsedWorkItem {
 // Marks the lines of each code fence that closes, from `start` on, as
 // literal. Whether a fence closes is known in one backward pass: for each
 // line, the longest closing run of each character after it.
-function markFences(lines: Line[], start: number): void {
+function markFences(lines: Line[], start: number, rules: StructureRules): void {
   const longestAfter = {
     "`": new Array<number>(lines.length),
     "~": new Array<number>(lines.length),
@@ -245,7 +264,7 @@ function markFences(lines: Line[], start: number): void {
   for (let i = lines.length - 1; i >= start; i--) {
     longestAfter["`"][i] = backticks;
     longestAfter["~"][i] = tildes;
-    const run = closingRun((lines[i] as Line).text);
+    const run = rules.closingRun((lines[i] as Line).text);
     if (run?.startsWith("`")) {
       backticks = Math.max(backticks, run.length);
     } else if (run?.startsWith("~")) {
@@ -257,12 +276,12 @@ function markFences(lines: Line[], start: number): void {
     const line = lines[i] as Line;
     if (opener !== null) {
       line.literal = true;
-      if (closesFence(opener, line.text)) {
+      if (closesFenceBy(rules, opener, line.text)) {
         opener = null;
       }
       continue;
     }
-    const open = fenceOpener(line.text);
+    const open = rules.fenceOpener(line.text);
     const char = open?.[0] as "`" | "~" | undefined;
     if (open !== null && char !== undefined && (longestAfter[char][i] ?? 0) >= open.length) {
       line.literal = true;
@@ -284,7 +303,7 @@ function sectionMarker(body: Line[], errors: MarkdownIssue[]): { fact: Seen; res
 
 // Free text: every line unescaped, except inside a code fence. A marker line
 // out of place is left out.
-function textOf(body: Line[], warnings: MarkdownIssue[]): string {
+function textOf(body: Line[], warnings: MarkdownIssue[], rules: StructureRules): string {
   const kept: string[] = [];
   for (const line of body) {
     if (line.literal) {
@@ -295,7 +314,7 @@ function textOf(body: Line[], warnings: MarkdownIssue[]): string {
       warnings.push({ line: line.number, message: "left out a marker outside a list item" });
       continue;
     }
-    kept.push(unescapeLine(line.text));
+    kept.push(rules.unescapeLine(line.text));
   }
   return normalizeText(kept.join("\n"));
 }

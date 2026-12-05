@@ -156,8 +156,9 @@ export const GRAPH_VERSION = 4;
 
 /**
  * Thrown by `Projector.open` when a newer version of Commons built the
- * store's graph, or when rebuilding an older graph failed. The store is left
- * as it was: the rebuild runs in one transaction.
+ * store's graph, or when rebuilding an older graph failed. On a store with
+ * transactions the store is left as it was, because the rebuild runs in one;
+ * on one without, open it again to finish the rebuild.
  */
 export class GraphVersionError extends Error {
   override readonly name = "GraphVersionError";
@@ -1321,7 +1322,8 @@ async function renamed(run: GraphRun, label: string, node: string, title: string
     `MATCH (c:${L.titleClaim} {id: $id}) ` +
       `WHERE EXISTS { MATCH (r:${L.retraction}) WHERE r.target = c.id ` +
       "AND r.targetKind = c.kind AND (r.author = c.author OR r.author = $creator) } " +
-      "SET c.retracted = true",
+      // A retraction purges the text, as it does for facts and decisions.
+      "SET c.retracted = true REMOVE c.title",
     { id: base.id, creator: base.creator },
   );
   await placeTitle(run, label, node, base.creator);
@@ -1644,7 +1646,8 @@ async function retracted(run: GraphRun, event: EventOf<"Retracted">, base: Base)
     // A rename's author, or the creator, takes it back; the title before it returns.
     const rows = await run(
       `MATCH (c:${L.titleClaim} {id: $target}) WHERE c.rename = true AND c.kind = $kind ` +
-        "AND (c.author = $author OR $author = $creator) SET c.retracted = true RETURN c.node AS node",
+        "AND (c.author = $author OR $author = $creator) " +
+        "SET c.retracted = true REMOVE c.title RETURN c.node AS node",
       { ...params, kind: targetKind },
     );
     const node = rows[0]?.node;

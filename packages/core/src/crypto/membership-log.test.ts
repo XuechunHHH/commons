@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import type { EventBody, EventKind } from "../events.js";
 import { eventId, parseEvent } from "../events.js";
 import { makeEvent, TEST_EPOCH_MS } from "../test-support.js";
-import { parseDecryptedJson, toBase64Url } from "./bytes.js";
+import { CryptoFormatError, CryptoVerifyError, parseDecryptedJson, toBase64Url } from "./bytes.js";
 import { canonicalBytes } from "./canonical.js";
 import { newMember, type TestMember, testEventId } from "./crypto.test-support.js";
 import { type ProvenDeviceKeys, proveDeviceKeys } from "./device-proof.js";
@@ -22,7 +22,12 @@ import {
   type SigningKeyPair,
 } from "./keys.js";
 import { createNextManifest, createProject, type RelayManifest } from "./manifest.js";
-import { isInviteMemberAdded, MembershipLog, type MembershipRecord } from "./membership-log.js";
+import {
+  isInviteMemberAdded,
+  MembershipLog,
+  type MembershipRecord,
+  rotationRefusal,
+} from "./membership-log.js";
 import { rotateProjectKey } from "./rotation.js";
 
 const SITE = "https://commons.example";
@@ -602,6 +607,10 @@ describe("MembershipLog", () => {
         "the rotation is not signed by the admin who signed its manifest",
       ],
       [{ sealedKeys: [] }, "the rotation does not seal the key to exactly the manifest's devices"],
+      [
+        { manifest: rotated.manifest.keyId },
+        "the rotation does not match the manifest that rotates to its epoch",
+      ],
       [{ sig: 7 }, "the rotation is malformed"],
     ];
     for (const [change, reason] of cases) {
@@ -612,9 +621,16 @@ describe("MembershipLog", () => {
         world.ana.memberId,
         { device: world.ana.deviceId },
       );
-      expect((await log.apply(bad)).applied, reason).toBe(false);
       expect(await log.apply(bad), reason).toEqual({ applied: false, reason });
     }
+  });
+
+  it("refuses a rotation for any error it cannot verify past, and never throws", () => {
+    expect(rotationRefusal(new CryptoVerifyError("chain broke"))).toBe(
+      "the rotation's manifest does not verify",
+    );
+    expect(rotationRefusal(new CryptoFormatError("bad"))).toBe("the rotation is malformed");
+    expect(rotationRefusal(new TypeError("boom"))).toBe("the rotation is malformed");
   });
 
   it("gives callers a frozen registry view with no way to change it", async () => {

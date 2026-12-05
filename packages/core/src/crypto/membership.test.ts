@@ -243,7 +243,13 @@ describe("relay check", () => {
     const p = await newProject();
     const gate = await RelayGate.create(p.project, p.genesis);
     const good = await sealTestEvent(p, 0, p.admin.memberId, p.admin.keys.sign, { n: 1 });
-    const forged = { ...good.envelope, ciphertext: `${good.envelope.ciphertext.slice(0, -2)}AA` };
+    // Change the first character: its six bits are all data, so the bytes always change.
+    // (Replacing the last two with "AA" did nothing when they already were "AA".)
+    const { ciphertext } = good.envelope;
+    const forged = {
+      ...good.envelope,
+      ciphertext: `${ciphertext.startsWith("A") ? "B" : "A"}${ciphertext.slice(1)}`,
+    };
     expect(await gate.check(forged, NOW)).toEqual({
       accepted: false,
       reason: "signature does not verify",
