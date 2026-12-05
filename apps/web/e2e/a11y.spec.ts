@@ -1,7 +1,6 @@
 // L3 accessibility checks on every screen: every control has an accessible
 // name, the page has one h1, images are labelled or hidden, and keyboard
-// focus is visible. The full axe scan runs outside the repo (see the PR),
-// because axe-core is MPL-2.0 and needs the owner's approval as a dependency.
+// focus is visible. axe.spec.ts runs axe-core on the same screens.
 
 import { expect, type Page, test } from "@playwright/test";
 import { open, SAMPLE } from "./support";
@@ -91,3 +90,15 @@ test("dialogs trap focus and close on Escape", async ({ page }) => {
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
 });
+
+// WCAG 1.4.10, reflow: nothing scrolls sideways on a phone.
+for (const width of [390, 320]) {
+  test(`no screen scrolls sideways at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    for (const hash of SCREENS) {
+      await open(page, hash);
+      const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
+      expect(scrollWidth, hash).toBeLessThanOrEqual(width);
+    }
+  });
+}

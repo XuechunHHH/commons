@@ -4,7 +4,7 @@
 import type { ReactNode } from "react";
 import { useApi, useNow } from "../api";
 import layout from "../layout.module.css";
-import { links, type ProjectTab } from "../router";
+import { links, PROJECT_TABS, type ProjectTab } from "../router";
 import { Shell } from "../Shell";
 import { count, formatDay } from "../ui/format";
 import { Note, Skeleton } from "../ui/ui";
@@ -18,14 +18,14 @@ const TAB_LABELS: Record<ProjectTab, string> = {
   settings: "Settings",
 };
 
-/** A project screen. `tab` is null on a page under a tab, such as one decision. */
+/** A project screen. A page under a tab, such as one decision, passes that tab. */
 export function ProjectLayout({
   project,
   tab,
   children,
 }: {
   project: string;
-  tab: ProjectTab | null;
+  tab: ProjectTab;
   children: ReactNode;
 }) {
   const now = useNow();
@@ -62,7 +62,7 @@ export function ProjectLayout({
           </div>
           <nav aria-label="Project">
             <ul className={layout.tabs}>
-              {(Object.keys(TAB_LABELS) as ProjectTab[]).map((name) => (
+              {PROJECT_TABS.map((name) => (
                 <li key={name}>
                   <a
                     className={layout.tab}

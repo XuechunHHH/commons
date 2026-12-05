@@ -1,9 +1,9 @@
 // "Ask the project": a question, then the decision chain that answers it,
 // with dates, authors, reasons, and sources. Search runs in this browser.
 
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, useId, useRef, useState } from "react";
 import type { AskResult } from "../../shared/protocol";
-import { useClient } from "../api";
+import { useClient, useHello } from "../api";
 import { Button, Note, Skeleton } from "../ui/ui";
 import styles from "./ask.module.css";
 import { Chain, Fact } from "./Chain";
@@ -28,7 +28,7 @@ export function Answer({ project, result }: { project: string; result: AskResult
     );
   }
   return (
-    <div className={styles.answer} aria-live="polite">
+    <div className={styles.answer}>
       {result.chain.length > 0 ? (
         <Chain project={project} chain={result.chain} label="Decision chain" />
       ) : null}
@@ -50,7 +50,10 @@ export function Answer({ project, result }: { project: string; result: AskResult
 /** The ask box. */
 export function AskBox({ project, suggestions }: { project: string; suggestions: string[] }) {
   const client = useClient();
+  const hello = useHello();
   const id = useId();
+  // Only the latest question's answer is shown, even if an older one arrives later.
+  const latest = useRef(0);
   const [question, setQuestion] = useState("");
   const [state, setState] = useState<
     | { state: "idle" }
@@ -62,11 +65,20 @@ export function AskBox({ project, suggestions }: { project: string; suggestions:
     if (text.trim() === "") {
       return;
     }
+    const asked = ++latest.current;
     setState({ state: "asking" });
     try {
-      setState({ state: "done", result: await client.call("ask", { project, question: text }) });
+      const result = await client.call("ask", { project, question: text });
+      if (asked === latest.current) {
+        setState({ state: "done", result });
+      }
     } catch (error) {
-      setState({ state: "error", message: error instanceof Error ? error.message : String(error) });
+      if (asked === latest.current) {
+        setState({
+          state: "error",
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
     }
   };
   const submit = (event: FormEvent) => {
@@ -86,7 +98,7 @@ export function AskBox({ project, suggestions }: { project: string; suggestions:
           onChange={(event) => setQuestion(event.target.value)}
           placeholder="Why did we…"
           autoComplete="off"
-          maxLength={1000}
+          maxLength={hello?.limits.question}
         />
         <Button variant="primary" type="submit" disabled={question.trim() === ""}>
           Ask
@@ -109,9 +121,12 @@ export function AskBox({ project, suggestions }: { project: string; suggestions:
           ))}
         </div>
       ) : null}
-      {state.state === "asking" ? <Skeleton lines={3} label="Searching the project" /> : null}
-      {state.state === "error" ? <Note tone="error">{state.message}</Note> : null}
-      {state.state === "done" ? <Answer project={project} result={state.result} /> : null}
+      {/* Always rendered, so screen readers announce the answer when it fills in. */}
+      <div aria-live="polite" aria-busy={state.state === "asking"}>
+        {state.state === "asking" ? <Skeleton lines={3} label="Searching the project" /> : null}
+        {state.state === "error" ? <Note tone="error">{state.message}</Note> : null}
+        {state.state === "done" ? <Answer project={project} result={state.result} /> : null}
+      </div>
     </section>
   );
 }

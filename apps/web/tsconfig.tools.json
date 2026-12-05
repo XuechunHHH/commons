@@ -8,6 +8,10 @@
     "types": ["node"],
     "tsBuildInfoFile": "dist/.tsbuildinfo.tools"
   },
-  "include": ["vite.config.ts", "playwright.config.ts", "e2e"],
-  "references": [{ "path": "../../packages/core" }]
+  "include": ["vite.config.ts", "playwright.config.ts", "e2e", "vite-licenses.ts"],
+  "references": [
+    {
+      "path": "../../packages/core"
+    }
+  ]
 }

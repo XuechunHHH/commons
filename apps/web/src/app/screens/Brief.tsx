@@ -1,9 +1,9 @@
 // The project brief: what changed since the last visit, open disagreements,
 // live claims, and the ask box.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Brief as BriefData, ChangeItem, DisagreementView } from "../../shared/protocol";
-import { useApi, useNow } from "../api";
+import { useApi, useClient, useNow } from "../api";
 import { links } from "../router";
 import { byline, count, formatDay, formatTime, formatWeekday } from "../ui/format";
 import { Button, Empty, Note, Skeleton } from "../ui/ui";
@@ -101,7 +101,7 @@ export function BriefView({ brief }: { brief: BriefData }) {
               {shown.length < brief.changes.length ? (
                 <div>
                   <Button variant="quiet" onClick={() => setAll(true)}>
-                    Show all {brief.changes.length} changes, with every fact learned
+                    Show all {brief.changes.length} changes
                   </Button>
                 </div>
               ) : null}
@@ -174,7 +174,15 @@ export function BriefView({ brief }: { brief: BriefData }) {
 /** The brief screen. */
 export function Brief({ project }: { project: string }) {
   const now = useNow();
+  const client = useClient();
   const brief = useApi("brief", { project, now });
+  const shown = brief.state === "ready";
+  // Seeing the brief is the visit; the next one shows what changed since.
+  useEffect(() => {
+    if (shown) {
+      client.call("visit", { project, now }).catch(() => undefined);
+    }
+  }, [client, project, now, shown]);
   if (brief.state === "loading") {
     return <Skeleton lines={6} label="Reading the brief" />;
   }
