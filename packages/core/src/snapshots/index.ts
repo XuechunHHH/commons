@@ -3,7 +3,12 @@
 // key; the time slider's as-of and diff builders; the portable `.commons`
 // event-log export and import; and import of a daemon's `.rl` file.
 
-export { SnapshotIntegrityError, SnapshotKeyError, SnapshotWriteError } from "./errors.js";
+export {
+  SnapshotIntegrityError,
+  SnapshotKeyError,
+  SnapshotVersionError,
+  SnapshotWriteError,
+} from "./errors.js";
 export {
   EVENT_LOG_EXTENSION,
   EVENT_LOG_FORMAT,

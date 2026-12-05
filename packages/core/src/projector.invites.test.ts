@@ -7,7 +7,7 @@ import { compareCodeUnits } from "./canonical.js";
 import { type ProvenDeviceKeys, proveDeviceKeys } from "./crypto/device-proof.js";
 import { deviceIdOf, generateDeviceKeys } from "./crypto/keys.js";
 import type { Event } from "./events.js";
-import { GRAPH_VERSION, Projector } from "./projector.js";
+import { GRAPH_VERSION, GraphVersionError, Projector } from "./projector.js";
 import {
   makeEventWithId,
   nodeMemoryStore,
@@ -168,6 +168,28 @@ describe("invite spends", () => {
     const members = await projector.members();
     expect(members.find((m) => m.id === loser)?.name).toBeNull();
     expect(members.find((m) => m.id === winner)?.name).toBe(winner.toUpperCase());
+  });
+
+  it("refuses a store a newer graph version built, and reports a failed rebuild", async () => {
+    const store = nodeMemoryStore();
+    await Projector.open(store, { project: TEST_PROJECT, creator: TEST_CREATOR });
+    await store.run("MATCH (p:Project) SET p.graphVersion = $v", { v: GRAPH_VERSION + 1 });
+    await expect(
+      Projector.open(store, { project: TEST_PROJECT, creator: TEST_CREATOR }),
+    ).rejects.toThrow(GraphVersionError);
+    // An old graph whose stored event no longer hashes to its ID: the rebuild fails, named.
+    const broken = nodeMemoryStore();
+    const projector = await Projector.open(broken, {
+      project: TEST_PROJECT,
+      creator: TEST_CREATOR,
+    });
+    const { event } = await makeEventWithId("MemberAdded", { member: "bob", name: "Bob" });
+    await projector.apply(event);
+    await broken.run("MATCH (e:Event) SET e.json = replace(e.json, 'Bob', 'Eve')");
+    await broken.run("MATCH (p:Project) REMOVE p.graphVersion");
+    await expect(
+      Projector.open(broken, { project: TEST_PROJECT, creator: TEST_CREATOR }),
+    ).rejects.toThrow(/rebuilding it as version/);
   });
 
   it("rebuilds a store an older graph version built", async () => {

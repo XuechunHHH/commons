@@ -5,65 +5,26 @@
 // events, and that the session updates have the agent view's shape.
 
 import { afterEach, describe, expect, it } from "vitest";
-import type { SessionUpdate } from "../../app/agent/session";
-import type { AssistantProvider } from "../../shared/assistant";
-import type { Notice } from "../../shared/protocol";
+import { ANTHROPIC_BROWSER_HEADER } from "../../shared/assistant";
 import { SAMPLE_ID } from "../sample";
 import { startTestService } from "../test-support";
-import { ANTHROPIC_BROWSER_HEADER } from "./anthropic";
+import {
+  closeProviders,
+  setupAssistant as setup,
+  untilStopped,
+  updatesOf,
+} from "./service/test-support";
 import { ASSISTANT_AGENT } from "./sessions";
 import {
   anthropic,
   type FakeProvider,
+  FAKE_KEY as KEY,
   openai,
-  type ScriptedReply,
-  startFakeProvider,
+  TEST_SESSION as SESSION,
 } from "./test-support";
 import { ASSISTANT_STEP_LIMIT } from "./turn";
 
-const KEY = "sk-ant-fake-key-for-tests-0123456789";
-const SESSION = "0b0c5a6e-4d0e-4a59-9a43-6b1f2c3d4e5f";
-
-let providers: FakeProvider[] = [];
-
-afterEach(async () => {
-  await Promise.all(providers.map((provider) => provider.close()));
-  providers = [];
-});
-
-async function setup(provider: AssistantProvider, script: ScriptedReply[]) {
-  const fake = await startFakeProvider(script);
-  providers.push(fake);
-  const fetched: { url: string; init: RequestInit | undefined }[] = [];
-  const test = await startTestService({
-    assistant: {
-      fetch: (input, init) => {
-        fetched.push({ url: String(input), init });
-        return fetch(input, init);
-      },
-      origins: { [provider]: fake.origin },
-    },
-  });
-  await test.service.handle("saveAssistant", { provider, key: KEY, model: null });
-  return { ...test, fake, fetched };
-}
-
-function updatesOf(notices: Notice[], session = SESSION): SessionUpdate[] {
-  return notices.flatMap((notice) =>
-    notice.kind === "assistant" && notice.session === session ? [notice.update] : [],
-  );
-}
-
-async function untilStopped(notices: Notice[], session = SESSION): Promise<SessionUpdate[]> {
-  for (let i = 0; i < 400; i++) {
-    const updates = updatesOf(notices, session);
-    if (updates.some((update) => update.kind === "stop")) {
-      return updates;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  throw new Error("The session never stopped.");
-}
+afterEach(closeProviders);
 
 /** The tool results the provider got in its request number `index`. */
 function toolResults(fake: FakeProvider, index: number) {
@@ -88,7 +49,6 @@ const REMEMBER = {
   input: {
     text: "Stripe sends invoice.paid once per invoice",
     source: { kind: "url", ref: "https://docs.stripe.com/api/events" },
-    scope: "project",
   },
 };
 const DECIDE = {
@@ -138,7 +98,7 @@ describe("the assistant with Anthropic", () => {
     const message = updates
       .flatMap((update) => (update.kind === "message" ? [update.text] : []))
       .join("");
-    expect(message).toBe("Recording it. Done.");
+    expect(message).toBe("Recording it. \n\nDone.");
 
     // The tools wrote real events, tagged with the assistant's agent name.
     const facts = await service.handle("facts", { project: SAMPLE_ID });
@@ -221,7 +181,7 @@ describe("the assistant with Anthropic", () => {
     expect(updates).toContainEqual(
       expect.objectContaining({
         kind: "tool_call",
-        call: expect.objectContaining({ status: "failed", title: "Couldn't claim" }),
+        call: expect.objectContaining({ status: "failed", title: "Couldn't claim the task" }),
       }),
     );
     const results = toolResults(fake, 1);
@@ -282,8 +242,11 @@ describe("the assistant with Anthropic", () => {
     ]);
     await service.handle("assistantStart", { project: SAMPLE_ID, session: SESSION, prompt: "Go" });
     const updates = await untilStopped(notices);
-    const message = updates.find((update) => update.kind === "message");
-    expect(message).toMatchObject({ text: expect.stringContaining("answered 401") });
+    expect(updates.at(-1)).toMatchObject({
+      kind: "stop",
+      reason: "error",
+      error: expect.stringContaining("answered 401"),
+    });
     expect(JSON.stringify(notices)).not.toContain(KEY);
   });
 

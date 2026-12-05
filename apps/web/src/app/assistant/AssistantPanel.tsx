@@ -27,8 +27,11 @@ export function AssistantSetup() {
       {anthropic.label} it calls the {anthropic.api} with <code>{anthropic.defaultModel}</code> (
       {anthropic.defaultModelName}); with {openai.label}, the {openai.api} with{" "}
       <code>{openai.defaultModel}</code> ({openai.defaultModelName}). You can pick another model.
-      Enter the key in this project's Settings, under Assistant. It stays in this browser,
-      encrypted, and is sent only to the provider you pick.
+      Enter the key in Settings, under Assistant: one key works for every project in this browser.
+      It stays in this browser, encrypted. When you ask, your request and the project data the
+      assistant reads, including your private facts, go to that provider under its terms, and
+      nowhere else. It asks you before it records a fact for the whole project or replaces a
+      decision, and, once it has read your private facts, before anything else it would share.
     </p>
   );
 }

@@ -45,6 +45,7 @@ export const GRAPH_LABELS = {
   deviceClaim: "DeviceClaim",
   inviteSpend: "InviteSpend",
   removalClaim: "RemovalClaim",
+  titleClaim: "TitleClaim",
 } as const;
 
 /** Relationship types the Projector writes. */
@@ -136,6 +137,10 @@ const INDEXES = [
   [L.inviteSpend, "id"],
   [L.inviteSpend, "invite"],
   [L.removalClaim, "id"],
+  [L.titleClaim, "id"],
+  [L.titleClaim, "node"],
+  [L.nameClaim, "invite"],
+  [L.deviceClaim, "invite"],
 ] as const;
 
 /**
@@ -143,9 +148,20 @@ const INDEXES = [
  * rebuilds a store whose graph an older version built, so every store holds
  * what this code would build. Version 2 added the membership claims
  * (NameClaim, DeviceClaim, InviteSpend) that make invite spends order-free;
- * version 3 added RemovalClaim and each epoch's admins.
+ * version 3 added RemovalClaim and each epoch's admins; version 4 added
+ * TitleClaim (renames by the item's author or the creator, retractable)
+ * and each work item's opening title.
  */
-export const GRAPH_VERSION = 3;
+export const GRAPH_VERSION = 4;
+
+/**
+ * Thrown by `Projector.open` when a newer version of Commons built the
+ * store's graph, or when rebuilding an older graph failed. The store is left
+ * as it was: the rebuild runs in one transaction.
+ */
+export class GraphVersionError extends Error {
+  override readonly name = "GraphVersionError";
+}
 
 /**
  * A Cypher condition that is true when the node `alias` is visible: its own
@@ -296,6 +312,10 @@ export type WorkItemView = {
   continuedIn: string[];
   /** The event that set its title: its WorkItemOpened, or the winning WorkItemRenamed. */
   titleEvent: string;
+  /** The title it was opened with, which no rename changes: its file name's slug. */
+  openedTitle: string;
+  /** The member who opened it: with the project creator, the only one whose renames count. */
+  author: string;
   source: SourceView | null;
 };
 
@@ -367,6 +387,11 @@ export class Projector {
     this.#maxEventsPerCall = options.maxEventsPerCall ?? MAX_EVENTS_PER_CALL;
   }
 
+  /** The member who created the project, as `Projector.open` recorded it. */
+  get creator(): string {
+    return this.#creator;
+  }
+
   /** Opens a Projector on `store`, creating the indexes it needs. */
   /**
    * Opens a Projector on `store`, creating the indexes it needs. The first
@@ -406,9 +431,21 @@ export class Projector {
       );
     }
     const projector = new Projector(store, options);
+    if (recorded.version > GRAPH_VERSION) {
+      throw new GraphVersionError(
+        `a newer Commons built this store's graph (version ${recorded.version}); this one builds version ${GRAPH_VERSION}`,
+      );
+    }
     if (recorded.version < GRAPH_VERSION) {
       // An older version built this graph: build it again from the events.
-      await projector.rebuild();
+      try {
+        await projector.rebuild();
+      } catch (error) {
+        throw new GraphVersionError(
+          `the store's graph is version ${recorded.version}, and rebuilding it as version ${GRAPH_VERSION} failed: ${error instanceof Error ? error.message : String(error)}`,
+          { cause: error },
+        );
+      }
       await store.run(`MATCH (p:${L.project}) SET p.graphVersion = $version`, {
         version: GRAPH_VERSION,
       });
@@ -629,9 +666,9 @@ export class Projector {
         "f.scope AS scope, f.estimate AS estimate, f.section AS section, f.hlc AS hlc, " +
         `[(f)-[:${R.sourcedFrom}]->(s:${L.source}) | {kind: s.kind, ref: s.ref}] AS sources, ` +
         `[(f)-[:${R.about}]->(e:${L.entity}) | e.name] AS about, ` +
-        `[(f)-[:${R.learnedWhile}]->(t:${L.task}) | t.id] AS tasks, ` +
+        `[(f)-[:${R.learnedWhile}]->(t:${L.task}) WHERE ${visibleNode("t")} | t.id] AS tasks, ` +
         `[(f)-[:${R.contradicts}]->(o:${L.fact}) WHERE ${visibleNode("o")} | o.id] AS contradicts, ` +
-        `[(f)-[:${R.partOf}]->(w:${L.workItem}) | w.id] AS workItems`,
+        `[(f)-[:${R.partOf}]->(w:${L.workItem}) WHERE ${visibleNode("w")} | w.id] AS workItems`,
     );
     return rows
       .map((row) => {
@@ -726,6 +763,7 @@ export class Projector {
       `MATCH (w:${L.workItem}) WHERE ${visibleNode("w")} ` +
         "RETURN w.id AS id, w.title AS title, w.goal AS goal, w.status AS status, " +
         "w.opened AS opened, w.closed AS closed, coalesce(w.titleEvent, w.id) AS titleEvent, " +
+        "w.openedTitle AS openedTitle, w.author AS author, " +
         `[(w)-[:${R.continuedIn}]->(next:${L.workItem}) WHERE ${visibleNode("next")} | next.id] AS continuedIn, ` +
         `[(w)-[:${R.sourcedFrom}]->(s:${L.source}) | {kind: s.kind, ref: s.ref}] AS sources`,
     );
@@ -739,6 +777,8 @@ export class Projector {
         closed: row.closed === null || row.closed === undefined ? null : Number(row.closed),
         continuedIn: strings(row.continuedIn).sort(compareCodeUnits),
         titleEvent: String(row.titleEvent),
+        openedTitle: String(row.openedTitle ?? row.title),
+        author: String(row.author),
         source: sourcesOf(row.sources)[0] ?? null,
       }))
       .sort((a, b) => compareCodeUnits(a.id, b.id));
@@ -927,9 +967,9 @@ async function project(run: GraphRun, event: Event, base: Base): Promise<void> {
     case "Retracted":
       return retracted(run, event, base);
     case "WorkItemRenamed":
-      return setTitle(run, L.workItem, event.body.workItem, event.body.title, base);
+      return renamed(run, L.workItem, event.body.workItem, event.body.title, base);
     case "TaskRenamed":
-      return setTitle(run, L.task, event.body.task, event.body.title, base);
+      return renamed(run, L.task, event.body.task, event.body.title, base);
     case "TemplateChosen":
       return templateChosen(run, event, base);
     default: {
@@ -1256,10 +1296,64 @@ async function linkSources(
 // Keeps the title with the latest clock. A node's own open or create counts
 // as its first title, so a rename that arrives first still wins.
 async function setTitle(run: GraphRun, label: string, node: string, title: string, base: Base) {
+  // The open or create is the node's first title claim; its ID is the node's.
   await run(
-    `MERGE (n:${label} {id: $node}) WITH n WHERE ${LATEST_WINS("n", "title")} ` +
-      "SET n.title = $title, n.titleHlc = $hlc, n.titleEvent = $id",
-    { id: base.id, hlc: base.hlc, node, title },
+    `MERGE (c:${L.titleClaim} {id: $id}) ` +
+      "SET c.node = $node, c.label = $label, c.title = $title, c.hlc = $hlc, " +
+      "c.author = $author, c.rename = false",
+    { id: base.id, node, label, title, hlc: base.hlc, author: base.author },
+  );
+  await placeTitle(run, label, node, base.creator);
+}
+
+// A rename counts when its author wrote the item or created the project,
+// and it is not retracted. A retraction may have arrived first.
+async function renamed(run: GraphRun, label: string, node: string, title: string, base: Base) {
+  const kind = label === L.workItem ? "WorkItemRenamed" : "TaskRenamed";
+  await run(`MERGE (:${label} {id: $node})`, { node });
+  await run(
+    `MERGE (c:${L.titleClaim} {id: $id}) ` +
+      "SET c.node = $node, c.label = $label, c.title = $title, c.hlc = $hlc, " +
+      "c.author = $author, c.rename = true, c.kind = $kind",
+    { id: base.id, node, label, title, hlc: base.hlc, author: base.author, kind },
+  );
+  await run(
+    `MATCH (c:${L.titleClaim} {id: $id}) ` +
+      `WHERE EXISTS { MATCH (r:${L.retraction}) WHERE r.target = c.id ` +
+      "AND r.targetKind = c.kind AND (r.author = c.author OR r.author = $creator) } " +
+      "SET c.retracted = true",
+    { id: base.id, creator: base.creator },
+  );
+  await placeTitle(run, label, node, base.creator);
+}
+
+// A node's title is its counting title claim with the latest clock, ties
+// broken by event ID. Recomputed from every claim, so it does not depend on
+// the order events arrive in.
+async function placeTitle(run: GraphRun, label: string, node: string, creator: string) {
+  const owners = await run(`MATCH (n:${label} {id: $node}) RETURN n.author AS author`, { node });
+  const owner = nullableString(owners[0]?.author);
+  const claims = await run(
+    `MATCH (c:${L.titleClaim} {node: $node}) WHERE c.label = $label AND c.retracted IS NULL ` +
+      "RETURN c.id AS id, c.hlc AS hlc, c.title AS title, c.author AS author, c.rename AS rename",
+    { node, label },
+  );
+  const best = claims
+    .map((row) => ({
+      id: String(row.id),
+      hlc: String(row.hlc),
+      title: String(row.title),
+      author: String(row.author),
+      rename: row.rename === true,
+    }))
+    .filter((claim) => !claim.rename || claim.author === owner || claim.author === creator)
+    .sort(compareEventOrder)
+    .at(-1);
+  await run(
+    best === undefined
+      ? `MATCH (n:${label} {id: $node}) REMOVE n.title, n.titleHlc, n.titleEvent`
+      : `MATCH (n:${label} {id: $node}) SET n.title = $title, n.titleHlc = $hlc, n.titleEvent = $id`,
+    best === undefined ? { node } : { node, title: best.title, hlc: best.hlc, id: best.id },
   );
 }
 
@@ -1364,10 +1458,10 @@ async function workItemOpened(run: GraphRun, event: EventOf<"WorkItemOpened">, b
   // A WorkItemClosed may already have been applied, so `open` never overwrites `closed`.
   await run(
     `MERGE (w:${L.workItem} {id: $id}) ` +
-      "SET w.goal = $goal, w.opened = $at, w.author = $author, " +
+      "SET w.goal = $goal, w.opened = $at, w.author = $author, w.openedTitle = $title, " +
       "w.status = coalesce(w.status, 'open') " +
       AUTHORED_BY("w"),
-    { ...base, goal: event.body.goal ?? null },
+    { ...base, goal: event.body.goal ?? null, title: event.body.title },
   );
   await setTitle(run, L.workItem, base.id, event.body.title, base);
   if (event.body.source !== undefined) {
@@ -1544,6 +1638,24 @@ async function retracted(run: GraphRun, event: EventOf<"Retracted">, base: Base)
         "WHERE m.key = $author OR $author = $creator SET c.retracted = true",
       params,
     );
+    return;
+  }
+  if (targetKind === "WorkItemRenamed" || targetKind === "TaskRenamed") {
+    // A rename's author, or the creator, takes it back; the title before it returns.
+    const rows = await run(
+      `MATCH (c:${L.titleClaim} {id: $target}) WHERE c.rename = true AND c.kind = $kind ` +
+        "AND (c.author = $author OR $author = $creator) SET c.retracted = true RETURN c.node AS node",
+      { ...params, kind: targetKind },
+    );
+    const node = rows[0]?.node;
+    if (node !== undefined && node !== null) {
+      await placeTitle(
+        run,
+        targetKind === "WorkItemRenamed" ? L.workItem : L.task,
+        String(node),
+        base.creator,
+      );
+    }
     return;
   }
   const label = RETRACTABLE_NODE_LABELS[targetKind];

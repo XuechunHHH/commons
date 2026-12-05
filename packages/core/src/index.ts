@@ -74,6 +74,7 @@ export {
   type FactView,
   GRAPH_LABELS,
   GRAPH_VERSION,
+  GraphVersionError,
   LEGACY_SECTION_ENTITY_PREFIX,
   LEGACY_WORK_ITEM_ENTITY_PREFIX,
   type LiveClaim,

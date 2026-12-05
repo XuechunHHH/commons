@@ -25,7 +25,13 @@ import {
   parseKeyRecord,
   verifyKeyRecord,
 } from "./envelope.js";
-import { deviceIdOf, SIGN_PUBLIC_KEY_BYTES, SIGNATURE_BYTES, type SigningKeyPair } from "./keys.js";
+import {
+  checkSigningKeyLengths,
+  deviceIdOf,
+  SIGN_PUBLIC_KEY_BYTES,
+  SIGNATURE_BYTES,
+  type SigningKeyPair,
+} from "./keys.js";
 import { getSodium } from "./sodium.js";
 import {
   asRecord,
@@ -207,6 +213,7 @@ async function signManifest(
   signer: SigningKeyPair,
 ): Promise<RelayManifest> {
   const sodium = await getSodium();
+  checkSigningKeyLengths(signer);
   const signerId = await deviceIdOf(signer.publicKey);
   const sig = sodium.crypto_sign_detached(await manifestDigest(body, signerId), signer.secretKey);
   const manifest = { ...body, signer: signerId, sig: await toBase64Url(sig) };

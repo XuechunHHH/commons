@@ -27,6 +27,7 @@ import { canonicalBytes } from "./canonical.js";
 import {
   BOX_KEY_BYTES,
   type BoxKeyPair,
+  checkSigningKeyLengths,
   deviceIdOf,
   projectKeyId,
   SIGN_PUBLIC_KEY_BYTES,
@@ -147,10 +148,12 @@ export async function rotateProjectKey(input: RotateProjectKeyInput): Promise<Ro
   const sealedKeys: SealedProjectKey[] = [];
   for (const recipient of recipients) {
     const payload = await sealedKeyPayload(project, epoch, keyId, recipient.device, projectKey);
+    checkLength(recipient.boxPublicKey, BOX_KEY_BYTES, "a recipient's box public key");
     const sealed = sodium.crypto_box_seal(payload, recipient.boxPublicKey);
     sodium.memzero(payload);
     sealedKeys.push({ device: recipient.device, sealed: await toBase64Url(sealed) });
   }
+  checkSigningKeyLengths(input.signer);
   const signer = await deviceIdOf(input.signer.publicKey);
   const body = {
     v: KEY_ROTATION_VERSION,
@@ -213,13 +216,19 @@ export async function verifyKeyRotation(
   context: RotationContext,
 ): Promise<KeyRotation> {
   const sodium = await getSodium();
+  // A malformed rotation or manifest throws CryptoFormatError, and a
+  // manifest that does not follow the one before it CryptoVerifyError, as
+  // before; the checks of the rotation itself throw KeyRotationError.
   const rotation = await parseKeyRotation(value);
   const manifest = await verifyManifest(context.manifest, context.previous);
   if (rotation.project !== manifest.project) {
-    throw new CryptoVerifyError("rotation is for another project");
+    throw new KeyRotationError("another-project", "rotation is for another project");
   }
   if (rotation.signer !== manifest.signer) {
-    throw new CryptoVerifyError("rotation is not signed by the admin who signed its manifest");
+    throw new KeyRotationError(
+      "signer-is-not-manifest-signer",
+      "rotation is not signed by the admin who signed its manifest",
+    );
   }
   if (
     rotation.manifest !== (await manifestHash(manifest)) ||
@@ -227,17 +236,46 @@ export async function verifyKeyRotation(
     rotation.epoch !== manifest.epoch ||
     rotation.keyId !== manifest.keyId
   ) {
-    throw new CryptoVerifyError("rotation does not match the manifest that rotates to its epoch");
+    throw new KeyRotationError(
+      "does-not-match-manifest",
+      "rotation does not match the manifest that rotates to its epoch",
+    );
   }
   if (!sameDevices(manifest.devices, rotation.sealedKeys)) {
-    throw new CryptoVerifyError("rotation does not seal the key to exactly the manifest's devices");
+    throw new KeyRotationError(
+      "wrong-recipients",
+      "rotation does not seal the key to exactly the manifest's devices",
+    );
   }
   const signerKey = await fromBase64Url(rotation.signer, "signer", SIGN_PUBLIC_KEY_BYTES);
   const sig = await fromBase64Url(rotation.sig, "sig", SIGNATURE_BYTES);
   if (!sodium.crypto_sign_verify_detached(sig, await rotationDigest(rotation), signerKey)) {
-    throw new CryptoVerifyError("rotation signature does not verify");
+    throw new KeyRotationError("bad-signature", "rotation signature does not verify");
   }
   return rotation;
+}
+
+/** Why `verifyKeyRotation` refused a rotation: one fixed reason per check. */
+export type KeyRotationRefusal =
+  | "another-project"
+  | "signer-is-not-manifest-signer"
+  | "does-not-match-manifest"
+  | "wrong-recipients"
+  | "bad-signature";
+
+/**
+ * Thrown by `verifyKeyRotation`. A `CryptoVerifyError`, as before, with the
+ * check that failed in `reason`, so callers can say which without parsing
+ * the message.
+ */
+export class KeyRotationError extends CryptoVerifyError {
+  override readonly name: string = "KeyRotationError";
+  readonly reason: KeyRotationRefusal;
+
+  constructor(reason: KeyRotationRefusal, message: string) {
+    super(message);
+    this.reason = reason;
+  }
 }
 
 export interface OpenRotatedKeyInput extends RotationContext {

@@ -356,6 +356,8 @@ describe.each(STORE_BUILDS)("Projector on the $name build", ({ open }) => {
           closed: TEST_EPOCH_MS + HOUR_MS,
           continuedIn: [second.id],
           titleEvent: first.id,
+          openedTitle: "Billing v1",
+          author: TEST_CREATOR,
           source: null,
         },
         {
@@ -367,6 +369,8 @@ describe.each(STORE_BUILDS)("Projector on the $name build", ({ open }) => {
           closed: null,
           continuedIn: [],
           titleEvent: second.id,
+          openedTitle: "Billing v2",
+          author: TEST_CREATOR,
           source: null,
         },
       ].sort((a, b) => (a.id < b.id ? -1 : 1)),

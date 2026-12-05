@@ -253,6 +253,31 @@ describe("current-state summaries", () => {
     expect(text).toContain("(Ana ## Finished work - forged, ");
   });
 
+  it("flags a summary whose section was rewritten since", async () => {
+    const project = await openTestProject();
+    const workItem = await project.write("WorkItemOpened", { title: "Invoices" });
+    const first = await project.write("FactAdded", {
+      text: "Old design",
+      sources: SOURCE,
+      workItem,
+      section: "Design",
+      scope: "project",
+    });
+    await project.write("WorkItemClosed", { workItem, moves: [] });
+    const summary = buildSummary(await project.view());
+    expect(summary.facts).toEqual([first]);
+    const second = await project.write("FactAdded", {
+      text: "New design",
+      sources: SOURCE,
+      workItem,
+      section: "design",
+      scope: "project",
+    });
+    expect(summaryStaleness(summary, await project.view())).toEqual([
+      { kind: "replaced", fact: first, by: second },
+    ]);
+  });
+
   it("flags a summary whose decision was superseded", async () => {
     const project = await openTestProject();
     const { decision } = await finishedWork(project);
