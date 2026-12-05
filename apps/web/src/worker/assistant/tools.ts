@@ -1,12 +1,16 @@
 // The assistant's tools: the same ten Commons tools as the daemon's MCP
-// server (apps/daemon/src/mcp.ts), with the same names, arguments, results,
-// and error messages, run in-process against the worker's project store.
-// Each write is one event through the project's Projector, tagged with the
+// server, run in-process against the worker's project store. Their names,
+// descriptions, argument shapes, row limits, secret scanner, time arguments,
+// and event sentences come from `@commons/core/tools`, which the daemon's
+// tools share (a parity test in apps/daemon keeps the two in step). Each
+// write is one event through the project's Projector, tagged with the
 // assistant's agent name. A view-only `update_plan` tool, which writes
 // nothing, lets the model show its plan in the live view as ACP agents do.
 //
-// The daemon's ProjectMemory runs on Node; this file mirrors it for the
-// browser until that logic moves into core, where both can share it.
+// Two writes need the visitor's yes in the live view first, because text in
+// the project could otherwise steer the model into them: a fact for the
+// whole project (which could copy private facts into project scope), and a
+// decision that replaces another.
 
 import {
   compareCodeUnits,
@@ -15,46 +19,37 @@ import {
   type Event,
   type EventBody,
   type EventKind,
-  FACT_SCOPES,
+  type FACT_SCOPES,
   formatHlc,
   GRAPH_LABELS,
   type LiveClaim,
   liveClaim,
-  MAX_CLAIM_MS,
   MAX_LIST_LENGTH,
   parseHlc,
   RELATIONSHIPS,
-  SOURCE_KINDS,
-  TASK_STATUSES,
+  type SOURCE_KINDS,
+  type TASK_STATUSES,
   visibleNode,
 } from "@commons/core";
+import {
+  DEFAULT_ROW_LIMIT,
+  describeEvent,
+  findSecret,
+  nameOf,
+  parseTime,
+  parseUntil,
+  showDate,
+  showTime,
+  TimeArgumentError,
+  TOOL_ARGUMENTS,
+  TOOL_DESCRIPTIONS,
+  TOOL_NAMES,
+  type ToolName,
+} from "@commons/core/tools";
 import { z } from "zod";
-import type { PlanEntry } from "../../app/agent/session";
+import type { MemoryAction, PlanEntry } from "../../shared/session";
 import type { ProjectStore } from "../project";
 import type { ToolSpec } from "./provider";
-
-/** The default number of rows a read returns, as in the daemon. */
-export const DEFAULT_ROW_LIMIT = 20;
-
-/** The most rows a read returns, as in the daemon. */
-export const MAX_ROW_LIMIT = 100;
-
-/** The ten Commons tools, in the daemon's order. */
-export const COMMONS_TOOL_NAMES = [
-  "brief",
-  "recall",
-  "remember",
-  "decide",
-  "work",
-  "tasks",
-  "claim",
-  "release",
-  "handoff",
-  "timeline",
-] as const;
-
-/** One of COMMONS_TOOL_NAMES. */
-export type CommonsToolName = (typeof COMMONS_TOOL_NAMES)[number];
 
 /** The view-only tool that sends the plan to the live view. */
 export const PLAN_TOOL = "update_plan";
@@ -72,8 +67,10 @@ export type ToolContext = {
   now(): number;
   /** Writes one event as the assistant, and returns its ID. Throws ToolError if it is refused. */
   write<K extends EventKind>(kind: K, body: EventBody<K>): Promise<string>;
-  /** Where the assistant's brief cursor is kept for this project. */
+  /** Where the session's brief cursor is kept. */
   cursor: { get(): string | undefined; set(hlc: string): void };
+  /** Asks the visitor in the live view. Resolves true only if they allow it. */
+  confirm(question: { title: string; detail: string }): Promise<boolean>;
 };
 
 /** A row in the live view for a write: what it recorded, and what it links to. */
@@ -84,113 +81,16 @@ export type MemoryEffect = {
   recorded: string;
   link: { kind: "decision" | "task" | "fact"; title: string } | null;
   kind: EventKind;
+  /** What it counts as in the share digest. */
+  effect: MemoryAction["effect"];
 };
 
 /** A tool's outcome: its JSON result, and the writes it made. */
 export type ToolOutcome = { value: unknown; effects: MemoryEffect[]; plan?: PlanEntry[] };
 
-// ---- Arguments, as the daemon's MCP server declares them ----
-
-const id = z.string().describe("An ID: 64 lowercase hex characters");
-const limit = z
-  .number()
-  .int()
-  .min(1)
-  .max(MAX_ROW_LIMIT)
-  .optional()
-  .describe(`Most rows to return, ${DEFAULT_ROW_LIMIT} by default, at most ${MAX_ROW_LIMIT}`);
-const time = z
-  .union([z.string(), z.number()])
-  .describe("An ISO 8601 time such as 2026-12-04T15:00:00Z, or epoch milliseconds");
-
-const SCHEMAS = {
-  brief: z.object({ limit }),
-  recall: z.object({
-    query: z.string().describe("Words to look for, such as 'tax rounding'"),
-    as_of: time.optional(),
-    limit,
-  }),
-  remember: z.object({
-    text: z.string().describe("The fact, in one or two sentences"),
-    about: z.array(z.string()).optional().describe("Names of what the fact is about"),
-    source: z
-      .object({
-        kind: z.enum(SOURCE_KINDS),
-        ref: z.string().describe("For example src/tax.ts@3f2a1c, a URL, or a command"),
-      })
-      .describe("Where the fact came from"),
-    scope: z
-      .enum(FACT_SCOPES)
-      .optional()
-      .describe(
-        `Who the fact is for: "${DEFAULT_FACT_SCOPE}" (the default) keeps it to you, "project" is for the whole project`,
-      ),
-    task: id.optional().describe("The task you learned it while doing"),
-  }),
-  decide: z.object({
-    choice: z.string().describe("What was decided"),
-    reason: z.string().describe("Why"),
-    supersedes: z
-      .union([id, z.array(id).min(1)])
-      .optional()
-      .describe("The decision this one replaces, or a list of decisions"),
-    based_on: z.array(id).optional().describe("Facts the decision rests on"),
-  }),
-  work: z.object({
-    filter: z
-      .object({
-        status: z.enum(["open", "closed", "all"]).optional(),
-        text: z.string().optional().describe("Words in the title or goal"),
-      })
-      .optional(),
-    limit,
-  }),
-  tasks: z.object({
-    filter: z
-      .object({
-        status: z.enum([...TASK_STATUSES, "open", "all"]).optional(),
-        work_item: id.optional(),
-        text: z.string().optional().describe("Words in the title"),
-      })
-      .optional(),
-    limit,
-  }),
-  claim: z.object({
-    task: id,
-    until: z
-      .union([z.string(), z.number()])
-      .describe('A duration such as "2h" or "90m", or an ISO 8601 time'),
-  }),
-  release: z.object({ task: id }),
-  handoff: z.object({
-    task: id,
-    done: z.string().describe("What you finished"),
-    remaining: z.string().describe("What is left to do"),
-  }),
-  timeline: z.object({
-    entity: z.string().optional().describe("An ID, or a name such as 'billing'"),
-    since: time.optional(),
-    limit,
-  }),
-} satisfies Record<CommonsToolName, z.ZodType>;
-
-const DESCRIPTIONS: Record<CommonsToolName, string> = {
-  brief:
-    "What changed in the project since you last called brief: new facts, decisions, tasks, claims, and open disagreements.",
-  recall:
-    "Facts and decisions relevant to a query, matched by words, optionally as they stood at a past time.",
-  remember:
-    "Record a fact you learned. Every fact needs a source: a file and commit, a URL, or the command whose output showed it.",
-  decide:
-    "Record a decision with its reason. To change an earlier decision, pass its id as supersedes: the old one stays in the history.",
-  work: "List work items with their open and finished task counts.",
-  tasks: "List tasks with their status and live claims. By default, every task that is not done.",
-  claim: "Claim a task so other agents pick something else. Claims last at most 7 days.",
-  release: "Give back your claim on a task.",
-  handoff: "Record what you finished on a task and what is left, for the next agent.",
-  timeline:
-    "How something changed over time: the events that name an entity (an ID or a name), or every event since a time.",
-};
+const SCHEMAS = Object.fromEntries(
+  TOOL_NAMES.map((name) => [name, z.object(TOOL_ARGUMENTS[name])]),
+) as { [N in ToolName]: z.ZodObject<(typeof TOOL_ARGUMENTS)[N]> };
 
 const PLAN_SCHEMA = z.object({
   entries: z
@@ -222,9 +122,9 @@ function jsonSchema(schema: z.ZodType): Record<string, unknown> {
 /** Every tool the model is offered: the ten Commons tools and the plan tool. */
 export function toolSpecs(): ToolSpec[] {
   return [
-    ...COMMONS_TOOL_NAMES.map((name) => ({
+    ...TOOL_NAMES.map((name) => ({
       name,
-      description: DESCRIPTIONS[name],
+      description: TOOL_DESCRIPTIONS[name],
       inputSchema: jsonSchema(SCHEMAS[name]),
     })),
     {
@@ -242,6 +142,18 @@ export async function runTool(
   name: string,
   input: unknown,
 ): Promise<ToolOutcome> {
+  try {
+    return await runCommonsTool(context, name, input);
+  } catch (error) {
+    throw error instanceof TimeArgumentError ? new ToolError(error.message) : error;
+  }
+}
+
+async function runCommonsTool(
+  context: ToolContext,
+  name: string,
+  input: unknown,
+): Promise<ToolOutcome> {
   if (input === undefined) {
     throw new ToolError("The arguments are not a JSON object. Send them as one and call again.");
   }
@@ -249,10 +161,10 @@ export async function runTool(
     const args = parse(PLAN_SCHEMA, input);
     return { value: { shown: args.entries.length }, effects: [], plan: args.entries };
   }
-  if (!(COMMONS_TOOL_NAMES as readonly string[]).includes(name)) {
+  if (!(TOOL_NAMES as readonly string[]).includes(name)) {
     throw new ToolError(`There is no tool named "${name}".`);
   }
-  const tool = name as CommonsToolName;
+  const tool = name as ToolName;
   const memory = new BrowserMemory(context);
   switch (tool) {
     case "brief": {
@@ -379,6 +291,17 @@ class BrowserMemory {
     if (input.task !== undefined) {
       await this.#requireTask(input.task);
     }
+    if (
+      input.scope === "project" &&
+      !(await this.#context.confirm({
+        title: "Record this fact for the whole project?",
+        detail: `${input.text}\nSource: ${input.source.kind}: ${input.source.ref}`,
+      }))
+    ) {
+      throw new ToolError(
+        'The person declined to record this fact for the whole project. Record it without "scope", which keeps it private, or leave it out.',
+      );
+    }
     const fact = await this.#context.write("FactAdded", {
       text: input.text,
       sources: [input.source],
@@ -394,6 +317,7 @@ class BrowserMemory {
         recorded: `Recorded a fact: ${input.text}`,
         link: { kind: "fact" as const, title: shorten(input.text) },
         kind: "FactAdded" as const,
+        effect: "learned" as const,
       },
     };
   }
@@ -410,10 +334,10 @@ class BrowserMemory {
         );
       }
     }
-    const basedOn = [...new Set(input.basedOn)];
+    const basedOn = input.basedOn;
     if (basedOn.length > 0) {
       const facts = new Set((await this.#projector.facts()).map((fact) => fact.id));
-      for (const fact of basedOn) {
+      for (const fact of new Set(basedOn)) {
         requireId(fact, "based_on", "recall");
         if (!facts.has(fact)) {
           throw new ToolError(
@@ -421,6 +345,21 @@ class BrowserMemory {
           );
         }
       }
+    }
+    if (
+      supersedes.length > 0 &&
+      !(await this.#context.confirm({
+        title: "Replace an earlier decision?",
+        detail: [
+          `New: ${input.choice}`,
+          `Why: ${input.reason}`,
+          ...supersedes.map((old) => `Replaces: ${known.get(old)?.choice ?? old}`),
+        ].join("\n"),
+      }))
+    ) {
+      throw new ToolError(
+        'The person declined to replace that decision. Record the decision without "supersedes", or leave it out.',
+      );
     }
     const decision = await this.#context.write("DecisionMade", {
       choice: input.choice,
@@ -441,6 +380,7 @@ class BrowserMemory {
         recorded,
         link: { kind: "decision" as const, title: shorten(input.choice) },
         kind: "DecisionMade" as const,
+        effect: "decided" as const,
       },
     };
   }
@@ -456,6 +396,7 @@ class BrowserMemory {
         recorded: `Claimed a task until ${showTime(until)}`,
         link: { kind: "task" as const, title },
         kind: "Claimed" as const,
+        effect: "claimed" as const,
       },
     };
   }
@@ -480,6 +421,7 @@ class BrowserMemory {
           recorded: "Released a claim",
           link: { kind: "task", title },
           kind: "Released",
+          effect: "released",
         },
       });
     }
@@ -497,6 +439,7 @@ class BrowserMemory {
         recorded: `Handed off: done ${done}`,
         link: { kind: "task" as const, title },
         kind: "HandedOff" as const,
+        effect: "handedOff" as const,
       },
     };
   }
@@ -803,48 +746,6 @@ class BrowserMemory {
   }
 }
 
-/** One sentence for an event, as the daemon's brief and timeline write it. */
-export function describeEvent(
-  event: Event,
-  names: Map<string, string>,
-  decisionDates: Map<string, number>,
-): string {
-  switch (event.kind) {
-    case "MemberAdded":
-      return `Added member: ${event.body.name}`;
-    case "FactAdded":
-      return `Recorded a fact: ${event.body.text}`;
-    case "DecisionMade": {
-      const replaced = (event.body.supersedes ?? []).map((old) => {
-        const date = decisionDates.get(old);
-        return date === undefined ? old.slice(0, 8) : showDate(date);
-      });
-      const suffix = replaced.length === 0 ? "" : ` (replaces ${replaced.join(", ")})`;
-      return `Recorded a decision: ${event.body.choice}${suffix}`;
-    }
-    case "WorkItemOpened":
-      return `Opened work item: ${event.body.title}`;
-    case "WorkItemClosed": {
-      const moved = event.body.moves.length;
-      return `Closed a work item, moving ${moved} open ${moved === 1 ? "task" : "tasks"}`;
-    }
-    case "TaskCreated":
-      return `Created task: ${event.body.title}`;
-    case "TaskStatusChanged":
-      return `Set a task to ${event.body.status}`;
-    case "Claimed":
-      return `Claimed a task until ${showTime(event.body.until)}`;
-    case "Released":
-      return "Released a claim";
-    case "HandedOff":
-      return `Handed off: done ${event.body.done}`;
-    case "Retracted":
-      return `${nameOf(names, event.author)} retracted an item`;
-    default:
-      return `Recorded a ${(event as { kind: string }).kind} event`;
-  }
-}
-
 // ---- Helpers, as in the daemon ----
 
 const TITLE_LENGTH = 80;
@@ -861,34 +762,6 @@ function requireId(value: string, argument: string, listTool: string): void {
   }
 }
 
-// The daemon's first-pass secret scanner (apps/daemon/src/secrets.ts): known key shapes only.
-const SECRET_PATTERNS: readonly { name: string; pattern: RegExp }[] = [
-  { name: "a private key", pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----/ },
-  { name: "an AWS access key id", pattern: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/ },
-  { name: "a GitHub token", pattern: /\bgh[pousr]_[A-Za-z0-9]{36,}\b/ },
-  { name: "an Anthropic API key", pattern: /\bsk-ant-[A-Za-z0-9_-]{20,}/ },
-  { name: "an OpenAI API key", pattern: /\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}/ },
-  { name: "a Slack token", pattern: /\bxox[abprs]-[A-Za-z0-9-]{10,}/ },
-  { name: "an npm token", pattern: /\bnpm_[A-Za-z0-9]{36}\b/ },
-  { name: "a GitHub token", pattern: /\bgithub_pat_[A-Za-z0-9_]{22,}/ },
-  {
-    name: "an AWS secret access key",
-    pattern: /aws_secret_access_key\s*[:=]\s*["']?[A-Za-z0-9/+=]{40}/i,
-  },
-  { name: "a Google API key", pattern: /\bAIza[0-9A-Za-z_-]{35}\b/ },
-  { name: "a Stripe secret key", pattern: /\b[sr]k_live_[0-9A-Za-z]{16,}/ },
-  { name: "a password in a URL", pattern: /\b[a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:[^/\s@]+@/i },
-  {
-    name: "a JSON Web Token",
-    pattern: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/,
-  },
-];
-
-/** The kind of secret found in `text`, or undefined. Never returns the secret itself. */
-export function findSecret(text: string): string | undefined {
-  return SECRET_PATTERNS.find(({ pattern }) => pattern.test(text))?.name;
-}
-
 function rejectSecrets(fields: Record<string, string>): void {
   for (const [field, text] of Object.entries(fields)) {
     const found = findSecret(text);
@@ -898,51 +771,6 @@ function rejectSecrets(fields: Record<string, string>): void {
       );
     }
   }
-}
-
-const DURATION_PATTERN = /^(\d+)\s*(m|min|minutes?|h|hours?|d|days?)$/i;
-const UNIT_MS: Record<string, number> = { m: 60_000, h: 3_600_000, d: 86_400_000 };
-
-function parseTime(value: string | number, argument: string): number {
-  const ms = typeof value === "number" ? value : Date.parse(value);
-  if (!Number.isSafeInteger(ms) || ms < 0) {
-    throw new ToolError(
-      `"${argument}" must be an ISO 8601 time such as "2026-12-04T15:00:00Z", or epoch milliseconds.`,
-    );
-  }
-  return ms;
-}
-
-function parseUntil(value: string | number, now: number): number {
-  const duration = typeof value === "string" ? DURATION_PATTERN.exec(value.trim()) : null;
-  let until: number;
-  if (duration !== null) {
-    const unit = (duration[2] ?? "m").charAt(0).toLowerCase();
-    until = now + Number(duration[1]) * (UNIT_MS[unit] ?? 0);
-  } else {
-    try {
-      until = parseTime(value, "until");
-    } catch {
-      throw new ToolError(
-        '"until" must be a duration such as "90m", "2h", or "1d", or an ISO 8601 time.',
-      );
-    }
-  }
-  if (until <= now) {
-    throw new ToolError('"until" must be in the future.');
-  }
-  if (until - now > MAX_CLAIM_MS) {
-    throw new ToolError('"until" can be at most 7 days ahead. Claim again later to extend.');
-  }
-  return until;
-}
-
-function showTime(ms: number): string {
-  return `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
-}
-
-function showDate(ms: number): string {
-  return new Date(ms).toISOString().slice(0, 10);
 }
 
 function queryWords(query: string): string[] {
@@ -974,13 +802,6 @@ function score(words: readonly string[], texts: readonly string[]): number {
 function lowerOrNull(text: string | undefined): string | null {
   const trimmed = text?.trim();
   return trimmed === undefined || trimmed === "" ? null : trimmed.toLowerCase();
-}
-
-function nameOf(names: Map<string, string>, key: unknown): string | null {
-  if (key === null || key === undefined) {
-    return null;
-  }
-  return names.get(String(key)) ?? String(key);
 }
 
 function limitRows<T>(rows: T[], limit: number): Rows<T> {

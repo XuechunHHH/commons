@@ -9,7 +9,11 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import AxeBuilder from "@axe-core/playwright";
 import { type BrowserContext, expect, type Page, test } from "@playwright/test";
-import { PROVIDER_INFO } from "../src/shared/assistant";
+import {
+  ANTHROPIC_BROWSER_HEADER,
+  ASSISTANT_API_ORIGINS,
+  PROVIDER_INFO,
+} from "../src/shared/assistant";
 import {
   anthropic,
   type FakeProvider,
@@ -31,6 +35,10 @@ async function shoot(page: Page, name: string) {
     ["phone", 390, 844],
   ] as const) {
     await page.setViewportSize({ width, height });
+    // Let the layout settle at the new width before the shot.
+    await page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 100))),
+    );
     await page.screenshot({ path: join(SCREENSHOTS, `${name}-${label}.png`), fullPage: true });
   }
   await page.setViewportSize({ width: 1280, height: 720 });
@@ -140,7 +148,10 @@ test("a turn streams into the live view, writes to the project, and the key goes
 
   await open(page, `#/p/${SAMPLE}/settings`);
   await page.getByLabel("Anthropic API key").fill(KEY);
-  await page.getByRole("button", { name: "Save key" }).click();
+  await page
+    .getByRole("form", { name: "Assistant settings" })
+    .getByRole("button", { name: "Save", exact: true })
+    .click();
   await expect(
     page.getByText("Your Anthropic key is saved, using claude-sonnet-5-5"),
   ).toBeVisible();
@@ -173,7 +184,7 @@ test("a turn streams into the live view, writes to the project, and the key goes
   expect(fake.requests).toHaveLength(3);
   for (const request of fake.requests) {
     expect(request.headers["x-api-key"]).toBe(KEY);
-    expect(request.headers["anthropic-dangerous-direct-browser-access"]).toBe("true");
+    expect(request.headers[ANTHROPIC_BROWSER_HEADER]).toBe("true");
   }
   const carrying = seen.filter((request) => JSON.stringify(request.headers).includes(KEY));
   expect(carrying.length).toBeGreaterThan(0);
@@ -193,4 +204,81 @@ test("a turn streams into the live view, writes to the project, and the key goes
   // The decision is in the project, by the assistant.
   await open(page, `#/p/${SAMPLE}/decisions`);
   await expect(page.getByText("Retry webhooks from a queue").first()).toBeVisible();
+});
+
+test("only the worker's script lets the browser reach the providers", async ({ page }) => {
+  const response = await page.goto("/");
+  const pagePolicy = response?.headers()["content-security-policy"] ?? "";
+  for (const origin of ASSISTANT_API_ORIGINS) {
+    expect(pagePolicy).not.toContain(origin);
+  }
+  const meta = await page
+    .locator('meta[http-equiv="Content-Security-Policy"]')
+    .getAttribute("content");
+  for (const origin of ASSISTANT_API_ORIGINS) {
+    expect(meta ?? "").not.toContain(origin);
+  }
+  await open(page, "#/");
+  const script = page.workers()[0]?.url();
+  expect(script).toBeDefined();
+  const worker = await page.request.get(script ?? "");
+  const workerPolicy = worker.headers()["content-security-policy"] ?? "";
+  for (const origin of ASSISTANT_API_ORIGINS) {
+    expect(workerPolicy).toContain(origin);
+  }
+  // The page itself can't reach a provider: its own policy blocks the request.
+  const violation = await page.evaluate(async (origin) => {
+    const seen = new Promise<string>((resolve) =>
+      document.addEventListener("securitypolicyviolation", (event) =>
+        resolve(event.violatedDirective),
+      ),
+    );
+    await fetch(`${origin}/v1/messages`, { method: "POST" }).catch(() => undefined);
+    return seen;
+  }, PROVIDER_INFO.anthropic.origin);
+  expect(violation).toBe("connect-src");
+});
+
+test("a project-scope fact waits for the visitor's yes, and the turn survives leaving the tab", async ({
+  page,
+  context,
+}) => {
+  fake = await startFakeProvider([
+    anthropic.reply({
+      tools: [
+        {
+          id: "toolu_1",
+          name: "remember",
+          input: {
+            text: "Stripe retries a failed webhook for 3 days",
+            source: { kind: "url", ref: "https://docs.stripe.com/webhooks" },
+            scope: "project",
+          },
+        },
+      ],
+    }),
+    anthropic.reply({ text: "Recorded it for the project." }),
+  ]);
+  await routeProvider(context, fake);
+  await open(page, `#/p/${SAMPLE}/settings`);
+  await page.getByLabel("Anthropic API key").fill(KEY);
+  await page
+    .getByRole("form", { name: "Assistant settings" })
+    .getByRole("button", { name: "Save", exact: true })
+    .click();
+  await expect(page.getByText(/Your Anthropic key is saved/)).toBeVisible();
+  await page.getByRole("link", { name: "Agent", exact: true }).click();
+  await page.getByLabel("Your request").fill("Record how long Stripe retries, for everyone.");
+  await page.getByRole("button", { name: "Ask", exact: true }).click();
+  await expect(page.getByText("Record this fact for the whole project?").first()).toBeVisible();
+  expect(fake.requests).toHaveLength(1);
+  // Leave the tab while the card waits, and come back: the turn is still there.
+  await page.getByRole("link", { name: "Decisions", exact: true }).click();
+  await page.getByRole("link", { name: "Agent", exact: true }).click();
+  await expect(page.getByText("Record this fact for the whole project?").first()).toBeVisible();
+  expect(await scan(page)).toEqual([]);
+  await page.getByRole("button", { name: "Allow", exact: true }).click();
+  await expect(page.getByText("Recorded it for the project.")).toBeVisible();
+  await expect(page.getByText(/I learned 1 thing, made 0 decisions/)).toBeVisible();
+  expect(fake.requests).toHaveLength(2);
 });

@@ -1,0 +1,160 @@
+// The Commons agent tools' contract: their names, what each does, and the
+// shape of its arguments, from HLD section 9 "Agent tools (MCP)". The
+// daemon's MCP server and the web app's built-in assistant both offer these
+// tools, so both read them from here.
+
+import { z } from "zod";
+import { DEFAULT_FACT_SCOPE, FACT_SCOPES, SOURCE_KINDS, TASK_STATUSES } from "../events.js";
+
+/** The default number of rows a read returns. */
+export const DEFAULT_ROW_LIMIT = 20;
+
+/** The most rows a read returns. */
+export const MAX_ROW_LIMIT = 100;
+
+/** Every Commons tool, in the order agents see them. */
+export const TOOL_NAMES = [
+  "brief",
+  "recall",
+  "remember",
+  "decide",
+  "work",
+  "tasks",
+  "claim",
+  "release",
+  "handoff",
+  "timeline",
+] as const;
+
+/** One of TOOL_NAMES. */
+export type ToolName = (typeof TOOL_NAMES)[number];
+
+const id = z.string().describe("An ID: 64 lowercase hex characters");
+const limit = z
+  .number()
+  .int()
+  .min(1)
+  .max(MAX_ROW_LIMIT)
+  .optional()
+  .describe(`Most rows to return, ${DEFAULT_ROW_LIMIT} by default, at most ${MAX_ROW_LIMIT}`);
+const time = z
+  .union([z.string(), z.number()])
+  .describe("An ISO 8601 time such as 2026-12-04T15:00:00Z, or epoch milliseconds");
+
+/** Each tool's arguments, as zod shapes (the form MCP's `registerTool` takes). */
+export const TOOL_ARGUMENTS = {
+  brief: { limit },
+  recall: {
+    query: z.string().describe("Words to look for, such as 'tax rounding'"),
+    as_of: time.optional(),
+    limit,
+  },
+  remember: {
+    text: z.string().describe("The fact, in one or two sentences"),
+    about: z.array(z.string()).optional().describe("Names of what the fact is about"),
+    source: z
+      .object({
+        kind: z.enum(SOURCE_KINDS),
+        ref: z.string().describe("For example src/tax.ts@3f2a1c, a URL, or a command"),
+      })
+      .describe("Where the fact came from"),
+    scope: z
+      .enum(FACT_SCOPES)
+      .optional()
+      .describe(
+        `Who the fact is for: "${DEFAULT_FACT_SCOPE}" (the default) keeps it to you, "project" is for the whole project`,
+      ),
+    task: id.optional().describe("The task you learned it while doing"),
+  },
+  decide: {
+    choice: z.string().describe("What was decided"),
+    reason: z.string().describe("Why"),
+    supersedes: z
+      .union([id, z.array(id).min(1)])
+      .optional()
+      .describe("The decision this one replaces, or a list of decisions"),
+    based_on: z.array(id).optional().describe("Facts the decision rests on"),
+  },
+  work: {
+    filter: z
+      .object({
+        status: z.enum(["open", "closed", "all"]).optional(),
+        text: z.string().optional().describe("Words in the title or goal"),
+      })
+      .optional(),
+    limit,
+  },
+  tasks: {
+    filter: z
+      .object({
+        status: z.enum([...TASK_STATUSES, "open", "all"]).optional(),
+        work_item: id.optional(),
+        text: z.string().optional().describe("Words in the title"),
+      })
+      .optional(),
+    limit,
+  },
+  claim: {
+    task: id,
+    until: z
+      .union([z.string(), z.number()])
+      .describe('A duration such as "2h" or "90m", or an ISO 8601 time'),
+  },
+  release: { task: id },
+  handoff: {
+    task: id,
+    done: z.string().describe("What you finished"),
+    remaining: z.string().describe("What is left to do"),
+  },
+  timeline: {
+    entity: z.string().optional().describe("An ID, or a name such as 'billing'"),
+    since: time.optional(),
+    limit,
+  },
+} satisfies Record<ToolName, z.ZodRawShape>;
+
+/** What each tool does, as agents read it. */
+export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
+  brief:
+    "What changed in the project since you last called brief: new facts, decisions, tasks, claims, and open disagreements.",
+  recall:
+    "Facts and decisions relevant to a query, matched by words, optionally as they stood at a past time.",
+  remember:
+    "Record a fact you learned. Every fact needs a source: a file and commit, a URL, or the command whose output showed it.",
+  decide:
+    "Record a decision with its reason. To change an earlier decision, pass its id as supersedes: the old one stays in the history.",
+  work: "List work items with their open and finished task counts.",
+  tasks: "List tasks with their status and live claims. By default, every task that is not done.",
+  claim: "Claim a task so other agents pick something else. Claims last at most 7 days.",
+  release: "Give back your claim on a task.",
+  handoff: "Record what you finished on a task and what is left, for the next agent.",
+  timeline:
+    "How something changed over time: the events that name an entity (an ID or a name), or every event since a time.",
+};
+
+// Core's event fields by the tool argument that carries them.
+const ARGUMENT_NAMES: Record<string, string> = {
+  "body.text": "text",
+  "body.about": "about",
+  "body.sources": "source",
+  "body.choice": "choice",
+  "body.reason": "reason",
+  "body.supersedes": "supersedes",
+  "body.basedOn": "based_on",
+  "body.until": "until",
+  "body.done": "done",
+  "body.remaining": "remaining",
+  "body.scope": "scope",
+  "body.task": "task",
+  agent: "agent",
+};
+
+/** The tool argument behind a path in an EventValidationError, such as `body.basedOn.0` -> `based_on.0`. */
+export function argumentName(path: string): string {
+  for (const [field, name] of Object.entries(ARGUMENT_NAMES)) {
+    if (path === field || path.startsWith(`${field}.`)) {
+      return name + path.slice(field.length);
+    }
+  }
+  return path || "(event)";
+}

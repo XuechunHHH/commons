@@ -23,7 +23,14 @@ export type ProviderInfo = {
   api: string;
 };
 
-/** Each provider the assistant can use. */
+/**
+ * Each provider the assistant can use. Where the values come from, read
+ * Dec 4, 2026:
+ * - Anthropic's model ids: https://platform.claude.com/docs/en/about-claude/models/overview
+ *   (Claude Sonnet 5.5 is `claude-sonnet-5-5`).
+ * - OpenAI's model ids: https://developers.openai.com/api/docs/models, which
+ *   names GPT-6.2 Astra (`gpt-6.2-astra`) as the default starting point.
+ */
 export const PROVIDER_INFO: Record<AssistantProvider, ProviderInfo> = {
   anthropic: {
     label: "Anthropic",
@@ -61,3 +68,17 @@ export const MAX_PROMPT_LENGTH = 4000;
 export function modelOf(provider: AssistantProvider, model: string | null): string {
   return model ?? PROVIDER_INFO[provider].defaultModel;
 }
+
+/**
+ * The Anthropic API version the requests are written for. 2026-10-21 rejects
+ * sampling parameters, which the assistant never sends:
+ * https://platform.claude.com/docs/en/api/versioning and
+ * https://platform.claude.com/docs/en/api/migration-2026-10-21
+ */
+export const ANTHROPIC_VERSION = "2026-10-21";
+
+/**
+ * The header with which Anthropic lets a browser page call its API with the
+ * visitor's own key (CORS): https://platform.claude.com/docs/en/api/overview
+ */
+export const ANTHROPIC_BROWSER_HEADER = "anthropic-dangerous-direct-browser-access";
