@@ -314,6 +314,8 @@ export type WorkItemView = {
   titleEvent: string;
   /** The title it was opened with, which no rename changes: its file name's slug. */
   openedTitle: string;
+  /** The member who opened it: with the project creator, the only one whose renames count. */
+  author: string;
   source: SourceView | null;
 };
 
@@ -383,6 +385,11 @@ export class Projector {
     this.#project = options.project;
     this.#creator = options.creator;
     this.#maxEventsPerCall = options.maxEventsPerCall ?? MAX_EVENTS_PER_CALL;
+  }
+
+  /** The member who created the project, as `Projector.open` recorded it. */
+  get creator(): string {
+    return this.#creator;
   }
 
   /** Opens a Projector on `store`, creating the indexes it needs. */
@@ -756,7 +763,7 @@ export class Projector {
       `MATCH (w:${L.workItem}) WHERE ${visibleNode("w")} ` +
         "RETURN w.id AS id, w.title AS title, w.goal AS goal, w.status AS status, " +
         "w.opened AS opened, w.closed AS closed, coalesce(w.titleEvent, w.id) AS titleEvent, " +
-        "w.openedTitle AS openedTitle, " +
+        "w.openedTitle AS openedTitle, w.author AS author, " +
         `[(w)-[:${R.continuedIn}]->(next:${L.workItem}) WHERE ${visibleNode("next")} | next.id] AS continuedIn, ` +
         `[(w)-[:${R.sourcedFrom}]->(s:${L.source}) | {kind: s.kind, ref: s.ref}] AS sources`,
     );
@@ -771,6 +778,7 @@ export class Projector {
         continuedIn: strings(row.continuedIn).sort(compareCodeUnits),
         titleEvent: String(row.titleEvent),
         openedTitle: String(row.openedTitle ?? row.title),
+        author: String(row.author),
         source: sourcesOf(row.sources)[0] ?? null,
       }))
       .sort((a, b) => compareCodeUnits(a.id, b.id));

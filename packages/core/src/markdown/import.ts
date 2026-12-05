@@ -103,7 +103,7 @@ export async function importWorkItem(
     ref: source.commit === undefined ? source.path : `${source.path}@${source.commit}`,
   };
   const exported = parsed.id !== null && findWorkItem(view, parsed.id) !== undefined;
-  const context: Context = { view, warnings, draft, source: fileSource, exported };
+  const context: Context = { view, warnings, draft, source: fileSource, exported, writer };
   const workItem = await workItemOf(parsed, context);
   const closed = findWorkItem(view, workItem)?.status === "closed";
   await importSections(parsed, workItem, closed, context);
@@ -128,6 +128,7 @@ type Context = {
   source: { kind: "file"; ref: string };
   /** Whether the file named the work item by an ID this project has: an export. */
   exported: boolean;
+  writer: EventAuthor;
 };
 
 /**
@@ -158,6 +159,16 @@ function seenWarning(check: "conflict" | "unknown", what: string): string {
     : `the file does not say which version of ${what} it last saw (an older export); export it again, then edit`;
 }
 
+// Renames count only by the item's author or the project creator (LLD-02),
+// so import writes none the graph would ignore.
+function mayRename(context: Context, itemAuthor: string): boolean {
+  const writer = context.writer.author;
+  return writer === itemAuthor || writer === context.view.creator;
+}
+
+const RENAME_REFUSED = (what: string) =>
+  `only the ${what}'s author or the project's creator can rename it, so the title is left as it is`;
+
 const CLOSED =
   "the work item is closed, so import leaves out changes to it; reopen it in Commons to change it";
 
@@ -186,6 +197,8 @@ async function workItemOf(parsed: ParsedWorkItem, context: Context): Promise<str
         warnings.push({ line, message: `the title was ${CONFLICT}` });
       } else if (existing.status === "closed") {
         warnings.push({ line, message: CLOSED });
+      } else if (!mayRename(context, existing.author)) {
+        warnings.push({ line, message: RENAME_REFUSED("work item") });
       } else if (check === "current") {
         await draft(line, "WorkItemRenamed", { workItem: existing.id, title: parsed.title });
       } else {
@@ -342,6 +355,8 @@ async function importTasks(
         warnings.push({ line: task.line, message: `the task's title was ${CONFLICT}` });
       } else if (closed) {
         warnings.push({ line: task.line, message: CLOSED });
+      } else if (!mayRename(context, existing.author)) {
+        warnings.push({ line: task.line, message: RENAME_REFUSED("task") });
       } else if (check === "current") {
         await draft(task.line, "TaskRenamed", { task: existing.id, title: task.title });
       } else {

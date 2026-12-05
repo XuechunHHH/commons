@@ -1,5 +1,6 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
+import { HybridClock } from "../clock.js";
 import { TASK_STATUSES, type TaskStatus } from "../events.js";
 import { FEATURE_WORK_TEMPLATE, RESEARCH_TEMPLATE, SIMPLE_TEMPLATE } from "../templates/builtin.js";
 import { parseTemplate } from "../templates/template.js";
@@ -706,6 +707,30 @@ describe("markdown import", () => {
       "the file does not say which version of the task's status it last saw (an older export); export it again, then edit",
     ]);
     expect(parser).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("writes no rename the graph would ignore: only the item's author or the creator renames", async () => {
+    const { project, workItem } = await billingProject();
+    const file = exportWorkItem(await project.view(), workItem, FEATURE_WORK_TEMPLATE).text;
+    const edited = file
+      .replace("# Billing rewrite", "# Billing v2")
+      .replace("- [ ] Parser speed", "- [ ] Parser, faster");
+    const bob = {
+      ...project.writer,
+      author: "bob",
+      clock: new HybridClock("bob", { wallClock: () => Date.UTC(2026, 11, 5) }),
+    };
+    for (let round = 0; round < 2; round++) {
+      const result = await importWorkItem(edited, await project.view(), bob, TEST_SOURCE);
+      expect(result.events, `round ${round}`).toEqual([]);
+      expect(result.warnings.map((warning) => warning.message)).toEqual([
+        "only the work item's author or the project's creator can rename it, so the title is left as it is",
+        "only the task's author or the project's creator can rename it, so the title is left as it is",
+      ]);
+    }
+    // The creator's own import renames both.
+    const own = await importWorkItem(edited, await project.view(), project.writer, TEST_SOURCE);
+    expect(own.events.map((event) => event.kind)).toEqual(["WorkItemRenamed", "TaskRenamed"]);
   });
 
   it("never writes a retracted section's text again", async () => {

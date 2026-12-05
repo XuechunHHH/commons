@@ -38,6 +38,8 @@ export type ProjectView = {
    * private facts.
    */
   viewer: string | null;
+  /** The member who created the project: their renames, like an item's author's, count. */
+  creator: string;
 };
 
 /**
@@ -70,6 +72,7 @@ export async function readProjectView(
     template,
     retracted: new Set(retracted),
     viewer,
+    creator: projector.creator,
   };
 }
 
