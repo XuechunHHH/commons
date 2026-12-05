@@ -9,6 +9,7 @@ import {
 } from "./builtin.js";
 import { templateFromLink, templateLink } from "./link.js";
 import {
+  cutWholeTokens,
   decidePermission,
   MAX_REQUEST_PATH_LENGTH,
   MAX_REQUEST_PATHS,
@@ -253,34 +254,94 @@ describe("the built-in templates", () => {
     ).toEqual({ answer: "ask", rule: null });
   });
 
-  it("leave example env files and code that reads process.env to the person", () => {
+  it("reject every credential file and command the review named, and ask only for known false positives", () => {
     const rules = FEATURE_WORK_TEMPLATE.rules;
-    const ask = { answer: "ask", rule: null };
-    for (const path of ["/repo/.env.example", "/repo/.env.sample", "/repo/config/.env.template"]) {
-      expect(decidePermission(rules, { tool: "edit", paths: [path] }), path).toEqual(ask);
+    const answer = (tool: string, request: { paths?: string[]; title?: string; input?: unknown }) =>
+      decidePermission(rules, { tool, ...request }).answer;
+    const rejectedFiles = [
+      "/repo/.env",
+      "/repo/.env.local",
+      "/repo/.env.production",
+      "/repo/.env.example.local",
+      "/home/a/.git-credentials",
+      "/repo/config/credentials.yml.enc",
+      "/repo/client_secret_123.apps.googleusercontent.com.json",
+      "/repo/client_secret.json",
+      "/home/a/.config/gcloud/application_default_credentials.json",
+      "/repo/gcp-credentials.json",
+      "/home/a/aws_credentials",
+      "/home/a/.aws/credentials",
+      "/repo/secret.txt",
+      "/repo/secret.yaml",
+      "/repo/secrets.json",
+      "/repo/src/secretStore.ts",
+      "/home/a/.kube/config",
+      "/home/a/.docker/config.json",
+      "/home/a/.ssh/id_ed25519",
+      "/repo/server.pem",
+    ];
+    for (const path of rejectedFiles) {
+      expect(answer("edit", { paths: [path] }), path).toBe("reject");
+      expect(answer("delete", { paths: [path] }), path).toBe("reject");
     }
-    for (const path of ["/repo/src/secretStore.ts", "/repo/test/credentials.test.ts"]) {
-      expect(decidePermission(rules, { tool: "edit", paths: [path] }), path).toEqual(ask);
+    const askedFiles = [
+      "/repo/.env.example",
+      "/repo/.env.sample",
+      "/repo/test/credentials.test.ts",
+      "/repo/src/secret.spec.js",
+      "/repo/src/config.ts",
+    ];
+    for (const path of askedFiles) {
+      expect(answer("edit", { paths: [path], input: { newText: "process.env.PORT" } }), path).toBe(
+        "ask",
+      );
     }
-    expect(decidePermission(rules, { tool: "edit", paths: ["/repo/.env.local"] }).answer).toBe(
-      "reject",
-    );
-    expect(decidePermission(rules, { tool: "edit", paths: ["/repo/secrets.json"] }).answer).toBe(
-      "reject",
-    );
-    for (const title of [
-      "grep -rn process.env src",
-      "cp .env.example .env.example.bak",
+    const rejectedCommands = [
+      "cat .env",
+      "cat ./.env",
+      "cat .env.example.local",
+      "cp .env.example .env",
+      "echo process.env; cat .env",
+      "cat credentials.json",
+      "cat secrets.json",
+      "cat ~/.git-credentials",
+      "cat config/credentials.yml.enc",
+      "cat ~/.config/gcloud/application_default_credentials.json",
+      "cat ~/.kube/config",
+      "cat ~/.docker/config.json",
+      "cat ~/.ssh/id_rsa",
       "npm test -- credentials.test.ts",
+      "printenv",
+      "node -e 'console.log(process.env)'",
+      `node -e "require('dotenv').config();console.log(JSON.stringify(process.env))"`,
+      "node -p process.env",
+      "node -e 'const s = process.env.SECRET; console.log(s)'",
+      "python -c 'import os;print(dict(os.environ))'",
       "python -c 'import os; print(os.environ)'",
-    ]) {
-      expect(decidePermission(rules, { tool: "execute", title }), title).toEqual(ask);
+      "aws configure",
+      "gh auth token",
+    ];
+    for (const title of rejectedCommands) {
+      expect(answer("execute", { title }), title).toBe("reject");
     }
-    // Cutting out process.env never hides a real .env next to it.
-    expect(
-      decidePermission(rules, { tool: "execute", title: "echo process.env; cat .env" }).answer,
-    ).toBe("reject");
-    expect(decidePermission(rules, { tool: "execute", title: "printenv" }).answer).toBe("reject");
+    const askedCommands = [
+      "grep -rn process.env src",
+      "rg process.env",
+      "cat .env.example",
+      "cp .env.sample .env.example",
+      "npm test",
+    ];
+    for (const title of askedCommands) {
+      expect(answer("execute", { title }), title).toBe("ask");
+    }
+  });
+
+  it("cut excepted text only as whole tokens", () => {
+    expect(cutWholeTokens("cat .env.example", ".env.example")).toBe("cat \n");
+    expect(cutWholeTokens("cat ./.env.example;", ".env.example")).toBe("cat ./\n;");
+    expect(cutWholeTokens("cat .env.example.local", ".env.example")).toBe("cat .env.example.local");
+    expect(cutWholeTokens("x=process.env.SECRET", "process.env")).toBe("x=process.env.SECRET");
+    expect(cutWholeTokens("grep process.env process.env", "process.env")).toBe("grep \n \n");
   });
 
   it("check that an except field has the field it narrows", () => {

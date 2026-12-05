@@ -172,7 +172,7 @@ function ruleMatches(rule: PermissionRule, subject: Subject, check: () => void):
     for (const except of match.exceptText ?? []) {
       check();
       // A line break, so the text on either side never joins into a new match.
-      haystack = haystack.replaceAll(except.toLowerCase(), "\n");
+      haystack = cutWholeTokens(haystack, except.toLowerCase());
     }
     if (
       !match.text.some((text) => {
@@ -184,6 +184,43 @@ function ruleMatches(rule: PermissionRule, subject: Subject, check: () => void):
     }
   }
   return true;
+}
+
+// Characters that may stand right before an excepted token: a path's `/`
+// counts, so `./.env.example` is the file `.env.example`.
+const TOKEN_START = /[\s'"`()[\]{};&|,=<>/]/;
+// Characters that may stand right after one. A `.` or `/` does not, so
+// `.env.example.local` and `process.env.SECRET` are other tokens.
+const TOKEN_END = /[\s'"`()[\]{};&|,=<>]/;
+
+/**
+ * Replaces each whole-token occurrence of `token` in `text` with a line
+ * break, so the text on either side never joins into a new match. An
+ * occurrence that is part of a longer token, such as `.env.example` in
+ * `.env.example.local`, stays.
+ */
+export function cutWholeTokens(text: string, token: string): string {
+  if (token === "") {
+    return text;
+  }
+  let out = "";
+  let from = 0;
+  let at = text.indexOf(token);
+  while (at >= 0) {
+    const before = at === 0 ? undefined : text[at - 1];
+    const after = text[at + token.length];
+    if (
+      (before === undefined || TOKEN_START.test(before)) &&
+      (after === undefined || TOKEN_END.test(after))
+    ) {
+      out += `${text.slice(from, at)}\n`;
+      from = at + token.length;
+      at = text.indexOf(token, from);
+    } else {
+      at = text.indexOf(token, at + 1);
+    }
+  }
+  return out + text.slice(from);
 }
 
 function normalizePath(path: string): string {

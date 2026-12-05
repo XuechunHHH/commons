@@ -30,10 +30,23 @@ export type ProjectView = {
    * and that import must not write it again.
    */
   retracted: ReadonlySet<string>;
+  /**
+   * The member reading the view, or null for no one in particular. A
+   * private fact is part of a work item's sections and the summary only for
+   * its own author (`canSee`), so an export never carries another member's
+   * private facts.
+   */
+  viewer: string | null;
 };
 
-/** Reads one project's work through its Projector's read methods. */
-export async function readProjectView(projector: Projector): Promise<ProjectView> {
+/**
+ * Reads one project's work through its Projector's read methods, for
+ * `viewer`, the member who reads it (see ProjectView.viewer).
+ */
+export async function readProjectView(
+  projector: Projector,
+  viewer: string | null = null,
+): Promise<ProjectView> {
   const [workItems, tasks, decisions, facts, disagreements, members, template, retracted] =
     await Promise.all([
       projector.workItems(),
@@ -55,7 +68,16 @@ export async function readProjectView(projector: Projector): Promise<ProjectView
     members,
     template,
     retracted: new Set(retracted),
+    viewer,
   };
+}
+
+/**
+ * Whether `viewer` may see `fact` in sections, summaries, and exports: a
+ * project fact, or a private one of the viewer's own.
+ */
+export function canSee(fact: FactView, viewer: string | null): boolean {
+  return fact.scope === "project" || (viewer !== null && fact.author === viewer);
 }
 
 /** The work item with this ID, if it is visible. */
@@ -102,11 +124,11 @@ export function sectionKey(heading: string): string {
  * names it.
  */
 export function sectionsOf(
-  view: Pick<ProjectView, "facts">,
+  view: Pick<ProjectView, "facts" | "viewer">,
   workItem: string,
 ): { heading: string; fact: FactView }[] {
   const facts = view.facts
-    .filter((fact) => sectionOf(fact)?.workItem === workItem)
+    .filter((fact) => sectionOf(fact)?.workItem === workItem && canSee(fact, view.viewer))
     // By clock, not by millisecond: two facts of one millisecond differ in the counter.
     .sort(compareEventOrder);
   const sections = new Map<string, FactView>();

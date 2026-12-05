@@ -96,6 +96,7 @@ export {
 } from "./workitems/summary.js";
 export { isoDate, oneLine } from "./workitems/text.js";
 export {
+  canSee,
   decisionsOf,
   findWorkItem,
   memberName,

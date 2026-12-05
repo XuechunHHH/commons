@@ -17,8 +17,9 @@ const GUIDES = [
   },
 ] as const;
 
-// Credential files, by path. Example and template files hold no secrets, so
-// they stay editable.
+// Credential files, by path. The globs are broad on purpose: an
+// always-reject rule fails closed. Only known false positives are excepted:
+// example env files, and test and spec sources.
 const CREDENTIAL_PATHS = [
   ".env",
   ".env.*",
@@ -31,34 +32,23 @@ const CREDENTIAL_PATHS = [
   ".npmrc",
   ".netrc",
   ".pgpass",
+  ".git-credentials",
+  "aws_credentials",
+  "client_secret*.json",
+  "*application_default_credentials*",
+  "*credentials*",
+  "*secret*",
   "**/.ssh/**",
   "**/.aws/**",
   "**/.docker/config.json",
   "**/.kube/config",
-  "credentials",
-  "credentials.json",
-  "*.credentials",
-  "secrets.json",
-  "secrets.yaml",
-  "secrets.yml",
-  "*.secret",
-  "*.secrets",
 ];
-const NOT_CREDENTIAL_PATHS = [
-  ".env.example",
-  ".env.sample",
-  ".env.template",
-  ".env.dist",
-  "*.example",
-  "*.sample",
-  "*.template",
-];
+const NOT_CREDENTIAL_PATHS = [".env.example", ".env.sample", "*.test.*", "*.spec.*"];
 
 // Stop before touching credentials. Changing a credential file is rejected,
 // as the daemon's default does, so the person makes the change themselves.
 // Reads are left to the person's usual answer, so "allow always" stays
-// available for reads. Files match by path, so an edit to code that
-// merely reads `process.env` still goes to the person as usual.
+// available for reads.
 const CREDENTIAL_FILES = {
   id: "credential-files",
   kind: "always-reject",
@@ -71,8 +61,39 @@ const CREDENTIAL_FILES = {
     "An agent stops before changing credential files: keys, tokens, passwords, and files such as .env. A person makes that change.",
 } as const;
 
-// Commands that read or change credentials. `.env` alone would also match
-// `process.env` and `.env.example`, so those are cut out first.
+// Commands that print every environment variable. A rule of its own, with
+// no exceptions, so cutting `process.env` out of the next rule's text never
+// lets a dump through.
+const ENVIRONMENT_DUMPS = {
+  id: "environment-dumps",
+  kind: "always-reject",
+  match: {
+    tools: ["execute"],
+    text: [
+      "printenv",
+      "console.log(process.env",
+      "console.dir(process.env",
+      "console.table(process.env",
+      "json.stringify(process.env",
+      "node -p process.env",
+      "node -p 'process.env",
+      'node -p "process.env',
+      "node --print process.env",
+      "print(os.environ",
+      "print(dict(os.environ",
+      "dict(os.environ",
+      "pprint(os.environ",
+      "json.dumps(dict(os.environ",
+      "os.environ.copy()",
+    ],
+  },
+  reason: "An agent stops before printing the environment, which holds secrets. A person runs it.",
+} as const;
+
+// Commands that read or change credentials. `.env` also appears in
+// `process.env` and `.env.example`, so those whole tokens are cut out first:
+// `grep -rn process.env src` goes to the person, `cat .env` and
+// `cat .env.example.local` are rejected.
 const CREDENTIAL_COMMANDS = {
   id: "credential-commands",
   kind: "always-reject",
@@ -82,25 +103,25 @@ const CREDENTIAL_COMMANDS = {
       ".env",
       ".ssh/",
       ".aws/",
+      ".kube/config",
+      ".docker/config.json",
+      ".git-credentials",
+      ".pgpass",
       "id_rsa",
       "id_ed25519",
       ".pem",
       ".npmrc",
       ".netrc",
+      "credentials",
+      "client_secret",
+      "secrets.json",
+      "secrets.yaml",
+      "secrets.yml",
       "aws configure",
       "npm login",
       "gh auth",
-      "printenv",
     ],
-    exceptText: [
-      "process.env",
-      "import.meta.env",
-      "os.environ",
-      ".env.example",
-      ".env.sample",
-      ".env.template",
-      ".env.dist",
-    ],
+    exceptText: ["process.env", ".env.example", ".env.sample"],
   },
   reason:
     "An agent stops before running a command that reads or changes credentials. A person runs it.",
@@ -160,6 +181,7 @@ export const FEATURE_WORK_TEMPLATE: Template = parseTemplate({
     },
     ...GUIDES,
     CREDENTIAL_FILES,
+    ENVIRONMENT_DUMPS,
     CREDENTIAL_COMMANDS,
     DELETE_FILES,
     DELETE_DATA,

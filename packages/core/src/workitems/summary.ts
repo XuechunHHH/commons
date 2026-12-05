@@ -8,7 +8,7 @@ import { compareCodeUnits } from "../canonical.js";
 import { compareEventOrder } from "../events.js";
 import type { DecisionView, FactView } from "../projector.js";
 import { isoDate, oneLine } from "./text.js";
-import { decisionsOf, memberName, type ProjectView, sectionsOf } from "./view.js";
+import { canSee, decisionsOf, memberName, type ProjectView, sectionsOf } from "./view.js";
 
 /** The kinds of summary. */
 export const SUMMARY_KINDS = ["current-state"] as const;
@@ -50,7 +50,10 @@ export function buildSummary(view: ProjectView): Summary {
   const closedIds = new Set(closed.map((workItem) => workItem.id));
   const current = view.decisions.filter((decision) => decision.current).sort(compareEventOrder);
   const taskWorkItem = new Map(view.tasks.map((task) => [task.id, task.workItem]));
-  const factsById = new Map(view.facts.map((fact) => [fact.id, fact]));
+  // Only facts the viewer may see: never another member's private facts.
+  const factsById = new Map(
+    view.facts.filter((fact) => canSee(fact, view.viewer)).map((fact) => [fact.id, fact]),
+  );
   const stated = new Set<string>();
   for (const workItem of closed) {
     // Only each section's latest text: earlier versions are history.
@@ -58,7 +61,7 @@ export function buildSummary(view: ProjectView): Summary {
       stated.add(fact.id);
     }
   }
-  for (const fact of view.facts) {
+  for (const fact of factsById.values()) {
     const workItem = fact.task === null ? undefined : taskWorkItem.get(fact.task);
     if (
       fact.section === null &&
@@ -169,5 +172,5 @@ export function replacements(view: Pick<ProjectView, "decisions">, id: string): 
 }
 
 function decisionLine(view: Pick<ProjectView, "members">, decision: DecisionView): string {
-  return `- ${oneLine(decision.choice)} (${memberName(view, decision.author)}, ${isoDate(decision.at)}): ${oneLine(decision.reason)}`;
+  return `- ${oneLine(decision.choice)} (${oneLine(memberName(view, decision.author))}, ${isoDate(decision.at)}): ${oneLine(decision.reason)}`;
 }

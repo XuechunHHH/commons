@@ -90,8 +90,9 @@ const match = z
     text: z.array(matchValue).min(1).max(MAX_MATCH_VALUES).optional(),
     /**
      * Case-insensitive text `text` does not cover, such as `process.env`
-     * next to `.env`. It is cut out of the request before `text` is looked
-     * for, so `cat .env` still matches in `cat .env; echo $PROCESS.ENV`.
+     * next to `.env`. Each whole-token occurrence is cut out of the request
+     * before `text` is looked for: `cat .env; grep process.env` still
+     * matches `.env`, and `.env.example` does not cut `.env.example.local`.
      */
     exceptText: z.array(matchValue).min(1).max(MAX_MATCH_VALUES).optional(),
   })
