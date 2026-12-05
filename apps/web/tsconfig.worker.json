@@ -8,7 +8,7 @@
     "types": ["vite/client"],
     "tsBuildInfoFile": "dist/.tsbuildinfo.worker"
   },
-  "include": ["src/worker", "src/shared", "src/app/agent/session.ts", "src/vite-env.d.ts"],
+  "include": ["src/worker", "src/shared", "src/vite-env.d.ts"],
   "exclude": ["src/**/*.test.ts", "src/**/*.test.tsx", "src/**/test-support.ts"],
   "references": [
     {

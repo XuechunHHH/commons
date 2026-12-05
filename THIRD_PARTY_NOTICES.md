@@ -5,7 +5,7 @@ Commons uses the components below. Each one is used under its own license, and c
 | Component | Used for | License |
 |---|---|---|
 | [Relate](https://github.com/relatedb/relate) | The graph database, in the browser (WebAssembly) and in Node.js (dev dependency of `@commons/core`, which takes a store from its caller; runtime in the apps) | Apache-2.0 |
-| [zod](https://github.com/colinhacks/zod) | Validating events in `@commons/core`, settings, templates, and tool arguments in `apps/daemon`, and the built-in assistant's tool arguments in the web app's worker | MIT |
+| [zod](https://github.com/colinhacks/zod) | Validating events and the agent tools' arguments in `@commons/core`, settings, templates, and tool arguments in `apps/daemon`, and the built-in assistant's tool arguments in the web app's worker | MIT |
 | [koffi](https://github.com/Koromix/koffi) | Loads the native Relate library for `@relate/relate` in Node.js (dev dependency of `@commons/core`; runtime in `apps/daemon`). It declares an install script, which never runs because `.npmrc` sets `ignore-scripts=true`; its prebuilt binary comes from the `@koromix/koffi-<platform>` package instead. | MIT |
 | [AWS SDK for JavaScript v3](https://github.com/aws/aws-sdk-js-v3) (`@aws-sdk/client-s3` and the `@aws-sdk/*`, `@aws/lambda-invoke-store`, and `@smithy/*` packages it uses) | The S3-compatible snapshot storage plugin in `@commons/storage-s3` | Apache-2.0 |
 | [bowser](https://github.com/bowser-js/bowser) | Browser detection inside the AWS SDK, used by `@commons/storage-s3` | MIT |

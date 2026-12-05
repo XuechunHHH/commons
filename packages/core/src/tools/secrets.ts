@@ -1,0 +1,31 @@
+// A small secret scanner for text an agent asks Commons to store. HLD section
+// 9 says secrets are blocked before they are written. This is a first pass on
+// known key shapes only. It lives in core so the daemon's MCP tools and the
+// web app's built-in assistant refuse the same secrets.
+
+const SECRET_PATTERNS: readonly { name: string; pattern: RegExp }[] = [
+  { name: "a private key", pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----/ },
+  { name: "an AWS access key id", pattern: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/ },
+  { name: "a GitHub token", pattern: /\bgh[pousr]_[A-Za-z0-9]{36,}\b/ },
+  { name: "an Anthropic API key", pattern: /\bsk-ant-[A-Za-z0-9_-]{20,}/ },
+  { name: "an OpenAI API key", pattern: /\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}/ },
+  { name: "a Slack token", pattern: /\bxox[abprs]-[A-Za-z0-9-]{10,}/ },
+  { name: "an npm token", pattern: /\bnpm_[A-Za-z0-9]{36}\b/ },
+  { name: "a GitHub token", pattern: /\bgithub_pat_[A-Za-z0-9_]{22,}/ },
+  {
+    name: "an AWS secret access key",
+    pattern: /aws_secret_access_key\s*[:=]\s*["']?[A-Za-z0-9/+=]{40}/i,
+  },
+  { name: "a Google API key", pattern: /\bAIza[0-9A-Za-z_-]{35}\b/ },
+  { name: "a Stripe secret key", pattern: /\b[sr]k_live_[0-9A-Za-z]{16,}/ },
+  { name: "a password in a URL", pattern: /\b[a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:[^/\s@]+@/i },
+  {
+    name: "a JSON Web Token",
+    pattern: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/,
+  },
+];
+
+/** The kind of secret found in `text`, or undefined. Never returns the secret itself. */
+export function findSecret(text: string): string | undefined {
+  return SECRET_PATTERNS.find(({ pattern }) => pattern.test(text))?.name;
+}

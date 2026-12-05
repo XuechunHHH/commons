@@ -3,13 +3,13 @@
 // tool, and the errors the daemon's MCP server gives for the same calls.
 
 import { type EventBody, type EventKind, MAX_CLAIM_MS } from "@commons/core";
+import { DEFAULT_ROW_LIMIT, TOOL_NAMES } from "@commons/core/tools";
 import { describe, expect, it } from "vitest";
 import { ProjectStore } from "../project";
 import { wasmMemoryStore } from "../test-support";
 import {
-  COMMONS_TOOL_NAMES,
-  DEFAULT_ROW_LIMIT,
   PLAN_TOOL,
+  PRIVATE_READ_NOTE,
   runTool,
   type ToolContext,
   ToolError,
@@ -20,8 +20,9 @@ const ME = "member-me";
 const OTHER = "member-other";
 const NOW = Date.UTC(2026, 11, 4, 12, 0);
 
-async function project() {
+async function project(answer: boolean | "never" = "never") {
   let now = NOW;
+  const asked: { title: string; detail: string }[] = [];
   const open = (me: string) =>
     ProjectStore.open({
       id: "project-tools",
@@ -44,6 +45,14 @@ async function project() {
     write: <K extends EventKind>(kind: K, body: EventBody<K>) =>
       mine.write(kind, body, { agent: "commons-assistant" }),
     cursor: { get: () => cursor, set: (hlc) => (cursor = hlc) },
+    turn: { readPrivate: false },
+    confirm: async (question) => {
+      asked.push(question);
+      if (answer === "never") {
+        throw new Error("This test expects no question.");
+      }
+      return answer;
+    },
   };
   return {
     context,
@@ -51,6 +60,7 @@ async function project() {
     task,
     other,
     workItem,
+    asked,
     advance: (ms: number) => {
       now += ms;
     },
@@ -61,7 +71,7 @@ async function project() {
 
 describe("the assistant's tools", () => {
   it("offers the ten Commons tools in the daemon's order, and the plan tool", () => {
-    expect(toolSpecs().map((tool) => tool.name)).toEqual([...COMMONS_TOOL_NAMES, PLAN_TOOL]);
+    expect(toolSpecs().map((tool) => tool.name)).toEqual([...TOOL_NAMES, PLAN_TOOL]);
   });
 
   it("brief returns what changed since the last brief, and moves its cursor", async () => {
@@ -184,7 +194,7 @@ describe("the assistant's tools", () => {
   });
 
   it("recall finds a decision as of a past time, and work lists work items", async () => {
-    const p = await project();
+    const p = await project(true);
     const decided = await p.run("decide", { choice: "Queue webhooks", reason: "Timeouts" });
     const id = (decided.value as { id: string }).id;
     p.advance(60_000);
@@ -214,5 +224,80 @@ describe("the assistant's tools", () => {
     await expect(p.run("brief", { limit: DEFAULT_ROW_LIMIT * 100 })).rejects.toThrow(
       "The arguments are not valid",
     );
+  });
+
+  it("asks before recording a fact for the whole project, and keeps it private when declined", async () => {
+    const declined = await project(false);
+    const fact = {
+      text: "Our webhook secret rotates monthly",
+      source: { kind: "file", ref: "ops/rotation.md" },
+      scope: "project",
+    };
+    await expect(declined.run("remember", fact)).rejects.toThrow(
+      "declined to record this fact for the whole project",
+    );
+    expect(declined.asked).toEqual([
+      expect.objectContaining({ title: "Record this fact for the whole project?" }),
+    ]);
+    expect(await declined.context.store.projector.facts()).toEqual([]);
+    const allowed = await project(true);
+    const recorded = await allowed.run("remember", fact);
+    expect(recorded.value).toMatchObject({ scope: "project" });
+    const kept = await project();
+    await kept.run("remember", { ...fact, scope: undefined });
+    expect(kept.asked).toEqual([]);
+  });
+
+  it("asks before a decision replaces another, naming both", async () => {
+    const p = await project(false);
+    p.context.confirm = async () => true;
+    const first = await p.run("decide", { choice: "Email PDFs", reason: "Simple" });
+    const id = (first.value as { id: string }).id;
+    const questions: { title: string; detail: string }[] = [];
+    p.context.confirm = async (question) => {
+      questions.push(question);
+      return false;
+    };
+    await expect(
+      p.run("decide", { choice: "Use Stripe invoices", reason: "Less code", supersedes: id }),
+    ).rejects.toThrow("declined to replace that decision");
+    expect(questions[0]?.detail).toContain("Replaces: Email PDFs");
+    const current = (await p.context.store.projector.decisions()).filter((d) => d.current);
+    expect(current.map((d) => d.choice)).toEqual(["Email PDFs"]);
+  });
+
+  it("asks before any shared write once the turn has read a private fact", async () => {
+    const p = await project(false);
+    await p.run("remember", {
+      text: "The customer's contract renews at 40k",
+      source: { kind: "other", ref: "call notes" },
+    });
+    // A read that returns no private fact leaves shared writes unasked.
+    await p.run("work", {});
+    expect(p.context.turn.readPrivate).toBe(false);
+    await p.run("recall", { query: "contract renews" });
+    expect(p.context.turn.readPrivate).toBe(true);
+    await expect(
+      p.run("decide", { choice: "Sync notes", reason: "The contract renews at 40k" }),
+    ).rejects.toThrow("declined to share this decision");
+    await expect(
+      p.run("handoff", { task: p.task, done: "Read notes", remaining: "Renews at 40k" }),
+    ).rejects.toThrow("declined to share this handoff");
+    expect(p.asked.map((question) => question.title)).toEqual([
+      "Share this decision with the project?",
+      "Share this handoff with the project?",
+    ]);
+    expect(p.asked.every((question) => question.detail.includes(PRIVATE_READ_NOTE))).toBe(true);
+    expect(await p.context.store.projector.decisions()).toEqual([]);
+  });
+
+  it("leaves shared writes unasked when the turn read no private fact", async () => {
+    const p = await project();
+    await p.run("recall", { query: "webhook" });
+    await p.run("tasks", {});
+    expect(p.context.turn.readPrivate).toBe(false);
+    await p.run("decide", { choice: "Queue webhooks", reason: "Timeouts" });
+    await p.run("handoff", { task: p.task, done: "Half", remaining: "Rest" });
+    expect(p.asked).toEqual([]);
   });
 });
