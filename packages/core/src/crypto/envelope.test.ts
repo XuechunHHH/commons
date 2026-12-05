@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
+import { signHello } from "../sync/protocol.js";
 import {
   CryptoFormatError,
   CryptoVerifyError,
@@ -16,6 +17,7 @@ import {
   type TestProject,
   testEventId,
 } from "./crypto.test-support.js";
+import { proveDeviceKeys } from "./device-proof.js";
 import {
   type Envelope,
   envelopeDigest,
@@ -29,6 +31,7 @@ import {
   verifyKeyRecord,
 } from "./envelope.js";
 import { deviceIdOf, generateProjectKey, type SigningKeyPair } from "./keys.js";
+import { createProject } from "./manifest.js";
 import { getSodium } from "./sodium.js";
 
 const BODY = { type: "FactAdded", text: "The relay stores ciphertext only", source: "test" };
@@ -425,5 +428,39 @@ describe("retracted events", () => {
     const opening = openTestEvent(project, envelope, keyRecord, { isRetracted: () => true });
     await expect(opening).rejects.toBeInstanceOf(CryptoVerifyError);
     await expect(opening).rejects.toThrow("event was retracted");
+  });
+});
+
+describe("sealing refuses what peers would refuse, with the promised error class", () => {
+  it("refuses an event nested deeper than every peer opens", async () => {
+    let deep: unknown = "x";
+    for (let i = 0; i < 40; i++) {
+      deep = [deep];
+    }
+    await expect(
+      sealTestEvent(project, 0, ana.memberId, ana.keys.sign, deep as never),
+    ).rejects.toThrow(/nests deeper than 32 levels/);
+  });
+
+  it("refuses signing keys of the wrong length as CryptoFormatError, not a libsodium error", async () => {
+    const short = { publicKey: ana.keys.sign.publicKey, secretKey: new Uint8Array(32) };
+    await expect(
+      sealTestEvent(project, 0, ana.memberId, short as SigningKeyPair, BODY),
+    ).rejects.toThrow(CryptoFormatError);
+    await expect(
+      proveDeviceKeys(project.project, ana.memberId, {
+        ...ana.keys,
+        sign: short as SigningKeyPair,
+      }),
+    ).rejects.toThrow(CryptoFormatError);
+    await expect(
+      createProject(
+        { admins: [ana.deviceId], devices: [ana.deviceId], invites: [] },
+        short as SigningKeyPair,
+      ),
+    ).rejects.toThrow(CryptoFormatError);
+    await expect(signHello("p", "nonce", short as SigningKeyPair)).rejects.toThrow(
+      CryptoFormatError,
+    );
   });
 });

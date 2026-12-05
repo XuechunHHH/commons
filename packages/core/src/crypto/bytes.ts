@@ -131,7 +131,7 @@ export class CryptoFormatError extends Error {
  * message never includes key material or plaintext.
  */
 export class CryptoVerifyError extends Error {
-  override readonly name = "CryptoVerifyError";
+  override readonly name: string = "CryptoVerifyError";
 }
 
 /**

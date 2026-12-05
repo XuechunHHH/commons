@@ -1,6 +1,6 @@
 // The Node relay's listener and command line, and its folder storage.
 
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { projectPath } from "@commons/core/sync";
@@ -121,6 +121,46 @@ describe("folder storage", () => {
     expect(await storage.isRetracted(retracted.envelope.eventId)).toBe(true);
     const gone = await storage.getEnvelope(retracted.envelope.eventId);
     expect(await storage.getKeyRecord(gone?.hash as string)).toBeUndefined();
+  });
+
+  it("treats a torn file as missing and skips files still being written", async () => {
+    const dir = await tempDir();
+    const team = await newTeam();
+    const storage = new FolderProjectStorage(dir, team.project);
+    const relay = await RelayProject.open(team.project, storage);
+    const client = await rawClient(relay);
+    await client.send({ type: "manifest", signed: { ...team.genesis } });
+    await client.hello(team.devices[0]);
+    const sealed = await sealFor(team, team.devices[0], factEvent(team, team.devices[0], "kept"));
+    await client.send({
+      type: "put",
+      envelopes: [{ ...sealed.envelope }],
+      keyRecords: [{ ...sealed.keyRecord }],
+    });
+    const stored = await storage.getEnvelope(sealed.envelope.eventId);
+    // A crash mid-write: a torn key record, and a temporary envelope left behind.
+    await writeFile(join(dir, team.project, "keyrecords", `${stored?.hash}.json`), '{"v":1,"ev');
+    const leftover = `${"b".repeat(64)}.${team.devices[0].member}.json.tmp`;
+    await writeFile(join(dir, team.project, "envelopes", leftover), "{");
+    const reopened = new FolderProjectStorage(dir, team.project);
+    const snapshot = await reopened.load();
+    expect(snapshot.events).toEqual([
+      { eventId: sealed.envelope.eventId, author: team.devices[0].member },
+    ]);
+    expect(await reopened.getKeyRecord(stored?.hash as string)).toBeUndefined();
+  });
+
+  it("does not open a project the sweep finds still active", async () => {
+    const dir = await tempDir();
+    const team = await newTeam();
+    await mkdir(join(dir, team.project), { recursive: true });
+    await writeFile(join(dir, team.project, "active.json"), JSON.stringify({ at: Date.now() }));
+    // No manifests: opening it would fail, so a sweep that opened it would count nothing either way.
+    expect(await FolderProjectStorage.lastActive(dir, team.project)).toBeGreaterThan(0);
+    const relay = await startRelay({ port: 0, dataDir: dir });
+    relays.push(relay);
+    expect(await relay.sweep()).toBe(0);
+    expect(await relay.project(team.project)).toBeUndefined();
   });
 
   it("refuses names that are not IDs, so no input leaves the project folder", async () => {

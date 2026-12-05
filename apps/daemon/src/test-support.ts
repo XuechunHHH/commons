@@ -15,7 +15,19 @@ export const TEST_PROJECT_ID = "billing-rewrite";
 /** 2026-12-04T12:00:00Z, the tests' "now". */
 export const TEST_NOW = Date.UTC(2026, 11, 4, 12);
 
-export const TEST_IDENTITY: DeviceIdentity = { memberId: "ana-device", name: "Ana" };
+/**
+ * The identity of tests that use projects without sync. Its keys are zeros:
+ * nothing signs or seals with them. Sync tests use `newTestIdentity`.
+ */
+export const TEST_IDENTITY: DeviceIdentity = {
+  memberId: "ana-device",
+  deviceId: "ana-device",
+  name: "Ana",
+  keys: {
+    sign: { publicKey: new Uint8Array(32), secretKey: new Uint8Array(64) },
+    box: { publicKey: new Uint8Array(32), secretKey: new Uint8Array(32) },
+  },
+};
 
 export const TEST_SETTINGS: ProjectSettings = {
   id: TEST_PROJECT_ID,

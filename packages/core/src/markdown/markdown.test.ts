@@ -1,5 +1,6 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
+import { HybridClock } from "../clock.js";
 import { TASK_STATUSES, type TaskStatus } from "../events.js";
 import { FEATURE_WORK_TEMPLATE, RESEARCH_TEMPLATE, SIMPLE_TEMPLATE } from "../templates/builtin.js";
 import { parseTemplate } from "../templates/template.js";
@@ -217,7 +218,8 @@ describe("markdown import", () => {
 
   it("reads a hand-written file into a new work item", async () => {
     const project = await openTestProject();
-    const old = await project.write("DecisionMade", { choice: "Use Postgres", reason: "familiar" });
+    // A project-level decision: a file's decision may replace only its own work item's.
+    await project.write("DecisionMade", { choice: "Use Postgres", reason: "familiar" });
     const markdown = [
       "# Search",
       "",
@@ -250,7 +252,9 @@ describe("markdown import", () => {
     const result = await importWorkItem(markdown, await project.view(), project.writer, {
       path: "notes/search.md",
     });
-    expect(result.warnings).toEqual([]);
+    expect(result.warnings.map((warning) => warning.message)).toEqual([
+      "no current decision of this work item has the choice a replaces line names",
+    ]);
     expect(result.events.map((event) => [event.kind, event.body])).toEqual([
       ["WorkItemOpened", { title: "Search", goal: "Find things fast.", source: NOTES_SOURCE }],
       [
@@ -282,7 +286,6 @@ describe("markdown import", () => {
         {
           choice: "Use SQLite FTS\ncontinued on a second line",
           reason: "no server",
-          supersedes: [old],
           workItem: result.workItem,
           source: NOTES_SOURCE,
         },
@@ -567,6 +570,169 @@ describe("markdown import", () => {
     expect(exported).not.toContain("## requirements");
   });
 
+  it("escapes headings and fences indented by up to three spaces, as GitHub reads them", async () => {
+    const project = await openTestProject();
+    const workItem = await project.write("WorkItemOpened", {
+      title: "W",
+      goal: "a\n  ## looks like a heading\n   ```\nx",
+    });
+    const view = await project.view();
+    const file = exportWorkItem(view, workItem, FEATURE_WORK_TEMPLATE).text;
+    expect(file).toContain("a\n  \\## looks like a heading\n   \\```\nx\n");
+    expect(parseWorkItem(file).goal).toBe("a\n  ## looks like a heading\n   ```\nx");
+    expect((await importWorkItem(file, view, project.writer, TEST_SOURCE)).events).toEqual([]);
+    // A hand-written heading indented by two spaces is a heading.
+    const parsed = parseWorkItem("  # T\n\n  ## Design\n\nText\n");
+    expect(parsed.title).toBe("T");
+    expect(parsed.sections.map(({ heading, text }) => [heading, text])).toEqual([
+      ["Design", "Text"],
+    ]);
+  });
+
+  it("keeps a work item's file name when it is renamed", async () => {
+    const project = await openTestProject();
+    const workItem = await project.write("WorkItemOpened", { title: "Billing" });
+    const before = exportWorkItem(await project.view(), workItem, SIMPLE_TEMPLATE).path;
+    await project.write("WorkItemRenamed", { workItem, title: "Invoices" });
+    const after = exportWorkItem(await project.view(), workItem, SIMPLE_TEMPLATE);
+    expect(after.path).toBe(before);
+    expect(after.text).toContain("# Invoices");
+  });
+
+  it("leaves a closed work item's title, sections, and decisions as they are", async () => {
+    const { project, workItem, tax, parser } = await billingProject();
+    const next = await project.write("WorkItemOpened", { title: "Next" });
+    await project.write("TaskStatusChanged", { task: parser, status: "done" });
+    await project.write("WorkItemClosed", { workItem, moves: [{ task: tax, to: next }] });
+    const view = await project.view();
+    const file = exportWorkItem(view, workItem, FEATURE_WORK_TEMPLATE).text;
+    const edited = file
+      .replace("# Billing rewrite", "# Billing, renamed")
+      .replace("Stripe fees may rise.", "Stripe fees rose.")
+      .replace("## Decisions\n", "## Decisions\n\n- A new choice\n  - reason: why not\n")
+      .replace(
+        "  - reason: PDF rendering took 4 days,\n    and Stripe has it",
+        "  - reason: changed",
+      );
+    const result = await importWorkItem(edited, view, project.writer, TEST_SOURCE);
+    expect(result.events).toEqual([]);
+    const closed =
+      "the work item is closed, so import leaves out changes to it; reopen it in Commons to change it";
+    expect(result.warnings.map((warning) => warning.message)).toEqual([
+      closed,
+      closed,
+      closed,
+      closed,
+    ]);
+  });
+
+  it("lets a new decision replace only a current decision of its own work item", async () => {
+    const { project, workItem, pdfs, stripe } = await billingProject();
+    const other = await project.write("WorkItemOpened", { title: "Other" });
+    const elsewhere = await project.write("DecisionMade", {
+      choice: "Use Postgres",
+      reason: "known",
+      workItem: other,
+    });
+    const view = await project.view();
+    const file = exportWorkItem(view, workItem, FEATURE_WORK_TEMPLATE).text;
+    const edited = file.replace(
+      "## Decisions\n",
+      [
+        "## Decisions",
+        "",
+        "- Use SQLite",
+        "  - reason: smaller",
+        "  - replaces: Use Postgres",
+        "- Use Adyen",
+        "  - reason: EU support",
+        `  <!-- commons:decision id=${"e".repeat(64)} supersedes=${pdfs},${elsewhere},${stripe} -->`,
+        "",
+      ].join("\n"),
+    );
+    const result = await importWorkItem(edited, view, project.writer, TEST_SOURCE);
+    expect(result.events.map((event) => event.body)).toEqual([
+      expect.objectContaining({ choice: "Use SQLite" }),
+      expect.objectContaining({ choice: "Use Adyen", supersedes: [stripe] }),
+    ]);
+    expect("supersedes" in (result.events[0]?.body ?? {})).toBe(false);
+    expect(result.warnings.map((warning) => warning.message)).toEqual([
+      "no current decision of this work item has the choice a replaces line names",
+      "left out a replaced decision that is not a current decision of this work item",
+      "left out a replaced decision that is not a current decision of this work item",
+    ]);
+  });
+
+  it("counts only the first line that names an ID, and leaves the repeats out", async () => {
+    const { project, workItem, parser } = await billingProject();
+    const view = await project.view();
+    const file = exportWorkItem(view, workItem, FEATURE_WORK_TEMPLATE).text;
+    const marker = file.split("\n").find((line) => line.includes(`task id=${parser}`)) as string;
+    const edited = file
+      .replace("## Decisions\n", "## Decisions\n")
+      .replace(
+        "- [x] Webhook retries",
+        `- [ ] Copy of parser\n  - blocked: x\n${marker}\n- [x] Webhook retries`,
+      );
+    const result = await importWorkItem(edited, view, project.writer, TEST_SOURCE);
+    expect(result.events).toEqual([]);
+    expect(result.warnings.map((warning) => warning.message)).toEqual([
+      "left out a task whose ID an earlier line already names",
+    ]);
+  });
+
+  it("does not let a file exported before markers carried what they saw change an item", async () => {
+    const { project, workItem, parser } = await billingProject();
+    const view = await project.view();
+    const file = exportWorkItem(view, workItem, FEATURE_WORK_TEMPLATE).text;
+    // As #11 exported it: IDs, but no `seen`, `named`, or section `fact`.
+    const old = file
+      .replace(/ seen=[0-9a-f]+/g, "")
+      .replace(/ named=[0-9a-f]+/g, "")
+      .replace(/<!-- commons:section fact=[0-9a-f]+ -->\n/g, "");
+    expect(await importWorkItem(old, view, project.writer, TEST_SOURCE)).toEqual({
+      workItem,
+      events: [],
+      warnings: [],
+    });
+    const edited = old
+      .replace("# Billing rewrite", "# Billing v2")
+      .replace("Stripe fees may rise.", "Stripe fees rose.")
+      .replace("- [ ] Parser speed", "- [x] Parser speed");
+    const result = await importWorkItem(edited, view, project.writer, TEST_SOURCE);
+    expect(result.events).toEqual([]);
+    expect(result.warnings.map((warning) => warning.message)).toEqual([
+      "the file does not say which version of the title it last saw (an older export); export it again, then edit",
+      "the file does not say which version of the section it last saw (an older export); export it again, then edit",
+      "the file does not say which version of the task's status it last saw (an older export); export it again, then edit",
+    ]);
+    expect(parser).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("writes no rename the graph would ignore: only the item's author or the creator renames", async () => {
+    const { project, workItem } = await billingProject();
+    const file = exportWorkItem(await project.view(), workItem, FEATURE_WORK_TEMPLATE).text;
+    const edited = file
+      .replace("# Billing rewrite", "# Billing v2")
+      .replace("- [ ] Parser speed", "- [ ] Parser, faster");
+    const bob = {
+      ...project.writer,
+      author: "bob",
+      clock: new HybridClock("bob", { wallClock: () => Date.UTC(2026, 11, 5) }),
+    };
+    for (let round = 0; round < 2; round++) {
+      const result = await importWorkItem(edited, await project.view(), bob, TEST_SOURCE);
+      expect(result.events, `round ${round}`).toEqual([]);
+      expect(result.warnings.map((warning) => warning.message)).toEqual([
+        "only the work item's author or the project's creator can rename it, so the title is left as it is",
+        "only the task's author or the project's creator can rename it, so the title is left as it is",
+      ]);
+    }
+    // The creator's own import renames both.
+    const own = await importWorkItem(edited, await project.view(), project.writer, TEST_SOURCE);
+    expect(own.events.map((event) => event.kind)).toEqual(["WorkItemRenamed", "TaskRenamed"]);
+  });
+
   it("never writes a retracted section's text again", async () => {
     const { project, workItem, risks } = await billingProject();
     const file = exportWorkItem(await project.view(), workItem, FEATURE_WORK_TEMPLATE).text;
@@ -660,6 +826,13 @@ const tricky = fc.constantFrom(
   "~~~~",
   "\\```",
   "<!-- commons:section fact=abc -->",
+  "  ## indented heading",
+  "   # indented title",
+  " ```",
+  "   ~~~",
+  "  \\## escaped and indented",
+  "```a`",
+  "    ## four spaces is code",
 );
 const line = fc.oneof(fc.string({ unit: "grapheme", maxLength: 20 }), tricky);
 const text = fc

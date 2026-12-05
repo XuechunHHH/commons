@@ -94,8 +94,10 @@ A second process can't open the store while another holds it, and the refusal ha
 | Write 100,000 events in the worker | 48.3 s, 2,071 events per second |
 | OPFS space used | 619 MB in 65 files (a catalog and 64 slot files) |
 | WebAssembly memory after writing 100,000 events | 2,566 MiB |
-| Reopen 100,000 events from OPFS in a fresh worker | 17.6 s |
-| WebAssembly memory after reopening | 2,243 MiB |
+| Reopen 100,000 events from OPFS in a fresh worker, after the writer's worker was terminated (as a crash or a closed tab leaves it) | 17.6 s (17.0 s in the Dec 4 rerun) |
+| Close the store cleanly (`free`) in its worker | 4.4 s |
+| Reopen after a clean close and a page reload | 17.7 s |
+| WebAssembly memory after reopening | 2,243 MiB (2,299 MiB after the clean reopen) |
 | `relate_bg.wasm` download | 7.3 MB |
 
 Can the WebAssembly build import an exported `.rl` file? No, not in 1.5.0:
@@ -128,7 +130,7 @@ The bench runs the model with `onnxruntime-web` and `@huggingface/tokenizers` di
 ## What this means for the design
 
 - **1,000,000 events per project doesn't fit in the browser, and is slow in Node.js.** WebAssembly memory reaches about 2.2 GiB at 100,000 events, and wasm32 can't address more than 4 GiB. In Node.js, writing 950,000 events in 1,000-event transactions took 20 minutes, the last 50,000 at 429 events per second, with a 7.6 GB file and 4 GiB of memory. At 100,000 events the growing cost was in commits, not statements. Whether bigger transactions or single interactive writes slow down the same way was not measured. Plan for 100,000 events per project as the supported size, show the size in the app, and archive or split older history before a project gets there.
-- **Opening a large project in the browser is slow.** Reopening 100,000 events from OPFS took 17.6 s. The app needs a loading state, and the sample project should stay small.
+- **Opening a large project in the browser is slow.** Reopening 100,000 events from OPFS took 17.6 s. A clean close and a page reload don't change it (17.7 s), so the cost is the reopen itself, not recovery from an unclean stop. The app needs a loading state, and the sample project should stay small.
 - **The browser can't import `.rl` files.** Export, import, snapshots, and moving between the browser and the daemon need a format both builds read. The measured option is a logical export (the graph as JSON) recreated with Cypher. The event log is the better candidate, because the graph is built from it anyway. The committed `data/billing-rewrite.rl` can be opened by the Node.js build and any Relate install, not by the web app.
 - **The `.rl` file is about 9 KB per event and 2.3 times a directory store.** Exports and snapshots should not copy the `.rl` file as it is.
 - **Writers must share one process.** Relate's single-writer lease means the daemon must own the store and agents must write through it, which the HLD already plans. In the browser, the worker that holds the OPFS store must be the only writer, which matches the Web Locks plan.

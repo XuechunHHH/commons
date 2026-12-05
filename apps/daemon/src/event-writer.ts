@@ -4,6 +4,7 @@
 // Projector. It belongs in core later, next to HybridClock.
 
 import {
+  type ApplyResult,
   EVENT_SCHEMA_VERSION,
   type Event,
   type EventBody,
@@ -22,6 +23,9 @@ export class EventRejectedError extends Error {
   override readonly name = "EventRejectedError";
 }
 
+/** Applies an event and sends it to the project's other devices: sync's write. */
+export type Publisher = (event: Event) => Promise<ApplyResult>;
+
 /** One event this device wrote, with its ID. */
 export type WrittenEvent = { event: Event; id: string };
 
@@ -31,6 +35,7 @@ export class EventWriter {
   readonly #author: string;
   readonly #clock: HybridClock;
   readonly #afterWrite: () => void;
+  readonly #publish: Publisher | undefined;
 
   private constructor(
     projector: Projector,
@@ -38,7 +43,9 @@ export class EventWriter {
     author: string,
     clock: HybridClock,
     afterWrite: () => void,
+    publish: Publisher | undefined,
   ) {
+    this.#publish = publish;
     this.#projector = projector;
     this.#project = project;
     this.#author = author;
@@ -57,6 +64,8 @@ export class EventWriter {
     author: string;
     wallClock?: () => number;
     afterWrite?: () => void;
+    /** Applies and publishes each event through sync, instead of applying it only here. */
+    publish?: Publisher;
   }): Promise<EventWriter> {
     const clock = new HybridClock(
       options.author,
@@ -75,6 +84,7 @@ export class EventWriter {
       options.author,
       clock,
       options.afterWrite ?? (() => undefined),
+      options.publish,
     );
   }
 
@@ -98,7 +108,9 @@ export class EventWriter {
       body,
     }) as EventOf<K>;
     const id = await eventId(event);
-    const [outcome] = (await this.#projector.apply(event)).outcomes;
+    const result =
+      this.#publish === undefined ? await this.#projector.apply(event) : await this.#publish(event);
+    const [outcome] = result.outcomes;
     // A new event is applied. Core may still refuse it, for example by its author rules.
     if (outcome === undefined || outcome.status === "rejected" || outcome.status === "skipped") {
       throw new EventRejectedError(

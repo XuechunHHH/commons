@@ -9,12 +9,14 @@
 //   <root>/<project>/active.json                the last activity time, for expiry
 //
 // Every name is checked against its ID pattern before it touches a path, so
-// no input can leave the project's folder. Manifests and the spent list are
-// written to a temporary file, flushed to disk, and renamed into place, so
-// they are durable when the promise resolves.
+// no input can leave the project's folder. Every file is written to a
+// temporary name and renamed into place, so a crash never leaves half a
+// file. Manifests, the spent list, and tombstones are also flushed to disk,
+// with their folder, so they are durable when the promise resolves; so is
+// the deletion of a spent invite's bundle.
 
 import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   EVENT_ID_PATTERN,
   type KeyRecord,
@@ -37,18 +39,25 @@ function checked(value: string, pattern: RegExp, what: string): string {
   return value;
 }
 
-async function isMissing(error: unknown): Promise<boolean> {
-  return (error as NodeJS.ErrnoException)?.code === "ENOENT";
+function isMissing(error: unknown): boolean {
+  return (error as { code?: unknown } | null)?.code === "ENOENT";
 }
 
+/** Reads a JSON file. A missing or unreadable file counts as missing, never as an error. */
 async function readJson(path: string): Promise<unknown | undefined> {
+  let text: string;
   try {
-    return JSON.parse(await readFile(path, "utf8"));
+    text = await readFile(path, "utf8");
   } catch (error) {
-    if (await isMissing(error)) {
+    if (isMissing(error)) {
       return undefined;
     }
     throw error;
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
   }
 }
 
@@ -56,16 +65,36 @@ async function list(dir: string): Promise<string[]> {
   try {
     return (await readdir(dir)).sort();
   } catch (error) {
-    if (await isMissing(error)) {
+    if (isMissing(error)) {
       return [];
     }
     throw error;
   }
 }
 
-/** Writes a file through a temporary name, flushed before the rename, so readers never see half of it. */
+/** The suffix of a file being written. `load` skips such files. */
+const TEMPORARY_SUFFIX = ".tmp";
+
+/** Flushes a folder, so a rename or a deletion in it survives a power loss. */
+async function syncFolder(dir: string): Promise<void> {
+  const handle = await open(dir, "r");
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Writes a file through a temporary name and renames it, so readers never see half of it. */
+async function writeAtomically(path: string, text: string): Promise<void> {
+  const temporary = `${path}${TEMPORARY_SUFFIX}`;
+  await writeFile(temporary, text, { mode: 0o600 });
+  await rename(temporary, path);
+}
+
+/** Like `writeAtomically`, and flushes the file and its folder before returning. */
 async function writeDurably(path: string, text: string): Promise<void> {
-  const temporary = `${path}.tmp`;
+  const temporary = `${path}${TEMPORARY_SUFFIX}`;
   const handle = await open(temporary, "w", 0o600);
   try {
     await handle.writeFile(text, "utf8");
@@ -74,6 +103,7 @@ async function writeDurably(path: string, text: string): Promise<void> {
     await handle.close();
   }
   await rename(temporary, path);
+  await syncFolder(dirname(path));
 }
 
 export class FolderProjectStorage implements ProjectStorage {
@@ -107,8 +137,10 @@ export class FolderProjectStorage implements ProjectStorage {
     let usage = 0;
     this.#authors.clear();
     for (const name of await list(this.#path("envelopes"))) {
-      const [eventId, author, extension] = name.split(".");
+      const parts = name.split(".");
+      const [eventId, author, extension] = parts;
       if (
+        parts.length === 3 &&
         extension === "json" &&
         eventId !== undefined &&
         author !== undefined &&
@@ -122,6 +154,9 @@ export class FolderProjectStorage implements ProjectStorage {
     }
     for (const sub of ["keyrecords", "bundles"]) {
       for (const name of await list(this.#path(sub))) {
+        if (name.endsWith(TEMPORARY_SUFFIX)) {
+          continue;
+        }
         usage += (await stat(this.#path(sub, name))).size;
       }
     }
@@ -165,9 +200,7 @@ export class FolderProjectStorage implements ProjectStorage {
   async putEnvelope(item: StoredRelayEnvelope): Promise<void> {
     const { eventId, author } = item.envelope;
     const dir = await this.#ensure("envelopes");
-    await writeFile(join(dir, this.#envelopeName(eventId, author)), JSON.stringify(item), {
-      mode: 0o600,
-    });
+    await writeAtomically(join(dir, this.#envelopeName(eventId, author)), JSON.stringify(item));
     this.#authors.set(eventId, author);
   }
 
@@ -179,7 +212,7 @@ export class FolderProjectStorage implements ProjectStorage {
   async putKeyRecord(envelopeHash: string, record: KeyRecord): Promise<void> {
     const dir = await this.#ensure("keyrecords");
     const name = `${checked(envelopeHash, HASH_ID_PATTERN, "envelope hash")}.json`;
-    await writeFile(join(dir, name), JSON.stringify(record), { mode: 0o600 });
+    await writeAtomically(join(dir, name), JSON.stringify(record));
   }
 
   async retract(eventId: string): Promise<void> {
@@ -190,6 +223,7 @@ export class FolderProjectStorage implements ProjectStorage {
       await rm(this.#path("keyrecords", `${checked(stored.hash, HASH_ID_PATTERN, "hash")}.json`), {
         force: true,
       });
+      await syncFolder(this.#path("keyrecords")).catch(() => undefined);
     }
   }
 
@@ -198,7 +232,7 @@ export class FolderProjectStorage implements ProjectStorage {
       await stat(this.#path("tombstones", checked(eventId, EVENT_ID_PATTERN, "event ID")));
       return true;
     } catch (error) {
-      if (await isMissing(error)) {
+      if (isMissing(error)) {
         return false;
       }
       throw error;
@@ -211,24 +245,40 @@ export class FolderProjectStorage implements ProjectStorage {
 
   async putBundle(id: string, bundle: unknown): Promise<void> {
     const dir = await this.#ensure("bundles");
-    await writeFile(
+    await writeAtomically(
       join(dir, `${checked(id, HASH_ID_PATTERN, "bundle ID")}.json`),
       JSON.stringify(bundle),
-      {
-        mode: 0o600,
-      },
     );
   }
 
+  /** Durable on return: a spent invite's bundle must never come back after a power loss. */
   async deleteBundle(id: string): Promise<void> {
-    await rm(this.#path("bundles", `${checked(id, HASH_ID_PATTERN, "bundle ID")}.json`), {
-      force: true,
-    });
+    const path = this.#path("bundles", `${checked(id, HASH_ID_PATTERN, "bundle ID")}.json`);
+    try {
+      await stat(path);
+    } catch (error) {
+      if (isMissing(error)) {
+        return;
+      }
+      throw error;
+    }
+    await rm(path, { force: true });
+    await syncFolder(this.#path("bundles"));
   }
 
   async touch(now: number): Promise<void> {
     await mkdir(this.#dir, { recursive: true, mode: 0o700 });
-    await writeFile(this.#path("active.json"), JSON.stringify({ at: now }), { mode: 0o600 });
+    await writeAtomically(this.#path("active.json"), JSON.stringify({ at: now }));
+  }
+
+  /**
+   * The project's last activity time, read from its one small file, so the
+   * expiry sweep does not open projects that are still active.
+   */
+  static async lastActive(root: string, project: string): Promise<number | undefined> {
+    const dir = join(root, checked(project, PROJECT_ID_PATTERN, "project ID"));
+    const active = (await readJson(join(dir, "active.json"))) as { at?: unknown } | undefined;
+    return typeof active?.at === "number" ? active.at : undefined;
   }
 
   async destroy(): Promise<void> {

@@ -14,14 +14,15 @@ import { AEAD_NONCE_BYTES } from "./envelope.js";
 import { generateProjectKey } from "./keys.js";
 import { CRYPTO_SIZES, cryptoPrimitives } from "./primitives.js";
 import { getSodium } from "./sodium.js";
-import { PROJECT_SUBKEY, projectSubkey } from "./subkeys.js";
+import { isProjectSubkey, PROJECT_SUBKEY, type ProjectSubkey, projectSubkey } from "./subkeys.js";
 
 const CONTEXT = { tag: "commons/test/v1", fields: ["a", 1] } as const;
 
 describe("cryptoPrimitives", () => {
-  it("seals and opens, bound to the tag, the fields, and the key", async () => {
+  it("seals and opens with a project subkey, bound to the tag, the fields, and the key", async () => {
     const crypto = await cryptoPrimitives();
-    const key = await generateProjectKey();
+    const projectKey = await generateProjectKey();
+    const key = await projectSubkey(projectKey, "snapshotFields");
     const sealed = crypto.seal(utf8("hello"), CONTEXT, key);
     expect(sealed.length).toBe(CRYPTO_SIZES.nonce + 5 + CRYPTO_SIZES.tag);
     expect(crypto.open(sealed, CONTEXT, key)).toEqual(utf8("hello"));
@@ -35,23 +36,52 @@ describe("cryptoPrimitives", () => {
     ]) {
       expect(() => crypto.open(sealed, context, key)).toThrow(CryptoVerifyError);
     }
-    expect(() => crypto.open(sealed, CONTEXT, new Uint8Array(32))).toThrow(CryptoVerifyError);
+    const other = await projectSubkey(projectKey, "snapshotIdList");
+    expect(() => crypto.open(sealed, CONTEXT, other)).toThrow(CryptoVerifyError);
     expect(() => crypto.open(sealed.subarray(0, 20), CONTEXT, key)).toThrow("too short");
-    expect(() => crypto.seal(utf8("x"), CONTEXT, new Uint8Array(16))).toThrow(CryptoFormatError);
   });
 
-  it("signs and verifies detached Ed25519, and refuses bad lengths without throwing", async () => {
+  it("refuses to seal or open with a raw project key or any bytes not from projectSubkey", async () => {
     const crypto = await cryptoPrimitives();
-    const ana = await newMember();
-    const signature = crypto.signDetached(utf8("m"), ana.keys.sign.secretKey);
-    expect(signature.length).toBe(CRYPTO_SIZES.signature);
-    expect(crypto.verifyDetached(signature, utf8("m"), ana.keys.sign.publicKey)).toBe(true);
-    expect(crypto.verifyDetached(signature, utf8("n"), ana.keys.sign.publicKey)).toBe(false);
-    expect(crypto.verifyDetached(signature.subarray(1), utf8("m"), ana.keys.sign.publicKey)).toBe(
+    const projectKey = await generateProjectKey();
+    const sealed = crypto.seal(
+      utf8("x"),
+      CONTEXT,
+      await projectSubkey(projectKey, "snapshotFields"),
+    );
+    for (const key of [projectKey, new Uint8Array(32), new Uint8Array(16)]) {
+      expect(() => crypto.seal(utf8("x"), CONTEXT, key as ProjectSubkey)).toThrow(
+        CryptoFormatError,
+      );
+      expect(() => crypto.open(sealed, CONTEXT, key as ProjectSubkey)).toThrow(CryptoFormatError);
+    }
+    expect(isProjectSubkey(projectKey)).toBe(false);
+    expect(isProjectSubkey(await projectSubkey(projectKey, "eventKeyWrap"), "eventKeyWrap")).toBe(
+      true,
+    );
+    expect(isProjectSubkey(await projectSubkey(projectKey, "eventKeyWrap"), "snapshotFields")).toBe(
       false,
     );
-    expect(crypto.verifyDetached(signature, utf8("m"), new Uint8Array(3))).toBe(false);
-    expect(() => crypto.signDetached(utf8("m"), new Uint8Array(32))).toThrow(CryptoFormatError);
+  });
+
+  it("signs a tagged digest, so a signature for one use never verifies for another", async () => {
+    const crypto = await cryptoPrimitives();
+    const ana = await newMember();
+    const signature = crypto.signTagged(CONTEXT, ana.keys.sign.secretKey);
+    expect(signature.length).toBe(CRYPTO_SIZES.signature);
+    const { publicKey } = ana.keys.sign;
+    expect(crypto.verifyTagged(signature, CONTEXT, publicKey)).toBe(true);
+    expect(crypto.verifyTagged(signature, { ...CONTEXT, tag: "commons/other/v1" }, publicKey)).toBe(
+      false,
+    );
+    expect(crypto.verifyTagged(signature, { ...CONTEXT, fields: ["a", 2] }, publicKey)).toBe(false);
+    // The signature is over the digest, never over the raw fields.
+    const sodium = await getSodium();
+    const encoded = encodeFields(CONTEXT.tag, CONTEXT.fields);
+    expect(sodium.crypto_sign_verify_detached(signature, encoded, publicKey)).toBe(false);
+    expect(crypto.verifyTagged(signature.subarray(1), CONTEXT, publicKey)).toBe(false);
+    expect(crypto.verifyTagged(signature, CONTEXT, new Uint8Array(3))).toBe(false);
+    expect(() => crypto.signTagged(CONTEXT, new Uint8Array(32))).toThrow(CryptoFormatError);
   });
 
   it("encodes base64url and refuses anything else", async () => {

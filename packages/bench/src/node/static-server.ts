@@ -2,7 +2,7 @@
 // on a port the OS picks, answers GET and HEAD only, and serves only files
 // under the folders it is given.
 
-import { createReadStream, statSync } from "node:fs";
+import { createReadStream, type Stats, statSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { extname, resolve, sep } from "node:path";
@@ -45,6 +45,20 @@ export function resolveMounted(mounts: Mounts, urlPath: string): string | undefi
   return undefined;
 }
 
+/**
+ * The file's stats, or undefined when it cannot be read: missing, a name
+ * too long for the file system (ENAMETOOLONG), a path through a file
+ * (ENOTDIR), or no permission. `statSync` throws for all but the first
+ * even with `throwIfNoEntry: false`, which used to crash the server.
+ */
+function statOrUndefined(file: string): Stats | undefined {
+  try {
+    return statSync(file, { throwIfNoEntry: false });
+  } catch {
+    return undefined;
+  }
+}
+
 export interface RunningServer {
   origin: string;
   close(): Promise<void>;
@@ -61,7 +75,7 @@ export async function startStaticServer(options: {
     }
     const urlPath = new URL(request.url ?? "/", "http://localhost").pathname;
     const file = urlPath === "/" ? options.index : resolveMounted(options.mounts, urlPath);
-    const stats = file === undefined ? undefined : statSync(file, { throwIfNoEntry: false });
+    const stats = file === undefined ? undefined : statOrUndefined(file);
     if (file === undefined || stats === undefined || !stats.isFile()) {
       response.writeHead(404).end();
       return;
@@ -75,7 +89,10 @@ export async function startStaticServer(options: {
       response.end();
       return;
     }
-    createReadStream(file).pipe(response);
+    const stream = createReadStream(file);
+    // A file that vanishes or cannot be read after the stat ends the response, not the process.
+    stream.on("error", () => response.destroy());
+    stream.pipe(response);
   });
   await new Promise<void>((done, fail) => {
     server.once("error", fail);

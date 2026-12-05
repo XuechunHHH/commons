@@ -40,7 +40,7 @@ describe.each(STORE_BUILDS)("Projector views on the $name build", ({ open }) => 
     const renamedTask = await makeEventWithId(
       "TaskRenamed",
       { task: task.id, title: "Webhook retries" },
-      { ms: TEST_EPOCH_MS + 1, author: "bob" },
+      { ms: TEST_EPOCH_MS + 1 },
     );
     await projector.apply([later.event, renamedTask.event]);
     await projector.apply([earlier.event, work.event, task.event]);
@@ -61,6 +61,47 @@ describe.each(STORE_BUILDS)("Projector views on the $name build", ({ open }) => 
     );
     await projector.apply(status.event);
     expect((await projector.tasks())[0]?.statusEvent).toBe(status.id);
+    expect(workItem?.openedTitle).toBe("Billing");
+  });
+
+  it("counts renames only by the item's author or the creator, and lets a rename be retracted", async () => {
+    const projector = await setup();
+    const task = await makeEventWithId("TaskCreated", { title: "Retries" }, { author: "bob" });
+    const byOutsider = await makeEventWithId(
+      "TaskRenamed",
+      { task: task.id, title: "Hijacked" },
+      { author: "mallory", ms: TEST_EPOCH_MS + 3 },
+    );
+    const byAuthor = await makeEventWithId(
+      "TaskRenamed",
+      { task: task.id, title: "Webhook retries" },
+      { author: "bob", ms: TEST_EPOCH_MS + 1 },
+    );
+    const byCreator = await makeEventWithId(
+      "TaskRenamed",
+      { task: task.id, title: "Webhook retries, done right" },
+      { ms: TEST_EPOCH_MS + 2 },
+    );
+    // The retraction arrives before the rename it takes back.
+    const retraction = makeEvent(
+      "Retracted",
+      { target: byCreator.id, targetKind: "TaskRenamed", reason: "typo" },
+      { ms: TEST_EPOCH_MS + 4 },
+    );
+    await projector.apply([retraction, byOutsider.event, task.event, byAuthor.event]);
+    await projector.apply(byCreator.event);
+    expect((await projector.tasks())[0]).toMatchObject({
+      title: "Webhook retries",
+      titleEvent: byAuthor.id,
+    });
+    await projector.apply(
+      makeEvent(
+        "Retracted",
+        { target: byAuthor.id, targetKind: "TaskRenamed", reason: "wrong" },
+        { author: "bob", ms: TEST_EPOCH_MS + 5 },
+      ),
+    );
+    expect((await projector.tasks())[0]).toMatchObject({ title: "Retries", titleEvent: task.id });
   });
 
   it("keeps the creator's latest template choice, and ignores anyone else's", async () => {
@@ -138,6 +179,42 @@ describe.each(STORE_BUILDS)("Projector views on the $name build", ({ open }) => 
     });
     expect(byId(legacy.id)).toMatchObject({ workItem: work.id, section: "Design" });
     expect(byId(plain.id)).toMatchObject({ workItem: null, section: null });
+  });
+
+  it("names only visible work items and tasks in a fact's links", async () => {
+    const projector = await setup();
+    const work = await makeEventWithId("WorkItemOpened", { title: "Invoices" });
+    const task = await makeEventWithId("TaskCreated", { title: "Parser" });
+    const fact = await makeEventWithId("FactAdded", {
+      text: "x",
+      sources: [SOURCE],
+      workItem: work.id,
+      section: "Design",
+      task: task.id,
+    });
+    // A link to a work item and a task whose own events never arrive.
+    const dangling = await makeEventWithId("FactAdded", {
+      text: "y",
+      sources: [SOURCE],
+      workItem: "d".repeat(64),
+      task: "e".repeat(64),
+    });
+    await projector.apply([work.event, task.event, fact.event, dangling.event]);
+    await projector.apply([
+      makeEvent(
+        "Retracted",
+        { target: work.id, targetKind: "WorkItemOpened", reason: "x" },
+        { ms: TEST_EPOCH_MS + 1 },
+      ),
+      makeEvent(
+        "Retracted",
+        { target: task.id, targetKind: "TaskCreated", reason: "x" },
+        { ms: TEST_EPOCH_MS + 2 },
+      ),
+    ]);
+    for (const view of await projector.facts()) {
+      expect(view, view.text).toMatchObject({ workItem: null, task: null });
+    }
   });
 
   it("lists members with their names, and the IDs retractions target", async () => {

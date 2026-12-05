@@ -9,11 +9,15 @@ import {
   concatBytes,
   encodeFields,
   fromBase64Url,
+  fromUtf8,
   HASH_BYTES,
+  jsonDepth,
+  MAX_JSON_DEPTH,
   toBase64Url,
 } from "./bytes.js";
 import { canonicalBytes } from "./canonical.js";
 import {
+  checkSigningKeyLengths,
   deviceIdOf,
   projectKeyId,
   SIGN_PUBLIC_KEY_BYTES,
@@ -154,8 +158,19 @@ export async function sealEnvelopeWith(
   checkLength(randomness.eventKey, SYMMETRIC_KEY_BYTES, "event key");
   checkLength(randomness.nonce, AEAD_NONCE_BYTES, "nonce");
   checkLength(randomness.keyNonce, AEAD_NONCE_BYTES, "key nonce");
+  checkSigningKeyLengths(input.signer);
   if (input.eventBytes.length > MAX_EVENT_BYTES) {
     throw new CryptoFormatError(`event is larger than ${MAX_EVENT_BYTES} bytes`);
+  }
+  // Every peer refuses to open JSON deeper than this, so never seal it.
+  let eventText: string;
+  try {
+    eventText = fromUtf8(input.eventBytes);
+  } catch {
+    throw new CryptoFormatError("event is not UTF-8");
+  }
+  if (jsonDepth(eventText) > MAX_JSON_DEPTH) {
+    throw new CryptoFormatError(`event nests deeper than ${MAX_JSON_DEPTH} levels`);
   }
   const keyId = await projectKeyId(input.project, input.epoch, input.projectKey);
   const device = await deviceIdOf(input.signer.publicKey);
