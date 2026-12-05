@@ -12,9 +12,16 @@ import {
   type SealedEnvelope,
   type SpentInvite,
 } from "@commons/core";
-import { bucketHash, bucketOf, MAX_ENVELOPE_LENGTH, sealForSync } from "@commons/core/sync";
+import {
+  bucketHash,
+  bucketOf,
+  CLOSE_CODES,
+  MAX_ENVELOPE_LENGTH,
+  sealForSync,
+  signHello,
+} from "@commons/core/sync";
 import { beforeEach, describe, expect, it } from "vitest";
-import { CLOSE_CODES, RelayProject } from "./project.js";
+import { RelayProject } from "./project.js";
 import { MemoryProjectStorage } from "./storage.js";
 import {
   factEvent,
@@ -86,7 +93,6 @@ describe("joining", () => {
     const first = await rawClient(relay);
     const second = await rawClient(relay);
     const nonce = first.of("challenge")[0]?.nonce as string;
-    const { signHello } = await import("@commons/core/sync");
     const signed = await signHello(team.project, nonce, team.devices[1].keys.sign);
     await second.send({
       type: "hello",

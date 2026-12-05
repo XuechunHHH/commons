@@ -42,7 +42,10 @@ export const CHALLENGE_BYTES = 32;
 
 const HELLO_SIG_TAG = "commons/relay-hello/v1";
 
-/** Why the relay refused something. Shown to the person, so each one is plain words. */
+/**
+ * Why the relay refused something. These are wire values: stable codes that
+ * never change meaning. Show the person `REJECT_MESSAGES[reason]` instead.
+ */
 export const REJECT_REASONS = [
   // From RelayGate (LLD-05).
   "malformed",
@@ -72,6 +75,67 @@ export const REJECT_REASONS = [
 ] as const;
 
 export type RejectReason = (typeof REJECT_REASONS)[number];
+
+/** What the app shows for each reject reason: what happened, and what to do. */
+export const REJECT_MESSAGES: Readonly<Record<RejectReason, string>> = {
+  malformed: "This change could not be read by the relay. It stays on this device.",
+  "another project": "This change belongs to another project.",
+  "signer is not in the manifest":
+    "This device is not a member of the project on the relay yet. Ask an admin to add it.",
+  "invite already used": "This invite was already used. Ask for a new one.",
+  "invite expired": "This invite has expired. Ask for a new one.",
+  "invite is for another epoch": "This invite is out of date. Ask for a new one.",
+  "signature does not verify": "This change's signature is not valid, so the relay refused it.",
+  "event already stored": "The relay already holds a different change with the same ID.",
+  "envelope too large":
+    "This change is larger than the relay's 64 KB limit. It stays on this device.",
+  "project storage full":
+    "This project has reached the relay's storage limit. New changes stay on your devices.",
+  "rate limited": "Too many messages at once. Commons will slow down and try again.",
+  "key record refused": "The relay could not check this change's key. Commons will try again.",
+  "not joined": "This device is still connecting. Commons will try again.",
+  "hello refused": "This device is not a member of this project on the relay anymore.",
+  "unknown project": "The relay does not know this project yet. Commons will send it.",
+  "manifest refused": "The relay refused a membership update.",
+  "manifest gap": "The relay is missing a membership update. Commons will send it.",
+  "bundle refused": "The relay refused this invite. Create a new one.",
+  "invite key may not do this": "An invite can only add its new member.",
+  "too many connections": "This project has too many devices connected. Try again later.",
+  "relay project limit reached":
+    "The relay holds as many projects as it allows. Try another relay.",
+  "relay busy": "The relay is busy. Commons will try again when it says to.",
+  "relay error": "The relay had an error. Commons will try again.",
+};
+
+/** The message the app shows for a reject reason. */
+export function rejectMessage(reason: RejectReason): string {
+  return REJECT_MESSAGES[reason];
+}
+
+/**
+ * Reasons that will not pass by trying again soon. The client reports them
+ * through `onReject` and stops resending until the next connection.
+ */
+export const STALLED_REJECTS: ReadonlySet<RejectReason> = new Set<RejectReason>([
+  "project storage full",
+  "relay project limit reached",
+]);
+
+/** WebSocket close codes the relay and the client use. 4000 to 4999 are free for applications. */
+export const CLOSE_CODES = {
+  normal: 1000,
+  policy: 1008,
+  tooBig: 1009,
+  error: 1011,
+  tryAgainLater: 1013,
+  /** This device's key left the project's manifest. */
+  removed: 4003,
+  /** This invite left the manifest or expired, usually because an admin let its device in. */
+  inviteClosed: 4004,
+  helloTimeout: 4008,
+  tooManyConnections: 4029,
+  expired: 4040,
+} as const;
 
 /**
  * Reasons that will not change if the device sends the same envelope again.

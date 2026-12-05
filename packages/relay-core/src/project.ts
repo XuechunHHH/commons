@@ -28,6 +28,8 @@ import {
 } from "@commons/core";
 import {
   BucketIndex,
+  bucketOf,
+  CLOSE_CODES,
   type ClientMessage,
   differingBuckets,
   encodeMessage,
@@ -44,18 +46,6 @@ import {
 } from "@commons/core/sync";
 import { DEFAULT_LIMITS, type RelayLimits, TokenBucket } from "./limits.js";
 import type { ProjectStorage } from "./storage.js";
-
-/** WebSocket close codes the relay uses. 4000 to 4999 are free for applications. */
-export const CLOSE_CODES = {
-  normal: 1000,
-  policy: 1008,
-  tooBig: 1009,
-  error: 1011,
-  removed: 4003,
-  helloTimeout: 4008,
-  tooManyConnections: 4029,
-  expired: 4040,
-} as const;
 
 /** How an adapter sends to and closes one connection. */
 export interface SessionTransport {
@@ -78,6 +68,8 @@ export class Session {
   /** Messages of this connection waiting in the project's queue. */
   queued = 0;
   readonly bucket: TokenBucket;
+  /** Envelopes the relay may still send this connection in answer to `want`. */
+  readonly served: TokenBucket;
 
   constructor(
     readonly transport: SessionTransport,
@@ -89,6 +81,7 @@ export class Session {
   ) {
     this.state = state;
     this.bucket = new TokenBucket(limits.connectionBurst, limits.connectionPerSecond, now);
+    this.served = new TokenBucket(limits.servedBurst, limits.servedPerSecond, now);
   }
 
   get joined(): boolean {
@@ -153,6 +146,8 @@ export class RelayProject {
   readonly #index = new BucketIndex();
   readonly #projectBucket: TokenBucket;
   #gate: RelayGate | undefined;
+  /** The verified manifest chain, first to last, kept so hello never reads storage. */
+  readonly #chain: RelayManifest[] = [];
   #usage = 0;
   #lastTouch: number | undefined;
   /** Whether storage holds an activity time yet. */
@@ -189,6 +184,9 @@ export class RelayProject {
     const snapshot = await storage.load();
     if (snapshot.manifests.length > 0) {
       relay.#gate = await RelayGate.resume(project, snapshot.manifests, snapshot.spentInvites);
+      for (const manifest of snapshot.manifests) {
+        relay.#chain.push(await parseManifest(manifest));
+      }
     }
     for (const { eventId, author } of snapshot.events) {
       relay.#index.add(author, eventId);
@@ -365,6 +363,16 @@ export class RelayProject {
     }
   }
 
+  /**
+   * Deletes closed invites' bundles now. Adapters call it from their expiry
+   * timers, so an idle project does not keep an expired invite's bundle.
+   */
+  cleanup(): Promise<void> {
+    const run = this.#queue.then(() => this.#deleteClosedBundles(this.#now()));
+    this.#queue = run.catch(() => undefined);
+    return run;
+  }
+
   /** Deletes everything stored for the project and closes its connections. */
   async expire(): Promise<void> {
     const run = this.#queue.then(async () => {
@@ -387,11 +395,16 @@ export class RelayProject {
     this.#options.onReject?.(reason);
     session.send({ type: "reject", eventId, reason });
     if (strike) {
-      session.strikes += 1;
-      if (session.strikes >= this.limits.maxStrikes) {
-        session.close(CLOSE_CODES.policy, "too many refused messages");
-        this.#sessions.delete(session);
-      }
+      this.#strike(session);
+    }
+  }
+
+  /** Counts a refused message, and closes the connection after too many. */
+  #strike(session: Session): void {
+    session.strikes += 1;
+    if (session.strikes >= this.limits.maxStrikes) {
+      session.close(CLOSE_CODES.policy, "too many refused messages");
+      this.#sessions.delete(session);
     }
   }
 
@@ -428,9 +441,9 @@ export class RelayProject {
       case "put":
         return this.#onPut(session, message, now);
       case "ids":
-        return this.#onIds(session, message.eventIds);
+        return this.#onIds(session, message.bucket, message.eventIds);
       case "want":
-        return this.#onWant(session, message.eventIds);
+        return this.#onWant(session, message.eventIds, now);
       case "invite.put":
         return this.#onInvitePut(session, message.bundle, now);
       case "retract":
@@ -447,6 +460,24 @@ export class RelayProject {
       this.#lastTouch = now;
       this.#touchStored = true;
       await this.#storage.touch(now);
+      await this.#deleteClosedBundles(now);
+    }
+  }
+
+  /**
+   * Deletes the bundles of invites that are spent or have expired, so an
+   * invite that simply runs out does not keep its bundle until the next
+   * manifest. Runs with each activity time, at most once an hour.
+   */
+  async #deleteClosedBundles(now: number): Promise<void> {
+    const gate = this.#gate;
+    if (gate === undefined) {
+      return;
+    }
+    for (const invite of gate.closedInvites(now)) {
+      if ((await this.#storage.getBundle(invite.bundle)) !== undefined) {
+        await this.#storage.deleteBundle(invite.bundle);
+      }
     }
   }
 
@@ -514,6 +545,7 @@ export class RelayProject {
         throw error;
       }
       this.#gate = created;
+      this.#chain.push(created.manifest);
       this.#usage += JSON.stringify(created.manifest).length;
       await this.#touch(now);
       return;
@@ -559,6 +591,7 @@ export class RelayProject {
     await this.#storage.appendManifest(manifest.version, manifest);
     this.#usage += length;
     await gate.update(manifest);
+    this.#chain.push(manifest);
     await this.#afterManifest(now);
     for (const other of this.#sessions) {
       if (other !== session && other.joined) {
@@ -575,7 +608,13 @@ export class RelayProject {
     }
     for (const session of [...this.#sessions]) {
       if (session.joined && !this.#mayStay(session, now)) {
-        session.close(CLOSE_CODES.removed, "removed from the manifest");
+        // An invite session closes because its invite closed, usually because
+        // an admin let the new device in: not a removal.
+        if (session.state.via === "invite") {
+          session.close(CLOSE_CODES.inviteClosed, "invite closed");
+        } else {
+          session.close(CLOSE_CODES.removed, "removed from the manifest");
+        }
         this.#sessions.delete(session);
       }
     }
@@ -620,7 +659,7 @@ export class RelayProject {
     session.transport.save?.(session.state);
     await this.#touch(now);
     const gate = this.#gate;
-    for (const manifest of await this.#chainAfter(hello.manifestVersion, gate)) {
+    for (const manifest of this.#chainAfter(hello.manifestVersion)) {
       session.send({ type: "manifest", signed: { ...manifest } });
     }
     const mine = await this.#index.hashes();
@@ -629,6 +668,8 @@ export class RelayProject {
     // want per bucket. Grant that once, so a large project never trips the
     // rate limit while a device catches up.
     session.bucket.credit(2 * buckets.length);
+    // And the envelopes it may ask for: every one in those buckets, once.
+    session.served.credit(buckets.reduce((sum, bucket) => sum + this.#index.ids(bucket).length, 0));
     session.send({ type: "need", buckets, via });
     for (const bucket of buckets) {
       const ids = this.#index.ids(bucket);
@@ -656,16 +697,9 @@ export class RelayProject {
     return invite !== undefined && !spent && now < invite.expiresAt ? "invite" : undefined;
   }
 
-  async #chainAfter(version: number, gate: RelayGate | undefined): Promise<RelayManifest[]> {
-    if (gate === undefined || version >= gate.manifest.version) {
-      return [];
-    }
-    const snapshot = await this.#storage.load();
-    const chain: RelayManifest[] = [];
-    for (const manifest of snapshot.manifests.slice(version)) {
-      chain.push(await parseManifest(manifest));
-    }
-    return chain;
+  /** The manifests after `version`, from the chain kept in memory: no storage read. */
+  #chainAfter(version: number): RelayManifest[] {
+    return this.#chain.slice(Math.max(0, version));
   }
 
   async #onPut(
@@ -689,7 +723,7 @@ export class RelayProject {
       for (const envelope of put.envelopes) {
         this.#reject(session, idOf(envelope), "rate limited", false);
       }
-      session.strikes += 1;
+      this.#strike(session);
       return;
     }
     const accepted: string[] = [];
@@ -874,10 +908,11 @@ export class RelayProject {
     return undefined;
   }
 
-  async #onIds(session: Session, eventIds: readonly string[]): Promise<void> {
+  /** Asks for the IDs of a bucket the relay lacks. Checks memory only, never storage. */
+  async #onIds(session: Session, bucket: string, eventIds: readonly string[]): Promise<void> {
     const missing: string[] = [];
     for (const id of eventIds) {
-      if ((await this.#storage.getEnvelope(id)) === undefined) {
+      if (bucketOf(authorOfBucket(bucket), id) === bucket && !this.#index.hasIn(bucket, id)) {
         missing.push(id);
       }
     }
@@ -886,7 +921,18 @@ export class RelayProject {
     }
   }
 
-  async #onWant(session: Session, eventIds: readonly string[]): Promise<void> {
+  /**
+   * Sends the envelopes asked for. Each costs one of the connection's
+   * served tokens, so one `want` of 5,000 IDs cannot make the relay read and
+   * send a whole project again and again. Past the limit the rest is
+   * refused, and the device asks again on its next connection.
+   */
+  async #onWant(session: Session, eventIds: readonly string[], now: number): Promise<void> {
+    const known = eventIds.filter((id) => this.#index.hasId(id));
+    if (known.length > 0 && !session.served.take(known.length, now)) {
+      this.#reject(session, null, "rate limited");
+      return;
+    }
     let envelopes: Record<string, unknown>[] = [];
     let keyRecords: Record<string, unknown>[] = [];
     let length = 0;
@@ -898,7 +944,7 @@ export class RelayProject {
       keyRecords = [];
       length = 0;
     };
-    for (const id of eventIds) {
+    for (const id of known) {
       const stored = await this.#storage.getEnvelope(id);
       if (stored === undefined) {
         continue;
@@ -998,4 +1044,9 @@ export class RelayProject {
 function idOf(value: Record<string, unknown>): string | null {
   const id = value.eventId;
   return typeof id === "string" && EVENT_ID_PATTERN.test(id) ? id : null;
+}
+
+/** The author part of a bucket name, `<author>.<hex digit>`. */
+function authorOfBucket(bucket: string): string {
+  return bucket.slice(0, bucket.lastIndexOf("."));
 }

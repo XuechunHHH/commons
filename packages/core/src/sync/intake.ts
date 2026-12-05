@@ -292,7 +292,7 @@ export class EventIntake {
       return { eventId: id, status: "held", reason: "no project key for this epoch" };
     }
     let event: Event | undefined;
-    let other: { author: string; project: string } | undefined;
+    let other: { author: string; project: string; hlc: string } | undefined;
     let via: SignerKind;
     let unknownSigner = false;
     try {
@@ -348,19 +348,20 @@ export class EventIntake {
     if (named?.author !== envelope.author || named?.project !== options.project) {
       return { eventId: id, status: "refused", reason: "event does not match its envelope" };
     }
-    if (event === undefined) {
-      // A newer version or kind: apply it anyway, so every peer keeps the same events.
-      return this.#apply(id, other);
-    }
-    if (!isSyncable(event)) {
+    if (event !== undefined && !isSyncable(event)) {
       return { eventId: id, status: "refused", reason: "private facts are never synced" };
     }
-    if (!isClockPlausible(event.hlc, this.#now())) {
+    // Every event, of a known kind or not, waits while its clock is too far ahead.
+    if (!isClockPlausible(named.hlc, this.#now())) {
       return {
         eventId: id,
         status: "held",
         reason: retry ? "clock still too far ahead" : "clock too far ahead",
       };
+    }
+    if (event === undefined) {
+      // A newer version or kind: apply it anyway, so every peer keeps the same events.
+      return this.#apply(id, other);
     }
     if (event.kind === "MemberAdded" && event.body.invite !== undefined && via !== "invite") {
       // Only an invite's own signature may name it, so no one can outrank a spend.

@@ -38,6 +38,10 @@ describe("startStaticServer", () => {
       expect((await fetch(`${server.origin}/`)).status).toBe(200);
       expect((await fetch(`${server.origin}/data/missing.json`)).status).toBe(404);
       expect((await fetch(`${server.origin}/data/a.json`, { method: "POST" })).status).toBe(405);
+      // A name longer than the file system allows, and a path through a file.
+      expect((await fetch(`${server.origin}/data/${"x".repeat(5_000)}`)).status).toBe(404);
+      expect((await fetch(`${server.origin}/data/a.json/inside`)).status).toBe(404);
+      expect((await fetch(`${server.origin}/data/a.json`)).status).toBe(200);
     } finally {
       await server.close();
     }

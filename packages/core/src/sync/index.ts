@@ -13,10 +13,12 @@ export {
 export {
   ACK_TIMES_KEPT,
   fetchInviteBundle,
+  HELD_RETRY_MS,
   INVITE_FETCH_TIMEOUT_MS,
   OUTBOX_RETRY_MS,
   RECONNECT_INITIAL_MS,
   RECONNECT_MAX_MS,
+  REFUSAL_TTL_MS,
   reconnectDelay,
   type SocketFactory,
   SyncClient,
@@ -49,6 +51,7 @@ export {
 } from "./membership.js";
 export {
   CHALLENGE_BYTES,
+  CLOSE_CODES,
   type ClientMessage,
   encodeMessage,
   type HelloMessage,
@@ -67,10 +70,13 @@ export {
   parseRelayMessage,
   projectFromPath,
   projectPath,
+  REJECT_MESSAGES,
   REJECT_REASONS,
   type RejectReason,
   type RelayMessage,
+  rejectMessage,
+  STALLED_REJECTS,
   signHello,
   verifyHello,
 } from "./protocol.js";
-export { MemorySyncStore, type StoredEnvelope, type SyncStore } from "./store.js";
+export { MemorySyncStore, type Refusal, type StoredEnvelope, type SyncStore } from "./store.js";
