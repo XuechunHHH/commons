@@ -1,7 +1,7 @@
 // L1 tests of the server-sent events reader.
 
 import { describe, expect, it } from "vitest";
-import { MAX_EVENT_BYTES, readServerEvents, StreamFormatError } from "./sse";
+import { MAX_EVENT_LENGTH, readServerEvents, StreamFormatError } from "./sse";
 
 function streamOf(chunks: string[]): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
@@ -54,8 +54,12 @@ describe("readServerEvents", () => {
     expect(events).toEqual([{ event: null, data: "café" }]);
   });
 
+  it("drops an event the stream ends in the middle of, as the spec says", async () => {
+    expect(await all(["data: one\n\n", "data: cut off"])).toEqual([{ event: null, data: "one" }]);
+  });
+
   it("refuses an event too long to keep", async () => {
-    await expect(all([`data: ${"x".repeat(MAX_EVENT_BYTES + 1)}\n\n`])).rejects.toThrow(
+    await expect(all([`data: ${"x".repeat(MAX_EVENT_LENGTH + 1)}\n\n`])).rejects.toThrow(
       StreamFormatError,
     );
   });

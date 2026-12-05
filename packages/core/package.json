@@ -29,6 +29,12 @@
       "import": "./dist/sync/index.js",
       "default": "./dist/sync/index.js"
     },
+    "./tools": {
+      "@commons/source": "./src/tools/index.ts",
+      "types": "./dist/tools/index.d.ts",
+      "import": "./dist/tools/index.js",
+      "default": "./dist/tools/index.js"
+    },
     "./work": {
       "@commons/source": "./src/work.ts",
       "types": "./dist/work.d.ts",

@@ -7,6 +7,12 @@
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 
+/** The fake key every assistant test uses. Not a real key. */
+export const FAKE_KEY = "sk-ant-fake-key-for-tests-0123456789";
+
+/** The session id the assistant tests start. */
+export const TEST_SESSION = "0b0c5a6e-4d0e-4a59-9a43-6b1f2c3d4e5f";
+
 /** One request the fake provider received. */
 export type RecordedRequest = {
   path: string;
@@ -89,6 +95,8 @@ export const anthropic = {
     text?: string;
     tools?: { id: string; name: string; input: unknown }[];
     stop?: string;
+    /** Ends the stream before `message_delta` and `message_stop`, as a dropped connection does. */
+    cut?: boolean;
   }): ScriptedReply {
     const events: { event?: string; data: unknown }[] = [
       { event: "message_start", data: { type: "message_start", message: { id: "msg_1" } } },
@@ -175,6 +183,9 @@ export const anthropic = {
       index++;
     }
     const stop = options.stop ?? ((options.tools ?? []).length > 0 ? "tool_use" : "end_turn");
+    if (options.cut === true) {
+      return { events };
+    }
     events.push(
       { event: "ping", data: { type: "ping" } },
       {
@@ -193,6 +204,10 @@ export const openai = {
     thought?: string;
     text?: string;
     tools?: { id: string; name: string; input: unknown }[];
+    /** Ends the stream before `response.completed`, as a dropped connection does. */
+    cut?: boolean;
+    /** Ends the response as incomplete, for this reason. */
+    incomplete?: string;
   }): ScriptedReply {
     const output: Record<string, unknown>[] = [];
     const events: { event?: string; data: unknown }[] = [
@@ -236,10 +251,27 @@ export const openai = {
       });
       output.push(item);
     }
-    events.push({
-      event: "response.completed",
-      data: { type: "response.completed", response: { status: "completed", output } },
-    });
+    if (options.cut === true) {
+      return { events };
+    }
+    events.push(
+      options.incomplete === undefined
+        ? {
+            event: "response.completed",
+            data: { type: "response.completed", response: { status: "completed", output } },
+          }
+        : {
+            event: "response.incomplete",
+            data: {
+              type: "response.incomplete",
+              response: {
+                status: "incomplete",
+                output,
+                incomplete_details: { reason: options.incomplete },
+              },
+            },
+          },
+    );
     return { events };
   },
 };
