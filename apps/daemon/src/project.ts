@@ -1,8 +1,7 @@
-// A project's local settings: its id, name, goal, and template. Core has no
-// event for a project's goal or template yet, so this device keeps them in
-// ~/.commons/projects/<id>.json until LLD-04 and LLD-08 share them.
+// A project's local settings: its id, name, goal, template, and sync
+// settings, in ~/.commons/projects/<id>.json. A device that joins by invite
+// gets the name, goal, template, and creator from the invite bundle.
 
-import { randomBytes } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import { MAX_NAME_LENGTH, MAX_TEXT_LENGTH, PROJECT_ID_PATTERN } from "@commons/core";
 import { z } from "zod";
@@ -14,9 +13,19 @@ const settingsSchema = z.strictObject({
   id: z.string().regex(PROJECT_ID_PATTERN),
   name: z.string().min(1).max(MAX_NAME_LENGTH),
   goal: z.string().max(MAX_TEXT_LENGTH),
-  /** The member id that created the project on this device. */
+  /** The member id that created the project. */
   creator: z.string(),
   template: z.unknown(),
+  /**
+   * Sync's settings: the relay, and which project keys this device holds,
+   * by epoch and key ID (the keys themselves are in keys.json).
+   */
+  sync: z
+    .strictObject({
+      relay: z.string().url().optional(),
+      keys: z.array(z.strictObject({ epoch: z.int().nonnegative(), keyId: z.string() })),
+    })
+    .optional(),
 });
 
 export type ProjectSettings = Omit<z.infer<typeof settingsSchema>, "template"> & {
@@ -26,19 +35,6 @@ export type ProjectSettings = Omit<z.infer<typeof settingsSchema>, "template"> &
 /** Thrown when a project cannot be found or its settings are invalid. */
 export class ProjectError extends Error {
   override readonly name = "ProjectError";
-}
-
-const PROJECT_ID_BYTES = 12;
-
-/** A random project id: 12 random bytes as base64url, 16 characters, never starting with `-`. */
-export function randomProjectId(): string {
-  // An id that starts with "-" reads as an option on the command line.
-  for (;;) {
-    const id = randomBytes(PROJECT_ID_BYTES).toString("base64url");
-    if (!id.startsWith("-")) {
-      return id;
-    }
-  }
 }
 
 /** Writes a new project's settings. */

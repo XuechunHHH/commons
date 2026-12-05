@@ -133,6 +133,8 @@ async function boot(): Promise<CommonsService> {
     ...(import.meta.env.VITE_COMMONS_RELAY_URL
       ? { defaultRelayUrl: String(import.meta.env.VITE_COMMONS_RELAY_URL) }
       : {}),
+    // The assistant calls only the provider origins in PROVIDER_INFO, which the CSP allows.
+    assistant: { fetch: (input, init) => fetch(input, init) },
   });
 }
 

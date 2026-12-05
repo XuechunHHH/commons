@@ -257,7 +257,11 @@ export class SyncHub {
         { me: this.#deps.member },
       );
       if (Number(rows[0]?.n ?? 0) === 0) {
-        await store.write("MemberAdded", await this.ownMemberAdded(record.id, myName));
+        // Core counts an invite spend only when the event names the invite key that signed it.
+        await store.write("MemberAdded", {
+          ...(await this.ownMemberAdded(record.id, myName)),
+          invite: await deviceIdOf(inviteKeys.publicKey),
+        });
       }
       this.#joinWritten.add(record.id);
     }

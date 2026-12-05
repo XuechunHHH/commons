@@ -291,7 +291,7 @@ describe("tools", () => {
 
   it("decide and handoff refuse secrets, and decide refuses unknown facts", async () => {
     expect(
-      (await call("decide", { choice: "Use key ghp_" + "a".repeat(36), reason: "r" })).text,
+      (await call("decide", { choice: `Use key ghp_${"a".repeat(36)}`, reason: "r" })).text,
     ).toBe(
       '"choice" looks like it contains a GitHub token. Commons never stores secrets: remove it and call again.',
     );
@@ -301,7 +301,7 @@ describe("tools", () => {
         await call("handoff", {
           task: task.id,
           done: "Rotated",
-          remaining: "Use sk_live_" + "c".repeat(24),
+          remaining: `Use sk_live_${"c".repeat(24)}`,
         })
       ).text,
     ).toBe(

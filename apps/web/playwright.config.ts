@@ -5,7 +5,8 @@ export const PREVIEW_PORT = 4180;
 
 /**
  * The local relay's port. L3 builds the site with this relay as its default
- * (VITE_COMMONS_RELAY_URL), so browser tests never reach the hosted relay.
+ * (VITE_COMMONS_RELAY_URL), and its invite links open the local preview
+ * (VITE_COMMONS_SITE_URL), so browser tests never reach the hosted relay or site.
  */
 export const RELAY_PORT = 8791;
 
@@ -36,7 +37,10 @@ export default defineConfig({
     {
       command: `npx vite build && npx vite preview --host 127.0.0.1 --port ${PREVIEW_PORT} --strictPort`,
       url: `http://127.0.0.1:${PREVIEW_PORT}`,
-      env: { VITE_COMMONS_RELAY_URL: `ws://127.0.0.1:${RELAY_PORT}` },
+      env: {
+        VITE_COMMONS_RELAY_URL: `ws://127.0.0.1:${RELAY_PORT}`,
+        VITE_COMMONS_SITE_URL: `http://127.0.0.1:${PREVIEW_PORT}`,
+      },
       reuseExistingServer: false,
       timeout: 120_000,
     },

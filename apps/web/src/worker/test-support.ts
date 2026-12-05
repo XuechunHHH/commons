@@ -11,6 +11,7 @@ import { memoryStorage } from "@commons/core/storage";
 import type { SocketFactory } from "@commons/core/sync";
 import { initSync, RelateDb } from "@relate/relate-wasm";
 import type { Notice } from "../shared/protocol";
+import type { AssistantDeps } from "./assistant/sessions";
 import { EMBEDDING_DIMENSIONS, type Embedder } from "./embedder";
 import { plainProjectFile } from "./projectFile";
 import { memoryRegistry, type RegistryStorage } from "./registry";
@@ -86,6 +87,7 @@ export async function startTestService(
     stores?: Map<string, GraphStore>;
     registry?: RegistryStorage;
     secrets?: InMemorySecretStore;
+    assistant?: AssistantDeps;
     eventWindow?: number;
     realTime?: boolean;
     /** A relay to sync through: `memoryLink(relay).factory` from relay-core's test support. */
@@ -152,6 +154,12 @@ export async function startTestService(
     summaries: noSummaries,
     // A port nothing listens on: a test that doesn't set a relay never reaches the hosted one.
     defaultRelayUrl: UNREACHABLE_RELAY,
+    // No test reaches a real provider: without a fake one, every call fails here.
+    assistant: options.assistant ?? {
+      fetch: async () => {
+        throw new TypeError("No provider in tests.");
+      },
+    },
     ...(options.eventWindow === undefined ? {} : { eventWindow: options.eventWindow }),
   };
   const service = await CommonsService.start(deps);

@@ -134,13 +134,30 @@ export interface InviteSpend {
  */
 export class InviteLedger {
   readonly #seen = new Map<string, Set<string>>();
+  readonly #epochs = new Map<string, number>();
 
-  /** Records an invite-signed event. Returns the invite's state after it. */
-  record(invite: string, eventId: string): InviteSpend {
+  /**
+   * Records an invite-signed event, and the epoch the invite was first spent
+   * in. Returns the invite's state after it.
+   */
+  record(invite: string, eventId: string, epoch?: number): InviteSpend {
     const ids = this.#seen.get(invite) ?? new Set<string>();
     ids.add(eventId);
     this.#seen.set(invite, ids);
+    if (epoch !== undefined && !this.#epochs.has(invite)) {
+      this.#epochs.set(invite, epoch);
+    }
     return this.spend(invite) as InviteSpend;
+  }
+
+  /**
+   * The epoch an invite this device saw spent was first spent in, or
+   * undefined. Membership refuses a spent invite, so the intake uses this
+   * to still take in another spend of the same invite, which may be the
+   * lower event ID that wins everywhere.
+   */
+  spentIn(invite: string): number | undefined {
+    return this.#epochs.get(invite);
   }
 
   spend(invite: string): InviteSpend | undefined {

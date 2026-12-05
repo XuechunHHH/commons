@@ -37,6 +37,8 @@ export type RegistryData = {
   relayUrl?: string | null;
   /** Whether the person paused sync for every project on this device. */
   syncPaused?: boolean;
+  /** The assistant's model, or null (or absent, in older registries) for the provider's default. */
+  assistantModel?: string | null;
   projects: ProjectRecord[];
 };
 

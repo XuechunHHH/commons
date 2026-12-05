@@ -30,13 +30,12 @@ import {
   BUILT_IN_TEMPLATES,
   DECISIONS_SECTION,
   readProjectView,
-  SECTION_ENTITY_PREFIX,
   sectionsOf,
   TASKS_SECTION,
   type Template,
   WEEK_MS,
-  WORK_ITEM_ENTITY_PREFIX,
 } from "@commons/core/work";
+import { MAX_PROMPT_LENGTH, MODEL_ID_PATTERN, modelOf, PROVIDER_INFO } from "../shared/assistant";
 import type {
   AssistantProvider,
   AssistantSettings,
@@ -63,6 +62,13 @@ import type {
 import { ASSISTANT_PROVIDERS } from "../shared/protocol";
 import { localDayBefore, localHourStart } from "../shared/time";
 import { askProject, embedMissing, VECTOR_INDEX_STATEMENTS } from "./ask";
+import {
+  ASSISTANT_AGENT,
+  type AssistantDeps,
+  AssistantSessions,
+  MAX_RUNNING_SESSIONS,
+  SESSION_ID_PATTERN,
+} from "./assistant/sessions";
 import { chainFromHead } from "./chain";
 import { changeLines } from "./changes";
 import type { Embedder } from "./embedder";
@@ -147,6 +153,8 @@ export type ServiceDeps = {
   now(): number;
   projectFile: ProjectFileFormat;
   summaries: SummarySource;
+  /** How the built-in assistant reaches its providers (LLD-09). */
+  assistant: AssistantDeps;
   /** The most events one project may hold. EVENT_WINDOW unless a test sets a smaller one. */
   eventWindow?: number;
 };
@@ -240,6 +248,7 @@ export class CommonsService {
   // Requests running now. Stores close only between requests.
   #inFlight = 0;
   #persistence: Persistence;
+  readonly #sessions: AssistantSessions;
   // Loads the model and embeds what has no embedding yet. Ask waits for it.
   #modelTask: Promise<void> = Promise.resolve();
   #model: { available: boolean; note: string | null } = {
@@ -270,6 +279,11 @@ export class CommonsService {
       device: keys,
       member: me.id,
     });
+    this.#sessions = new AssistantSessions(
+      deps.assistant,
+      (session, update) => deps.notify({ kind: "assistant", session, update }),
+      deps.now,
+    );
   }
 
   #relayUrl(): string {
@@ -453,7 +467,8 @@ export class CommonsService {
         await this.#write(store, "FactAdded", {
           text: section.text.trim(),
           sources: [{ kind: "other", ref: `${SECTION_SOURCE_PREFIX} ${this.me.name}` }],
-          about: [`${WORK_ITEM_ENTITY_PREFIX}${id}`, `${SECTION_ENTITY_PREFIX}${section.heading}`],
+          workItem: id,
+          section: section.heading,
           scope: "project",
         });
       }
@@ -598,22 +613,18 @@ export class CommonsService {
       return settings;
     },
     assistant: async () => this.#assistant(),
-    saveAssistant: async ({ provider, key }) => {
-      if (!(ASSISTANT_PROVIDERS as readonly string[]).includes(provider)) {
-        throw new ServiceError("invalid", "Pick a provider.");
-      }
-      const trimmed = requireText(key, "The key", MAX_API_KEY_LENGTH);
-      await this.#deps.secrets.put(ASSISTANT_KEY_SECRET, new TextEncoder().encode(trimmed));
-      this.#registry = { ...this.#registry, assistantProvider: provider as AssistantProvider };
-      await this.#saveRegistry();
-      return this.#assistant();
-    },
+    saveAssistant: async ({ provider, key, model }) => this.#saveAssistant(provider, key, model),
     clearAssistant: async () => {
+      // A running turn holds its own copy of the key, so removing the key stops it.
+      this.#sessions.cancelAll();
       await this.#deps.secrets.delete(ASSISTANT_KEY_SECRET);
       this.#registry = { ...this.#registry, assistantProvider: null };
       await this.#saveRegistry();
       return this.#assistant();
     },
+    assistantStart: async ({ project, session, prompt }) =>
+      this.#assistantStart(project, session, prompt),
+    assistantCancel: async ({ session }) => ({ cancelled: this.#sessions.cancel(session) }),
   };
 
   async #hello(): Promise<Hello> {
@@ -655,7 +666,91 @@ export class CommonsService {
 
   async #assistant(): Promise<AssistantSettings> {
     const key = await this.#deps.secrets.get(ASSISTANT_KEY_SECRET);
-    return { provider: this.#registry.assistantProvider, hasKey: key !== undefined };
+    key?.fill(0);
+    return {
+      provider: this.#registry.assistantProvider,
+      hasKey: key !== undefined,
+      model: this.#registry.assistantModel ?? null,
+    };
+  }
+
+  async #saveAssistant(
+    provider: AssistantProvider,
+    key: string,
+    model: string | null,
+  ): Promise<AssistantSettings> {
+    if (!(ASSISTANT_PROVIDERS as readonly string[]).includes(provider)) {
+      throw new ServiceError("invalid", "Pick a provider.");
+    }
+    const picked = typeof model === "string" ? model.trim() : "";
+    if (picked !== "" && !MODEL_ID_PATTERN.test(picked)) {
+      throw new ServiceError(
+        "invalid",
+        "A model id has letters, digits, dots, dashes, underscores, or colons, such as claude-sonnet-5-5.",
+      );
+    }
+    const trimmed = typeof key === "string" ? key.trim() : "";
+    if (trimmed === "") {
+      // Changing only the model keeps the saved key, but only for the provider it belongs to.
+      const saved = await this.#deps.secrets.get(ASSISTANT_KEY_SECRET);
+      saved?.fill(0);
+      if (saved === undefined || this.#registry.assistantProvider !== provider) {
+        throw new ServiceError("invalid", `Enter your ${PROVIDER_INFO[provider].label} API key.`);
+      }
+    } else {
+      const checked = requireText(trimmed, "The key", MAX_API_KEY_LENGTH);
+      const bytes = new TextEncoder().encode(checked);
+      await this.#deps.secrets.put(ASSISTANT_KEY_SECRET, bytes);
+      bytes.fill(0);
+    }
+    this.#registry = {
+      ...this.#registry,
+      assistantProvider: provider,
+      assistantModel: picked === "" ? null : picked,
+    };
+    await this.#saveRegistry();
+    return this.#assistant();
+  }
+
+  async #assistantStart(
+    project: string,
+    session: string,
+    prompt: string,
+  ): Promise<{ session: string }> {
+    if (typeof session !== "string" || !SESSION_ID_PATTERN.test(session)) {
+      throw new ServiceError("invalid", "A session id is a UUID.");
+    }
+    if (this.#sessions.running(session)) {
+      throw new ServiceError("conflict", "That session is already running.");
+    }
+    if (this.#sessions.size >= MAX_RUNNING_SESSIONS) {
+      throw new ServiceError(
+        "unavailable",
+        `The assistant runs at most ${MAX_RUNNING_SESSIONS} requests at once. Wait for one to finish.`,
+      );
+    }
+    const request = requireText(prompt, "A request", MAX_PROMPT_LENGTH);
+    const record = this.#record(project);
+    const store = await this.#project(project);
+    const provider = this.#registry.assistantProvider;
+    const bytes = await this.#deps.secrets.get(ASSISTANT_KEY_SECRET);
+    if (provider === null || bytes === undefined) {
+      bytes?.fill(0);
+      throw new ServiceError("unavailable", "Add an API key in Settings to use the assistant.");
+    }
+    const key = new TextDecoder().decode(bytes);
+    bytes.fill(0);
+    void this.#sessions.start({
+      session,
+      project: { id: record.id, name: record.name, goal: record.goal, store },
+      prompt: request,
+      provider,
+      model: modelOf(provider, this.#registry.assistantModel ?? null),
+      key,
+      me: this.#me.id,
+      write: (kind, body) => this.#write(store, kind, body, ASSISTANT_AGENT),
+    });
+    return { session };
   }
 
   async #saveRegistry(): Promise<void> {
@@ -753,6 +848,7 @@ export class CommonsService {
     store: ProjectStore,
     kind: K,
     body: EventBody<K>,
+    agent?: string,
   ): Promise<string> {
     const window = this.#deps.eventWindow ?? EVENT_WINDOW;
     if ((await store.counts()).events >= window) {
@@ -763,7 +859,7 @@ export class CommonsService {
     }
     let id: string;
     try {
-      id = await store.write(kind, body);
+      id = await store.write(kind, body, agent === undefined ? {} : { agent });
     } catch (error) {
       throw writeFailure(error);
     }
@@ -1064,7 +1160,7 @@ export class CommonsService {
   async #workItems(project: string, now: number): Promise<WorkItemDetail[]> {
     const store = await this.#project(project);
     const graph = await store.graph(now);
-    const view = await readProjectView(store.projector, store.store);
+    const view = await readProjectView(store.projector, this.#me.id);
     const decisionsBy = new Map<string, DecisionCard[]>();
     for (const [decision, workItem] of graph.decidedIn) {
       const card = graph.decisions.get(decision);
