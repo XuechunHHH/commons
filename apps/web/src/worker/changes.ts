@@ -10,8 +10,8 @@ import { claimView, type ProjectGraph, personOf } from "./project";
 /**
  * The lines for `events` whose clock time is in `[from, to)`, newest first.
  * Each event comes with its ID, because a line looks up what the event made.
- * Members, devices, keys, releases, retractions, and kinds this code doesn't
- * know make no line.
+ * Members, devices, keys, releases, retractions, template choices, and kinds
+ * this code doesn't know make no line.
  */
 export function changeLines(
   events: readonly { event: Event | UnknownEvent; id: string }[],
@@ -106,6 +106,25 @@ export function changeLines(
         }
         break;
       }
+      case "WorkItemRenamed":
+      case "TaskRenamed": {
+        const target = known.kind === "WorkItemRenamed" ? "workItem" : "task";
+        const item =
+          known.kind === "WorkItemRenamed"
+            ? graph.workItems.get(known.body.workItem)
+            : graph.tasks.get(known.body.task);
+        if (item !== undefined) {
+          lines.push({
+            kind: "renamed",
+            at,
+            target,
+            item: { id: item.id, title: item.title },
+            author: person(known.author),
+          });
+        }
+        break;
+      }
+      case "TemplateChosen":
       case "MemberAdded":
       case "DeviceAdded":
       case "DeviceRemoved":

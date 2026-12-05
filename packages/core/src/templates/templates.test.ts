@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
   BUILT_IN_TEMPLATES,
+  chosenTemplate,
   FEATURE_WORK_TEMPLATE,
   RESEARCH_TEMPLATE,
   SIMPLE_TEMPLATE,
+  templateChoice,
 } from "./builtin.js";
 import { templateFromLink, templateLink } from "./link.js";
 import {
+  cutWholeTokens,
   decidePermission,
   MAX_REQUEST_PATH_LENGTH,
   MAX_REQUEST_PATHS,
@@ -251,6 +254,112 @@ describe("the built-in templates", () => {
     ).toEqual({ answer: "ask", rule: null });
   });
 
+  it("reject every credential file and command the review named, and ask only for known false positives", () => {
+    const rules = FEATURE_WORK_TEMPLATE.rules;
+    const answer = (tool: string, request: { paths?: string[]; title?: string; input?: unknown }) =>
+      decidePermission(rules, { tool, ...request }).answer;
+    const rejectedFiles = [
+      "/repo/.env",
+      "/repo/.env.local",
+      "/repo/.env.production",
+      "/repo/.env.example.local",
+      "/home/a/.git-credentials",
+      "/repo/config/credentials.yml.enc",
+      "/repo/client_secret_123.apps.googleusercontent.com.json",
+      "/repo/client_secret.json",
+      "/home/a/.config/gcloud/application_default_credentials.json",
+      "/repo/gcp-credentials.json",
+      "/home/a/aws_credentials",
+      "/home/a/.aws/credentials",
+      "/repo/secret.txt",
+      "/repo/secret.yaml",
+      "/repo/secrets.json",
+      "/repo/src/secretStore.ts",
+      "/home/a/.kube/config",
+      "/home/a/.docker/config.json",
+      "/home/a/.ssh/id_ed25519",
+      "/repo/server.pem",
+    ];
+    for (const path of rejectedFiles) {
+      expect(answer("edit", { paths: [path] }), path).toBe("reject");
+      expect(answer("delete", { paths: [path] }), path).toBe("reject");
+    }
+    const askedFiles = [
+      "/repo/.env.example",
+      "/repo/.env.sample",
+      "/repo/test/credentials.test.ts",
+      "/repo/src/secret.spec.js",
+      "/repo/src/config.ts",
+    ];
+    for (const path of askedFiles) {
+      expect(answer("edit", { paths: [path], input: { newText: "process.env.PORT" } }), path).toBe(
+        "ask",
+      );
+    }
+    const rejectedCommands = [
+      "cat .env",
+      "cat ./.env",
+      "cat .env.example.local",
+      "cp .env.example .env",
+      "echo process.env; cat .env",
+      "cat credentials.json",
+      "cat secrets.json",
+      "cat ~/.git-credentials",
+      "cat config/credentials.yml.enc",
+      "cat ~/.config/gcloud/application_default_credentials.json",
+      "cat ~/.kube/config",
+      "cat ~/.docker/config.json",
+      "cat ~/.ssh/id_rsa",
+      "npm test -- credentials.test.ts",
+      "printenv",
+      "node -e 'console.log(process.env)'",
+      `node -e "require('dotenv').config();console.log(JSON.stringify(process.env))"`,
+      "node -p process.env",
+      "node -e 'const s = process.env.SECRET; console.log(s)'",
+      "python -c 'import os;print(dict(os.environ))'",
+      "python -c 'import os; print(os.environ)'",
+      "aws configure",
+      "gh auth token",
+    ];
+    for (const title of rejectedCommands) {
+      expect(answer("execute", { title }), title).toBe("reject");
+    }
+    const askedCommands = [
+      "grep -rn process.env src",
+      "rg process.env",
+      "cat .env.example",
+      "cp .env.sample .env.example",
+      "npm test",
+    ];
+    for (const title of askedCommands) {
+      expect(answer("execute", { title }), title).toBe("ask");
+    }
+  });
+
+  it("cut excepted text only as whole tokens", () => {
+    expect(cutWholeTokens("cat .env.example", ".env.example")).toBe("cat \n");
+    expect(cutWholeTokens("cat ./.env.example;", ".env.example")).toBe("cat ./\n;");
+    expect(cutWholeTokens("cat .env.example.local", ".env.example")).toBe("cat .env.example.local");
+    expect(cutWholeTokens("x=process.env.SECRET", "process.env")).toBe("x=process.env.SECRET");
+    expect(cutWholeTokens("grep process.env process.env", "process.env")).toBe("grep \n \n");
+  });
+
+  it("check that an except field has the field it narrows", () => {
+    const rule = (match: unknown) => ({
+      id: "team",
+      name: "Team",
+      version: 1,
+      workItemSections: ["Plan"],
+      rules: [{ id: "r", kind: "always-reject", match, reason: "no" }],
+    });
+    expect(() => parseTemplate(rule({ tools: ["edit"], exceptPaths: [".env.example"] }))).toThrow(
+      /exceptPaths needs paths/,
+    );
+    expect(() => parseTemplate(rule({ tools: ["execute"], exceptText: ["process.env"] }))).toThrow(
+      /exceptText needs text/,
+    );
+  });
+
   it("give agents their rules as text", () => {
     const text = rulesText(FEATURE_WORK_TEMPLATE);
     expect(text).toContain("- Every work item states its requirements, then its design");
@@ -258,6 +367,14 @@ describe("the built-in templates", () => {
       "- Never do this, a person does it: An agent stops before changing credential files",
     );
     expect(text).toContain("- Ask a person first: An agent asks a person before deleting files.");
+  });
+});
+
+describe("a project's template choice", () => {
+  it("names a built-in template by ID and version", () => {
+    expect(chosenTemplate(templateChoice(RESEARCH_TEMPLATE))).toBe(RESEARCH_TEMPLATE);
+    expect(chosenTemplate({ template: "research", version: 99 })).toBeUndefined();
+    expect(chosenTemplate(null)).toBeUndefined();
   });
 });
 

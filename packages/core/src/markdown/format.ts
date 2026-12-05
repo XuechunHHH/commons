@@ -1,14 +1,16 @@
 // The pieces of the markdown format that export and import share: line
-// escaping, the hidden markers that carry IDs, and text normalization.
+// escaping, code fences, the hidden markers that carry IDs, and text
+// normalization.
 //
 // A work item file looks like this:
 //
-//   <!-- commons:work-item id=<id> status=open -->
+//   <!-- commons:work-item id=<id> status=open named=<event> -->
 //   # Title
 //
 //   The goal.
 //
 //   ## Requirements
+//   <!-- commons:section fact=<id> -->
 //
 //   Section text.
 //
@@ -16,21 +18,32 @@
 //
 //   - [ ] A task
 //     - blocked: why
-//     <!-- commons:task id=<id> -->
+//     <!-- commons:task id=<id> seen=<event> named=<event> -->
 //
 //   ## Decisions
 //
 //   - The choice
-//     - by: ana
+//     - by: Ana
 //     - date: 2026-12-04
 //     - reason: why
 //     - replaces: an earlier choice
 //     <!-- commons:decision id=<id> supersedes=<id>,<id> -->
 //
-// Only `# ` and `## ` lines at the start of a line, and `<!-- commons:`
-// marker lines, give the file its structure. A text line that would look like
-// one of them is written with a backslash in front, which import removes.
-// Text inside a list item continues on lines indented by four spaces.
+// Only `# ` and `## ` lines at the start of a line, code fence lines, and
+// `<!-- commons:` marker lines give the file its structure. A text line that
+// would look like one of them is written with a backslash in front, which
+// import removes. Inside a code fence that closes, lines are kept exactly as
+// they are, so code never shows a backslash. Text inside a list item
+// continues on lines indented by four spaces.
+//
+// The markers carry what the file last saw: `named` is the event that set
+// the title, `seen` the one that set a task's status, and `fact` a section's
+// latest fact. Import changes an item only when the project still has what
+// the file saw, so an older file never undoes newer work.
+
+import { isWellFormedString } from "../canonical.js";
+import { DECISIONS_SECTION, TASKS_SECTION } from "../templates/template.js";
+import { sectionKey } from "../workitems/view.js";
 
 /** The marker that starts every hidden ID comment. */
 export const MARKER_PREFIX = "<!-- commons:";
@@ -47,12 +60,21 @@ export const ITEM_MARKER_INDENT = "  ";
 /** The longest markdown file `importWorkItem` reads, in UTF-16 code units. */
 export const MAX_MARKDOWN_LENGTH = 1_000_000;
 
+/** How many hex digits of a work item's ID its file name ends with. */
+export const FILE_ID_LENGTH = 8;
+
+/** The longest slug in a file name. */
+export const MAX_SLUG_LENGTH = 60;
+
 // A line that gives a file structure: `#` or `##` then a space, a tab, or
-// the end of the line, or a marker. With any number of backslashes in front,
-// so escaping can be undone exactly. A `\r` before the end counts as the end,
-// because import reads Windows line ends as plain ones.
-const NEEDS_ESCAPE = /^\\*(?:#{1,2}(?:[ \t]|\r?$)|<!-- commons:)/;
-const ESCAPED = /^\\+(?:#{1,2}(?:[ \t]|\r?$)|<!-- commons:)/;
+// the end of the line, a code fence, or a marker. With any number of
+// backslashes in front, so escaping can be undone exactly. A `\r` before the
+// end counts as the end, because import reads Windows line ends as plain ones.
+const NEEDS_ESCAPE = /^\\*(?:#{1,2}(?:[ \t]|\r?$)|`{3}|~{3}|<!-- commons:)/;
+const ESCAPED = /^\\+(?:#{1,2}(?:[ \t]|\r?$)|`{3}|~{3}|<!-- commons:)/;
+
+const FENCE_OPEN = /^(`{3,}|~{3,})/;
+const FENCE_CLOSE = /^(`{3,}|~{3,})[ \t]*$/;
 
 /** Whether a line is a `# ` heading. */
 export function isTitleLine(line: string): boolean {
@@ -64,6 +86,16 @@ export function isSectionLine(line: string): boolean {
   return /^##(?:[ \t]|$)/.test(line);
 }
 
+/** Whether a heading names the decisions list. */
+export function isDecisionsHeading(heading: string): boolean {
+  return sectionKey(heading) === sectionKey(DECISIONS_SECTION);
+}
+
+/** Whether a heading names the task checklist. */
+export function isTasksHeading(heading: string): boolean {
+  return sectionKey(heading) === sectionKey(TASKS_SECTION);
+}
+
 /** Escapes one line of free text so it never reads as structure. */
 export function escapeLine(line: string): string {
   return NEEDS_ESCAPE.test(line) ? `\\${line}` : line;
@@ -72,6 +104,48 @@ export function escapeLine(line: string): string {
 /** Undoes `escapeLine`. */
 export function unescapeLine(line: string): string {
   return ESCAPED.test(line) ? line.slice(1) : line;
+}
+
+/** The fence a line opens, as its run of backticks or tildes, or null. */
+export function fenceOpener(line: string): string | null {
+  return FENCE_OPEN.exec(line.replace(/\r$/, ""))?.[1] ?? null;
+}
+
+/** Whether a line closes the fence `opener` opened: the same character, at least as many. */
+export function closesFence(opener: string, line: string): boolean {
+  const run = FENCE_CLOSE.exec(line.replace(/\r$/, ""))?.[1];
+  return run !== undefined && run[0] === opener[0] && run.length >= opener.length;
+}
+
+/**
+ * Writes a block of free text, such as a section or the goal. A code fence
+ * that closes within the block is written as it is; every other line is
+ * escaped, an unclosed fence line included, so it cannot swallow the
+ * headings after it.
+ */
+export function blockLines(text: string): string[] {
+  const lines = text.split("\n");
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] as string;
+    const opener = fenceOpener(line);
+    if (opener !== null) {
+      let end = -1;
+      for (let j = i + 1; j < lines.length; j++) {
+        if (closesFence(opener, lines[j] as string)) {
+          end = j;
+          break;
+        }
+      }
+      if (end >= 0) {
+        out.push(...lines.slice(i, end + 1));
+        i = end;
+        continue;
+      }
+    }
+    out.push(escapeLine(line));
+  }
+  return out;
 }
 
 /**
@@ -86,13 +160,8 @@ export function normalizeText(text: string): string {
     .trimEnd();
 }
 
-/** Text on one line, with each run of whitespace as one space. */
-export function oneLine(text: string): string {
-  return text.replace(/\s+/g, " ").trim();
-}
-
 /** The kinds of marker. */
-export const MARKER_KINDS = ["work-item", "task", "decision"] as const;
+export const MARKER_KINDS = ["work-item", "section", "task", "decision"] as const;
 
 /** A marker kind. */
 export type MarkerKind = (typeof MARKER_KINDS)[number];
@@ -102,7 +171,7 @@ export type Marker = { kind: MarkerKind; attributes: Record<string, string> };
 
 const MARKER_LINE = /^(?: {2})?<!-- commons:([a-z-]+)((?: [a-z]+=[^\s]*)*) -->[ \t]*$/;
 
-/** Writes a marker comment. Attribute values must not contain whitespace. */
+/** Writes a marker comment. Attribute values must not contain whitespace; empty ones are left out. */
 export function formatMarker(kind: MarkerKind, attributes: Record<string, string>): string {
   const parts = Object.entries(attributes)
     .filter(([, value]) => value !== "")
@@ -137,8 +206,8 @@ export function itemLines(head: string, text: string): string[] {
 }
 
 /** A filename-safe slug of a title: lowercase letters and digits, joined by `-`. */
-export function slugOf(title: string, maxLength = 60): string {
-  return title
+export function slugOf(title: string, maxLength = MAX_SLUG_LENGTH): string {
+  const slug = title
     .normalize("NFKD")
     .replace(/\p{M}+/gu, "")
     .toLowerCase()
@@ -146,4 +215,6 @@ export function slugOf(title: string, maxLength = 60): string {
     .replace(/^-+|-+$/g, "")
     .slice(0, maxLength)
     .replace(/-+$/, "");
+  // Cutting may split a surrogate pair; drop the half that is left.
+  return isWellFormedString(slug) ? slug : slug.slice(0, -1).replace(/-+$/, "");
 }

@@ -190,11 +190,9 @@
             "ref": "Agreed with finance in the Nov 23 kickoff"
           }
         ],
-        "about": [
-          "workitem:c46f8a4c32d28e34e63e908c6540ee58845ead8170a4ffbbe686816cc9e173d2",
-          "section:Requirements"
-        ],
-        "scope": "project"
+        "scope": "project",
+        "workItem": "c46f8a4c32d28e34e63e908c6540ee58845ead8170a4ffbbe686816cc9e173d2",
+        "section": "Requirements"
       }
     },
     {
@@ -507,11 +505,9 @@
             "ref": "Written by Ana when the work item opened"
           }
         ],
-        "about": [
-          "workitem:24247ead39006e73e3eefb77124cd257430c156306e2ad38e9dbac91e79c780d",
-          "section:Requirements"
-        ],
-        "scope": "project"
+        "scope": "project",
+        "workItem": "24247ead39006e73e3eefb77124cd257430c156306e2ad38e9dbac91e79c780d",
+        "section": "Requirements"
       }
     },
     {

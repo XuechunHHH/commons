@@ -13,7 +13,11 @@ import {
   type TestMember,
   type TestProject,
 } from "../crypto/crypto.test-support.js";
+import { proveDeviceKeys } from "../crypto/device-proof.js";
+import { DeviceRegistry } from "../crypto/devices.js";
 import { sealEnvelope } from "../crypto/envelope.js";
+import { createInvite, openInviteBundle, parseInviteLink } from "../crypto/invite.js";
+import { deviceIdOf } from "../crypto/keys.js";
 import { createNextManifest } from "../crypto/manifest.js";
 import { type Event, eventId, parseEvent } from "../events.js";
 import { Projector } from "../projector.js";
@@ -196,6 +200,33 @@ describe("intake", () => {
     expect(await projector.facts()).toHaveLength(0);
   });
 
+  it("refuses a MemberAdded that names an invite its device signed instead", async () => {
+    const { other, project, projector, intake } = await setup();
+    const invite = (await newMember()).deviceId;
+    const event = parseEvent({
+      v: 1,
+      kind: "MemberAdded",
+      project: project.project,
+      author: other.memberId,
+      hlc: formatHlc({ ms: NOW, counter: 0, member: other.memberId }),
+      body: {
+        member: other.memberId,
+        name: "Bo",
+        device: await proveDeviceKeys(project.project, other.memberId, other.keys),
+        invite,
+      },
+    });
+    const sealed = await seal(project, other, event);
+    const [outcome] = await intake.receive([sealed]);
+    expect(outcome).toMatchObject({
+      status: "refused",
+      reason: "names an invite that did not sign it",
+    });
+    expect(
+      (await projector.members()).find((m) => m.id === other.memberId)?.name ?? null,
+    ).toBeNull();
+  });
+
   it("refuses an envelope whose signature or key record does not verify", async () => {
     const { admin, project, store, intake } = await setup();
     const event = fact(project.project, admin.memberId, { scope: "project" });
@@ -277,6 +308,101 @@ describe("membership rules for writes made off the relay", () => {
     const after = ledger.record("invite", ID_A);
     expect(after).toEqual({ invite: "invite", winner: ID_A, losers: [ID_B] });
     expect(ledger.isWinner("invite", ID_B)).toBe(false);
+  });
+
+  it("ends with the same members when two peers take two spends of one invite in opposite orders", async () => {
+    const admin = await newMember();
+    const project = await newProject(admin);
+    const created = await createInvite({
+      site: "https://commons.example",
+      project: project.project,
+      epoch: 0,
+      projectKey: project.keys.get(0) as Uint8Array,
+      members: [],
+      now: 0,
+    });
+    const next = await createNextManifest(
+      project.genesis,
+      {
+        admins: project.genesis.admins,
+        devices: project.genesis.devices,
+        invites: [created.manifestEntry],
+      },
+      admin.keys.sign,
+    );
+    const { project: linked, secret } = await parseInviteLink(created.link);
+    const { inviteKeys } = await openInviteBundle({
+      bundle: created.bundle,
+      secret,
+      project: linked,
+      now: 1,
+    });
+    const invite = await deviceIdOf(inviteKeys.publicKey);
+    // Two joiners who both used the link before either spend reached the other.
+    const spends: { event: Event; sealed: Awaited<ReturnType<typeof sealForSync>> }[] = [];
+    for (const name of ["Bo", "Cy"]) {
+      const joiner = await newMember();
+      const event = parseEvent({
+        v: 1,
+        kind: "MemberAdded",
+        project: project.project,
+        author: joiner.memberId,
+        hlc: formatHlc({ ms: NOW, counter: 0, member: joiner.memberId }),
+        body: {
+          member: joiner.memberId,
+          name,
+          device: await proveDeviceKeys(project.project, joiner.memberId, joiner.keys),
+          invite,
+        },
+      });
+      spends.push({
+        event,
+        sealed: await sealForSync(event, {
+          project: project.project,
+          epoch: 0,
+          projectKey: project.keys.get(0) as Uint8Array,
+          signer: inviteKeys,
+        }),
+      });
+    }
+    const [low, high] = [...spends].sort((a, b) =>
+      a.sealed.envelope.eventId < b.sealed.envelope.eventId ? -1 : 1,
+    ) as [(typeof spends)[number], (typeof spends)[number]];
+    const peer = async () => {
+      const registry = new DeviceRegistry();
+      registry.addDevice(admin.memberId, admin.deviceId, 0);
+      registry.addInvite(invite, 0);
+      const chain = await ManifestChain.fromChain(project.project, [project.genesis, next]);
+      const projector = await Projector.open(nodeMemoryStore(), {
+        project: project.project,
+        creator: admin.memberId,
+      });
+      const intake = new EventIntake({
+        project: project.project,
+        creator: admin.memberId,
+        sink: projector,
+        store: new MemorySyncStore(),
+        projectKeyFor: (epoch) => project.keys.get(epoch),
+        authorize: membershipAuthorizer(registry, chain),
+        now: () => NOW,
+      });
+      // As MembershipLog does once it admits the first spend it sees.
+      const take = async (spend: (typeof spends)[number]) => {
+        const outcomes = await intake.receive([spend.sealed]);
+        registry.spendInvite(invite);
+        return outcomes.map((outcome) => outcome.status);
+      };
+      return { projector, take };
+    };
+    const first = await peer();
+    expect(await first.take(high)).toEqual(["applied"]);
+    expect(await first.take(low)).toEqual(["applied"]);
+    const second = await peer();
+    expect(await second.take(low)).toEqual(["applied"]);
+    expect(await second.take(high)).toEqual(["stored"]);
+    expect(await second.projector.dump()).toBe(await first.projector.dump());
+    const named = (await first.projector.members()).filter((member) => member.name !== null);
+    expect(named.map((member) => member.name)).toEqual([(low.event.body as { name: string }).name]);
   });
 
   it("grows the verified chain only forward, so a relay cannot roll a device back", async () => {

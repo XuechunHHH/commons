@@ -28,12 +28,10 @@ import {
   BUILT_IN_TEMPLATES,
   DECISIONS_SECTION,
   readProjectView,
-  SECTION_ENTITY_PREFIX,
   sectionsOf,
   TASKS_SECTION,
   type Template,
   WEEK_MS,
-  WORK_ITEM_ENTITY_PREFIX,
 } from "@commons/core/work";
 import type {
   AssistantProvider,
@@ -394,7 +392,8 @@ export class CommonsService {
         await this.#write(store, "FactAdded", {
           text: section.text.trim(),
           sources: [{ kind: "other", ref: `${SECTION_SOURCE_PREFIX} ${this.me.name}` }],
-          about: [`${WORK_ITEM_ENTITY_PREFIX}${id}`, `${SECTION_ENTITY_PREFIX}${section.heading}`],
+          workItem: id,
+          section: section.heading,
           scope: "project",
         });
       }
@@ -928,7 +927,7 @@ export class CommonsService {
   async #workItems(project: string, now: number): Promise<WorkItemDetail[]> {
     const store = await this.#project(project);
     const graph = await store.graph(now);
-    const view = await readProjectView(store.projector, store.store);
+    const view = await readProjectView(store.projector, this.#me.id);
     const decisionsBy = new Map<string, DecisionCard[]>();
     for (const [decision, workItem] of graph.decidedIn) {
       const card = graph.decisions.get(decision);

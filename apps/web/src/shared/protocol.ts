@@ -130,6 +130,14 @@ export type ChangeItem =
       workItem: { id: string; title: string };
       change: "opened" | "closed";
       author: Person;
+    }
+  | {
+      /** A work item or task got a new title; `item.title` is the title it has now. */
+      kind: "renamed";
+      at: number;
+      target: "workItem" | "task";
+      item: { id: string; title: string };
+      author: Person;
     };
 
 /** The project brief. */
