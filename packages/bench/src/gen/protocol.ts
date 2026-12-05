@@ -12,6 +12,8 @@ export type WorkerRequest =
   | { step: "write"; store: string; seed: number; events: number }
   | { step: "reopen"; store: string; summary: ProjectSummary }
   | { step: "lockProbe"; store: string }
+  /** Frees every store this worker opened, as a clean shutdown would. */
+  | { step: "close" }
   | { step: "rlImport"; rlFile: string; exportFile: string; expected: GraphCounts }
   | { step: "embed"; model: string; revision: string };
 

@@ -3,8 +3,8 @@
 // they cross a worker boundary or a BroadcastChannel unchanged.
 
 import type { TaskStatus } from "@commons/core";
-import type { SessionUpdate } from "../app/agent/session";
 import type { AssistantProvider } from "./assistant";
+import type { SessionUpdate } from "./session";
 
 export { ASSISTANT_PROVIDERS, type AssistantProvider } from "./assistant";
 
@@ -418,6 +418,11 @@ export type Api = {
   };
   /** Stops a running assistant turn. */
   assistantCancel: { params: { session: string }; result: { cancelled: boolean } };
+  /** Answers a confirmation card the assistant showed in the live view. */
+  assistantRespond: {
+    params: { session: string; request: string; option: string };
+    result: { answered: boolean };
+  };
 };
 
 /** A method name. */
@@ -465,6 +470,7 @@ export const METHOD_KINDS = {
   clearAssistant: "write",
   assistantStart: "write",
   assistantCancel: "write",
+  assistantRespond: "write",
 } as const satisfies Record<Method, "read" | "write">;
 
 /**

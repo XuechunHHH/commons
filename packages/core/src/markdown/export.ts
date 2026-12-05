@@ -30,8 +30,9 @@ import {
 export type MarkdownFile = {
   /**
    * The file name, `<date>-<slug>-<id>.md`: the UTC date the work item was
-   * opened, its title's slug, and the start of its ID. It depends only on
-   * the work item, so it never changes when other work items appear.
+   * opened, the slug of the title it was opened with, and the start of its
+   * ID. It depends only on the work item's opening, so neither a rename nor
+   * another work item ever moves the file.
    */
   path: string;
   text: string;
@@ -108,7 +109,7 @@ export function exportWorkItem(view: ProjectView, id: string, template: Template
       lines.push("", ...body);
     }
   }
-  const slug = slugOf(workItem.title);
+  const slug = slugOf(workItem.openedTitle);
   const suffix = id.slice(0, FILE_ID_LENGTH);
   return {
     path: `${isoDate(workItem.opened)}-${slug === "" ? suffix : `${slug}-${suffix}`}.md`,

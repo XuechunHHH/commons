@@ -4,18 +4,31 @@ import { ASSISTANT_API_ORIGINS } from "./src/shared/assistant";
 import { DEFAULT_RELAY_URL } from "./src/shared/relay";
 import { licenses } from "./vite-licenses";
 
+/** The policy's directives, with `connect-src` given by the caller. */
+function policy(connect: string): string {
+  return [
+    "default-src 'self'",
+    "script-src 'self' 'wasm-unsafe-eval'",
+    "worker-src 'self'",
+    "style-src 'self'",
+    "img-src 'self' data: blob:",
+    "font-src 'self'",
+    `connect-src ${connect}`,
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+  ].join("; ");
+}
+
 /**
- * The Content Security Policy of the built site. Scripts, workers, styles,
- * the model, and fonts come only from the site itself.
+ * The Content Security Policy of the built site's pages. Scripts, workers,
+ * styles, the model, and fonts come only from the site itself.
  *
  * - `wasm-unsafe-eval` lets Relate and onnxruntime-web compile WebAssembly;
  *   it does not allow eval of JavaScript.
- * - `connect-src` adds the hosted relay (LLD-04); `ws://127.0.0.1:*` for the
- *   Commons daemon's local live view (LLD-03) and a relay run on this
- *   computer; and the built-in assistant's two provider APIs (LLD-09), which
- *   get only the visitor's own key and requests. A relay the person names in
- *   Settings elsewhere needs the site's policy to allow it, so self-hosters
- *   build with their relay here. No other origin can be fetched.
+ * - `connect-src` adds `ws://127.0.0.1:*`, the Commons daemon's local live
+ *   view (LLD-03), and nothing else. The page never calls the relay or a
+ *   model provider: the worker does (WORKER_CONTENT_SECURITY_POLICY).
  * - `frame-ancestors 'none'` keeps other sites from framing the app. It works
  *   only as an HTTP header, which the preview server and `_headers` send.
  *
@@ -23,18 +36,31 @@ import { licenses } from "./vite-licenses";
  * added at build time only, because the dev server injects an inline script
  * for hot reload.
  */
-export const CONTENT_SECURITY_POLICY = [
-  "default-src 'self'",
-  "script-src 'self' 'wasm-unsafe-eval'",
-  "worker-src 'self'",
-  "style-src 'self'",
-  "img-src 'self' data: blob:",
-  "font-src 'self'",
-  `connect-src 'self' ${DEFAULT_RELAY_URL} ws://127.0.0.1:* ${ASSISTANT_API_ORIGINS.join(" ")}`,
-  "object-src 'none'",
-  "base-uri 'none'",
-  "form-action 'none'",
-].join("; ");
+export const CONTENT_SECURITY_POLICY = policy("'self' ws://127.0.0.1:*");
+
+/**
+ * The relay the build syncs through by default: the hosted one, or the one
+ * `VITE_COMMONS_RELAY_URL` names (L3 and self-hosted builds), which the
+ * worker reads too.
+ */
+const RELAY_ORIGIN = process.env.VITE_COMMONS_RELAY_URL || DEFAULT_RELAY_URL;
+
+/**
+ * The policy of the worker's script. A dedicated worker takes its policy
+ * from its own script's response, not from the page, so only the worker may
+ * reach the relay (LLD-04), a relay on this computer (`ws://127.0.0.1:*`),
+ * and the built-in assistant's two provider APIs (LLD-09), which get only
+ * the visitor's own key and requests. Sync runs in the worker, so the page
+ * needs none of them. A relay the person names in Settings elsewhere needs a
+ * build with that relay here. On a host that can't set headers, the worker
+ * has no policy and its code calls only these origins.
+ */
+export const WORKER_CONTENT_SECURITY_POLICY = policy(
+  `'self' ${RELAY_ORIGIN} ws://127.0.0.1:* ${ASSISTANT_API_ORIGINS.join(" ")}`,
+);
+
+/** The path of the worker's script in the built site. */
+export const WORKER_SCRIPT_PATH = /^\/assets\/worker-[\w-]+\.js$/;
 
 /** The headers every response of the built site gets. */
 export const SECURITY_HEADERS: Record<string, string> = {
@@ -42,6 +68,13 @@ export const SECURITY_HEADERS: Record<string, string> = {
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
 };
+
+/** The headers of one path: the worker's script gets the worker's policy. */
+export function headersFor(path: string): Record<string, string> {
+  return WORKER_SCRIPT_PATH.test(path)
+    ? { ...SECURITY_HEADERS, "Content-Security-Policy": WORKER_CONTENT_SECURITY_POLICY }
+    : SECURITY_HEADERS;
+}
 
 function contentSecurityPolicy(): Plugin {
   return {
@@ -54,10 +87,36 @@ function contentSecurityPolicy(): Plugin {
         injectTo: "head-prepend",
       },
     ],
-    // `_headers`: the format static hosts such as Cloudflare Pages and Netlify read.
+    // `_headers`: the format static hosts such as Cloudflare Pages and Netlify
+    // read. `! Name` detaches the site-wide header before the worker's own.
     generateBundle() {
       const lines = Object.entries(SECURITY_HEADERS).map(([name, value]) => `  ${name}: ${value}`);
-      this.emitFile({ type: "asset", fileName: "_headers", source: `/*\n${lines.join("\n")}\n` });
+      const worker = [
+        "/assets/worker-*",
+        "  ! Content-Security-Policy",
+        `  Content-Security-Policy: ${WORKER_CONTENT_SECURITY_POLICY}`,
+      ];
+      this.emitFile({
+        type: "asset",
+        fileName: "_headers",
+        source: `/*\n${lines.join("\n")}\n${worker.join("\n")}\n`,
+      });
+    },
+  };
+}
+
+/** The preview server sends each path's headers, as the static host does. */
+function previewHeaders(): Plugin {
+  return {
+    name: "commons-preview-headers",
+    configurePreviewServer(server) {
+      server.middlewares.use((request, response, next) => {
+        const path = (request.url ?? "/").split("?")[0] ?? "/";
+        for (const [name, value] of Object.entries(headersFor(path))) {
+          response.setHeader(name, value);
+        }
+        next();
+      });
     },
   };
 }
@@ -68,10 +127,10 @@ const license = licenses();
 // WebAssembly packages are ES modules, and Relate and onnxruntime-web load
 // their own .wasm files, so Vite must not pre-bundle them.
 export default defineConfig({
-  plugins: [react(), contentSecurityPolicy(), license.collect(), license.emit],
+  plugins: [react(), contentSecurityPolicy(), previewHeaders(), license.collect(), license.emit],
   resolve: { conditions: ["@commons/source", ...defaultClientConditions] },
   server: { host: "127.0.0.1", port: 5173, fs: { allow: ["../.."] } },
-  preview: { host: "127.0.0.1", port: 4173, headers: SECURITY_HEADERS },
+  preview: { host: "127.0.0.1", port: 4173 },
   worker: { format: "es", plugins: () => [license.collect()] },
   optimizeDeps: { exclude: ["@relate/relate-wasm", "onnxruntime-web"] },
   build: { target: "es2022", sourcemap: true },

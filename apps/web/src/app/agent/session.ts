@@ -7,69 +7,29 @@
 // page. Until it exists, `SessionSource` has one implementation, a recorded
 // example that the screen labels as an example, which writes nothing.
 
-/** A plan step, as ACP's plan entries. */
-export type PlanEntry = {
-  content: string;
-  priority: "high" | "medium" | "low";
-  status: "pending" | "in_progress" | "completed";
-};
+import type {
+  MemoryAction,
+  PermissionOption,
+  PermissionRequest,
+  PlanEntry,
+  SessionUpdate,
+  ShareDigest,
+  StopReason,
+  ToolCall,
+} from "../../shared/session";
 
-/** A tool call's kind, as ACP's tool kinds. */
-export type ToolKind = "read" | "edit" | "search" | "execute" | "fetch" | "think" | "other";
-
-/** What a tool call shows inline. */
-export type ToolContent =
-  | { type: "diff"; path: string; oldText: string; newText: string }
-  | { type: "terminal"; command: string; output: string }
-  | { type: "text"; text: string };
-
-/** A tool call. */
-export type ToolCall = {
-  id: string;
-  title: string;
-  kind: ToolKind;
-  status: "pending" | "in_progress" | "completed" | "failed";
-  locations: { path: string; line?: number }[];
-  content: ToolContent[];
-};
-
-/** A call to one of Commons' own tools, linked into the project. */
-export type MemoryAction = {
-  id: string;
-  text: string;
-  link: { kind: "decision" | "task" | "fact"; title: string } | null;
-  /** What the action did, so the share digest can be checked against the rows. */
-  effect: "claimed" | "released" | "handedOff" | "learned" | "decided" | "finished";
-};
-
-/** An ACP permission option. */
-export type PermissionOption = {
-  id: string;
-  name: string;
-  kind: "allow_once" | "allow_always" | "reject_once" | "reject_always";
-};
-
-/** A question the agent asks before acting. */
-export type PermissionRequest = {
-  id: string;
-  title: string;
-  detail: string;
-  options: PermissionOption[];
-};
-
-/** What the agent offers to share when its turn ends. */
-export type ShareDigest = { learned: number; decided: number; finished: number };
-
-/** One update in the stream. */
-export type SessionUpdate =
-  | { kind: "plan"; entries: PlanEntry[] }
-  | { kind: "thought"; text: string }
-  | { kind: "message"; text: string }
-  | { kind: "tool_call"; call: ToolCall }
-  | { kind: "tool_call_update"; id: string; patch: Partial<Omit<ToolCall, "id">> }
-  | { kind: "memory"; action: MemoryAction }
-  | { kind: "permission"; request: PermissionRequest }
-  | { kind: "stop"; reason: "end_turn" | "cancelled"; digest: ShareDigest };
+export type {
+  MemoryAction,
+  PermissionOption,
+  PermissionRequest,
+  PlanEntry,
+  SessionUpdate,
+  ShareDigest,
+  StopReason,
+  ToolCall,
+  ToolContent,
+  ToolKind,
+} from "../../shared/session";
 
 /** One row of the timeline: a tool call, a memory action, or a permission card. */
 export type SessionItem =
@@ -83,7 +43,7 @@ export type SessionState = {
   thought: string;
   message: string;
   items: SessionItem[];
-  stop: { reason: "end_turn" | "cancelled"; digest: ShareDigest } | null;
+  stop: { reason: StopReason; digest: ShareDigest; error?: string } | null;
 };
 
 /** A session with nothing in it yet. */
@@ -123,7 +83,14 @@ export function reduceSession(state: SessionState, update: SessionUpdate): Sessi
         items: [...state.items, { kind: "permission", request: update.request, answer: null }],
       };
     case "stop":
-      return { ...state, stop: { reason: update.reason, digest: update.digest } };
+      return {
+        ...state,
+        stop: {
+          reason: update.reason,
+          digest: update.digest,
+          ...(update.error === undefined ? {} : { error: update.error }),
+        },
+      };
   }
 }
 
@@ -159,6 +126,8 @@ export type SessionSource = {
   start(onUpdate: (update: SessionUpdate) => void): () => void;
   respond(request: string, option: string): void;
   cancel(): void;
+  /** The permission answers already given, for a source the view shows again. */
+  answers?(): [request: string, option: string][];
 };
 
 type Scripted = { delayMs: number; update: SessionUpdate } | { waitFor: string };

@@ -163,6 +163,26 @@ try {
       await benchCall(page, "terminate", "reader");
     }
 
+    // A clean reopen: open the store, close it cleanly (free), reload the page
+    // as a person would, and reopen in a fresh worker. The reopen above follows
+    // a terminated worker, which is what a crash or a closed tab leaves.
+    let cleanReopen: StepOutcome | { status: "skipped" } = { status: "skipped" };
+    let cleanClose: StepOutcome | { status: "skipped" } = { status: "skipped" };
+    if (write.status === "ok") {
+      const summary = (write.result as { summary: ProjectSummary }).summary;
+      await benchCall(page, "start", "closer");
+      await step(page, "closer", { step: "reopen", store, summary });
+      cleanClose = await step(page, "closer", { step: "close" });
+      await benchCall(page, "terminate", "closer");
+      await page.reload();
+      await page.waitForFunction(
+        () => (globalThis as unknown as { benchReady?: boolean }).benchReady,
+      );
+      await benchCall(page, "start", "clean");
+      cleanReopen = await step(page, "clean", { step: "reopen", store, summary });
+      await benchCall(page, "terminate", "clean");
+    }
+
     const pageThread = await page.evaluate(() =>
       (
         globalThis as unknown as { bench: { pageThreadOpen(): Promise<unknown> } }
@@ -198,7 +218,14 @@ try {
       },
       events,
       seed,
-      opfs: { write, reopen, secondWorkerOpen: lock, pageThreadOpen: pageThread },
+      opfs: {
+        write,
+        reopen,
+        cleanClose,
+        cleanReopen,
+        secondWorkerOpen: lock,
+        pageThreadOpen: pageThread,
+      },
       rlImport: { sourceEvents: importEvents, ...rlImport },
       embedding: { license: EMBEDDING_MODEL_LICENSE, ...embedding },
     };

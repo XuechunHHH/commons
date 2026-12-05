@@ -102,6 +102,9 @@ import { DEFAULT_RELAY_URL, InviteError, SyncHub, type SyncPlace } from "./sync/
 /** One day, in milliseconds: 24 of snapshots' HOUR_MS. */
 export const DAY_MS = 24 * HOUR_MS;
 
+/** What an API key may hold: printable ASCII with no spaces, so it fits in a request header. */
+export const API_KEY_PATTERN = /^[\x21-\x7e]+$/;
+
 /** The secret the optional assistant's API key is stored under. */
 export const ASSISTANT_KEY_SECRET = "assistant-api-key";
 
@@ -164,8 +167,8 @@ export class ServiceError extends Error {
   override readonly name = "ServiceError";
   readonly code: ErrorCode;
 
-  constructor(code: ErrorCode, message: string) {
-    super(message);
+  constructor(code: ErrorCode, message: string, options?: ErrorOptions) {
+    super(message, options);
     this.code = code;
   }
 }
@@ -618,13 +621,16 @@ export class CommonsService {
       // A running turn holds its own copy of the key, so removing the key stops it.
       this.#sessions.cancelAll();
       await this.#deps.secrets.delete(ASSISTANT_KEY_SECRET);
-      this.#registry = { ...this.#registry, assistantProvider: null };
+      this.#registry = { ...this.#registry, assistantProvider: null, assistantModel: null };
       await this.#saveRegistry();
       return this.#assistant();
     },
     assistantStart: async ({ project, session, prompt }) =>
       this.#assistantStart(project, session, prompt),
     assistantCancel: async ({ session }) => ({ cancelled: this.#sessions.cancel(session) }),
+    assistantRespond: async ({ session, request, option }) => ({
+      answered: this.#sessions.respond(String(session), String(request), String(option)),
+    }),
   };
 
   async #hello(): Promise<Hello> {
@@ -699,6 +705,12 @@ export class CommonsService {
       }
     } else {
       const checked = requireText(trimmed, "The key", MAX_API_KEY_LENGTH);
+      if (!API_KEY_PATTERN.test(checked)) {
+        throw new ServiceError(
+          "invalid",
+          "An API key has only letters, digits, and punctuation, with no spaces. Copy it again from the provider.",
+        );
+      }
       const bytes = new TextEncoder().encode(checked);
       await this.#deps.secrets.put(ASSISTANT_KEY_SECRET, bytes);
       bytes.fill(0);
@@ -720,27 +732,37 @@ export class CommonsService {
     if (typeof session !== "string" || !SESSION_ID_PATTERN.test(session)) {
       throw new ServiceError("invalid", "A session id is a UUID.");
     }
-    if (this.#sessions.running(session)) {
-      throw new ServiceError("conflict", "That session is already running.");
-    }
-    if (this.#sessions.size >= MAX_RUNNING_SESSIONS) {
-      throw new ServiceError(
-        "unavailable",
-        `The assistant runs at most ${MAX_RUNNING_SESSIONS} requests at once. Wait for one to finish.`,
-      );
-    }
     const request = requireText(prompt, "A request", MAX_PROMPT_LENGTH);
     const record = this.#record(project);
-    const store = await this.#project(project);
-    const provider = this.#registry.assistantProvider;
-    const bytes = await this.#deps.secrets.get(ASSISTANT_KEY_SECRET);
-    if (provider === null || bytes === undefined) {
-      bytes?.fill(0);
-      throw new ServiceError("unavailable", "Add an API key in Settings to use the assistant.");
+    // The place is taken before anything awaits, so starts at once can't pass the limit together.
+    const reservation = this.#sessions.reserve(session);
+    if ("refused" in reservation) {
+      throw reservation.refused === "conflict"
+        ? new ServiceError("conflict", "That session is already running.")
+        : new ServiceError(
+            "unavailable",
+            `The assistant runs at most ${MAX_RUNNING_SESSIONS} requests at once. Wait for one to finish.`,
+          );
     }
-    const key = new TextDecoder().decode(bytes);
-    bytes.fill(0);
-    void this.#sessions.start({
+    let key: string;
+    let store: ProjectStore;
+    let provider: AssistantProvider;
+    try {
+      store = await this.#project(project);
+      const chosen = this.#registry.assistantProvider;
+      const bytes = await this.#deps.secrets.get(ASSISTANT_KEY_SECRET);
+      if (chosen === null || bytes === undefined) {
+        bytes?.fill(0);
+        throw new ServiceError("unavailable", "Add an API key in Settings to use the assistant.");
+      }
+      provider = chosen;
+      key = new TextDecoder().decode(bytes);
+      bytes.fill(0);
+    } catch (error) {
+      this.#sessions.release(reservation);
+      throw error;
+    }
+    void this.#sessions.start(reservation, {
       session,
       project: { id: record.id, name: record.name, goal: record.goal, store },
       prompt: request,
@@ -1515,7 +1537,8 @@ export const RECENT_DECISIONS = 5;
 export function writeFailure(error: unknown): ServiceError {
   const message = error instanceof Error ? error.message : String(error);
   if (error instanceof WriteError || error instanceof EventValidationError) {
-    return new ServiceError("invalid", message);
+    // The cause lets the assistant word the refusal by tool argument, as the daemon does.
+    return new ServiceError("invalid", message, { cause: error });
   }
   if (error instanceof GraphStoreError && message.includes("Outdated")) {
     return new ServiceError(

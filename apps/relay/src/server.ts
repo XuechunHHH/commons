@@ -12,6 +12,7 @@ import type { Duplex } from "node:stream";
 import { MAX_MESSAGE_LENGTH, projectFromPath } from "@commons/core/sync";
 import {
   CLOSE_CODES,
+  DEFAULT_LIMITS,
   MemoryProjectStorage,
   type ProjectStorage,
   type RelayLimits,
@@ -251,7 +252,15 @@ export async function startRelay(options: RelayServerOptions = {}): Promise<Runn
     const ids =
       options.dataDir === undefined ? [...memory.keys()] : await storedProjects(options.dataDir);
     let expired = 0;
+    const idleExpiryMs = options.limits?.idleExpiryMs ?? DEFAULT_LIMITS.idleExpiryMs;
     for (const id of ids) {
+      // A project still active by its activity file is skipped without being opened.
+      if (options.dataDir !== undefined && !loaded.has(id)) {
+        const at = await FolderProjectStorage.lastActive(options.dataDir, id);
+        if (at !== undefined && now() - at < idleExpiryMs) {
+          continue;
+        }
+      }
       const entry = acquire(id);
       try {
         const relay = await entry.relay;

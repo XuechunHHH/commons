@@ -1,19 +1,21 @@
 // A reader for server-sent events, the stream format both providers use.
 // It yields each event's name and its data lines joined, as the HTML spec's
-// event stream parsing does, and ignores comments and retry hints.
+// event stream parsing does, and ignores comments and retry hints. As the
+// spec says, an event the stream ends in the middle of is not dispatched:
+// only a blank line ends an event.
 
 /** One server-sent event. */
 export type ServerEvent = { event: string | null; data: string };
 
-/** The longest event the reader keeps, so a broken stream can't fill memory. */
-export const MAX_EVENT_BYTES = 4 * 1024 * 1024;
+/** The longest event, in characters, the reader keeps, so a broken stream can't fill memory. */
+export const MAX_EVENT_LENGTH = 4 * 1024 * 1024;
 
 /** Thrown when the stream breaks the format or an event is too long. */
 export class StreamFormatError extends Error {
   override readonly name = "StreamFormatError";
 }
 
-/** Reads `body` as server-sent events. */
+/** Reads `body` as server-sent events. Stopping early cancels the body. */
 export async function* readServerEvents(
   body: ReadableStream<Uint8Array>,
 ): AsyncGenerator<ServerEvent> {
@@ -23,12 +25,13 @@ export async function* readServerEvents(
   let event: string | null = null;
   let data: string[] = [];
   let size = 0;
+  let finished = false;
   try {
     for (;;) {
       const { value, done } = await reader.read();
       if (done) {
-        buffer += decoder.decode();
-        break;
+        finished = true;
+        return;
       }
       buffer += decoder.decode(value, { stream: true });
       for (;;) {
@@ -58,7 +61,7 @@ export async function* readServerEvents(
           text = text.slice(1);
         }
         size += text.length;
-        if (size > MAX_EVENT_BYTES) {
+        if (size > MAX_EVENT_LENGTH) {
           throw new StreamFormatError("An event in the stream is too long.");
         }
         if (field === "event") {
@@ -67,14 +70,15 @@ export async function* readServerEvents(
           data.push(text);
         }
       }
-      if (buffer.length > MAX_EVENT_BYTES) {
+      if (buffer.length > MAX_EVENT_LENGTH) {
         throw new StreamFormatError("A line in the stream is too long.");
       }
     }
-    if (data.length > 0) {
-      yield { event, data: data.join("\n") };
-    }
   } finally {
+    if (!finished) {
+      // The caller stopped early (an error event, a cancel): stop the download too.
+      await reader.cancel().catch(() => undefined);
+    }
     reader.releaseLock();
   }
 }

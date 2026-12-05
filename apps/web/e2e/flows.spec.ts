@@ -5,6 +5,8 @@
 
 import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
+import { RELAY_PORT } from "../playwright.config";
+import { DEFAULT_RELAY_URL } from "../src/shared/relay";
 import { HAS_MODEL, open, recordDecision, SAMPLE } from "./support";
 
 test("the sample project answers why we switched to Stripe, with sources", async ({ page }) => {
@@ -227,18 +229,22 @@ test("the recorded agent session runs to its share digest, with a permission car
   await expect(page.getByRole("button", { name: "Share with the project" })).toBeDisabled();
 });
 
-test("the site's policy is a header the worker gets too, so the worker can't reach other sites", async ({
+test("the page reaches only this computer, and the worker's own policy adds the relay", async ({
   page,
 }) => {
   const response = await page.goto("/");
   const policy = response?.headers()["content-security-policy"] ?? "";
   expect(policy).toContain("frame-ancestors 'none'");
-  expect(policy).toContain(
-    "connect-src 'self' wss://commons-relay.commons-memory.workers.dev ws://127.0.0.1:*",
-  );
+  expect(policy).toContain("connect-src 'self' ws://127.0.0.1:*;");
+  expect(policy).not.toContain(DEFAULT_RELAY_URL);
   await open(page, "#/");
   const worker = page.workers()[0];
   expect(worker).toBeDefined();
+  // The L3 build syncs through the local relay, so the worker's policy names it.
+  const script = await page.request.get(worker?.url() ?? "");
+  expect(script.headers()["content-security-policy"] ?? "").toContain(
+    `connect-src 'self' ws://127.0.0.1:${RELAY_PORT} ws://127.0.0.1:*`,
+  );
   // no-cors: without a CSP this resolves to an opaque response, so only the
   // policy can make it fail. A CORS fetch would fail even with no policy.
   const outcome = await worker?.evaluate(() =>

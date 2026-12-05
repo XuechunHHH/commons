@@ -18,6 +18,7 @@ import {
   type SealedEnvelope,
 } from "@commons/core";
 import {
+  CLOSE_CODES,
   type ClientMessage,
   encodeMessage,
   parseRelayMessage,
@@ -152,7 +153,7 @@ export function memoryLink(relay: RelayProject): {
         shut();
       },
     };
-    const shut = () => {
+    const shut = (code: number = CLOSE_CODES.normal) => {
       if (closed) {
         return;
       }
@@ -162,7 +163,7 @@ export function memoryLink(relay: RelayProject): {
       if (session !== undefined) {
         relay.disconnect(session);
       }
-      setTimeout(() => socket.onclose?.({}), 0);
+      setTimeout(() => socket.onclose?.({ code }), 0);
     };
     open.add(shut);
     setTimeout(async () => {
@@ -182,7 +183,7 @@ export function memoryLink(relay: RelayProject): {
             }, 0);
           }
         },
-        close: () => shut(),
+        close: (code) => shut(code),
       });
       if (session === undefined) {
         shut();
@@ -212,7 +213,12 @@ export interface RawClient {
   /** The messages of one type received so far. */
   of<T extends RelayMessage["type"]>(type: T): Extract<RelayMessage, { type: T }>[];
   /** Signs the challenge and sends `hello`. */
-  hello(signer: TestDevice, buckets?: Record<string, string>): Promise<void>;
+  /** `manifestVersion` defaults to the relay's own, as an up-to-date device would send. */
+  hello(
+    signer: TestDevice,
+    buckets?: Record<string, string>,
+    manifestVersion?: number,
+  ): Promise<void>;
 }
 
 export async function rawClient(relay: RelayProject): Promise<RawClient> {
@@ -238,7 +244,11 @@ export async function rawClient(relay: RelayProject): Promise<RawClient> {
       received.filter(
         (message): message is Extract<RelayMessage, { type: T }> => message.type === type,
       ),
-    hello: async (signer: TestDevice, buckets: Record<string, string> = {}) => {
+    hello: async (
+      signer: TestDevice,
+      buckets: Record<string, string> = {},
+      manifestVersion = relay.manifestVersion,
+    ) => {
       const challenge = received.find((message) => message.type === "challenge");
       if (challenge?.type !== "challenge") {
         throw new Error("no challenge");
@@ -248,7 +258,7 @@ export async function rawClient(relay: RelayProject): Promise<RawClient> {
         type: "hello",
         project: relay.project,
         device,
-        manifestVersion: relay.manifestVersion,
+        manifestVersion,
         buckets,
         sig,
       });

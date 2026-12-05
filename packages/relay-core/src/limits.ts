@@ -10,6 +10,9 @@ export interface RelayLimits {
   /** Messages one connection may send: a burst, then a steady rate per second. */
   readonly connectionBurst: number;
   readonly connectionPerSecond: number;
+  /** Envelopes the relay sends one connection in answer to `want`: a burst, then a rate. */
+  readonly servedBurst: number;
+  readonly servedPerSecond: number;
   /** Envelopes one project may accept, from all its connections together. */
   readonly projectBurst: number;
   readonly projectPerSecond: number;
@@ -40,6 +43,8 @@ export const DEFAULT_LIMITS: RelayLimits = {
   maxProjectBytes: 50 * 1024 * 1024,
   connectionBurst: 200,
   connectionPerSecond: 50,
+  servedBurst: 2_000,
+  servedPerSecond: 200,
   projectBurst: 2_000,
   projectPerSecond: 200,
   maxStrikes: 50,

@@ -10,7 +10,9 @@
 
 import { canonicalJson } from "../canonical.js";
 import {
+  ENVELOPE_VERSION,
   type Envelope,
+  KEY_RECORD_VERSION,
   type KeyRecord,
   parseEnvelope,
   parseKeyRecord,
@@ -25,7 +27,7 @@ import {
   type SnapshotStorage,
   tombstoneKey,
 } from "../storage/storage.js";
-import { SnapshotIntegrityError } from "./errors.js";
+import { checkSnapshotVersion, SnapshotIntegrityError } from "./errors.js";
 import { assertEventId as checkEventId } from "./merkle.js";
 
 const UTF8 = new TextEncoder();
@@ -137,10 +139,18 @@ export type StoredSealed = { envelope: Envelope; keyRecord: KeyRecord | undefine
 async function parseStored<T>(
   bytes: Uint8Array,
   what: string,
+  version: number,
   parse: (value: unknown) => Promise<T>,
 ): Promise<T> {
+  let value: unknown;
   try {
-    return await parse(JSON.parse(UTF8_STRICT.decode(bytes)));
+    value = JSON.parse(UTF8_STRICT.decode(bytes));
+  } catch {
+    throw new SnapshotIntegrityError(`${what} in storage is not valid`);
+  }
+  checkSnapshotVersion(value, version, `${what} in storage`);
+  try {
+    return await parse(value);
   } catch {
     throw new SnapshotIntegrityError(`${what} in storage is not valid`);
   }
@@ -162,14 +172,24 @@ export async function readSealed(
   if (envelopeBytes === undefined) {
     return undefined;
   }
-  const envelope = await parseStored(envelopeBytes, `the envelope of ${eventId}`, parseEnvelope);
+  const envelope = await parseStored(
+    envelopeBytes,
+    `the envelope of ${eventId}`,
+    ENVELOPE_VERSION,
+    parseEnvelope,
+  );
   const keyBytes = (await isTombstoned(storage, eventId))
     ? undefined
     : await storage.get(keyRecordKey(eventId));
   const keyRecord =
     keyBytes === undefined
       ? undefined
-      : await parseStored(keyBytes, `the key record of ${eventId}`, parseKeyRecord);
+      : await parseStored(
+          keyBytes,
+          `the key record of ${eventId}`,
+          KEY_RECORD_VERSION,
+          parseKeyRecord,
+        );
   if (envelope.eventId !== eventId || (keyRecord !== undefined && keyRecord.eventId !== eventId)) {
     throw new SnapshotIntegrityError(`the records stored for ${eventId} name another event`);
   }
