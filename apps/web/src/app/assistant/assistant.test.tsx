@@ -5,7 +5,7 @@
 
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { PROVIDER_INFO } from "../../shared/assistant";
 import type { Method, Notice, Params, AssistantSettings as Settings } from "../../shared/protocol";
 import { renderWith, serviceClient } from "../../test/render";
@@ -13,9 +13,12 @@ import { SAMPLE_ID } from "../../worker/sample";
 import { startTestService } from "../../worker/test-support";
 import type { SessionUpdate } from "../agent/session";
 import type { Client } from "../client";
-import { Agent } from "../screens/Agent";
+import { Agent, digestSentence } from "../screens/Agent";
 import { SHARE_NOTE } from "./AssistantPanel";
 import { AssistantSettings } from "./AssistantSettings";
+import { forgetAssistantSessions } from "./source";
+
+afterEach(forgetAssistantSessions);
 
 const SCRIPT: SessionUpdate[] = [
   {
@@ -48,8 +51,8 @@ const SCRIPT: SessionUpdate[] = [
   { kind: "stop", reason: "end_turn", digest: { learned: 0, decided: 1, finished: 0 } },
 ];
 
-/** A client with a saved key whose assistant replays SCRIPT as notices. */
-function liveClient(settings: Settings) {
+/** A client with a saved key whose assistant replays `script` as notices. */
+function liveClient(settings: Settings, script: SessionUpdate[] = SCRIPT) {
   const listeners = new Set<(notice: Notice) => void>();
   const calls: { method: Method; params: unknown }[] = [];
   const client: Client = {
@@ -61,7 +64,7 @@ function liveClient(settings: Settings) {
       if (method === "assistantStart") {
         const { session } = params as Params<"assistantStart">;
         setTimeout(() => {
-          for (const update of SCRIPT) {
+          for (const update of script) {
             for (const listener of listeners) {
               listener({ kind: "assistant", session, update });
             }
@@ -69,7 +72,7 @@ function liveClient(settings: Settings) {
         }, 0);
         return { session } as never;
       }
-      return { cancelled: true } as never;
+      return (method === "assistantRespond" ? { answered: true } : { cancelled: true }) as never;
     },
     onNotice: (listener) => {
       listeners.add(listener);
@@ -90,6 +93,8 @@ describe("The assistant on the agent screen", () => {
       expect(setup).toContain(info.defaultModel);
     }
     expect(setup).toContain("Settings, under Assistant");
+    expect(setup).toContain("one key works for every project in this browser");
+    expect(setup).toContain("including your private facts, go to that provider");
     const link = screen.getByRole("link", { name: "Add a key in Settings" });
     expect(link.getAttribute("href")).toBe(`#/p/${SAMPLE_ID}/settings`);
     expect(screen.queryByRole("button", { name: "Ask" })).toBeNull();
@@ -130,7 +135,7 @@ describe("The assistant's settings", () => {
     const key = screen.getByLabelText("Anthropic API key") as HTMLInputElement;
     expect(key.type).toBe("password");
     await userEvent.type(key, "sk-ant-component-test-key");
-    await userEvent.click(screen.getByRole("button", { name: "Save key" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(
       await screen.findByText("Your Anthropic key is saved, using claude-sonnet-5-5"),
     ).toBeTruthy();
@@ -142,5 +147,82 @@ describe("The assistant's settings", () => {
     await userEvent.click(screen.getByRole("button", { name: "Remove the key" }));
     expect(await screen.findByText("No key saved")).toBeTruthy();
     expect((await service.handle("assistant", {})).hasKey).toBe(false);
+  });
+});
+
+describe("A live session after the visitor leaves the tab", () => {
+  it("keeps running, and shows again with everything so far when they come back", async () => {
+    const { client, calls } = liveClient({ provider: "anthropic", hasKey: true, model: null });
+    const first = renderWith(client, <Agent project={SAMPLE_ID} />);
+    await userEvent.type(await screen.findByLabelText("Your request"), "What changed?");
+    await userEvent.click(screen.getByRole("button", { name: "Ask" }));
+    expect(await screen.findByText(SHARE_NOTE)).toBeTruthy();
+    first.unmount();
+    renderWith(client, <Agent project={SAMPLE_ID} />);
+    expect(await screen.findByText(SHARE_NOTE)).toBeTruthy();
+    expect(screen.getByText("Recorded the decision.")).toBeTruthy();
+    expect(calls.filter((call) => call.method === "assistantStart")).toHaveLength(1);
+    expect(calls.filter((call) => call.method === "assistantCancel")).toHaveLength(0);
+    expect(screen.getByRole("button", { name: "Play a recorded example" })).toBeTruthy();
+  });
+
+  it("shows a confirmation card, sends the answer, and offers Stop while it runs", async () => {
+    const card: SessionUpdate = {
+      kind: "permission",
+      request: {
+        id: "confirm-1",
+        title: "Record this fact for the whole project?",
+        detail: "Stripe retries for 3 days",
+        options: [
+          { id: "allow", name: "Allow", kind: "allow_once" },
+          { id: "reject", name: "Don't allow", kind: "reject_once" },
+        ],
+      },
+    };
+    const { client, calls } = liveClient({ provider: "openai", hasKey: true, model: null }, [card]);
+    renderWith(client, <Agent project={SAMPLE_ID} />);
+    await userEvent.type(await screen.findByLabelText("Your request"), "Share what you know");
+    await userEvent.click(screen.getByRole("button", { name: "Ask" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Allow" }));
+    expect(calls.find((call) => call.method === "assistantRespond")?.params).toMatchObject({
+      request: "confirm-1",
+      option: "allow",
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Stop" }));
+    expect(calls.some((call) => call.method === "assistantCancel")).toBe(true);
+  });
+});
+
+describe("The share digest", () => {
+  const digest = { learned: 1, decided: 2, finished: 0 };
+  it("says how each turn ended, and what stays in the project", () => {
+    expect(digestSentence({ reason: "end_turn" }, digest, true)).toBe(
+      "I learned 1 thing, made 2 decisions, finished 0 tasks. Share them with the project?",
+    );
+    expect(digestSentence({ reason: "cancelled" }, digest, false)).toBe(
+      "Stopped. I learned 1 thing, made 2 decisions, finished 0 tasks. That stays in this project.",
+    );
+    expect(
+      digestSentence({ reason: "cancelled" }, { learned: 0, decided: 0, finished: 0 }, false),
+    ).toBe("Stopped before it recorded anything.");
+    expect(digestSentence({ reason: "refusal" }, digest, false)).toMatch(
+      /^The provider declined this request\./,
+    );
+    expect(digestSentence({ reason: "max_turn_requests" }, digest, false)).toMatch(
+      /^Stopped at the step limit\./,
+    );
+    expect(
+      digestSentence({ reason: "error", error: "Anthropic: overloaded." }, digest, false),
+    ).toMatch(/^It stopped: Anthropic: overloaded\. I learned/);
+  });
+});
+
+describe("The assistant's settings errors", () => {
+  it("shows a refused key as an error on the field", async () => {
+    const { service } = await startTestService();
+    renderWith(serviceClient(service), <AssistantSettings />);
+    await userEvent.type(await screen.findByLabelText("Anthropic API key"), "sk-ant with spaces");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("with no spaces");
   });
 });

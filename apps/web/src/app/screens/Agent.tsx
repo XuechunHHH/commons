@@ -13,9 +13,12 @@ import {
   type SessionSource,
   type SessionState,
   type SessionUpdate,
+  type ShareDigest,
+  type StopReason,
   type ToolKind,
 } from "../agent/session";
 import { AssistantPanel, SHARE_NOTE } from "../assistant/AssistantPanel";
+import { latestAssistantSession } from "../assistant/source";
 import { count } from "../ui/format";
 import { Button, Note, Tag } from "../ui/ui";
 import styles from "./agent.module.css";
@@ -214,11 +217,9 @@ export function SessionView({
       {state.stop && digest ? (
         <section className={styles.digest} aria-labelledby="digest-title">
           <p id="digest-title" className={styles.digestText}>
-            {state.stop.reason === "cancelled"
-              ? "Stopped. Nothing new to share."
-              : `I learned ${count(digest.learned, "thing")}, made ${count(digest.decided, "decision")}, finished ${count(digest.finished, "task")}.${shareNote === undefined ? " Share them with the project?" : ""}`}
+            {digestSentence(state.stop, digest, shareNote === undefined)}
           </p>
-          {state.stop.reason === "end_turn" && shareNote !== undefined ? (
+          {shareNote !== undefined && digest.learned + digest.decided > 0 ? (
             <p className={screens.muted}>{shareNote}</p>
           ) : state.stop.reason === "end_turn" ? (
             <div className={styles.options}>
@@ -239,6 +240,34 @@ export function SessionView({
   );
 }
 
+const STOP_LEADS: Record<Exclude<StopReason, "end_turn" | "cancelled" | "error">, string> = {
+  max_tokens: "The response hit the provider's length limit.",
+  max_turn_requests: "Stopped at the step limit.",
+  refusal: "The provider declined this request.",
+};
+
+/** What the digest says, for each way a turn can end. */
+export function digestSentence(
+  stop: { reason: StopReason; error?: string },
+  digest: ShareDigest,
+  offerShare: boolean,
+): string {
+  const total = digest.learned + digest.decided + digest.finished;
+  const summary = `I learned ${count(digest.learned, "thing")}, made ${count(digest.decided, "decision")}, finished ${count(digest.finished, "task")}.`;
+  switch (stop.reason) {
+    case "end_turn":
+      return `${summary}${offerShare ? " Share them with the project?" : ""}`;
+    case "cancelled":
+      return total === 0
+        ? "Stopped before it recorded anything."
+        : `Stopped. ${summary} That stays in this project.`;
+    case "error":
+      return `It stopped: ${stop.error ?? "something went wrong"}${total === 0 ? "" : ` ${summary}`}`;
+    default:
+      return `${STOP_LEADS[stop.reason]} ${summary}`;
+  }
+}
+
 function useSession(source: SessionSource | null) {
   const [state, dispatch] = useReducer(
     (
@@ -257,7 +286,11 @@ function useSession(source: SessionSource | null) {
       return;
     }
     dispatch("reset");
-    return source.start((update) => dispatch({ update }));
+    const stop = source.start((update) => dispatch({ update }));
+    for (const [request, option] of source.answers?.() ?? []) {
+      dispatch({ answer: [request, option] });
+    }
+    return stop;
   }, [source]);
   return {
     state,
@@ -276,7 +309,10 @@ export function Agent({
   project?: string;
   makeExample?: () => SessionSource;
 }) {
-  const [source, setSource] = useState<SessionSource | null>(null);
+  // A turn still running, or finished, in this tab shows again when the person comes back.
+  const [source, setSource] = useState<SessionSource | null>(() =>
+    project === undefined ? null : latestAssistantSession(project),
+  );
   const { state, answer } = useSession(source);
   const running = source !== null && state.stop === null;
   return (
@@ -285,7 +321,8 @@ export function Agent({
         <h2>Watch an agent work</h2>
         <p className={screens.muted}>
           The live view is private to you, on your own devices. The project keeps only the facts,
-          decisions, tasks, claims, and handoffs you share, never thinking or transcripts.
+          decisions, tasks, claims, and handoffs an agent records, never thinking or transcripts.
+          The built-in assistant records straight into this project; other agents ask you first.
         </p>
       </section>
       {project === undefined ? null : (
@@ -310,9 +347,14 @@ export function Agent({
         <>
           <div className={styles.banner}>
             <span>{source.label}</span>
-            {!running && !source.live ? (
+            {running && source.live ? (
+              <Button size="small" onClick={() => source.cancel()}>
+                Stop
+              </Button>
+            ) : null}
+            {!running ? (
               <Button size="small" variant="quiet" onClick={() => setSource(makeExample())}>
-                Play again
+                {source.live ? "Play a recorded example" : "Play again"}
               </Button>
             ) : null}
           </div>

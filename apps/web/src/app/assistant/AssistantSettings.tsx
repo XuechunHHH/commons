@@ -23,7 +23,9 @@ export function AssistantSettings() {
   const [picked, setPicked] = useState<AssistantProvider | null>(null);
   const [model, setModel] = useState<string | null>(null);
   const [key, setKey] = useState("");
-  const [message, setMessage] = useState<string | null>(null);
+  // What the last save or removal did: a status line, or an error on the key field.
+  const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
   if (settings.state === "loading") {
     return <Skeleton lines={2} label="Loading the assistant settings" />;
   }
@@ -41,8 +43,11 @@ export function AssistantSettings() {
   const modelText = model ?? (saved.provider === provider ? (saved.model ?? "") : "");
   const modelValid = modelText.trim() === "" || MODEL_ID_PATTERN.test(modelText.trim());
   const canSave = modelValid && (key.trim() !== "" || sameProvider);
+  const failed = (error: unknown) =>
+    setMessage({ text: error instanceof Error ? error.message : String(error), error: true });
   const save = async (event: FormEvent) => {
     event.preventDefault();
+    setBusy(true);
     try {
       const next = await client.call("saveAssistant", {
         provider,
@@ -52,12 +57,15 @@ export function AssistantSettings() {
       setKey("");
       setModel(null);
       setPicked(null);
-      setMessage(
-        `Saved. The assistant uses ${PROVIDER_INFO[provider].label} ${modelOf(provider, next.model)}.`,
-      );
+      setMessage({
+        text: `Saved. The assistant uses ${PROVIDER_INFO[provider].label} ${modelOf(provider, next.model)}.`,
+        error: false,
+      });
       settings.reload();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error));
+      failed(error);
+    } finally {
+      setBusy(false);
     }
   };
   return (
@@ -69,13 +77,20 @@ export function AssistantSettings() {
         >
           <Button
             size="small"
+            disabled={busy}
             onClick={async () => {
+              setBusy(true);
               try {
                 await client.call("clearAssistant", {});
-                setMessage("Removed. The assistant is off until you add a key.");
+                setMessage({
+                  text: "Removed. The assistant is off until you add a key.",
+                  error: false,
+                });
                 settings.reload();
               } catch (error) {
-                setMessage(error instanceof Error ? error.message : String(error));
+                failed(error);
+              } finally {
+                setBusy(false);
               }
             }}
           >
@@ -135,11 +150,11 @@ export function AssistantSettings() {
           <Field
             label={`${info.label} API key`}
             hint={
-              message ??
-              (sameProvider
+              sameProvider
                 ? "Leave it empty to keep the saved key."
-                : `Sent only to ${info.origin}.`)
+                : `Sent only to ${info.origin}.`
             }
+            error={message?.error === true ? message.text : null}
           >
             {(props) => (
               <input
@@ -148,16 +163,20 @@ export function AssistantSettings() {
                 type="password"
                 value={key}
                 onChange={(event) => setKey(event.target.value)}
-                autoComplete="off"
+                // A key isn't a password to remember: this keeps browsers from offering to save it.
+                autoComplete="new-password"
                 spellCheck={false}
               />
             )}
           </Field>
         </div>
-        <Button type="submit" disabled={!canSave}>
-          Save key
+        <Button type="submit" className={styles.fieldAction} disabled={!canSave || busy}>
+          Save
         </Button>
       </div>
+      <p className={styles.status} role="status">
+        {message?.error === false ? message.text : null}
+      </p>
     </form>
   );
 }
