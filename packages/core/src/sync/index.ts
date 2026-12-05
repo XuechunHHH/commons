@@ -28,7 +28,6 @@ export {
   type SyncSocket,
   type SyncState,
   type SyncStatus,
-  WANT_BATCH,
 } from "./client.js";
 export {
   EventIntake,

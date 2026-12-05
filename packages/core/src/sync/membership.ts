@@ -108,11 +108,6 @@ export class ManifestChain {
     return true;
   }
 
-  /** Whether any verified manifest listed `key` as a device. */
-  listedEver(key: string): boolean {
-    return this.#chain.some((manifest) => manifest.devices.includes(key));
-  }
-
   /** The epoch rule: whether a manifest of `epoch` listed `key` as a device or invite key. */
   listedInEpoch(key: string, epoch: number): boolean {
     return this.#keysByEpoch.get(epoch)?.has(key) ?? false;

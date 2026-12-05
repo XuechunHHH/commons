@@ -39,8 +39,6 @@ export const RECONNECT_MAX_MS = 30_000;
 export const OUTBOX_RETRY_MS = 1_000;
 /** Writes the client keeps unacknowledged at once on a connection. */
 export const OUTBOX_WINDOW = 300;
-/** IDs per `want` when asking again after the relay dropped one. */
-export const WANT_BATCH = 200;
 /** How often held events are tried again while connected, in ms. */
 export const HELD_RETRY_MS = 30_000;
 /** How long a refused envelope is not asked for again, in ms. */
@@ -149,9 +147,6 @@ export class SyncClient {
   readonly #ackTimes: number[] = [];
   /** Callers waiting for the relay's answer about an invite bundle, by bundle ID. */
   readonly #inviteWaiters = new Map<string, ((bundle: Record<string, unknown> | null) => void)[]>();
-  /** Event IDs asked for with `want` and not received yet, on this connection. */
-  readonly #pendingWants = new Set<string>();
-  #resyncTimer: ReturnType<typeof setTimeout> | undefined;
   /** ms since the Unix epoch before which the relay asked not to be tried again. */
   #retryAfterUntil = 0;
   /** Retracts sent on the current connection and not yet answered. */
@@ -465,10 +460,7 @@ export class SyncClient {
   #stopConnectionTimers(): void {
     clearInterval(this.#heldTimer);
     this.#heldTimer = undefined;
-    clearTimeout(this.#resyncTimer);
-    this.#resyncTimer = undefined;
     this.#sentAt.clear();
-    this.#pendingWants.clear();
   }
 
   #disconnect(): void {
@@ -647,9 +639,6 @@ export class SyncClient {
         missing.push(id);
       }
     }
-    for (const id of missing) {
-      this.#pendingWants.add(id);
-    }
     if (missing.length > 0) {
       this.#send({ type: "want", eventIds: missing });
     }
@@ -678,11 +667,6 @@ export class SyncClient {
         typeof envelope.eventId === "string" ? records.get(envelope.eventId) : undefined;
       return keyRecord === undefined ? { envelope } : { envelope, keyRecord };
     });
-    for (const envelope of message.envelopes) {
-      if (typeof envelope.eventId === "string") {
-        this.#pendingWants.delete(envelope.eventId);
-      }
-    }
     const outcomes = await this.#options.intake.receive(incoming);
     for (const [index, outcome] of outcomes.entries()) {
       const envelope = message.envelopes[index];
@@ -772,46 +756,20 @@ export class SyncClient {
         return;
       }
       this.#options.onReject?.(null, reason);
-      if (this.#state === "live" && (reason === "relay busy" || reason === "rate limited")) {
-        // A live connection stays open: the relay dropped one message, so
-        // after the wait, ask again for what is still missing and resend the
-        // outbox. Reconnecting would only start the whole catch-up again.
-        this.#scheduleResync();
-        return;
-      }
       if (
         reason === "hello refused" ||
         reason === "too many connections" ||
         reason === "relay busy" ||
         reason === "rate limited"
       ) {
-        // Before joining, closing retries on a new connection after the backoff.
+        // The relay dropped a message, and does not say which: an `ids`, a
+        // `want`, a manifest, a retract. A joined connection cannot redo its
+        // catch-up, so close and start a fresh one on a new connection, after
+        // the relay's wait or the backoff, whichever is longer. The wait keeps
+        // this from becoming a tight loop.
         this.#socket?.close(CLOSE_CODES.normal, "refused");
       }
     }
-  }
-
-  /** After the relay's wait, asks again for missing envelopes and resends unacknowledged writes. */
-  #scheduleResync(): void {
-    if (this.#resyncTimer !== undefined) {
-      return;
-    }
-    const wait = Math.max(OUTBOX_RETRY_MS, this.#retryAfterUntil - this.#now());
-    this.#resyncTimer = setTimeout(() => {
-      this.#resyncTimer = undefined;
-      if (this.#state !== "live") {
-        return;
-      }
-      void this.#serial(async () => {
-        const pending = [...this.#pendingWants].slice(0, WANT_BATCH);
-        if (pending.length > 0) {
-          this.#send({ type: "want", eventIds: pending });
-        }
-        // Writes sent but not acknowledged go again.
-        this.#sentAt.clear();
-        await this.#flushOutbox();
-      });
-    }, wait);
   }
 
   /**

@@ -182,6 +182,96 @@ describe("sync client follow-ups", () => {
     sender.client.stop();
   });
 
+  it("sends a manifest again when the relay dropped it as busy, on a fresh connection", async () => {
+    const team = await newTeam();
+    let dropNext = false;
+    const relay = await RelayProject.open(team.project, new MemoryProjectStorage(), {
+      budget: {
+        takeMessage: () => {
+          if (dropNext) {
+            dropNext = false;
+            return 50;
+          }
+          return true;
+        },
+        takeEnvelopes: () => true,
+      },
+    });
+    const link = memoryLink(relay);
+    const ana = await syncDevice(team, team.devices[0], {
+      relayUrl: "ws://memory.invalid",
+      socket: link.factory,
+    });
+    const bo = await syncDevice(team, team.devices[1], {
+      relayUrl: "ws://memory.invalid",
+      socket: link.factory,
+    });
+    await live(ana);
+    await live(bo);
+    dropNext = true;
+    await ana.client.publishManifest(
+      await createNextManifest(
+        team.genesis,
+        {
+          admins: [team.devices[0].device],
+          devices: [team.devices[0].device, team.devices[1].device],
+          invites: [],
+        },
+        team.devices[0].keys.sign,
+      ),
+    );
+    await waitFor(() => relay.manifestVersion === 2, 5_000, "the dropped manifest sent again");
+    await waitFor(async () => (await bo.store.manifests()).length === 2, 5_000, "a peer has it");
+    ana.client.stop();
+    bo.client.stop();
+  });
+
+  it("catches a device up fully when the relay drops several messages as busy", async () => {
+    const team = await newTeam();
+    let count = 0;
+    let armed = false;
+    const relay = await RelayProject.open(team.project, new MemoryProjectStorage(), {
+      limits: { projectBurst: 10_000 },
+      budget: {
+        // Once armed, messages 5 to 11 are refused, in the middle of the catch-up.
+        takeMessage: () => {
+          if (!armed) {
+            return true;
+          }
+          count += 1;
+          return count >= 5 && count <= 11 ? 100 : true;
+        },
+        takeEnvelopes: () => true,
+      },
+    });
+    const writer = await rawClient(relay);
+    await writer.send({ type: "manifest", signed: { ...team.genesis } });
+    await writer.hello(team.devices[0]);
+    for (let batch = 0; batch < 15; batch += 1) {
+      const sealed = [];
+      for (let i = 0; i < 100; i += 1) {
+        sealed.push(
+          await sealFor(team, team.devices[0], factEvent(team, team.devices[0], `e${batch}-${i}`)),
+        );
+      }
+      await writer.send({
+        type: "put",
+        envelopes: sealed.map((item) => ({ ...item.envelope })),
+        keyRecords: sealed.map((item) => ({ ...item.keyRecord })),
+      });
+    }
+    expect(relay.eventCount).toBe(1_500);
+    armed = true;
+    const link = memoryLink(relay);
+    const fresh = await syncDevice(team, team.devices[1], {
+      relayUrl: "ws://memory.invalid",
+      socket: link.factory,
+    });
+    await fresh.client.start();
+    await waitFor(() => fresh.arrivals.size === 1_500, 20_000, "every event");
+    fresh.client.stop();
+  });
+
   it("tells a device removed while offline that it was removed, when it comes back", async () => {
     const { team, device } = await setup();
     let removed = 0;

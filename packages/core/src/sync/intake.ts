@@ -180,15 +180,14 @@ export class EventIntake {
     return this.#ledger;
   }
 
-  /** Whether membership has heard of `device`: registered to a member, or listed by a verified manifest. */
+  /**
+   * Whether membership has registered `device` to a member. A device that a
+   * manifest lists but no `DeviceAdded` has registered yet, such as a
+   * member's second device whose event arrived first, is not known yet: its
+   * writes are held until the `DeviceAdded` applies.
+   */
   #knowsDevice(device: string): boolean {
-    const membership = this.#options.membership;
-    if (membership === undefined) {
-      return false;
-    }
-    return (
-      membership.log.registry.memberOf(device) !== undefined || membership.chain.listedEver(device)
-    );
+    return this.#options.membership?.log.registry.memberOf(device) !== undefined;
   }
 
   /** Applies a local event and stores its envelope. The caller then queues it in the outbox. */
