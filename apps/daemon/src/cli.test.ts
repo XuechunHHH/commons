@@ -213,6 +213,14 @@ describe("commons CLI", () => {
     expect(badSite.stderr).toContain("--site must be an https:// origin");
   }, 30_000);
 
+  it("share works with no relay: the writes wait in the outbox", async () => {
+    const project = await connect();
+    const shared = await cli(["share", `--project=${project}`]);
+    expect(shared.code, shared.stderr).toBe(0);
+    expect(shared.stdout).toContain("Shared 0 items.");
+    expect(shared.stdout).toContain("Not everything reached the relay yet.");
+  }, 45_000);
+
   it("explains an adapter that cannot start", async () => {
     await connect();
     const missingBinary = await cli([

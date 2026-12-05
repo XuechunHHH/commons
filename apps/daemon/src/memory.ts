@@ -27,16 +27,20 @@ import {
   type TASK_STATUSES,
   visibleNode,
 } from "@commons/core";
+import {
+  argumentName,
+  DEFAULT_ROW_LIMIT,
+  describeEvent,
+  findSecret,
+  nameOf,
+  parseTime,
+  parseUntil,
+  showDate,
+  showTime,
+  TimeArgumentError,
+} from "@commons/core/tools";
 import { EventRejectedError, type EventWriter, type WrittenEvent } from "./event-writer.js";
 import type { ProjectSettings } from "./project.js";
-import { findSecret } from "./secrets.js";
-import { parseTime, parseUntil, showDate, showTime, TimeArgumentError } from "./time.js";
-
-/** The default number of rows a read returns. */
-export const DEFAULT_ROW_LIMIT = 20;
-
-/** The most rows a read returns. */
-export const MAX_ROW_LIMIT = 100;
 
 /** Thrown for a call that cannot be done. The message says how to fix it. */
 export class ToolError extends Error {
@@ -48,7 +52,8 @@ export type Rows<T> = { rows: T[]; truncated: boolean };
 
 /**
  * An agent's place in the arrival log: how many arrivals it has been
- * briefed on, and when (ms since the Unix epoch).
+ * briefed on, and the clock time (ms) of the last event it was briefed on.
+ * Not when the agent ran: Commons records no activity times (tenet 4).
  */
 export type BriefCursor = { position: number; at: number };
 
@@ -103,6 +108,7 @@ export class ProjectMemory {
   readonly #cursors: BriefCursors;
   readonly #now: () => number;
   readonly #listeners = new Set<WriteListener>();
+  #arriving: Promise<unknown> = Promise.resolve();
 
   constructor(options: {
     store: GraphStore;
@@ -336,11 +342,12 @@ export class ProjectMemory {
     const saved = this.#cursors.get(agent);
     const cursor = typeof saved === "string" ? await this.#fromClockCursor(saved) : saved;
     const position = cursor?.position ?? 0;
-    const page = await this.#eventsByIds(
-      this.#cursors.arrivals().slice(position, position + limit + 1),
-    );
-    const truncated = page.length > limit;
-    const events = page.slice(0, limit);
+    const arrivals = this.#cursors.arrivals();
+    // The cursor moves by arrivals walked, not events found, so a line that
+    // names no event (torn by a crash) is passed over once, not repeated.
+    const walked = arrivals.slice(position, position + limit);
+    const events = await this.#eventsByIds(walked);
+    const truncated = arrivals.length > position + walked.length;
     const names = await this.memberNames();
     const hidden = await this.#hidden(events.map((item) => item.id));
     const dates = await this.#decisionDates();
@@ -348,7 +355,11 @@ export class ProjectMemory {
       .filter(({ id, event }) => !hidden.has(id) && event.kind !== "Retracted")
       .map((item) => this.#summary(item, names, dates));
     const disagreements = await this.#projector.disagreements(this.#now());
-    await this.#cursors.set(agent, { position: position + events.length, at: this.#now() });
+    const last = events.at(-1)?.event.hlc;
+    await this.#cursors.set(agent, {
+      position: position + walked.length,
+      at: last === undefined ? (cursor?.at ?? 0) : parseHlc(last).ms,
+    });
     const counts: Record<string, number> = {};
     for (const change of changes) {
       counts[change.kind] = (counts[change.kind] ?? 0) + 1;
@@ -683,7 +694,14 @@ export class ProjectMemory {
   // Adds the events this device holds but the arrival log does not yet, in
   // clock order among themselves.
   // ponytail: reads every event ID per brief; record arrivals as the projector applies them if that gets slow.
-  async #catchUpArrivals(): Promise<void> {
+  #catchUpArrivals(): Promise<void> {
+    // One at a time, so two agents' briefs never both append the same events.
+    const next = this.#arriving.then(() => this.#appendNewArrivals());
+    this.#arriving = next.catch(() => undefined);
+    return next;
+  }
+
+  async #appendNewArrivals(): Promise<void> {
     const known = new Set(this.#cursors.arrivals());
     const rows = await this.#store.run(
       `MATCH (e:${L.event}) RETURN e.id AS id ORDER BY e.hlc, e.id`,
@@ -703,9 +721,10 @@ export class ProjectMemory {
     );
     const before = new Set(rows.map((row) => String(row.id)));
     const arrivals = this.#cursors.arrivals();
-    let position = 0;
-    while (position < arrivals.length && before.has(arrivals[position] as string)) {
-      position += 1;
+    // Just past the last arrival the old cursor covered.
+    let position = arrivals.length;
+    while (position > 0 && !before.has(arrivals[position - 1] as string)) {
+      position -= 1;
     }
     return { position, at: parseHlc(hlc).ms };
   }
@@ -765,75 +784,6 @@ export class ProjectMemory {
   }
 }
 
-/** One sentence for an event. `decisionDates` adds the date of a replaced decision. */
-export function describeEvent(
-  event: Event,
-  names: Map<string, string>,
-  decisionDates: Map<string, number>,
-): string {
-  switch (event.kind) {
-    case "MemberAdded":
-      return `Added member: ${event.body.name}`;
-    case "FactAdded":
-      return `Recorded a fact: ${event.body.text}`;
-    case "DecisionMade": {
-      const replaced = (event.body.supersedes ?? []).map((id) => {
-        const date = decisionDates.get(id);
-        return date === undefined ? id.slice(0, 8) : showDate(date);
-      });
-      const suffix = replaced.length === 0 ? "" : ` (replaces ${replaced.join(", ")})`;
-      return `Recorded a decision: ${event.body.choice}${suffix}`;
-    }
-    case "WorkItemOpened":
-      return `Opened work item: ${event.body.title}`;
-    case "WorkItemClosed": {
-      const moved = event.body.moves.length;
-      return `Closed a work item, moving ${moved} open ${moved === 1 ? "task" : "tasks"}`;
-    }
-    case "TaskCreated":
-      return `Created task: ${event.body.title}`;
-    case "TaskStatusChanged":
-      return `Set a task to ${event.body.status}`;
-    case "Claimed":
-      return `Claimed a task until ${showTime(event.body.until)}`;
-    case "Released":
-      return "Released a claim";
-    case "HandedOff":
-      return `Handed off: done ${event.body.done}`;
-    case "Retracted":
-      return `${nameOf(names, event.author)} retracted an item`;
-    default:
-      // A kind from a newer version of Commons, stored but not projected.
-      return `Recorded a ${(event as { kind: string }).kind} event`;
-  }
-}
-
-// Core's event fields by the tool argument that carries them.
-const ARGUMENT_NAMES: Record<string, string> = {
-  "body.text": "text",
-  "body.about": "about",
-  "body.sources": "source",
-  "body.choice": "choice",
-  "body.reason": "reason",
-  "body.supersedes": "supersedes",
-  "body.basedOn": "based_on",
-  "body.until": "until",
-  "body.done": "done",
-  "body.remaining": "remaining",
-  "body.scope": "scope",
-  "body.task": "task",
-  agent: "agent",
-};
-
-function argumentName(path: string): string {
-  for (const [field, name] of Object.entries(ARGUMENT_NAMES)) {
-    if (path === field || path.startsWith(`${field}.`)) {
-      return name + path.slice(field.length);
-    }
-  }
-  return path || "(event)";
-}
-
 function requireId(value: string, argument: string, listTool: string): void {
   if (!EVENT_ID_PATTERN.test(value)) {
     throw new ToolError(
@@ -888,13 +838,6 @@ function score(words: readonly string[], texts: readonly string[]): number {
 function lowerOrNull(text: string | undefined): string | null {
   const trimmed = text?.trim();
   return trimmed === undefined || trimmed === "" ? null : trimmed.toLowerCase();
-}
-
-function nameOf(names: Map<string, string>, key: unknown): string | null {
-  if (key === null || key === undefined) {
-    return null;
-  }
-  return names.get(String(key)) ?? String(key);
 }
 
 function limitRows<T>(rows: T[], limit: number): Rows<T> {

@@ -96,7 +96,7 @@ async function answerControl(line: string, project: OpenProject): Promise<Contro
   try {
     request = JSON.parse(line) as Partial<ControlRequest> | null;
   } catch {
-    return { ok: false, error: "not a control request" };
+    return { ok: false, error: "Not a control request." };
   }
   const sync = project.sync;
   if (request?.op === "status") {
@@ -129,10 +129,10 @@ async function answerControl(line: string, project: OpenProject): Promise<Contro
       error:
         error instanceof SyncError
           ? error.message
-          : `Commons could not ${request?.op} this project.`,
+          : `Commons could not finish the ${request?.op} request.`,
     };
   }
-  return { ok: false, error: "not a control request" };
+  return { ok: false, error: "Not a control request." };
 }
 
 /**
@@ -143,6 +143,7 @@ export async function controlRequest(
   home: CommonsHome,
   project: string,
   request: ControlRequest,
+  timeoutMs = CONTROL_REPLY_TIMEOUT_MS,
 ): Promise<ControlReply | undefined> {
   const connection = await connectToHost(home, project, { control: true });
   if (connection === undefined) {
@@ -153,8 +154,12 @@ export async function controlRequest(
     let buffered = connection.rest.toString("utf8");
     const timer = setTimeout(
       () =>
-        finish({ ok: false, error: "the Commons process that holds this project did not answer" }),
-      CONTROL_REPLY_TIMEOUT_MS,
+        finish({
+          ok: false,
+          error:
+            "The Commons process that holds this project did not answer in time. The request may still finish there; check commons status before trying again.",
+        }),
+      timeoutMs,
     );
     const finish = (reply: ControlReply) => {
       clearTimeout(timer);
@@ -168,13 +173,13 @@ export async function controlRequest(
         try {
           finish(JSON.parse(buffered.slice(0, end)) as ControlReply);
         } catch {
-          finish({ ok: false, error: "the Commons process sent a bad reply" });
+          finish({ ok: false, error: "The Commons process sent a bad reply." });
         }
       }
     };
     socket.on("data", onData);
     socket.once("close", () =>
-      finish({ ok: false, error: "the Commons process closed the connection" }),
+      finish({ ok: false, error: "The Commons process closed the connection." }),
     );
     socket.resume();
     socket.write(`${JSON.stringify(request)}\n`);

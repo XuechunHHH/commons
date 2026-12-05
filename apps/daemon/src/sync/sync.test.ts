@@ -3,12 +3,13 @@
 // Both write; one goes offline, both write more, it comes back, and the two
 // stores hold the same graph. Private facts never leave their device.
 
+import { createNextManifest, deviceIdOf, generateDeviceKeys } from "@commons/core";
 import { type RunningRelay, startRelay } from "@commons/relay";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CommonsHome } from "../home.js";
 import { readJsonFile } from "../home.js";
 import { StoreHost } from "../host.js";
-import { KeyFileIdentityStore } from "../identity.js";
+import { type DeviceIdentity, KeyFileIdentityStore } from "../identity.js";
 import { loadProjectSettings } from "../project.js";
 import { DEFAULT_TEMPLATE } from "../template.js";
 import { temporaryHome } from "../test-support.js";
@@ -174,7 +175,7 @@ describe("two daemons through a local relay", () => {
     await anaHost.close();
   }, 60_000);
 
-  it("rotates the key, removes a member, and lets a later member read the history", async () => {
+  it("rotates the key, removes a member, and refuses what it cannot do", async () => {
     const ana = await adminHost();
     const bo = await joinedHost(ana.sync, "Bo");
     const cy = await joinedHost(ana.sync, "Cy");
@@ -193,24 +194,80 @@ describe("two daemons through a local relay", () => {
     // what Ana writes next reaches Bo and not Cy.
     const removed = await ana.sync.remove("Cy");
     expect(removed).toMatchObject({ name: "Cy", epoch: 2, devices: 2, removed: 1 });
-    await until(() => cy.sync.client.status.state === "removed", "cy's sync to stop");
+    await until(() => cy.sync.removed, "cy's sync to stop");
     await ana.host.memory.decide(undefined, { choice: "Ship in January", reason: "plan" });
     await until(async () => (await choices(bo.host)).includes("Ship in January"), "bo gets it");
     expect(await choices(cy.host)).not.toContain("Ship in January");
     expect(ana.sync.membership.chain.latest.devices).toHaveLength(2);
     await expect(ana.sync.remove("Cy")).rejects.toThrow("has no device in the project");
 
-    // Dee joins after two rotations and still reads what was written in epoch 0.
+    // Refusals: a non-admin, this device's own member, a name two members
+    // share, a device whose MemberAdded never arrived, and no connection.
+    await expect(bo.sync.rotate()).rejects.toThrow("Only an admin");
+    await expect(ana.sync.remove("Ana")).rejects.toThrow("own member cannot be removed");
+    const otherBo = await joinedHost(ana.sync, "Bo");
+    await expect(ana.sync.remove("Bo")).rejects.toThrow("More than one member is named");
+    // Dee joins after two rotations: the bundle holds only the current
+    // epoch's key, so Dee reads what was written from epoch 2 on.
     const dee = await joinedHost(ana.sync, "Dee");
     await until(
-      async () => (await choices(dee.host)).includes("Use Stripe invoices"),
-      "dee to read the history",
+      async () => (await choices(dee.host)).includes("Ship in January"),
+      "dee to read epoch 2",
     );
-    expect(await choices(dee.host)).toEqual(await choices(bo.host));
-    for (const side of [dee, cy, bo, ana]) {
+    expect(await choices(dee.host)).not.toContain("Use Stripe invoices");
+    const latest = ana.sync.membership.chain.latest;
+    const stranger = await deviceIdOf((await generateDeviceKeys()).sign.publicKey);
+    await ana.sync.client.publishManifest(
+      await createNextManifest(
+        latest,
+        { admins: latest.admins, devices: [...latest.devices, stranger], invites: [] },
+        ana.identity.keys.sign,
+      ),
+    );
+    await expect(ana.sync.rotate()).rejects.toThrow("does not have the keys of every device");
+    ana.sync.client.pause();
+    await expect(ana.sync.rotate()).rejects.toThrow("Not connected to the relay");
+    for (const side of [dee, otherBo, cy, bo, ana]) {
       await side.host.close();
     }
-  }, 90_000);
+  }, 120_000);
+
+  it("never writes in an epoch a removed member holds, and tells a device removed offline", async () => {
+    const ana = await adminHost();
+    const bo = await joinedHost(ana.sync, "Bo");
+    const cy = await joinedHost(ana.sync, "Cy");
+    bo.sync.client.pause();
+    cy.sync.client.pause();
+    await ana.sync.remove("Cy");
+    // Bo gets the manifest that drops Cy before the KeyRotated with Bo's new
+    // key, as a device does when it reconnects: its write waits for the key.
+    await bo.sync.membership.chain.append(ana.sync.membership.chain.latest);
+    await bo.sync.membership.syncManifests();
+    let settled = false;
+    const pending = bo.host.memory
+      .decide(undefined, { choice: "Round per line", reason: "law" })
+      .finally(() => {
+        settled = true;
+      });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(settled).toBe(false);
+    await bo.sync.client.resume();
+    await pending;
+    expect(await bo.sync.store.get(await latestEventId(bo.host))).toMatchObject({
+      envelope: { epoch: 1 },
+    });
+    // Cy was offline. Its chain still lists it, so it learns from the relay
+    // refusing it, stops, and says so in its status file too.
+    await cy.sync.client.resume();
+    await until(() => cy.sync.removed, "cy to learn it was removed");
+    const status = (await readJsonFile(
+      cy.home.syncStatusFile(cy.host.memory.settings.id),
+    )) as SyncStatusFile;
+    expect(status.state).toBe("removed");
+    for (const side of [cy, bo, ana]) {
+      await side.host.close();
+    }
+  }, 60_000);
 
   it("briefs an event that arrives late with an older clock", async () => {
     const ana = await adminHost();
@@ -272,7 +329,11 @@ describe("two daemons through a local relay", () => {
 });
 
 // A new admin's project, held and live.
-async function adminHost(): Promise<{ host: StoreHost; sync: ProjectSync }> {
+async function adminHost(): Promise<{
+  host: StoreHost;
+  sync: ProjectSync;
+  identity: DeviceIdentity;
+}> {
   const anaHome = await home();
   const ana = await new KeyFileIdentityStore(anaHome).loadOrCreate("Ana");
   const { settings, opened } = await createSyncedProject({
@@ -286,14 +347,14 @@ async function adminHost(): Promise<{ host: StoreHost; sync: ProjectSync }> {
   const host = await StoreHost.start({ home: anaHome, settings, identity: ana, opened });
   const sync = host.sync as ProjectSync;
   await until(() => sync.client.status.state === "live", "ana live");
-  return { host, sync };
+  return { host, sync, identity: ana };
 }
 
 // A member invited by `admin`, joined, held, and live.
 async function joinedHost(
   admin: ProjectSync,
   name: string,
-): Promise<{ host: StoreHost; sync: ProjectSync }> {
+): Promise<{ host: StoreHost; sync: ProjectSync; home: CommonsHome }> {
   const { link } = await admin.invite(SITE);
   const joinerHome = await home();
   const identity = await new KeyFileIdentityStore(joinerHome).loadOrCreate(name);
@@ -313,7 +374,7 @@ async function joinedHost(
   });
   const sync = host.sync as ProjectSync;
   await until(() => sync.client.status.state === "live", `${name} live`);
-  return { host, sync };
+  return { host, sync, home: joinerHome };
 }
 
 // The decisions a host holds, sorted.

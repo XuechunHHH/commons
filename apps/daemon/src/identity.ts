@@ -8,8 +8,9 @@
 // member id was random, so nothing it wrote can be signed for (the same
 // choice LLD-05 made for older formats, since no real data existed).
 
+import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { open, rm, stat } from "node:fs/promises";
+import { open, readFile, rename, rm, stat } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   CRYPTO_SIZES,
@@ -28,6 +29,7 @@ import {
   saveProjectKey,
 } from "@commons/core";
 import { type CommonsHome, PRIVATE_FILE_MODE, readJsonFile, writePrivateJson } from "./home.js";
+import { isRunning } from "./processes.js";
 
 /** Who this device writes as. */
 export type DeviceIdentity = {
@@ -83,7 +85,7 @@ type KeyFile = { v: number; name: string; secrets: Record<string, string> };
 /** How long a writer waits for another process's lock on keys.json. */
 const KEY_LOCK_WAIT_MS = 10_000;
 
-/** A lock older than this was left by a process that died, and is taken over. */
+/** A lock with no readable owner and older than this was left by a process that died. */
 const KEY_LOCK_STALE_MS = 30_000;
 
 const KEY_LOCK_POLL_MS = 20;
@@ -144,18 +146,33 @@ export class KeyFileSecretStore implements SecretStore {
     const deadline = Date.now() + KEY_LOCK_WAIT_MS;
     for (;;) {
       try {
-        await (await open(lock, "wx", PRIVATE_FILE_MODE)).close();
+        const handle = await open(lock, "wx", PRIVATE_FILE_MODE);
+        await handle.writeFile(String(process.pid));
+        await handle.close();
         break;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
           throw error;
         }
+        // A lock whose process is gone is taken over by a rename, which only
+        // one waiter wins, so two never both think they hold it.
+        const owner = Number(await readFile(lock, "utf8").catch(() => ""));
         const age = await stat(lock).then(
           (info) => Date.now() - info.mtimeMs,
           () => 0,
         );
-        if (age > KEY_LOCK_STALE_MS) {
-          await rm(lock, { force: true });
+        const dead =
+          Number.isSafeInteger(owner) && owner > 0 ? !isRunning(owner) : age > KEY_LOCK_STALE_MS;
+        if (dead) {
+          const stale = `${lock}.${process.pid}.${randomBytes(6).toString("hex")}.stale`;
+          if (
+            await rename(lock, stale).then(
+              () => true,
+              () => false,
+            )
+          ) {
+            await rm(stale, { force: true });
+          }
           continue;
         }
         if (Date.now() > deadline) {

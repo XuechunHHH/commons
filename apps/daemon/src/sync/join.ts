@@ -223,13 +223,6 @@ export async function joinProject(options: {
       keyId: await identities.saveProjectKey(link.project, contents.epoch, contents.projectKey),
     },
   ];
-  // Earlier epochs' keys, so this device can read the history before the last rotation.
-  for (const { epoch, key } of shared.keys ?? []) {
-    if (epoch < contents.epoch) {
-      const bytes = new Uint8Array(Buffer.from(key, "base64url"));
-      keys.push({ epoch, keyId: await identities.saveProjectKey(link.project, epoch, bytes) });
-    }
-  }
   await identities.saveInviteKey(link.project, {
     publicKey: contents.inviteKeys.publicKey,
     secretKey: contents.inviteKeys.secretKey,
@@ -294,24 +287,12 @@ function readInviteProject(value: unknown): InviteProject {
   ) {
     throw new SyncError("The invite does not hold a Commons project.");
   }
-  const keys = record.keys;
-  if (
-    keys !== undefined &&
-    (!Array.isArray(keys) ||
-      !keys.every(
-        (entry) =>
-          Number.isSafeInteger(entry?.epoch) && entry.epoch >= 0 && typeof entry.key === "string",
-      ))
-  ) {
-    throw new SyncError("The invite does not hold a Commons project.");
-  }
   return {
     name: record.name,
     goal: record.goal,
     creator: record.creator,
     template: record.template,
     manifests: record.manifests,
-    ...(keys === undefined ? {} : { keys }),
   };
 }
 

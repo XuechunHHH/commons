@@ -147,10 +147,14 @@ export function memoryCursors(): BriefCursors {
 // them, so there is one writer.
 async function fileCursors(home: CommonsHome, project: string): Promise<BriefCursors> {
   const path = home.stateFile(project);
+  // Older versions kept clock cursors under briefCursors. The new cursors go
+  // under briefPositions, so an older version that reads this file still
+  // finds only cursors it understands.
   const value = (await readJsonFile(path)) as
-    | { briefCursors?: Record<string, BriefCursor | string> }
+    | { briefCursors?: Record<string, string>; briefPositions?: Record<string, BriefCursor> }
     | undefined;
-  const cursors = new Map(Object.entries(value?.briefCursors ?? {}));
+  const legacy = value?.briefCursors ?? {};
+  const cursors = new Map(Object.entries(value?.briefPositions ?? {}));
   const arrivalsPath = home.arrivalsFile(project);
   let text = "";
   try {
@@ -163,14 +167,19 @@ async function fileCursors(home: CommonsHome, project: string): Promise<BriefCur
   // A line torn by a crash names no event; the event is added again in full.
   const arrivals = text.split("\n").filter((line) => line !== "");
   return {
-    get: (agent) => cursors.get(agent),
+    get: (agent) => cursors.get(agent) ?? legacy[agent],
     set: async (agent, cursor) => {
       cursors.set(agent, cursor);
-      await writePrivateJson(path, { briefCursors: Object.fromEntries(cursors) });
+      await writePrivateJson(path, {
+        briefCursors: legacy,
+        briefPositions: Object.fromEntries(cursors),
+      });
     },
     arrivals: () => arrivals,
     addArrivals: async (ids) => {
-      await appendFile(arrivalsPath, `${ids.join("\n")}\n`, { mode: PRIVATE_FILE_MODE });
+      // The leading newline ends a line a crash may have torn, so it never
+      // joins the next ID; the empty line it leaves is skipped on load.
+      await appendFile(arrivalsPath, `\n${ids.join("\n")}\n`, { mode: PRIVATE_FILE_MODE });
       arrivals.push(...ids);
     },
   };

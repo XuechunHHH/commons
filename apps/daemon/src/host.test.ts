@@ -2,15 +2,15 @@
 // in other processes reaches it through a private local socket with a token.
 
 import { stat, writeFile } from "node:fs/promises";
-import { connect } from "node:net";
+import { connect, createServer } from "node:net";
 import { PassThrough, type Readable, type Writable } from "node:stream";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { ReadBuffer, serializeMessage } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { CommonsHome } from "./home.js";
-import { connectToHost, StoreHost } from "./host.js";
+import { type CommonsHome, writePrivateJson } from "./home.js";
+import { connectToHost, controlRequest, StoreHost } from "./host.js";
 import { runMcpCommand } from "./mcp-command.js";
 import { StoreBusyError } from "./open-project.js";
 import { TEST_IDENTITY, TEST_SETTINGS, temporaryHome } from "./test-support.js";
@@ -115,6 +115,50 @@ describe("StoreHost", () => {
         socket.write(line);
       });
       expect(reply).toBe('{"error":"wrong token"}\n');
+    }
+  });
+
+  it("answers control requests on one connection in order", async () => {
+    await startHost();
+    const connection = await connectToHost(home, TEST_SETTINGS.id, { control: true });
+    if (connection === undefined) {
+      throw new Error("no host");
+    }
+    const replies = await new Promise<string[]>((resolve) => {
+      let text = connection.rest.toString("utf8");
+      connection.socket.on("data", (chunk: Buffer) => {
+        text += chunk.toString("utf8");
+        const lines = text.split("\n").filter((line) => line !== "");
+        if (lines.length === 2) {
+          connection.socket.destroy();
+          resolve(lines);
+        }
+      });
+      connection.socket.resume();
+      connection.socket.write('{"op":"rotate"}\n{"op":"status"}\n');
+    });
+    expect(replies.map((line) => JSON.parse(line))).toEqual([
+      { ok: false, error: "This project was made without sync." },
+      { ok: true, status: null },
+    ]);
+  });
+
+  it("gives up on a control request a host never answers", async () => {
+    // A host that accepts the handshake and then says nothing.
+    const silent = createServer((socket) => {
+      socket.once("data", () => socket.write('{"ok":true}\n'));
+    });
+    await new Promise<void>((resolve) => silent.listen(home.socketPath(TEST_SETTINGS.id), resolve));
+    try {
+      await writePrivateJson(home.socketTokenFile(TEST_SETTINGS.id), {
+        token: "t",
+        pid: process.pid,
+      });
+      const reply = await controlRequest(home, TEST_SETTINGS.id, { op: "status" }, 200);
+      expect(reply).toMatchObject({ ok: false });
+      expect(reply?.ok === false && reply.error).toContain("did not answer in time");
+    } finally {
+      await new Promise((resolve) => silent.close(resolve));
     }
   });
 

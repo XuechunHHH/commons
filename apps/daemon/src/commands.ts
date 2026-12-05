@@ -783,8 +783,12 @@ function fileOutbox(home: CommonsHome, project: string): ShareOutbox {
   };
 }
 
-/** How long `commons invite` waits for the relay connection before giving up. */
-const INVITE_CONNECT_WAIT_MS = 15_000;
+/** What a sync command says on a device an admin removed. */
+const REMOVED_TEXT =
+  "An admin removed this device from the project, so it no longer syncs. What it holds stays here.";
+
+/** How long a sync command (invite, share, rotate, remove) waits for the relay before giving up. */
+const RELAY_CONNECT_WAIT_MS = 15_000;
 
 /** How long `commons invite` stays running to let the new member in, by default. */
 export const DEFAULT_INVITE_WAIT_MS = 10 * 60 * 1000;
@@ -875,7 +879,7 @@ export async function inviteCommand(
       );
       if (joined) {
         // Give the new manifest a moment to reach the relay.
-        await pollUntil(() => sync.client.status.outbox === 0, INVITE_CONNECT_WAIT_MS);
+        await pollUntil(() => sync.client.status.outbox === 0, RELAY_CONNECT_WAIT_MS);
         out("The new member joined.");
       } else {
         out(
@@ -913,6 +917,7 @@ async function holdProject(
   settings: ProjectSettings,
   identity: DeviceIdentity,
   out: (text: string) => void,
+  requireLive = true,
 ): Promise<{ host: StoreHost; sync: ProjectSync }> {
   let host: StoreHost;
   try {
@@ -930,9 +935,14 @@ async function holdProject(
       : error;
   }
   const sync = host.sync;
+  if (sync?.removed === true) {
+    await host.close();
+    throw new NotReadyError(REMOVED_TEXT);
+  }
   if (
     sync === undefined ||
-    !(await pollUntil(() => sync.client.status.state === "live", INVITE_CONNECT_WAIT_MS))
+    (requireLive &&
+      !(await pollUntil(() => sync.client.status.state === "live", RELAY_CONNECT_WAIT_MS)))
   ) {
     await host.close();
     throw new NotReadyError(
@@ -1048,6 +1058,7 @@ async function runSyncOp(
   out: (text: string) => void,
   here: (sync: ProjectSync) => Promise<void>,
   there: (reply: Extract<ControlReply, { ok: true }>) => void,
+  requireLive = true,
 ): Promise<number> {
   const reply = await controlRequest(home, settings.id, request);
   if (reply !== undefined) {
@@ -1057,14 +1068,22 @@ async function runSyncOp(
     there(reply);
     return 0;
   }
-  const { host, sync } = await holdProject(home, settings, identity, out);
+  const { host, sync } = await holdProject(home, settings, identity, out, requireLive);
   try {
     try {
       await here(sync);
     } catch (error) {
       throw error instanceof SyncError ? new NotReadyError(error.message) : error;
     }
-    await pollUntil(() => sync.client.status.outbox === 0, INVITE_CONNECT_WAIT_MS);
+    const sent = await pollUntil(
+      () => sync.client.status.state === "live" && sync.client.status.outbox === 0,
+      RELAY_CONNECT_WAIT_MS,
+    );
+    if (!sent) {
+      out(
+        "Not everything reached the relay yet. It goes when a Commons process for this project reaches it, such as commons sync.",
+      );
+    }
     await keepServingAgents(host, out);
     return 0;
   } finally {
@@ -1118,6 +1137,12 @@ export function statusLines(
   }
   // The relay the next process uses, which is the one the settings keep.
   lines.push(`  Relay: ${relayUrlOf(settings)}`);
+  if (status?.state === "removed") {
+    lines.push(
+      "  Sync: removed. An admin removed this device from the project. What it holds stays here.",
+    );
+    return lines;
+  }
   if (!running) {
     lines.push(
       `  Sync: not running. No Commons process holds this project; start one with commons sync --project=${settings.id}`,
@@ -1166,7 +1191,7 @@ function stateText(state: SyncStatusFile["state"] | undefined): string {
     case "stopped":
       return "stopped";
     case "removed":
-      return "removed: an admin removed this device from the project";
+      return "removed. An admin removed this device from the project. What it holds stays here.";
     default:
       return "unknown";
   }
@@ -1220,14 +1245,26 @@ export async function syncCommand(
         )
       : error;
   }
-  out(`Syncing "${settings.name}" through ${host.sync?.relay}. Ctrl-C stops.`);
-  const stopped = new Promise<keyof typeof SIGNAL_EXIT_CODES>((resolve) => {
+  const sync = host.sync;
+  if (sync?.removed === true) {
+    await host.close();
+    throw new NotReadyError(REMOVED_TEXT);
+  }
+  out(`Syncing "${terminalSafe(settings.name)}" through ${sync?.relay}. Ctrl-C stops.`);
+  const stopped = new Promise<keyof typeof SIGNAL_EXIT_CODES | "removed">((resolve) => {
     process.once("SIGINT", () => resolve("SIGINT"));
     process.once("SIGTERM", () => resolve("SIGTERM"));
     process.once("SIGHUP", () => resolve("SIGHUP"));
+    // A removal stops sync for good, so the command ends with it.
+    void pollUntil(() => sync?.removed === true, Number.POSITIVE_INFINITY).then(() =>
+      resolve("removed"),
+    );
   });
   const signal = await stopped;
   await host.close();
+  if (signal === "removed") {
+    throw new NotReadyError(REMOVED_TEXT);
+  }
   out("Stopped.");
   return signal === "SIGINT" ? 0 : SIGNAL_EXIT_CODES[signal];
 }
@@ -1261,6 +1298,8 @@ export async function shareCommand(
         );
       }
     },
+    // Sharing works offline: the writes wait in the outbox for the relay.
+    false,
   );
 }
 
