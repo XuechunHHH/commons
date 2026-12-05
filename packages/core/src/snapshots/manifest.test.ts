@@ -1,10 +1,21 @@
 import { describe, expect, it } from "vitest";
 import { canonicalJson } from "../canonical.js";
-import { CryptoVerifyError, cryptoPrimitives, projectSubkey } from "../crypto/index.js";
+import {
+  CryptoFormatError,
+  CryptoVerifyError,
+  cryptoPrimitives,
+  type ProjectSubkey,
+  projectSubkey,
+} from "../crypto/index.js";
 import { memoryStorage } from "../storage/memory.js";
 import { headKey, idsKey, manifestKey } from "../storage/storage.js";
 import { TEST_EPOCH_MS, TEST_PROJECT } from "../test-support.js";
-import { SnapshotIntegrityError, SnapshotKeyError, SnapshotWriteError } from "./errors.js";
+import {
+  SnapshotIntegrityError,
+  SnapshotKeyError,
+  SnapshotVersionError,
+  SnapshotWriteError,
+} from "./errors.js";
 import { snapshotHash, toHex } from "./hash.js";
 import {
   buildManifest,
@@ -17,6 +28,7 @@ import {
   loadEventIds,
   loadManifest,
   MANIFEST_SEALING_TAG,
+  MANIFEST_VERSION,
   type Manifest,
   manifestHash,
   manifestSigningBytes,
@@ -277,6 +289,40 @@ describe("the chain check fails on any change", () => {
     }
   });
 
+  it("refuses each manifest and ID list version it does not read with a version error", async () => {
+    const history = await writeHistory();
+    const manifest = history.chain[0]?.manifest as Manifest;
+    const hash = await snapshotHash();
+    for (const v of [1, 2, MANIFEST_VERSION + 1]) {
+      const bytes = UTF8.encode(canonicalJson({ ...manifest, v }));
+      const stored = toHex(hash.digest(bytes));
+      await history.storage.put(manifestKey(stored), bytes);
+      const error = await loadManifest(history.storage, stored).catch((caught: unknown) => caught);
+      expect(error, `manifest v${v}`).toBeInstanceOf(SnapshotVersionError);
+      expect(error).toBeInstanceOf(SnapshotIntegrityError);
+      expect((error as SnapshotVersionError).found).toBe(v);
+      expect((error as Error).message).toMatch(
+        v < MANIFEST_VERSION ? /older format/ : /newer format/,
+      );
+    }
+    const root = manifest.root;
+    const list = JSON.parse(
+      new TextDecoder().decode((await history.storage.get(idsKey(root))) as Uint8Array),
+    ) as Record<string, unknown>;
+    for (const v of [1, ID_LIST_VERSION + 1]) {
+      const fresh = memoryStorage();
+      await fresh.put(idsKey(root), UTF8.encode(canonicalJson({ ...list, v } as never)));
+      await expect(
+        loadEventIds(
+          { storage: fresh, project: TEST_PROJECT, projectKeyFor: history.keys.projectKeyFor },
+          root,
+          history.chain[0]?.count as number,
+        ),
+        `ID list v${v}`,
+      ).rejects.toThrow(SnapshotVersionError);
+    }
+  });
+
   it("fails on a manifest that is not in canonical form", async () => {
     const history = await writeHistory();
     const manifest = history.chain[2]?.manifest as Manifest;
@@ -402,7 +448,10 @@ describe("per-purpose subkeys", () => {
       at: history.chain[0]?.at,
       count: history.chain[0]?.count,
     });
-    expect(() => crypto.open(sealed, context, projectKey)).toThrow(CryptoVerifyError);
+    // The raw project key is refused before anything opens.
+    expect(() => crypto.open(sealed, context, projectKey as ProjectSubkey)).toThrow(
+      CryptoFormatError,
+    );
     const other = await projectSubkey(projectKey, "snapshotIdList");
     expect(() => crypto.open(sealed, context, other)).toThrow(CryptoVerifyError);
   });
@@ -441,7 +490,10 @@ describe("per-purpose subkeys", () => {
       ),
     );
     expect(ids).toHaveLength(history.chain[0]?.count as number);
-    expect(() => crypto.open(sealed, context, projectKey)).toThrow(CryptoVerifyError);
+    // The raw project key is refused before anything opens.
+    expect(() => crypto.open(sealed, context, projectKey as ProjectSubkey)).toThrow(
+      CryptoFormatError,
+    );
     const other = await projectSubkey(projectKey, "snapshotFields");
     expect(() => crypto.open(sealed, context, other)).toThrow(CryptoVerifyError);
   });

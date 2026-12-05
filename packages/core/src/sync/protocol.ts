@@ -12,7 +12,12 @@
 
 import { z } from "zod";
 import { blake2b256, encodeFields, fromBase64Url, toBase64Url } from "../crypto/bytes.js";
-import { SIGN_PUBLIC_KEY_BYTES, SIGNATURE_BYTES, type SigningKeyPair } from "../crypto/keys.js";
+import {
+  checkSigningKeyLengths,
+  SIGN_PUBLIC_KEY_BYTES,
+  SIGNATURE_BYTES,
+  type SigningKeyPair,
+} from "../crypto/keys.js";
 import { getSodium } from "../crypto/sodium.js";
 import { EVENT_ID_PATTERN, PROJECT_ID_PATTERN } from "../ids.js";
 import { BUCKET_PATTERN } from "./buckets.js";
@@ -315,6 +320,7 @@ export async function signHello(
   signer: SigningKeyPair,
 ): Promise<{ device: string; sig: string }> {
   const sodium = await getSodium();
+  checkSigningKeyLengths(signer);
   const device = await toBase64Url(signer.publicKey);
   const sig = sodium.crypto_sign_detached(
     await helloDigest(project, device, nonce),

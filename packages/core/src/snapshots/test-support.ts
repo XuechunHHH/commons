@@ -13,6 +13,7 @@ import {
   type SealedEnvelope,
   sealEnvelope,
 } from "../crypto/index.js";
+import { getSodium } from "../crypto/sodium.js";
 import { type Event, eventIdText } from "../events.js";
 import { memoryStorage } from "../storage/memory.js";
 import type { SnapshotStorage } from "../storage/storage.js";
@@ -44,7 +45,10 @@ export async function newDevice(): Promise<TestDevice> {
     signer: {
       device,
       async sign(message) {
-        return crypto.toBase64Url(crypto.signDetached(message, keys.sign.secretKey));
+        // A ManifestSigner signs the bytes it is given; the manifest code
+        // already puts its own context in front of them.
+        const sodium = await getSodium();
+        return crypto.toBase64Url(sodium.crypto_sign_detached(message, keys.sign.secretKey));
       },
     },
   };
@@ -61,7 +65,8 @@ export function verifierFor(...devices: TestDevice[]): ManifestVerifier {
       }
       const crypto = await cryptoPrimitives();
       try {
-        return crypto.verifyDetached(crypto.fromBase64Url(sig), message, publicKey);
+        const sodium = await getSodium();
+        return sodium.crypto_sign_verify_detached(crypto.fromBase64Url(sig), message, publicKey);
       } catch {
         return false;
       }

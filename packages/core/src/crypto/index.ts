@@ -122,6 +122,8 @@ export {
 } from "./retraction.js";
 export {
   type KeyRotation,
+  KeyRotationError,
+  type KeyRotationRefusal,
   type OpenRotatedKeyInput,
   openRotatedProjectKey,
   parseKeyRotation,
@@ -134,5 +136,11 @@ export {
   verifyKeyRotation,
 } from "./rotation.js";
 export { cryptoReady } from "./sodium.js";
-export { PROJECT_SUBKEY, type ProjectSubkeyPurpose, projectSubkey } from "./subkeys.js";
+export {
+  isProjectSubkey,
+  PROJECT_SUBKEY,
+  type ProjectSubkey,
+  type ProjectSubkeyPurpose,
+  projectSubkey,
+} from "./subkeys.js";
 export { MAX_LIST_LENGTH as MAX_MANIFEST_LIST_LENGTH } from "./validate.js";

@@ -102,12 +102,13 @@ export async function importWorkItem(
     kind: "file" as const,
     ref: source.commit === undefined ? source.path : `${source.path}@${source.commit}`,
   };
-  const context: Context = { view, warnings, draft, source: fileSource };
+  const exported = parsed.id !== null && findWorkItem(view, parsed.id) !== undefined;
+  const context: Context = { view, warnings, draft, source: fileSource, exported, writer };
   const workItem = await workItemOf(parsed, context);
   const closed = findWorkItem(view, workItem)?.status === "closed";
-  await importSections(parsed, workItem, context);
+  await importSections(parsed, workItem, closed, context);
   await importTasks(parsed, workItem, closed, context);
-  await importDecisions(parsed, workItem, errors, context);
+  await importDecisions(parsed, workItem, closed, errors, context);
   if (errors.length > 0) {
     throw new MarkdownImportError(errors);
   }
@@ -125,13 +126,51 @@ type Context = {
   warnings: MarkdownIssue[];
   draft: Draft;
   source: { kind: "file"; ref: string };
+  /** Whether the file named the work item by an ID this project has: an export. */
+  exported: boolean;
+  writer: EventAuthor;
 };
 
-// Whether the project still has what the file last saw: true when the file
-// does not say, or says the project's current event.
-function stillCurrent(seen: Seen, current: string): boolean {
-  return seen === null || seen === current;
+/**
+ * What the file last saw of an item, against the project's current event:
+ * `current` when they agree, or when the item has no marker at all (a
+ * hand-written line); `conflict` when someone changed the item since;
+ * `unknown` when the item has a marker but it does not say what it saw (a
+ * file exported before markers carried it), so no one can tell.
+ */
+function seenCheck(
+  seen: Seen,
+  current: string,
+  marked: boolean,
+): "current" | "conflict" | "unknown" {
+  if (!marked) {
+    return "current";
+  }
+  if (seen === null) {
+    return "unknown";
+  }
+  return seen === current ? "current" : "conflict";
 }
+
+// The warning for a change import left out because of what the file saw.
+function seenWarning(check: "conflict" | "unknown", what: string): string {
+  return check === "conflict"
+    ? `${what} was ${CONFLICT}`
+    : `the file does not say which version of ${what} it last saw (an older export); export it again, then edit`;
+}
+
+// Renames count only by the item's author or the project creator (LLD-02),
+// so import writes none the graph would ignore.
+function mayRename(context: Context, itemAuthor: string): boolean {
+  const writer = context.writer.author;
+  return writer === itemAuthor || writer === context.view.creator;
+}
+
+const RENAME_REFUSED = (what: string) =>
+  `only the ${what}'s author or the project's creator can rename it, so the title is left as it is`;
+
+const CLOSED =
+  "the work item is closed, so import leaves out changes to it; reopen it in Commons to change it";
 
 const CONFLICT = "changed in Commons since this file was written, so the file's change is left out";
 
@@ -153,10 +192,17 @@ async function workItemOf(parsed: ParsedWorkItem, context: Context): Promise<str
     byId ?? only(view.workItems.filter((w) => oneLine(w.title) === oneLine(parsed.title)));
   if (existing !== undefined) {
     if (oneLine(existing.title) !== oneLine(parsed.title)) {
-      if (byId !== undefined && stillCurrent(parsed.named, existing.titleEvent)) {
+      const check = seenCheck(parsed.named, existing.titleEvent, byId !== undefined);
+      if (byId === undefined) {
+        warnings.push({ line, message: `the title was ${CONFLICT}` });
+      } else if (existing.status === "closed") {
+        warnings.push({ line, message: CLOSED });
+      } else if (!mayRename(context, existing.author)) {
+        warnings.push({ line, message: RENAME_REFUSED("work item") });
+      } else if (check === "current") {
         await draft(line, "WorkItemRenamed", { workItem: existing.id, title: parsed.title });
       } else {
-        warnings.push({ line, message: `the title was ${CONFLICT}` });
+        warnings.push({ line, message: seenWarning(check, "the title") });
       }
     }
     if (normalizeText(existing.goal ?? "") !== parsed.goal) {
@@ -196,6 +242,7 @@ async function workItemOf(parsed: ParsedWorkItem, context: Context): Promise<str
 async function importSections(
   parsed: ParsedWorkItem,
   workItem: string,
+  closed: boolean,
   context: Context,
 ): Promise<void> {
   const { view, warnings, draft } = context;
@@ -225,8 +272,16 @@ async function importSections(
     if (fact !== undefined && normalizeText(fact.text) === section.text) {
       continue;
     }
-    if (fact !== undefined && !stillCurrent(section.fact, fact.id)) {
-      warnings.push({ line: section.line, message: `the section was ${CONFLICT}` });
+    if (closed) {
+      warnings.push({ line: section.line, message: CLOSED });
+      continue;
+    }
+    // A section the work item already has, in an exported file, carries the
+    // fact it last saw; one the work item does not have yet is new.
+    const check =
+      fact === undefined ? "current" : seenCheck(section.fact, fact.id, context.exported);
+    if (check !== "current") {
+      warnings.push({ line: section.line, message: seenWarning(check, "the section") });
       continue;
     }
     await draft(section.line, "FactAdded", {
@@ -295,18 +350,26 @@ async function importTasks(
       continue;
     }
     if (oneLine(existing.title) !== oneLine(task.title)) {
-      if (byId !== undefined && stillCurrent(task.named, existing.titleEvent)) {
+      const check = seenCheck(task.named, existing.titleEvent, byId !== undefined);
+      if (byId === undefined) {
+        warnings.push({ line: task.line, message: `the task's title was ${CONFLICT}` });
+      } else if (closed) {
+        warnings.push({ line: task.line, message: CLOSED });
+      } else if (!mayRename(context, existing.author)) {
+        warnings.push({ line: task.line, message: RENAME_REFUSED("task") });
+      } else if (check === "current") {
         await draft(task.line, "TaskRenamed", { task: existing.id, title: task.title });
       } else {
-        warnings.push({ line: task.line, message: `the task's title was ${CONFLICT}` });
+        warnings.push({ line: task.line, message: seenWarning(check, "the task's title") });
       }
     }
     const note = existing.statusNote === null ? null : normalizeText(existing.statusNote);
     if (existing.status === task.status && note === task.note) {
       continue;
     }
-    if (!stillCurrent(task.seen, existing.statusEvent)) {
-      warnings.push({ line: task.line, message: `the task's status was ${CONFLICT}` });
+    const statusCheck = seenCheck(task.seen, existing.statusEvent, byId !== undefined);
+    if (statusCheck !== "current") {
+      warnings.push({ line: task.line, message: seenWarning(statusCheck, "the task's status") });
       continue;
     }
     if (closed && existing.status === "done" && task.status !== "done") {
@@ -327,11 +390,18 @@ async function importTasks(
 async function importDecisions(
   parsed: ParsedWorkItem,
   workItem: string,
+  closed: boolean,
   errors: MarkdownIssue[],
   context: Context,
 ): Promise<void> {
   const { view, warnings, draft } = context;
   const visible = new Map(view.decisions.map((decision) => [decision.id, decision]));
+  // What a new decision in this file may replace: this work item's current decisions.
+  const replaceable = new Map(
+    decisionsOf(view, workItem)
+      .filter((decision) => decision.current)
+      .map((decision) => [decision.id, decision]),
+  );
   // A decision this file names by an ID the project does not have follows
   // the decision it became; later decisions that name the old ID follow it.
   const renamed = new Map<string, string>();
@@ -377,6 +447,10 @@ async function importDecisions(
         });
         continue;
       }
+      if (closed) {
+        warnings.push({ line: decision.line, message: CLOSED });
+        continue;
+      }
       // Decisions never change: the new text is a new decision that replaces the old one.
       await draft(decision.line, "DecisionMade", {
         choice: decision.choice,
@@ -396,7 +470,11 @@ async function importDecisions(
       }
       continue;
     }
-    const supersedes = supersededBy(decision, visible, renamed, decision.line, warnings);
+    if (closed) {
+      warnings.push({ line: decision.line, message: CLOSED });
+      continue;
+    }
+    const supersedes = supersededBy(decision, replaceable, renamed, decision.line, warnings);
     const made = await draft(decision.line, "DecisionMade", {
       choice: decision.choice,
       reason: decision.reason,
@@ -425,11 +503,13 @@ function only<T>(items: T[]): T | undefined {
 }
 
 // The decisions a new decision replaces: the marker's IDs, or for a
-// hand-written decision, the visible decisions whose choice its `replaces:`
-// lines name.
+// hand-written decision, the decisions whose choice its `replaces:` lines
+// name. Only decisions this file made, or current decisions of this work
+// item (`replaceable`), so a file never replaces another work item's
+// decision, nor one that was already replaced.
 function supersededBy(
   decision: ParsedWorkItem["decisions"][number],
-  visible: ReadonlyMap<string, DecisionView>,
+  replaceable: ReadonlyMap<string, DecisionView>,
   renamed: ReadonlyMap<string, string>,
   line: number,
   warnings: MarkdownIssue[],
@@ -437,9 +517,12 @@ function supersededBy(
   const found = new Set<string>();
   if (decision.supersedes.length > 0) {
     for (const id of decision.supersedes) {
-      const target = renamed.get(id) ?? (visible.has(id) ? id : undefined);
+      const target = renamed.get(id) ?? (replaceable.has(id) ? id : undefined);
       if (target === undefined) {
-        warnings.push({ line, message: "left out a replaced decision this project does not have" });
+        warnings.push({
+          line,
+          message: "left out a replaced decision that is not a current decision of this work item",
+        });
       } else {
         found.add(target);
       }
@@ -448,7 +531,7 @@ function supersededBy(
     for (const text of decision.replaces) {
       // Export writes `choice (date)`; a person may write just the choice.
       const choice = oneLine(text.replace(/ \(\d{4}-\d{2}-\d{2}\)$/, ""));
-      const matches = [...visible.values()].filter((other) => oneLine(other.choice) === choice);
+      const matches = [...replaceable.values()].filter((other) => oneLine(other.choice) === choice);
       if (matches.length === 1) {
         found.add((matches[0] as DecisionView).id);
       } else {
@@ -456,8 +539,8 @@ function supersededBy(
           line,
           message:
             matches.length === 0
-              ? "no decision has the choice a replaces line names"
-              : "more than one decision has the choice a replaces line names",
+              ? "no current decision of this work item has the choice a replaces line names"
+              : "more than one current decision of this work item has the choice a replaces line names",
         });
       }
     }

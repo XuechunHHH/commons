@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { ENVELOPE_VERSION, KEY_RECORD_VERSION } from "../crypto/index.js";
 import { memoryStorage } from "../storage/memory.js";
 import { envelopeKey, keyRecordKey, tombstoneKey } from "../storage/storage.js";
 import { TEST_PROJECT } from "../test-support.js";
+import { SnapshotVersionError } from "./errors.js";
 import { exportEventLog, readEventLog, storeEventLog } from "./eventlog.js";
 import {
   encodeRecord,
@@ -72,5 +74,25 @@ describe("storeSealed", () => {
       storeSealed(storage, { ...sealed, envelope: { ...sealed.envelope, author: "bob" } }),
     ).rejects.toThrow(/not validly signed/);
     expect(await storage.list("envelopes/")).toEqual([]);
+  });
+});
+
+describe("readSealed", () => {
+  it("refuses an envelope or key record of a version it does not read with a version error", async () => {
+    const { sealed, id } = await oneSealed();
+    for (const [what, v] of [
+      ["envelope", ENVELOPE_VERSION + 1],
+      ["key record", 1],
+      ["key record", KEY_RECORD_VERSION + 1],
+    ] as const) {
+      const storage = memoryStorage();
+      await storeSealed(storage, sealed);
+      const record = what === "envelope" ? sealed.envelope : sealed.keyRecord;
+      await storage.put(
+        what === "envelope" ? envelopeKey(id) : keyRecordKey(id),
+        encodeRecord({ ...record, v } as never),
+      );
+      await expect(readSealed(storage, id), `${what} v${v}`).rejects.toThrow(SnapshotVersionError);
+    }
   });
 });

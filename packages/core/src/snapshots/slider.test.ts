@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { proveDeviceKeys } from "../crypto/index.js";
 import type { Event } from "../events.js";
+import { memoryStorage } from "../storage/memory.js";
 import { envelopeKey } from "../storage/storage.js";
 import {
   makeEventWithId,
@@ -19,7 +21,14 @@ import {
   sealedEventLoader,
   snapshotsAt,
 } from "./slider.js";
-import { loaderFor, newDevice, sealEvent, verifierFor, writeHistory } from "./test-support.js";
+import {
+  loaderFor,
+  newDevice,
+  projectKeys,
+  sealEvent,
+  verifierFor,
+  writeHistory,
+} from "./test-support.js";
 
 const at = (chain: readonly VerifiedSnapshot[], index: number) => {
   const snapshot = chain[index];
@@ -261,5 +270,29 @@ describe("diffSnapshots", () => {
         creator: TEST_CREATOR,
       }),
     ).rejects.toThrow(/was not retracted/);
+  });
+});
+
+describe("sealedEventLoader", () => {
+  it("refuses a MemberAdded that names an invite its device signed instead", async () => {
+    const device = await newDevice();
+    const keys = await projectKeys();
+    const storage = memoryStorage();
+    const invite = (await newDevice()).device;
+    const proof = await proveDeviceKeys(TEST_PROJECT, "ana", device.keys);
+    const { event, id } = await makeEventWithId("MemberAdded", {
+      member: "ana",
+      name: "Ana",
+      device: proof,
+      invite,
+    });
+    await storeSealed(storage, await sealEvent(event, id, device, keys.current));
+    const load = sealedEventLoader({
+      storage,
+      project: TEST_PROJECT,
+      projectKeyFor: keys.projectKeyFor,
+      isAuthorDevice: (_author, signer) => (signer === device.device ? "device" : false),
+    });
+    await expect(load(id)).rejects.toThrow(/names an invite that did not sign it/);
   });
 });

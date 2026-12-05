@@ -4,11 +4,14 @@
 
 import type { TaskStatus } from "../events.js";
 import { EVENT_ID_PATTERN } from "../ids.js";
+import { oneLine } from "../workitems/text.js";
 import { sectionKey } from "../workitems/view.js";
 import {
   CONTINUATION_INDENT,
   closesFence,
+  closingRun,
   fenceOpener,
+  headingText,
   ITEM_MARKER_INDENT,
   isDecisionsHeading,
   isSectionLine,
@@ -138,7 +141,7 @@ export function parseWorkItem(markdown: string): ParsedWorkItem {
       { line: titleLine?.number ?? lines.length, message: "the file must start with a # title" },
     ]);
   }
-  const title = titleLine.text.slice(1).trim();
+  const title = oneLine(headingText(titleLine.text));
   if (title === "") {
     errors.push({ line: titleLine.number, message: "the title is empty" });
   }
@@ -167,15 +170,35 @@ export function parseWorkItem(markdown: string): ParsedWorkItem {
     warnings,
   };
   const sectionsByKey = new Map<string, ParsedSection>();
+  // An ID that names two lines would make two changes to one item: only the
+  // first line counts.
+  const markerIds = new Set<string>();
+  const firstTime = (itemId: string | null, line: number, what: string) => {
+    if (itemId === null) {
+      return true;
+    }
+    if (markerIds.has(itemId)) {
+      warnings.push({ line, message: `left out a ${what} whose ID an earlier line already names` });
+      return false;
+    }
+    markerIds.add(itemId);
+    return true;
+  };
   for (const { heading, body } of sectionBlocks) {
-    const name = (heading as Line).text.slice(2).replace(/\s+/g, " ").trim();
+    const name = oneLine(headingText((heading as Line).text));
     if (isDecisionsHeading(name)) {
       for (const item of listItems(body, warnings)) {
-        parsed.decisions.push(decisionOf(item, errors, warnings));
+        const decision = decisionOf(item, errors, warnings);
+        if (firstTime(decision.id, decision.line, "decision")) {
+          parsed.decisions.push(decision);
+        }
       }
     } else if (isTasksHeading(name)) {
       for (const item of listItems(body, warnings)) {
-        parsed.tasks.push(taskOf(item, errors, warnings));
+        const task = taskOf(item, errors, warnings);
+        if (firstTime(task.id, task.line, "task")) {
+          parsed.tasks.push(task);
+        }
       }
     } else if (name === "") {
       errors.push({ line: (heading as Line).number, message: "a section heading is empty" });
@@ -222,12 +245,11 @@ function markFences(lines: Line[], start: number): void {
   for (let i = lines.length - 1; i >= start; i--) {
     longestAfter["`"][i] = backticks;
     longestAfter["~"][i] = tildes;
-    const text = (lines[i] as Line).text;
-    if (closesFence("```", text)) {
-      backticks = Math.max(backticks, /^`+/.exec(text)?.[0].length ?? 0);
-    }
-    if (closesFence("~~~", text)) {
-      tildes = Math.max(tildes, /^~+/.exec(text)?.[0].length ?? 0);
+    const run = closingRun((lines[i] as Line).text);
+    if (run?.startsWith("`")) {
+      backticks = Math.max(backticks, run.length);
+    } else if (run?.startsWith("~")) {
+      tildes = Math.max(tildes, run.length);
     }
   }
   let opener: string | null = null;

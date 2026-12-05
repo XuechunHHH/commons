@@ -66,24 +66,34 @@ export const FILE_ID_LENGTH = 8;
 /** The longest slug in a file name. */
 export const MAX_SLUG_LENGTH = 60;
 
-// A line that gives a file structure: `#` or `##` then a space, a tab, or
-// the end of the line, a code fence, or a marker. With any number of
-// backslashes in front, so escaping can be undone exactly. A `\r` before the
-// end counts as the end, because import reads Windows line ends as plain ones.
-const NEEDS_ESCAPE = /^\\*(?:#{1,2}(?:[ \t]|\r?$)|`{3}|~{3}|<!-- commons:)/;
-const ESCAPED = /^\\+(?:#{1,2}(?:[ \t]|\r?$)|`{3}|~{3}|<!-- commons:)/;
+// A line that gives a file structure: up to three spaces, as CommonMark
+// (and so GitHub) allows, then `#` or `##` and a space, a tab, or the end of
+// the line, a code fence, or a marker. With any number of backslashes after
+// the indent, so escaping can be undone exactly. A `\r` before the end counts
+// as the end, because import reads Windows line ends as plain ones.
+const NEEDS_ESCAPE = /^( {0,3})(\\*(?:#{1,2}(?:[ \t]|\r?$)|`{3}|~{3}|<!-- commons:))/;
+const ESCAPED = /^( {0,3})\\(\\*(?:#{1,2}(?:[ \t]|\r?$)|`{3}|~{3}|<!-- commons:))/;
 
-const FENCE_OPEN = /^(`{3,}|~{3,})/;
-const FENCE_CLOSE = /^(`{3,}|~{3,})[ \t]*$/;
+// A fence: up to three spaces, then three or more backticks whose info
+// string has no backtick (CommonMark), or three or more tildes.
+const FENCE_OPEN = /^ {0,3}(?:(`{3,})(?!.*`)|(~{3,}))/;
+const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+const TITLE_LINE = /^ {0,3}#(?:[ \t]|$)/;
+const SECTION_LINE = /^ {0,3}##(?:[ \t]|$)/;
 
-/** Whether a line is a `# ` heading. */
+/** Whether a line is a `# ` heading, indented by at most three spaces. */
 export function isTitleLine(line: string): boolean {
-  return /^#(?:[ \t]|$)/.test(line);
+  return TITLE_LINE.test(line);
 }
 
-/** Whether a line is a `## ` heading. */
+/** Whether a line is a `## ` heading, indented by at most three spaces. */
 export function isSectionLine(line: string): boolean {
-  return /^##(?:[ \t]|$)/.test(line);
+  return SECTION_LINE.test(line);
+}
+
+/** The text of a `# ` or `## ` heading line, without its indent and marks. */
+export function headingText(line: string): string {
+  return line.replace(/^ {0,3}#{1,2}/, "");
 }
 
 /** Whether a heading names the decisions list. */
@@ -96,25 +106,31 @@ export function isTasksHeading(heading: string): boolean {
   return sectionKey(heading) === sectionKey(TASKS_SECTION);
 }
 
-/** Escapes one line of free text so it never reads as structure. */
+/** Escapes one line of free text so it never reads as structure: a backslash after its indent. */
 export function escapeLine(line: string): string {
-  return NEEDS_ESCAPE.test(line) ? `\\${line}` : line;
+  return line.replace(NEEDS_ESCAPE, (_match, indent: string, rest: string) => `${indent}\\${rest}`);
 }
 
 /** Undoes `escapeLine`. */
 export function unescapeLine(line: string): string {
-  return ESCAPED.test(line) ? line.slice(1) : line;
+  return line.replace(ESCAPED, (_match, indent: string, rest: string) => `${indent}${rest}`);
 }
 
 /** The fence a line opens, as its run of backticks or tildes, or null. */
 export function fenceOpener(line: string): string | null {
-  return FENCE_OPEN.exec(line.replace(/\r$/, ""))?.[1] ?? null;
+  const match = FENCE_OPEN.exec(line.replace(/\r$/, ""));
+  return match === null ? null : (match[1] ?? match[2] ?? null);
+}
+
+/** The run of backticks or tildes a line could close a fence with, or null. */
+export function closingRun(line: string): string | null {
+  return FENCE_CLOSE.exec(line.replace(/\r$/, ""))?.[1] ?? null;
 }
 
 /** Whether a line closes the fence `opener` opened: the same character, at least as many. */
 export function closesFence(opener: string, line: string): boolean {
-  const run = FENCE_CLOSE.exec(line.replace(/\r$/, ""))?.[1];
-  return run !== undefined && run[0] === opener[0] && run.length >= opener.length;
+  const run = closingRun(line);
+  return run !== null && run[0] === opener[0] && run.length >= opener.length;
 }
 
 /**
