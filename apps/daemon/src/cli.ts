@@ -12,6 +12,8 @@ import {
   inviteCommand,
   mcpCommand,
   NotReadyError,
+  removeCommand,
+  rotateCommand,
   runCommand,
   shareCommand,
   statusCommand,
@@ -30,17 +32,26 @@ const USAGE_HEADER = "commons, from the npm package @commons-memory/cli";
 
 /** Help for each command. */
 export const COMMAND_USAGE = {
-  connect: `  commons connect [<invite link> | --new <name> [--goal <text>] [--template <id>]]
+  connect: `  commons connect [- | <invite link> | --new <name> [--goal <text>] [--template <id>]]
                   [--as <your name>] [--relay <ws url>] [--wait <minutes>]
       Sets up this device's keys, then joins a project by invite link, or creates one.
-      Joining waits up to --wait minutes (2 by default) for an admin's device to let
-      this device in. --template is feature-work (the default), simple, or research.
-      --as sets or changes the name teammates see. --relay names the sync relay
-      (the hosted relay by default; COMMONS_RELAY overrides it for every project).`,
+      With -, it reads the link from stdin: a link typed as an argument stays in the
+      shell history and the process list. Joining waits up to --wait minutes (2 by
+      default) for an admin's device to let this device in. --template is feature-work
+      (the default), simple, or research. --as sets or changes the name teammates see.
+      --relay names the sync relay, else COMMONS_RELAY, else the hosted relay; the
+      project keeps the one it was created or joined with.`,
   invite: `  commons invite [--project <id>] [--site <origin>] [--wait <minutes>]
-      Creates a one-time invite link (admins only). If no Commons process holds the
-      project, this one does, and waits up to --wait minutes (10 by default) to let
-      the new member in.`,
+      Creates a one-time invite link (admins only), on the web app's site unless --site
+      or COMMONS_WEB_ORIGIN names another. If no Commons process holds the project,
+      this one does, and waits up to --wait minutes (10 by default) to let the new
+      member in.`,
+  rotate: `  commons rotate [--project <id>]
+      Rotates the project key (admins only): a new key, sealed to every device in the
+      project. Open invite links stop working.`,
+  remove: `  commons remove <member name or ID> [--project <id>]
+      Removes a member (admins only): their devices leave the project and the key
+      rotates without them, so they cannot read what is written after.`,
   status: `  commons status [--project <id>]
       Shows each project's sync state, the last time it was in sync, and what waits to send.`,
   share: `  commons share [--project <id>]
@@ -203,8 +214,30 @@ export async function main(args: readonly string[], io: Io, cliPath: string): Pr
           io,
         );
       }
+      case "remove": {
+        const { values, positionals } = parseArgs({
+          args: rest,
+          allowPositionals: true,
+          options: { ...HELP_OPTION, project: { type: "string" } },
+        });
+        if (values.help === true) {
+          return help(COMMAND_USAGE.remove);
+        }
+        if (positionals.length !== 1) {
+          throw new UsageError("remove takes one member: a name or a member ID.");
+        }
+        return await removeCommand(
+          home,
+          {
+            member: positionals[0] as string,
+            ...(values.project === undefined ? {} : { project: values.project }),
+          },
+          io,
+        );
+      }
       case "status":
       case "share":
+      case "rotate":
       case "sync": {
         const { values } = parseArgs({
           args: rest,
@@ -216,6 +249,9 @@ export async function main(args: readonly string[], io: Io, cliPath: string): Pr
         const projectOption = values.project === undefined ? {} : { project: values.project };
         if (command === "status") {
           return await statusCommand(home, projectOption, io);
+        }
+        if (command === "rotate") {
+          return await rotateCommand(home, projectOption, io);
         }
         return command === "share"
           ? await shareCommand(home, projectOption, io)

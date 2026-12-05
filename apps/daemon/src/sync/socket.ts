@@ -1,5 +1,5 @@
-// The WebSocket the sync client uses in Node.js: the `ws` library (MIT),
-// which every supported Node.js version has, as a `SyncSocket`.
+// The WebSocket the sync client uses in Node.js: the `ws` library (MIT), a
+// dependency of the daemon, as a `SyncSocket`.
 
 import { MAX_MESSAGE_LENGTH, type SocketFactory, type SyncSocket } from "@commons/core/sync";
 import { WebSocket } from "ws";

@@ -119,7 +119,7 @@ describe("StoreHost", () => {
   });
 
   it("connectToHost finds no host when none is running", async () => {
-    expect(await connectToHost(home, TEST_SETTINGS.id, "claude")).toBeUndefined();
+    expect(await connectToHost(home, TEST_SETTINGS.id, { agent: "claude" })).toBeUndefined();
   });
 });
 
@@ -190,7 +190,7 @@ describe("StoreHost handshakes and lifetime", () => {
     const tools = await client.listTools();
     expect(tools.tools.length).toBeGreaterThan(0);
     // And it serves later processes through the socket.
-    expect(await connectToHost(home, TEST_SETTINGS.id, "claude")).toBeDefined();
+    expect(await connectToHost(home, TEST_SETTINGS.id, { agent: "claude" })).toBeDefined();
     await client.close();
   });
 

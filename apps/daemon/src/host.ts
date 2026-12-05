@@ -38,14 +38,27 @@ const HANDSHAKE_TIMEOUT_MS = 5_000;
 type Handshake = { token: string; agent?: string; origin?: string; control?: true };
 
 /** A request on a control connection: one JSON line, answered by one line. */
-export type ControlRequest = { op: "invite"; site: string } | { op: "status" } | { op: "share" };
+export type ControlRequest =
+  | { op: "invite"; site: string }
+  | { op: "status" }
+  | { op: "share" }
+  | { op: "rotate" }
+  | { op: "remove"; member: string };
 
 /** The answer to a control request. */
 export type ControlReply =
   | { ok: true; link: string; expiresAt: number }
   | { ok: true; status: SyncStatusFile | null }
   | { ok: true; shared: number }
+  | { ok: true; rotated: Awaited<ReturnType<ProjectSync["rotate"]>> }
+  | { ok: true; removed: Awaited<ReturnType<ProjectSync["remove"]>> }
   | { ok: false; error: string };
+
+/**
+ * How long a control request waits for its answer. Invites and rotations
+ * wait on the relay, so this is long; a host that never answers still ends.
+ */
+const CONTROL_REPLY_TIMEOUT_MS = 60_000;
 
 /** The longest control request line the host reads. */
 const MAX_CONTROL_BYTES = 1_024;
@@ -53,6 +66,7 @@ const MAX_CONTROL_BYTES = 1_024;
 // Answers control requests, one JSON line each, until the client closes.
 function serveControl(socket: Socket, project: OpenProject): void {
   let buffered = "";
+  let answering: Promise<void> = Promise.resolve();
   socket.setEncoding("utf8");
   socket.on("data", (chunk: string) => {
     buffered += chunk;
@@ -64,11 +78,14 @@ function serveControl(socket: Socket, project: OpenProject): void {
     while (end !== -1) {
       const line = buffered.slice(0, end);
       buffered = buffered.slice(end + 1);
-      void answerControl(line, project).then((reply) => {
-        if (!socket.destroyed) {
-          socket.write(`${JSON.stringify(reply)}\n`);
-        }
-      });
+      // One request at a time per connection, answered in order.
+      answering = answering
+        .then(() => answerControl(line, project))
+        .then((reply) => {
+          if (!socket.destroyed) {
+            socket.write(`${JSON.stringify(reply)}\n`);
+          }
+        });
       end = buffered.indexOf("\n");
     }
   });
@@ -85,28 +102,35 @@ async function answerControl(line: string, project: OpenProject): Promise<Contro
   if (request?.op === "status") {
     return { ok: true, status: sync?.status() ?? null };
   }
-  if (request?.op === "share") {
-    if (sync === undefined) {
-      return { ok: false, error: "This project was made without sync, so it cannot share." };
-    }
-    try {
-      return { ok: true, shared: await sync.share() };
-    } catch {
-      return { ok: false, error: "Commons could not share the agents' writes." };
-    }
+  if (sync === undefined) {
+    return { ok: false, error: "This project was made without sync." };
   }
-  if (request?.op === "invite" && typeof request.site === "string") {
-    if (sync === undefined) {
-      return { ok: false, error: "This project was made without sync, so it cannot invite." };
+  try {
+    switch (request?.op) {
+      case "share":
+        return { ok: true, shared: await sync.share() };
+      case "invite":
+        if (typeof request.site === "string") {
+          return { ok: true, ...(await sync.invite(request.site)) };
+        }
+        break;
+      case "rotate":
+        return { ok: true, rotated: await sync.rotate() };
+      case "remove":
+        if (typeof request.member === "string") {
+          return { ok: true, removed: await sync.remove(request.member) };
+        }
+        break;
     }
-    try {
-      return { ok: true, ...(await sync.invite(request.site)) };
-    } catch (error) {
-      return {
-        ok: false,
-        error: error instanceof SyncError ? error.message : "Commons could not create the invite.",
-      };
-    }
+  } catch (error) {
+    // A SyncError's message is meant for the person; anything else is not said over the socket.
+    return {
+      ok: false,
+      error:
+        error instanceof SyncError
+          ? error.message
+          : `Commons could not ${request?.op} this project.`,
+    };
   }
   return { ok: false, error: "not a control request" };
 }
@@ -120,14 +144,20 @@ export async function controlRequest(
   project: string,
   request: ControlRequest,
 ): Promise<ControlReply | undefined> {
-  const connection = await connectToHost(home, project, undefined, undefined, true);
+  const connection = await connectToHost(home, project, { control: true });
   if (connection === undefined) {
     return undefined;
   }
   const { socket } = connection;
   return new Promise((resolve) => {
     let buffered = connection.rest.toString("utf8");
+    const timer = setTimeout(
+      () =>
+        finish({ ok: false, error: "the Commons process that holds this project did not answer" }),
+      CONTROL_REPLY_TIMEOUT_MS,
+    );
     const finish = (reply: ControlReply) => {
+      clearTimeout(timer);
       socket.destroy();
       resolve(reply);
     };
@@ -173,6 +203,11 @@ export class StoreHost {
     this.#tokenFile = tokenFile;
   }
 
+  /** Local connections open now: agents' `commons mcp` and control requests. */
+  get connections(): number {
+    return this.#sockets.size;
+  }
+
   get memory(): ProjectMemory {
     return this.project.memory;
   }
@@ -192,6 +227,10 @@ export class StoreHost {
     const { home, settings } = options;
     await home.ensure();
     const project = options.opened ?? (await openProject(options));
+    // A project opened before, such as by a join, gets the notices from here on.
+    if (options.opened !== undefined && options.onNotice !== undefined) {
+      project.sync?.listen(options.onNotice);
+    }
     const socketPath = home.socketPath(settings.id);
     const tokenFile = home.socketTokenFile(settings.id);
     const token = randomToken();
@@ -343,10 +382,9 @@ function isOkReply(line: string): boolean {
 export async function connectToHost(
   home: CommonsHome,
   project: string,
-  agent: string | undefined,
-  origin?: string,
-  control = false,
+  options: { agent?: string; origin?: string; control?: boolean } = {},
 ): Promise<{ socket: Socket; rest: Buffer } | undefined> {
+  const { agent, origin, control = false } = options;
   const tokenFile = await readJsonFile(home.socketTokenFile(project));
   const token = (tokenFile as { token?: unknown } | undefined)?.token;
   if (typeof token !== "string") {

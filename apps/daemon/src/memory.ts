@@ -46,10 +46,23 @@ export class ToolError extends Error {
 /** Rows and whether more were left out. */
 export type Rows<T> = { rows: T[]; truncated: boolean };
 
-/** Where this device keeps each agent's brief cursor. */
+/**
+ * An agent's place in the arrival log: how many arrivals it has been
+ * briefed on, and when (ms since the Unix epoch).
+ */
+export type BriefCursor = { position: number; at: number };
+
+/**
+ * Where this device keeps each agent's brief cursor, and the arrival log:
+ * event IDs in the order this device first saw them. A brief walks the log,
+ * not the clock, so an event synced in with an older clock still shows.
+ */
 export interface BriefCursors {
-  get(agent: string): string | undefined;
-  set(agent: string, hlc: string): Promise<void>;
+  /** A string is a cursor from before the arrival log: the clock value of the last event briefed. */
+  get(agent: string): BriefCursor | string | undefined;
+  set(agent: string, cursor: BriefCursor): Promise<void>;
+  arrivals(): readonly string[];
+  addArrivals(ids: readonly string[]): Promise<void>;
 }
 
 /** Called after each write, with a sentence that describes it. */
@@ -203,11 +216,19 @@ export class ProjectMemory {
       for (const fact of basedOn) {
         requireId(fact, "based_on", "recall");
       }
-      const facts = new Set((await this.#projector.facts()).map((fact) => fact.id));
+      const facts = new Map((await this.#projector.facts()).map((fact) => [fact.id, fact]));
       const missing = basedOn.find((id) => !facts.has(id));
       if (missing !== undefined) {
         throw new ToolError(
           `No fact has id "${missing}". Call recall with words from that fact to find its id.`,
+        );
+      }
+      // A decision in a synced project reaches teammates; a private fact
+      // never does, so it cannot point at one (and so leak its ID).
+      const kept = basedOn.find((id) => facts.get(id)?.scope === "private");
+      if (kept !== undefined && this.#settings.sync !== undefined) {
+        throw new ToolError(
+          `Fact "${kept}" is private to this device, and this decision is shared with the project. Leave it out of based_on, or record the fact again with scope "project".`,
         );
       }
     }
@@ -311,11 +332,15 @@ export class ProjectMemory {
    * `truncated` is true the next brief continues from there.
    */
   async brief(agent: string, limit = DEFAULT_ROW_LIMIT) {
-    const since = this.#cursors.get(agent);
-    const page = await this.#eventsAfter(since, limit + 1);
+    await this.#catchUpArrivals();
+    const saved = this.#cursors.get(agent);
+    const cursor = typeof saved === "string" ? await this.#fromClockCursor(saved) : saved;
+    const position = cursor?.position ?? 0;
+    const page = await this.#eventsByIds(
+      this.#cursors.arrivals().slice(position, position + limit + 1),
+    );
     const truncated = page.length > limit;
     const events = page.slice(0, limit);
-    const latest = events.at(-1)?.event.hlc ?? since;
     const names = await this.memberNames();
     const hidden = await this.#hidden(events.map((item) => item.id));
     const dates = await this.#decisionDates();
@@ -323,15 +348,13 @@ export class ProjectMemory {
       .filter(({ id, event }) => !hidden.has(id) && event.kind !== "Retracted")
       .map((item) => this.#summary(item, names, dates));
     const disagreements = await this.#projector.disagreements(this.#now());
-    if (latest !== undefined) {
-      await this.#cursors.set(agent, latest);
-    }
+    await this.#cursors.set(agent, { position: position + events.length, at: this.#now() });
     const counts: Record<string, number> = {};
     for (const change of changes) {
       counts[change.kind] = (counts[change.kind] ?? 0) + 1;
     }
     return {
-      since: since === undefined ? null : showTime(parseHlc(since).ms),
+      since: cursor === undefined ? null : showTime(cursor.at),
       counts,
       changes: { rows: changes, truncated },
       ...(truncated ? { next: "More changes are waiting: call brief again." } : {}),
@@ -657,19 +680,49 @@ export class ProjectMemory {
     return new Map(rows.map((row) => [String(row.id), String(row.hlc)]));
   }
 
-  async #eventsAfter(
-    since: string | undefined,
-    limit: number,
-  ): Promise<{ id: string; event: Event }[]> {
+  // Adds the events this device holds but the arrival log does not yet, in
+  // clock order among themselves.
+  // ponytail: reads every event ID per brief; record arrivals as the projector applies them if that gets slow.
+  async #catchUpArrivals(): Promise<void> {
+    const known = new Set(this.#cursors.arrivals());
     const rows = await this.#store.run(
-      `MATCH (e:${L.event}) WHERE $since IS NULL OR e.hlc > $since ` +
-        "RETURN e.id AS id, e.json AS json ORDER BY e.hlc, e.id LIMIT $limit",
-      { since: since ?? null, limit },
+      `MATCH (e:${L.event}) RETURN e.id AS id ORDER BY e.hlc, e.id`,
     );
-    return rows.map((row) => ({
-      id: String(row.id),
-      event: JSON.parse(String(row.json)) as Event,
-    }));
+    const fresh = rows.map((row) => String(row.id)).filter((id) => !known.has(id));
+    if (fresh.length > 0) {
+      await this.#cursors.addArrivals(fresh);
+    }
+  }
+
+  // A cursor kept before the arrival log, as a clock value: the arrivals up
+  // to it, since the log starts in clock order.
+  async #fromClockCursor(hlc: string): Promise<BriefCursor> {
+    const rows = await this.#store.run(
+      `MATCH (e:${L.event}) WHERE e.hlc <= $hlc RETURN e.id AS id`,
+      { hlc },
+    );
+    const before = new Set(rows.map((row) => String(row.id)));
+    const arrivals = this.#cursors.arrivals();
+    let position = 0;
+    while (position < arrivals.length && before.has(arrivals[position] as string)) {
+      position += 1;
+    }
+    return { position, at: parseHlc(hlc).ms };
+  }
+
+  // The events with these IDs, in the order given.
+  async #eventsByIds(ids: readonly string[]): Promise<{ id: string; event: Event }[]> {
+    if (ids.length === 0) {
+      return [];
+    }
+    const rows = await this.#store.run(
+      `MATCH (e:${L.event}) WHERE e.id IN $ids RETURN e.id AS id, e.json AS json`,
+      { ids: [...ids] },
+    );
+    const byId = new Map(rows.map((row) => [String(row.id), String(row.json)]));
+    return ids
+      .filter((id) => byId.has(id))
+      .map((id) => ({ id, event: JSON.parse(byId.get(id) as string) as Event }));
   }
 
   // The IDs among `ids` whose node or claim is not visible (retracted).

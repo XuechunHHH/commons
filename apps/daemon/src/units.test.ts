@@ -1,7 +1,7 @@
 // Unit tests for the small pieces: template rules, plan matching, the
 // placeholder identity, invite links, questions, and time arguments.
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { deviceIdOf, memberIdOf } from "@commons/core";
@@ -138,6 +138,32 @@ describe("device keys", () => {
     expect(await store.loadInviteKey("project-1")).toEqual(invite);
     await store.deleteInviteKey("project-1");
     expect(await store.loadInviteKey("project-1")).toBeUndefined();
+  });
+
+  it("lose no key when writers change keys.json at the same time", async () => {
+    await new KeyFileIdentityStore(home).loadOrCreate("Ana");
+    // Each writer reads, edits, and writes the whole file; the lock keeps every edit.
+    const ids = await Promise.all(
+      Array.from({ length: 8 }, (_, index) =>
+        new KeyFileIdentityStore(home).saveProjectKey(
+          `project-${index}`,
+          0,
+          new Uint8Array(32).fill(index),
+        ),
+      ),
+    );
+    const store = new KeyFileIdentityStore(home);
+    for (const [index, keyId] of ids.entries()) {
+      expect(await store.loadProjectKey(`project-${index}`, 0, keyId)).toEqual(
+        new Uint8Array(32).fill(index),
+      );
+    }
+    expect(existsSync(`${home.keysFile}.lock`)).toBe(false);
+  });
+
+  it("refuse a keys.json that is not JSON, with a message", async () => {
+    await writeFile(home.keysFile, '{"v": 1, "name": "An');
+    await expect(new KeyFileIdentityStore(home).load()).rejects.toBeInstanceOf(IdentityFileError);
   });
 });
 describe("questions", () => {

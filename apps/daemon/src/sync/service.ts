@@ -15,6 +15,10 @@
 //   winning MemberAdded it holds, with a device its membership log accepted,
 //   it publishes the next manifest, with the device listed and the invite
 //   removed. Manifest work runs one piece at a time.
+// - An admin's device rotates the project key (`rotate`, `remove`): a new key
+//   for the next epoch, sealed to each device that stays, in a KeyRotated
+//   event and the manifest it names. A removed member's devices get no key,
+//   so they cannot read what is written after.
 // - The state, the last sync time, and the outbox size go to status.json for
 //   `commons status`.
 
@@ -22,6 +26,7 @@ import {
   type ApplyResult,
   createInvite,
   createNextManifest,
+  deviceIdOf,
   type Event,
   eventId,
   GRAPH_LABELS,
@@ -29,7 +34,10 @@ import {
   type JsonValue,
   type Projector,
   parseEvent,
+  proveDeviceKeys,
   type RelayManifest,
+  type RotationRecipient,
+  rotateProjectKey,
   type SigningKeyPair,
 } from "@commons/core";
 import {
@@ -43,6 +51,7 @@ import {
   sealForSync,
 } from "@commons/core/sync";
 import { terminalSafe } from "../acp/render.js";
+import type { EventWriter } from "../event-writer.js";
 import type { CommonsHome } from "../home.js";
 import { writePrivateJson } from "../home.js";
 import type { DeviceIdentity } from "../identity.js";
@@ -63,12 +72,54 @@ export const RECONNECT_MAX_ENV = "COMMONS_SYNC_RECONNECT_MAX_MS";
 /** How often the sync state is written to status.json while sync runs. */
 const STATUS_INTERVAL_MS = 1_000;
 
-/** The relay a project syncs through: an override, then its settings, then the hosted relay. */
+/** Hosts a `ws://` relay may use: this machine only. Any other host needs `wss://`. */
+const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+/**
+ * What is wrong with a relay URL, or undefined if nothing: it must be
+ * `wss://`, or `ws://` to this machine.
+ */
+export function relayUrlProblem(value: string): string | undefined {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return "must be a ws:// or wss:// URL";
+  }
+  if (url.protocol === "wss:") {
+    return undefined;
+  }
+  if (url.protocol === "ws:") {
+    return LOOPBACK_HOSTS.has(url.hostname)
+      ? undefined
+      : "may use ws:// only for this machine (127.0.0.1); use wss:// for any other host";
+  }
+  return "must be a ws:// or wss:// URL";
+}
+
+/** The relay named by COMMONS_RELAY, checked, or undefined when it is not set. */
+export function relayFromEnvironment(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const value = env[RELAY_ENV];
+  if (value === undefined || value === "") {
+    return undefined;
+  }
+  const problem = relayUrlProblem(value);
+  if (problem !== undefined) {
+    throw new SyncError(`${RELAY_ENV} ${problem}.`);
+  }
+  return value.replace(/\/+$/, "");
+}
+
+/**
+ * The relay a project syncs through: the one its settings name (the relay
+ * it was created or joined through), else COMMONS_RELAY, else the hosted
+ * relay. One order, used everywhere.
+ */
 export function relayUrlOf(
   settings: ProjectSettings,
   env: NodeJS.ProcessEnv = process.env,
 ): string {
-  return env[RELAY_ENV] ?? settings.sync?.relay ?? DEFAULT_RELAY_URL;
+  return settings.sync?.relay ?? relayFromEnvironment(env) ?? DEFAULT_RELAY_URL;
 }
 
 /** What an invite bundle carries besides the project key: what the new device needs to open the project. */
@@ -77,8 +128,17 @@ export type InviteProject = {
   goal: string;
   creator: string;
   template: unknown;
-  /** The manifest chain so far, first to last. The new device verifies it from the first manifest. */
+  /**
+   * The first manifest, whose hash is the project ID. The new device gets
+   * the rest of the chain from the relay. (Older bundles carry the whole chain.)
+   */
   manifests: unknown[];
+  /**
+   * The project keys of earlier epochs, base64url, so the new member can read
+   * the history written before the last rotation. The bundle's own key is the
+   * current epoch's.
+   */
+  keys?: { epoch: number; key: string }[];
 };
 
 /** Thrown when a write or an invite needs something sync does not have. */
@@ -97,6 +157,8 @@ export type SyncStatusFile = {
   /** ms since the Unix epoch of the last moment this device was live with nothing to send, or null. */
   lastSyncAt: number | null;
   manifestVersion: number;
+  /** The key epoch of the latest manifest. */
+  epoch: number;
   devices: number;
   admin: boolean;
   /** Agent writes that wait on this device until the person shares them. */
@@ -160,6 +222,14 @@ export class ProjectSync {
    * build the same version.
    */
   #manifestWork: Promise<unknown> = Promise.resolve();
+  /** Writes this device's own events, for the ones sync makes: KeyRotated, DeviceRemoved, MemberAdded. */
+  #writer: EventWriter | undefined;
+  /** The client state at the last status write, to say when it changes. */
+  #lastState: SyncState | undefined;
+  #saidWaiting = false;
+  /** Where short lines for the person go: `onNotice`, or a later `listen`. */
+  #notice: ((text: string) => void) | undefined;
+  #ensuring: Promise<unknown> = Promise.resolve();
 
   private constructor(
     options: ProjectSyncOptions,
@@ -183,7 +253,13 @@ export class ProjectSync {
     this.relay = relayUrlOf(options.settings);
     this.#signer = signer.keys;
     this.#joining = signer.joining;
+    this.#notice = options.onNotice;
     this.#client = this.#makeClient();
+  }
+
+  /** Sends the notices to `listener` from now on. */
+  listen(listener: (text: string) => void): void {
+    this.#notice = listener;
   }
 
   /** The sync client talking to the relay now. It is replaced once, when a joining device is let in. */
@@ -219,8 +295,16 @@ export class ProjectSync {
       onManifest: () => {
         if (this.#joining && this.isListed) {
           this.#background(this.#letIn());
+        } else if (this.#joining) {
+          this.#background(this.ensureMemberAdded());
         }
         this.#admitPending();
+        this.#background(this.#writeStatus());
+      },
+      onRemoved: () => {
+        this.#notice?.(
+          "An admin removed this device from the project, so sync stopped. What it holds stays here.",
+        );
         this.#background(this.#writeStatus());
       },
       onReject: (id, reason) => {
@@ -228,16 +312,22 @@ export class ProjectSync {
         // manifest, which is how an admin lets this device in. The device then
         // asks with its own key: if it is listed now, the relay sends it the
         // manifests that say so.
-        if (
-          id === null &&
-          reason === "hello refused" &&
-          this.#signer !== options.identity.keys.sign
-        ) {
-          this.#background(this.#useDeviceKey());
-          return;
+        if (id === null && reason === "hello refused") {
+          if (this.#signer !== options.identity.keys.sign) {
+            this.#background(this.#useDeviceKey());
+            return;
+          }
+          // Expected while an admin has not let this device in yet: say it once.
+          if (this.#joining) {
+            if (!this.#saidWaiting) {
+              this.#saidWaiting = true;
+              this.#notice?.("Waiting for an admin's device to let this device in.");
+            }
+            return;
+          }
         }
-        options.onNotice?.(
-          `The relay refused ${id === null ? "the connection" : "a write"}: ${reason}.`,
+        this.#notice?.(
+          `The relay refused ${id === null ? "the connection" : "a write"}: ${terminalSafe(reason)}.`,
         );
       },
     });
@@ -248,7 +338,7 @@ export class ProjectSync {
     this.#joining = false;
     await this.#identities.deleteInviteKey(this.#options.settings.id);
     await this.#useDeviceKey();
-    this.#options.onNotice?.("An admin let this device in.");
+    this.#notice?.("An admin let this device in.");
     await this.#writeStatus();
   }
 
@@ -335,6 +425,7 @@ export class ProjectSync {
       this.#client = this.#makeClient();
     }
     await this.#client.start();
+    await this.ensureMemberAdded();
     this.#timer = setInterval(() => this.#background(this.#writeStatus()), STATUS_INTERVAL_MS);
     this.#timer.unref();
     // A member whose MemberAdded arrived before a restart is let in now.
@@ -348,8 +439,90 @@ export class ProjectSync {
     clearInterval(this.#timer);
     this.#client.stop();
     await this.#manifestWork;
-    await this.#ledger.flushed();
+    try {
+      await this.#ledger.flushed();
+    } catch (error) {
+      this.#notice?.(
+        `Commons could not save the invite ledger: ${error instanceof Error ? error.message : String(error)}. Sync rebuilds it from the stored envelopes next time.`,
+      );
+    }
     await this.#writeStatus();
+  }
+
+  /** Gives sync the writer for this device's events. `openProject` calls it once. */
+  attachWriter(writer: EventWriter): void {
+    this.#writer = writer;
+  }
+
+  #requireWriter(): EventWriter {
+    if (this.#writer === undefined) {
+      throw new SyncError("Sync has no event writer for this project.");
+    }
+    return this.#writer;
+  }
+
+  /**
+   * A device still joining writes its invite-signed MemberAdded, unless it
+   * did already, once the chain lists its invite key. `joinProject` calls it,
+   * and `start` too, so a join that stopped halfway still finishes.
+   */
+  ensureMemberAdded(): Promise<void> {
+    // One at a time, so two callers never both write it.
+    const next = this.#ensuring.then(() => this.#ensureMemberAdded());
+    this.#ensuring = next.catch(() => undefined);
+    return next;
+  }
+
+  async #ensureMemberAdded(): Promise<void> {
+    if (!this.#joining || this.#writer === undefined) {
+      return;
+    }
+    const invite = await deviceIdOf(this.#signer.publicKey);
+    if (!this.membership.chain.latest.invites.some((entry) => entry.key === invite)) {
+      return;
+    }
+    const { identity, settings } = this.#options;
+    const rows = await this.#options.store.run(
+      `MATCH (e:${GRAPH_LABELS.event} {kind: 'MemberAdded'}) RETURN e.json AS json`,
+    );
+    if (rows.some((row) => (JSON.parse(String(row.json)) as Event).author === identity.memberId)) {
+      return;
+    }
+    await this.#writer.write("MemberAdded", {
+      member: identity.memberId,
+      name: identity.name,
+      device: await proveDeviceKeys(settings.id, identity.memberId, identity.keys),
+      invite,
+    });
+  }
+
+  /** The project key of `epoch`, if this device holds it: from keys.json, or opened from a KeyRotated. */
+  #keyFor(epoch: number): Uint8Array | undefined {
+    const held = this.#projectKeys.get(epoch);
+    if (held !== undefined) {
+      return held;
+    }
+    const chain = this.membership.chain;
+    for (let version = 1; version <= chain.version; version += 1) {
+      const manifest = chain.at(version);
+      if (manifest?.epoch === epoch && manifest.keyId !== null) {
+        return this.membership.projectKeyFor(epoch, manifest.keyId);
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * The epoch this device writes in: the latest manifest's, or, until its
+   * KeyRotated arrives with this device's box, the newest one whose key it holds.
+   */
+  #writeEpoch(): number {
+    for (let epoch = this.membership.chain.latest.epoch; epoch >= 0; epoch -= 1) {
+      if (this.#keyFor(epoch) !== undefined) {
+        return epoch;
+      }
+    }
+    throw new SyncError("This device holds no project key for this project.");
   }
 
   /** Whether this device is an admin in the latest manifest. */
@@ -370,7 +543,7 @@ export class ProjectSync {
    * shares it (tenet 2, HLD section 7). Returns the projector's result.
    */
   async write(event: Event): Promise<ApplyResult> {
-    if (!isSyncable(event)) {
+    if (!isSyncable(event) || (await this.#retractsPrivateFact(event))) {
       return this.#options.projector.apply(event);
     }
     if (event.agent !== undefined) {
@@ -381,6 +554,16 @@ export class ProjectSync {
       return result;
     }
     return this.#publish(event);
+  }
+
+  // A retraction of a private fact stays here too: teammates never had the
+  // fact, and its ID must not leave the device.
+  async #retractsPrivateFact(event: Event): Promise<boolean> {
+    if (event.kind !== "Retracted" || event.body.targetKind !== "FactAdded") {
+      return false;
+    }
+    const target = await this.#storedEvent(event.body.target);
+    return target !== undefined && !isSyncable(target);
   }
 
   /** How many agent writes wait for the person to share them. */
@@ -414,15 +597,11 @@ export class ProjectSync {
         "This device is still waiting for an admin to let it in, so it cannot write to the project yet.",
       );
     }
-    const latest = this.membership.chain.latest;
-    const projectKey = this.#projectKeys.get(latest.epoch);
-    if (projectKey === undefined) {
-      throw new SyncError(`This device holds no project key for epoch ${latest.epoch}.`);
-    }
+    const epoch = this.#writeEpoch();
     const sealed = await sealForSync(event, {
       project: this.#options.settings.id,
-      epoch: latest.epoch,
-      projectKey,
+      epoch,
+      projectKey: this.#keyFor(epoch) as Uint8Array,
       signer: this.#signer,
     });
     this.#sink.last = undefined;
@@ -449,9 +628,18 @@ export class ProjectSync {
       );
     }
     const latest = this.membership.chain.latest;
-    const projectKey = this.#projectKeys.get(latest.epoch);
+    const projectKey = this.#keyFor(latest.epoch);
     if (projectKey === undefined) {
-      throw new SyncError(`This device holds no project key for epoch ${latest.epoch}.`);
+      throw new SyncError(
+        `This device does not hold the key of epoch ${latest.epoch} yet. Wait for the rotation to arrive, then try again.`,
+      );
+    }
+    const earlier: { epoch: number; key: string }[] = [];
+    for (let epoch = 0; epoch < latest.epoch; epoch += 1) {
+      const key = this.#keyFor(epoch);
+      if (key !== undefined) {
+        earlier.push({ epoch, key: Buffer.from(key).toString("base64url") });
+      }
     }
     const { settings } = this.#options;
     const invite = await createInvite({
@@ -459,15 +647,17 @@ export class ProjectSync {
       project: settings.id,
       epoch: latest.epoch,
       projectKey,
-      // What the new device needs to open the project: its settings and the
-      // manifest chain so far, which it verifies from the first manifest.
+      // What the new device needs to open the project: its settings, the
+      // first manifest (it gets the rest from the relay, so the bundle stays
+      // small however many members join), and the keys of earlier epochs.
       members: JSON.parse(
         JSON.stringify({
           name: settings.name,
           goal: settings.goal,
           creator: settings.creator,
           template: settings.template,
-          manifests: await this.store.manifests(),
+          manifests: (await this.store.manifests()).slice(0, 1),
+          ...(earlier.length === 0 ? {} : { keys: earlier }),
         } satisfies InviteProject),
       ) as JsonValue,
       now: this.#now(),
@@ -489,6 +679,124 @@ export class ProjectSync {
     return { link: invite.link, expiresAt: invite.manifestEntry.expiresAt };
   }
 
+  /**
+   * Rotates the project key: a new key for the next epoch, sealed to every
+   * device in the latest manifest. Open invites are dropped, because their
+   * bundles hold the old key. Needs an admin device and a live connection.
+   */
+  rotate(): Promise<{ epoch: number; devices: number; droppedInvites: number }> {
+    return this.#serialManifest(() => this.#rotate([]));
+  }
+
+  /**
+   * Removes a member, named by member ID or by name: the next manifest drops
+   * every device of theirs, and the key rotates without them, so they cannot
+   * read what is written after. A DeviceRemoved for each device records it.
+   */
+  remove(member: string): Promise<{
+    member: string;
+    name: string;
+    epoch: number;
+    /** Devices that stay. */
+    devices: number;
+    /** Devices removed. */
+    removed: number;
+    droppedInvites: number;
+  }> {
+    return this.#serialManifest(async () => {
+      const { id, name } = await this.#findMember(member);
+      if (id === this.#options.identity.memberId) {
+        throw new SyncError("This device's own member cannot be removed from here.");
+      }
+      const registry = this.membership.log.registry;
+      const devices = this.membership.chain.latest.devices.filter(
+        (device) => registry.memberOf(device) === id,
+      );
+      if (devices.length === 0) {
+        throw new SyncError(`${name} has no device in the project.`);
+      }
+      const rotated = await this.#rotate(devices);
+      const writer = this.#requireWriter();
+      for (const device of devices) {
+        await writer.write("DeviceRemoved", { member: id, device, fromEpoch: rotated.epoch });
+      }
+      return { member: id, name, removed: devices.length, ...rotated };
+    });
+  }
+
+  // A member by ID, or by name when exactly one member has it.
+  async #findMember(ref: string): Promise<{ id: string; name: string }> {
+    const rows = await this.#options.store.run(
+      `MATCH (m:${GRAPH_LABELS.member}) RETURN m.key AS id, m.name AS name`,
+    );
+    const members = rows.map((row) => ({ id: String(row.id), name: String(row.name ?? row.id) }));
+    const byId = members.find((member) => member.id === ref);
+    if (byId !== undefined) {
+      return byId;
+    }
+    const named = members.filter((member) => member.name === ref);
+    if (named.length === 1) {
+      return named[0] as { id: string; name: string };
+    }
+    throw new SyncError(
+      named.length === 0
+        ? `No member is named "${terminalSafe(ref)}". Members: ${members.map((member) => `${terminalSafe(member.name)} (${member.id})`).join(", ")}.`
+        : `More than one member is named "${terminalSafe(ref)}". Name one by member ID: ${named.map((member) => member.id).join(", ")}.`,
+    );
+  }
+
+  async #rotate(
+    drop: readonly string[],
+  ): Promise<{ epoch: number; devices: number; droppedInvites: number }> {
+    if (!this.isAdmin) {
+      throw new SyncError(
+        "Only an admin of the project can rotate its key. This device is not one.",
+      );
+    }
+    if (this.client.status.state !== "live") {
+      throw new SyncError(`Not connected to the relay at ${this.relay}, so the key cannot rotate.`);
+    }
+    const writer = this.#requireWriter();
+    const latest = this.membership.chain.latest;
+    const devices = latest.devices.filter((device) => !drop.includes(device));
+    const admins = latest.admins.filter((device) => !drop.includes(device));
+    if (admins.length === 0) {
+      throw new SyncError("That would leave the project with no admin.");
+    }
+    const recipients: RotationRecipient[] = [];
+    for (const device of devices) {
+      const box = this.membership.log.boxKeyOf(device);
+      if (box === undefined) {
+        throw new SyncError(
+          `This device does not have the keys of every device yet (the MemberAdded of device ${device.slice(0, 8)} has not arrived). Wait for sync, then try again.`,
+        );
+      }
+      recipients.push({ device, boxPublicKey: new Uint8Array(Buffer.from(box, "base64url")) });
+    }
+    const rotated = await rotateProjectKey({
+      previous: latest,
+      contents: { admins, devices, invites: [] },
+      recipients,
+      signer: this.#options.identity.keys.sign,
+    });
+    const epoch = rotated.manifest.epoch;
+    // The KeyRotated goes out first, sealed in the old epoch so every device
+    // can read it, and waits on each device until its manifest arrives. If
+    // this process stops before the manifest is published, the rotation
+    // never counts, and nothing is written in an epoch others cannot open.
+    await writer.write("KeyRotated", {
+      epoch,
+      keyId: rotated.manifest.keyId as string,
+      rotation: JSON.parse(JSON.stringify(rotated.rotation)) as Record<string, unknown>,
+      manifest: JSON.parse(JSON.stringify(rotated.manifest)) as Record<string, unknown>,
+    });
+    await this.#client.publishManifest(rotated.manifest);
+    if (this.#writeEpoch() !== epoch) {
+      throw new SyncError("The key rotated, but this device could not open the new key.");
+    }
+    return { epoch, devices: devices.length, droppedInvites: this.#openInvites(latest).length };
+  }
+
   /** The sync state for `commons status`. */
   status(): SyncStatusFile {
     // Read at the last status write; `#writeStatus` keeps it current.
@@ -502,6 +810,7 @@ export class ProjectSync {
       outbox: status.outbox,
       lastSyncAt: this.#lastSyncAt,
       manifestVersion: this.membership.chain.version,
+      epoch: latest.epoch,
       devices: latest.devices.length,
       admin: this.isAdmin,
       unshared: this.#unshared,
@@ -519,7 +828,7 @@ export class ProjectSync {
   // Runs background work, and reports a failure instead of letting it end the process.
   #background(work: Promise<unknown>): void {
     work.catch((error: unknown) => {
-      this.#options.onNotice?.(
+      this.#notice?.(
         `Sync had a problem: ${error instanceof Error ? error.message : String(error)}`,
       );
     });
@@ -567,7 +876,7 @@ export class ProjectSync {
           this.#options.identity.keys.sign,
         ),
       );
-      this.#options.onNotice?.(`Let ${terminalSafe(admission.name)} into the project.`);
+      this.#notice?.(`Let ${terminalSafe(admission.name)} into the project.`);
     }
   }
 
@@ -610,6 +919,14 @@ export class ProjectSync {
   // while this device was listed.
   async #writeStatus(): Promise<void> {
     const { state, outbox } = this.client.status;
+    if (state !== this.#lastState) {
+      if (state === "live") {
+        this.#notice?.(`Connected to the relay at ${this.relay}.`);
+      } else if (this.#lastState === "live" && state !== "stopped") {
+        this.#notice?.(`Lost the relay at ${this.relay}. Retrying.`);
+      }
+      this.#lastState = state;
+    }
     if (state === "live" && outbox === 0 && !this.#joining) {
       this.#lastSyncAt = this.#now();
     }

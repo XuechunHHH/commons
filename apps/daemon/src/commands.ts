@@ -8,7 +8,7 @@ import { resolve } from "node:path";
 import { createInterface, type Interface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
-import { AGENT_ID_PATTERN, MAX_NAME_LENGTH, MAX_TEXT_LENGTH } from "@commons/core";
+import { AGENT_ID_PATTERN, MAX_NAME_LENGTH, MAX_TEXT_LENGTH, parseInviteLink } from "@commons/core";
 import {
   type AdapterProcess,
   chooseAdapter,
@@ -20,7 +20,7 @@ import { type Answerer, type Question, QuestionBroker } from "./acp/questions.js
 import { TerminalRenderer, terminalSafe } from "./acp/render.js";
 import { AgentSession, type ShareOutbox } from "./acp/session.js";
 import { COMMONS_HOME_ENV, type CommonsHome, readJsonFile, writePrivateJson } from "./home.js";
-import { controlRequest, StoreHost } from "./host.js";
+import { type ControlReply, type ControlRequest, controlRequest, StoreHost } from "./host.js";
 import {
   checkMemberName,
   type DeviceIdentity,
@@ -42,8 +42,21 @@ import {
   type ProjectSettings,
   resolveProject,
 } from "./project.js";
-import { chooseRelay, createSyncedProject, type JoinResult, joinProject } from "./sync/join.js";
-import { relayUrlOf, SyncError, type SyncStatusFile } from "./sync/service.js";
+import {
+  createSyncedProject,
+  DEFAULT_JOIN_WAIT_MS,
+  type JoinResult,
+  joinProject,
+  pollUntil,
+} from "./sync/join.js";
+import {
+  DEFAULT_RELAY_URL,
+  type ProjectSync,
+  relayUrlOf,
+  relayUrlProblem,
+  SyncError,
+  type SyncStatusFile,
+} from "./sync/service.js";
 import { builtInTemplate, DEFAULT_TEMPLATE, TEMPLATE_IDS } from "./template.js";
 import { randomToken } from "./tokens.js";
 
@@ -107,18 +120,29 @@ export const DEFAULT_MEMBER_NAME = "Member";
 
 export type Io = { stdin: Readable; stdout: Writable; stderr: Writable };
 
-/** A relay URL from the command line: ws:// or wss://. */
+/** A relay URL from the command line: wss://, or ws:// to this machine. */
 function checkRelayUrl(value: string): string {
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    throw new UsageError("--relay must be a ws:// or wss:// URL.");
-  }
-  if (url.protocol !== "ws:" && url.protocol !== "wss:") {
-    throw new UsageError("--relay must be a ws:// or wss:// URL.");
+  const problem = relayUrlProblem(value);
+  if (problem !== undefined) {
+    throw new UsageError(`--relay ${problem}.`);
   }
   return value.replace(/\/+$/, "");
+}
+
+// The first line of stdin: `commons connect -` reads the invite link there,
+// so the link stays out of the process list and the shell history.
+async function readLine(stdin: Readable): Promise<string> {
+  const lines = createInterface({ input: stdin });
+  try {
+    for await (const line of lines) {
+      if (line.trim() !== "") {
+        return line.trim();
+      }
+    }
+    return "";
+  } finally {
+    lines.close();
+  }
 }
 
 // A project name or goal from the command line, checked before anything is written.
@@ -156,6 +180,21 @@ export async function connectCommand(
     );
   }
   const relay = options.relay === undefined ? undefined : checkRelayUrl(options.relay);
+  if (options.waitMs !== undefined && options.invite === undefined) {
+    throw new UsageError("--wait goes with an invite link.");
+  }
+  const link = options.invite === "-" ? await readLine(io.stdin) : options.invite;
+  // A link that does not parse is a wrong command line: say so before any key is made.
+  let joining: string | undefined;
+  if (link !== undefined) {
+    try {
+      joining = (await parseInviteLink(link)).project;
+    } catch {
+      throw new UsageError(
+        "That is not a Commons invite link. It looks like https://<site>/#join=<project>.<secret>.",
+      );
+    }
+  }
   for (const [flag, value] of [
     ["--goal", options.goal],
     ["--template", options.template],
@@ -195,21 +234,22 @@ export async function connectCommand(
   if (as === undefined && identity.name === DEFAULT_MEMBER_NAME) {
     out('Choose the name teammates see with: commons connect --as "<your name>"');
   }
-  if (options.invite !== undefined) {
+  if (link !== undefined) {
     let result: JoinResult;
+    const waitMs = options.waitMs ?? DEFAULT_JOIN_WAIT_MS;
     try {
       result = await joinProject({
         home,
         identity,
-        link: options.invite,
+        link,
         ...(relay === undefined ? {} : { relay }),
-        ...(options.waitMs === undefined ? {} : { waitMs: options.waitMs }),
+        waitMs,
         onProgress: (progress) => {
           if (progress.step === "fetched") {
-            out(`Joining "${progress.name}".`);
+            out(`Joining "${terminalSafe(progress.name)}".`);
           } else if (progress.step === "waiting") {
             out(
-              "Waiting for an admin's device to let this device in. An admin needs a Commons process running.",
+              `Waiting up to ${durationText(waitMs)} for an admin's device to let this device in. Ask an admin to run commons sync --project=${joining} (or commons run) for this project.`,
             );
           } else if (progress.step === "admitted") {
             out("Let in. Fetching the project's history...");
@@ -224,7 +264,7 @@ export async function connectCommand(
         `No admin let this device in yet. It joins as soon as one does, while a Commons process for the project runs here: commons sync --project=${result.settings.id}`,
       );
     }
-    out(`Joined project "${result.settings.name}" (${result.settings.id}).`);
+    out(`Joined project "${terminalSafe(result.settings.name)}" (${result.settings.id}).`);
     out("Next: commons run claude   (or: commons run codex)");
     return 0;
   }
@@ -247,7 +287,7 @@ export async function connectCommand(
     ...(relay === undefined ? {} : { relay }),
   });
   out(`Created project "${settings.name}" (${settings.id}) from the "${template.name}" template.`);
-  out(`It syncs through ${relay ?? chooseRelay(undefined)} while a Commons process for it runs.`);
+  out(`It syncs through ${settings.sync?.relay} while a Commons process for it runs.`);
   out(`Invite a teammate with: commons invite --project=${settings.id}`);
   out("Next: commons run claude   (or: commons run codex)");
   out(`Other MCP agents: commons mcp --project=${settings.id}`);
@@ -749,11 +789,28 @@ const INVITE_CONNECT_WAIT_MS = 15_000;
 /** How long `commons invite` stays running to let the new member in, by default. */
 export const DEFAULT_INVITE_WAIT_MS = 10 * 60 * 1000;
 
-const STATUS_POLL_MS = 100;
+/** The web app's public origin, where invite links point by default. */
+export const DEFAULT_SITE_ORIGIN = "https://commons-memory.pages.dev";
 
-/** The site invite links point at: --site, then COMMONS_WEB_ORIGIN, then this machine. */
+/**
+ * The site invite links point at: --site, then COMMONS_WEB_ORIGIN, then the
+ * web app. It must be https://, or http:// on this machine, as core's
+ * createInvite requires; checked here so a bad --site is a usage error.
+ */
 export function inviteSite(flag: string | undefined, env: NodeJS.ProcessEnv = process.env): string {
-  return flag ?? webOriginsFromEnvironment(env)[0] ?? "http://127.0.0.1";
+  const site = flag ?? webOriginsFromEnvironment(env)[0] ?? DEFAULT_SITE_ORIGIN;
+  let url: URL;
+  try {
+    url = new URL(site);
+  } catch {
+    throw new UsageError("--site must be an https:// origin, such as https://commons.example.");
+  }
+  const local =
+    url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+  if (url.protocol !== "https:" && !local) {
+    throw new UsageError("--site must be an https:// origin (http:// only for this machine).");
+  }
+  return site;
 }
 
 /**
@@ -768,20 +825,19 @@ export async function inviteCommand(
   io: Io,
 ): Promise<number> {
   const identity = await requireIdentity(home);
-  const settings = await resolveProject(home, options.project);
-  if (settings.sync === undefined) {
-    throw new NotReadyError(
-      `Project "${settings.name}" was made without sync, so it cannot invite.`,
-    );
-  }
+  const settings = await resolveSyncedProject(home, options.project);
   const site = inviteSite(options.site);
   const out = (text: string) => io.stdout.write(`${text}\n`);
+  const relay = relayUrlOf(settings);
   const printLink = (link: string, expiresAt: number) => {
     out(
-      `Invite link for "${settings.name}" (works once, until ${new Date(expiresAt).toISOString()}):`,
+      `Invite link for "${terminalSafe(settings.name)}" (works once, until ${new Date(expiresAt).toISOString()}):`,
     );
     out(`  ${link}`);
     out("Send it to one person over a channel you trust. Anyone with the link can join.");
+    out(
+      `They run: commons connect -${relay === DEFAULT_RELAY_URL ? "" : ` --relay=${relay}`} --as "<their name>", then paste the link.`,
+    );
   };
   const reply = await controlRequest(home, settings.id, { op: "invite", site });
   if (reply !== undefined) {
@@ -794,35 +850,8 @@ export async function inviteCommand(
     }
     return 0;
   }
-  let host: StoreHost;
+  const { host, sync } = await holdProject(home, settings, identity, out);
   try {
-    host = await StoreHost.start({
-      home,
-      settings,
-      identity,
-      onNotice: (text) => out(`  ${text}`),
-    });
-  } catch (error) {
-    throw error instanceof StoreBusyError
-      ? new NotReadyError(
-          `Project "${settings.name}" is open in another Commons process that does not answer.`,
-        )
-      : error;
-  }
-  try {
-    const sync = host.sync;
-    if (sync === undefined) {
-      throw new NotReadyError(`Project "${settings.name}" has no sync.`);
-    }
-    if (!sync.isAdmin) {
-      throw new NotReadyError("Only an admin of the project can invite. This device is not one.");
-    }
-    const live = await pollUntil(() => sync.client.status.state === "live", INVITE_CONNECT_WAIT_MS);
-    if (!live) {
-      throw new NotReadyError(
-        `Could not reach the relay at ${sync.relay}. Check the network, or pass --relay.`,
-      );
-    }
     let invite: { link: string; expiresAt: number };
     try {
       invite = await sync.invite(site);
@@ -833,7 +862,7 @@ export async function inviteCommand(
     const devices = sync.membership.chain.latest.devices.length;
     const waitMs = options.waitMs ?? DEFAULT_INVITE_WAIT_MS;
     out(
-      `Waiting up to ${Math.round(waitMs / 60_000)} minutes to let the new member in. Ctrl-C stops waiting; they can still join while a Commons process for this project runs.`,
+      `Waiting up to ${durationText(waitMs)} to let the new member in. Ctrl-C stops waiting; they can still join while a Commons process for this project runs.`,
     );
     const stop = new AbortController();
     const onInterrupt = () => stop.abort();
@@ -848,10 +877,195 @@ export async function inviteCommand(
         // Give the new manifest a moment to reach the relay.
         await pollUntil(() => sync.client.status.outbox === 0, INVITE_CONNECT_WAIT_MS);
         out("The new member joined.");
+      } else {
+        out(
+          `Nobody joined${stop.signal.aborted ? " yet" : ` in ${durationText(waitMs)}`}. The link works until ${new Date(invite.expiresAt).toISOString()} while a Commons process for this project runs, such as commons sync --project=${settings.id}.`,
+        );
       }
     } finally {
       process.off("SIGINT", onInterrupt);
     }
+    await keepServingAgents(host, out);
+    return 0;
+  } finally {
+    await host.close();
+  }
+}
+
+// A project for a sync command: one made with sync.
+async function resolveSyncedProject(
+  home: CommonsHome,
+  project: string | undefined,
+): Promise<ProjectSettings> {
+  const settings = await resolveProject(home, project);
+  if (settings.sync === undefined) {
+    throw new NotReadyError(`Project "${terminalSafe(settings.name)}" was made without sync.`);
+  }
+  return settings;
+}
+
+/**
+ * Holds a project in this process, for a sync command when no other Commons
+ * process holds it, and waits until the relay answers.
+ */
+async function holdProject(
+  home: CommonsHome,
+  settings: ProjectSettings,
+  identity: DeviceIdentity,
+  out: (text: string) => void,
+): Promise<{ host: StoreHost; sync: ProjectSync }> {
+  let host: StoreHost;
+  try {
+    host = await StoreHost.start({
+      home,
+      settings,
+      identity,
+      onNotice: (text) => out(`  ${text}`),
+    });
+  } catch (error) {
+    throw error instanceof StoreBusyError
+      ? new NotReadyError(
+          `Project "${terminalSafe(settings.name)}" is open in another Commons process that does not answer.`,
+        )
+      : error;
+  }
+  const sync = host.sync;
+  if (
+    sync === undefined ||
+    !(await pollUntil(() => sync.client.status.state === "live", INVITE_CONNECT_WAIT_MS))
+  ) {
+    await host.close();
+    throw new NotReadyError(
+      sync === undefined
+        ? `Project "${terminalSafe(settings.name)}" has no sync.`
+        : `Could not reach the relay at ${sync.relay}. Check the network. (A project keeps the relay it was created or joined with.)`,
+    );
+  }
+  return { host, sync };
+}
+
+// Agents' `commons mcp` that connected to this process while it held the
+// project would end with it, so it keeps running until they stop.
+async function keepServingAgents(host: StoreHost, out: (text: string) => void): Promise<void> {
+  if (host.connections === 0) {
+    return;
+  }
+  out(
+    "Agents use this project through this process, so it keeps running until they stop. Ctrl-C stops it.",
+  );
+  const stop = new AbortController();
+  const onInterrupt = () => stop.abort();
+  process.once("SIGINT", onInterrupt);
+  try {
+    await pollUntil(() => host.connections === 0, Number.POSITIVE_INFINITY, stop.signal);
+  } finally {
+    process.off("SIGINT", onInterrupt);
+  }
+}
+
+/** `commons rotate`: a new project key, sealed to every device in the project (admins only). */
+export async function rotateCommand(
+  home: CommonsHome,
+  options: { project?: string },
+  io: Io,
+): Promise<number> {
+  const identity = await requireIdentity(home);
+  const settings = await resolveSyncedProject(home, options.project);
+  const out = (text: string) => io.stdout.write(`${text}\n`);
+  const report = (result: RotateResult) => {
+    out(
+      `Rotated the key of "${terminalSafe(settings.name)}" to epoch ${result.epoch}, sealed to ${plural(result.devices, "device")}.`,
+    );
+    if (result.droppedInvites > 0) {
+      out(
+        `${plural(result.droppedInvites, "open invite")} stopped working, because ${result.droppedInvites === 1 ? "its link holds" : "their links hold"} the old key. Make a new one with commons invite.`,
+      );
+    }
+  };
+  return runSyncOp(
+    home,
+    settings,
+    identity,
+    { op: "rotate" },
+    out,
+    async (sync) => {
+      report(await sync.rotate());
+    },
+    (reply) => {
+      if ("rotated" in reply) {
+        report(reply.rotated);
+      }
+    },
+  );
+}
+
+/** `commons remove <member>`: drops the member's devices and rotates the key without them (admins only). */
+export async function removeCommand(
+  home: CommonsHome,
+  options: { project?: string; member: string },
+  io: Io,
+): Promise<number> {
+  const identity = await requireIdentity(home);
+  const settings = await resolveSyncedProject(home, options.project);
+  const out = (text: string) => io.stdout.write(`${text}\n`);
+  const report = (result: RemoveResult) => {
+    out(
+      `Removed ${terminalSafe(result.name)} (member ${result.member}, ${plural(result.removed, "device")}) from "${terminalSafe(settings.name)}". The key rotated to epoch ${result.epoch}, so they cannot read what is written from now on. What they already had stays with them.`,
+    );
+    if (result.droppedInvites > 0) {
+      out(
+        `${plural(result.droppedInvites, "open invite")} stopped working. Make a new one with commons invite.`,
+      );
+    }
+  };
+  return runSyncOp(
+    home,
+    settings,
+    identity,
+    { op: "remove", member: options.member },
+    out,
+    async (sync) => {
+      report(await sync.remove(options.member));
+    },
+    (reply) => {
+      if ("removed" in reply) {
+        report(reply.removed);
+      }
+    },
+  );
+}
+
+type RotateResult = Awaited<ReturnType<ProjectSync["rotate"]>>;
+type RemoveResult = Awaited<ReturnType<ProjectSync["remove"]>>;
+
+// Runs a sync operation through the process that holds the project, or in a
+// process of its own that waits until what it wrote reached the relay.
+async function runSyncOp(
+  home: CommonsHome,
+  settings: ProjectSettings,
+  identity: DeviceIdentity,
+  request: ControlRequest,
+  out: (text: string) => void,
+  here: (sync: ProjectSync) => Promise<void>,
+  there: (reply: Extract<ControlReply, { ok: true }>) => void,
+): Promise<number> {
+  const reply = await controlRequest(home, settings.id, request);
+  if (reply !== undefined) {
+    if (!reply.ok) {
+      throw new NotReadyError(reply.error);
+    }
+    there(reply);
+    return 0;
+  }
+  const { host, sync } = await holdProject(home, settings, identity, out);
+  try {
+    try {
+      await here(sync);
+    } catch (error) {
+      throw error instanceof SyncError ? new NotReadyError(error.message) : error;
+    }
+    await pollUntil(() => sync.client.status.outbox === 0, INVITE_CONNECT_WAIT_MS);
+    await keepServingAgents(host, out);
     return 0;
   } finally {
     await host.close();
@@ -898,19 +1112,25 @@ export function statusLines(
   { status, running }: { status: SyncStatusFile | null; running: boolean },
   now = Date.now(),
 ): string[] {
-  const lines = [`${settings.name} (${settings.id})`];
+  const lines = [`${terminalSafe(settings.name)} (${settings.id})`];
   if (settings.sync === undefined) {
     return [...lines, "  Sync: none. This project was made without sync."];
   }
-  lines.push(`  Relay: ${status?.relay ?? relayUrlOf(settings)}`);
+  // The relay the next process uses, which is the one the settings keep.
+  lines.push(`  Relay: ${relayUrlOf(settings)}`);
   if (!running) {
     lines.push(
-      "  Sync: not running. No Commons process holds this project; start one with commons sync.",
+      `  Sync: not running. No Commons process holds this project; start one with commons sync --project=${settings.id}`,
     );
+    if (status?.waitingForAdmin === true) {
+      lines.push(
+        "  This device is still waiting for an admin to let it in. It finishes joining while commons sync runs.",
+      );
+    }
   } else if (status?.waitingForAdmin === true) {
     lines.push("  Sync: waiting for an admin's device to let this device in.");
   } else {
-    lines.push(`  Sync: ${status?.state ?? "unknown"}`);
+    lines.push(`  Sync: ${stateText(status?.state)}`);
   }
   if (status !== null) {
     lines.push(
@@ -925,8 +1145,40 @@ export function statusLines(
     lines.push(
       `  Members' devices: ${status.devices}${status.admin ? ", and this device is an admin" : ""}`,
     );
+    if (status.epoch !== undefined && status.epoch > 0) {
+      lines.push(`  Key epoch: ${status.epoch}`);
+    }
   }
   return lines;
+}
+
+// The client's state in words for the person.
+function stateText(state: SyncStatusFile["state"] | undefined): string {
+  switch (state) {
+    case "live":
+      return "live";
+    case "idle":
+    case "connecting":
+    case "joining":
+      return "connecting to the relay (it retries until the relay answers)";
+    case "paused":
+      return "paused";
+    case "stopped":
+      return "stopped";
+    case "removed":
+      return "removed: an admin removed this device from the project";
+    default:
+      return "unknown";
+  }
+}
+
+/** A wait for the person: seconds below a minute, else minutes. */
+function durationText(ms: number): string {
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 60) {
+    return plural(seconds, "second");
+  }
+  return plural(Math.round(seconds / 60), "minute");
 }
 
 function agoText(ms: number): string {
@@ -991,67 +1243,25 @@ export async function shareCommand(
   io: Io,
 ): Promise<number> {
   const identity = await requireIdentity(home);
-  const settings = await resolveProject(home, options.project);
-  if (settings.sync === undefined) {
-    throw new NotReadyError(`Project "${settings.name}" was made without sync.`);
-  }
+  const settings = await resolveSyncedProject(home, options.project);
   const out = (text: string) => io.stdout.write(`${text}\n`);
-  const reply = await controlRequest(home, settings.id, { op: "share" });
-  if (reply !== undefined) {
-    if (!reply.ok) {
-      throw new NotReadyError(reply.error);
-    }
-    if ("shared" in reply) {
-      out(
-        `Shared ${plural(reply.shared, "item")}. The Commons process that holds the project sends them.`,
-      );
-    }
-    return 0;
-  }
-  let host: StoreHost;
-  try {
-    host = await StoreHost.start({ home, settings, identity });
-  } catch (error) {
-    throw error instanceof StoreBusyError
-      ? new NotReadyError(
-          `Project "${settings.name}" is open in another Commons process that does not answer.`,
-        )
-      : error;
-  }
-  try {
-    const sync = host.sync;
-    if (sync === undefined) {
-      throw new NotReadyError(`Project "${settings.name}" has no sync.`);
-    }
-    const shared = await sync.share();
-    const sent = await pollUntil(
-      () => sync.client.status.state === "live" && sync.client.status.outbox === 0,
-      INVITE_CONNECT_WAIT_MS,
-    );
-    out(
-      sent
-        ? `Shared ${plural(shared, "item")}.`
-        : `Shared ${plural(shared, "item")}. They wait to send until a Commons process for this project reaches the relay.`,
-    );
-    return 0;
-  } finally {
-    await host.close();
-  }
-}
-
-async function pollUntil(
-  check: () => boolean,
-  timeoutMs: number,
-  signal?: AbortSignal,
-): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  while (!check()) {
-    if (Date.now() > deadline || signal?.aborted === true) {
-      return false;
-    }
-    await sleep(STATUS_POLL_MS);
-  }
-  return true;
+  return runSyncOp(
+    home,
+    settings,
+    identity,
+    { op: "share" },
+    out,
+    async (sync) => {
+      out(`Shared ${plural(await sync.share(), "item")}.`);
+    },
+    (reply) => {
+      if ("shared" in reply) {
+        out(
+          `Shared ${plural(reply.shared, "item")}. The Commons process that holds the project sends them.`,
+        );
+      }
+    },
+  );
 }
 
 function plural(count: number, noun: string): string {

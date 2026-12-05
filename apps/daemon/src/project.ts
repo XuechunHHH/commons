@@ -121,7 +121,15 @@ export async function resolveProject(
   if (projects.length === 0) {
     throw new ProjectError('No project on this device yet. Run "commons connect" first.');
   }
+  const choices = await Promise.all(
+    projects.map(async (id) => {
+      const settings = await loadProjectSettings(home, id).catch(() => undefined);
+      // The name comes from an invite, so control characters are dropped.
+      const name = settings?.name.replace(/[\p{Cc}\p{Cf}]/gu, "") ?? id;
+      return `${name} (--project=${id})`;
+    }),
+  );
   throw new ProjectError(
-    `This device has ${projects.length} projects. Pick one with --project: ${projects.join(", ")}`,
+    `This device has ${projects.length} projects. Pick one: ${choices.join(", ")}`,
   );
 }
