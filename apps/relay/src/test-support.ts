@@ -8,6 +8,7 @@ import {
   ManifestChain,
   MemorySyncStore,
   membershipAuthorizer,
+  type RejectReason,
   type SocketFactory,
   SyncClient,
   SyncMembership,
@@ -41,6 +42,11 @@ export interface SyncDeviceOptions {
   readonly socket?: SocketFactory;
   readonly reconnectInitialMs?: number;
   readonly reconnectMaxMs?: number;
+  readonly heldRetryMs?: number;
+  /** The clock the intake uses, ms since the Unix epoch. */
+  readonly now?: () => number;
+  readonly onReject?: (eventId: string | null, reason: RejectReason) => void;
+  readonly onRemoved?: () => void;
 }
 
 export async function syncDevice(
@@ -69,6 +75,7 @@ export async function syncDevice(
     creator: team.devices[0].member,
     sink: projector,
     store,
+    ...(options.now === undefined ? {} : { now: options.now }),
     ...(membership === undefined
       ? {
           projectKeyFor: (epoch: number) => (epoch === 0 ? team.projectKey : undefined),
@@ -87,6 +94,9 @@ export async function syncDevice(
     ...(options.socket === undefined ? {} : { socket: options.socket }),
     reconnectInitialMs: options.reconnectInitialMs ?? 50,
     reconnectMaxMs: options.reconnectMaxMs ?? 500,
+    ...(options.heldRetryMs === undefined ? {} : { heldRetryMs: options.heldRetryMs }),
+    ...(options.onReject === undefined ? {} : { onReject: options.onReject }),
+    ...(options.onRemoved === undefined ? {} : { onRemoved: options.onRemoved }),
     onReceive: (outcomes) => {
       const now = performance.now();
       for (const outcome of outcomes) {

@@ -46,7 +46,7 @@ export async function bucketHash(eventIds: Iterable<string>): Promise<string> {
 export class BucketIndex {
   readonly #buckets = new Map<string, Set<string>>();
   readonly #hashes = new Map<string, string>();
-  #size = 0;
+  readonly #all = new Set<string>();
 
   /** Adds an event. Returns false if it was already there. */
   add(author: string, eventId: string): boolean {
@@ -60,9 +60,34 @@ export class BucketIndex {
       return false;
     }
     ids.add(eventId);
+    this.#all.add(eventId);
     this.#hashes.delete(bucket);
-    this.#size += 1;
     return true;
+  }
+
+  /** Removes an event. Returns false if it was not there. */
+  remove(author: string, eventId: string): boolean {
+    const bucket = bucketOf(author, eventId);
+    const ids = this.#buckets.get(bucket);
+    if (ids === undefined || !ids.delete(eventId)) {
+      return false;
+    }
+    if (ids.size === 0) {
+      this.#buckets.delete(bucket);
+    }
+    this.#all.delete(eventId);
+    this.#hashes.delete(bucket);
+    return true;
+  }
+
+  /** Whether `bucket` holds `eventId`. */
+  hasIn(bucket: string, eventId: string): boolean {
+    return this.#buckets.get(bucket)?.has(eventId) ?? false;
+  }
+
+  /** Whether any bucket holds `eventId`. */
+  hasId(eventId: string): boolean {
+    return this.#all.has(eventId);
   }
 
   has(author: string, eventId: string): boolean {
@@ -70,7 +95,7 @@ export class BucketIndex {
   }
 
   get size(): number {
-    return this.#size;
+    return this.#all.size;
   }
 
   /** The event IDs in one bucket, sorted. */
