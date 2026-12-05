@@ -19,6 +19,7 @@ import { MemoryProjectStorage, RelayProject } from "@commons/relay-core";
 import {
   factEvent,
   memoryLink,
+  newDevice,
   newTeam,
   rawClient,
   sealFor,
@@ -146,6 +147,34 @@ describe("sync client follow-ups", () => {
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(cy.client.status.reconnects).toBe(0);
     ana.client.stop();
+  });
+
+  it("keeps retrying with a device no manifest lists yet, and joins once an admin adds it", async () => {
+    const { team, relay, device } = await setup();
+    const ana = await device(team.devices[0]);
+    await live(ana);
+    const newcomer = await newDevice("dee");
+    let removed = 0;
+    const dee = await device(newcomer, { onRemoved: () => (removed += 1) });
+    await dee.client.start();
+    await waitFor(() => dee.client.status.reconnects >= 1, 5_000, "a refused hello and a retry");
+    expect(dee.client.status.state).not.toBe("removed");
+    await ana.client.publishManifest(
+      await createNextManifest(
+        team.genesis,
+        {
+          admins: [team.devices[0].device],
+          devices: [...team.genesis.devices, newcomer.device],
+          invites: [],
+        },
+        team.devices[0].keys.sign,
+      ),
+    );
+    await waitFor(() => relay.manifestVersion === 2, 5_000, "manifest");
+    await waitFor(() => dee.client.status.state === "live", 5_000, "joined");
+    expect(removed).toBe(0);
+    ana.client.stop();
+    dee.client.stop();
   });
 
   it("counts a refused envelope in the bucket hashes, so the buckets match the relay's", async () => {

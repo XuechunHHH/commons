@@ -8,6 +8,7 @@
 
 import type { SealedEnvelope } from "../crypto/envelope.js";
 import { deviceIdOf, type SigningKeyPair } from "../crypto/keys.js";
+import type { RelayManifest } from "../crypto/manifest.js";
 import { type Event, eventId as eventIdOf } from "../events.js";
 import { BucketIndex } from "./buckets.js";
 import { type EventIntake, type IntakeOutcome, isSyncable, NotSyncableError } from "./intake.js";
@@ -728,8 +729,8 @@ export class SyncClient {
       return;
     }
     if (eventId === null) {
-      if (reason === "hello refused" && !(await this.#stillListed())) {
-        // The verified chain no longer lists this device: it was removed.
+      if (reason === "hello refused" && (await this.#wasRemoved())) {
+        // An earlier verified manifest listed this device and the newest does not: removed.
         this.#markRemoved();
         return;
       }
@@ -746,13 +747,18 @@ export class SyncClient {
     }
   }
 
-  /** Whether the newest manifest this device verified lists its key, as a device or an invite. */
-  async #stillListed(): Promise<boolean> {
+  /**
+   * Whether this device was removed: an earlier verified manifest listed its
+   * key, as a device or an invite, and the newest does not. A key no
+   * manifest ever listed is a device still waiting for an admin to add it,
+   * such as a new member's after joining, so it keeps retrying.
+   */
+  async #wasRemoved(): Promise<boolean> {
     const device = await deviceIdOf(this.#options.signer.publicKey);
-    const latest = this.#options.chain.latest;
-    return (
-      latest.devices.includes(device) || latest.invites.some((invite) => invite.key === device)
-    );
+    const lists = (manifest: RelayManifest) =>
+      manifest.devices.includes(device) || manifest.invites.some((invite) => invite.key === device);
+    const chain = this.#options.chain;
+    return !lists(chain.latest) && chain.after(0).some(lists);
   }
 
   #scheduleOutboxRetry(): void {
