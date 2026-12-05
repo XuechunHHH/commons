@@ -223,3 +223,37 @@ test("the recorded agent session runs to its share digest, with a permission car
   ).toBeVisible();
   await expect(page.getByRole("button", { name: "Share with the project" })).toBeDisabled();
 });
+
+test("the site's policy is a header the worker gets too, so the worker can't reach other sites", async ({
+  page,
+}) => {
+  const response = await page.goto("/");
+  const policy = response?.headers()["content-security-policy"] ?? "";
+  expect(policy).toContain("frame-ancestors 'none'");
+  expect(policy).toContain("connect-src 'self' ws://127.0.0.1:*");
+  await open(page, "#/");
+  const worker = page.workers()[0];
+  expect(worker).toBeDefined();
+  const outcome = await worker?.evaluate(() =>
+    fetch("https://example.com/").then(
+      () => "fetched",
+      () => "blocked",
+    ),
+  );
+  expect(outcome).toBe("blocked");
+});
+
+test("every bundled component's license ships with the site", async ({ page }) => {
+  await page.goto("/licenses/index.html");
+  for (const name of [
+    "react",
+    "zod",
+    "@relate/relate-wasm",
+    "onnxruntime-web",
+    "@fontsource-variable/newsreader",
+  ]) {
+    await expect(page.getByRole("cell", { name, exact: true })).toBeVisible();
+  }
+  const text = await (await page.request.get("/licenses/relate-relate-wasm.txt")).text();
+  expect(text).toContain("Apache License");
+});

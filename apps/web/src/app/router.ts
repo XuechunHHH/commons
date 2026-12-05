@@ -20,7 +20,7 @@ export type Route =
 
 /** Reads a route from a location hash. */
 export function parseRoute(hash: string): Route {
-  if (hash.startsWith("#join=")) {
+  if (hash === "#join" || hash.startsWith("#join=")) {
     return { name: "join" };
   }
   const path = hash.replace(/^#\/?/, "");

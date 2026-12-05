@@ -18,6 +18,7 @@ import {
   PROJECT_ID_PATTERN,
   readEvent,
 } from "@commons/core";
+import { EVENT_WINDOW, MAX_PROJECT_FILE_BYTES } from "./limits";
 
 /**
  * The stub format's file extension. Not `.commons`, which is LLD-06's sealed
@@ -30,12 +31,6 @@ export const PLAIN_FORMAT = "commons-plain-event-log";
 
 /** The version of the plain stub format. */
 export const PLAIN_FORMAT_VERSION = 0;
-
-/** The most events a file may hold: LLD-07's 100,000-event window per project. */
-export const MAX_PROJECT_FILE_EVENTS = 100_000;
-
-/** The largest file import reads: 64 MB. */
-export const MAX_PROJECT_FILE_BYTES = 64 * 1024 * 1024;
 
 /** What a project file holds. */
 export type ProjectFileContents = {
@@ -64,7 +59,7 @@ export const plainProjectFile: ProjectFileFormat = {
   },
   decode(bytes) {
     if (bytes.byteLength > MAX_PROJECT_FILE_BYTES) {
-      throw new ProjectFileError("The file is larger than 64 MB.");
+      throw new ProjectFileError(`The file is larger than ${MAX_PROJECT_FILE_BYTES / 2 ** 20} MB.`);
     }
     let parsed: unknown;
     try {
@@ -97,8 +92,10 @@ export const plainProjectFile: ProjectFileFormat = {
     if (!Array.isArray(file.events)) {
       throw new ProjectFileError("The file has no events.");
     }
-    if (file.events.length > MAX_PROJECT_FILE_EVENTS) {
-      throw new ProjectFileError("The file holds more than 100,000 events.");
+    if (file.events.length > EVENT_WINDOW) {
+      throw new ProjectFileError(
+        `The file holds more than ${EVENT_WINDOW.toLocaleString("en-US")} events, the most this browser keeps.`,
+      );
     }
     for (const event of file.events) {
       // Throws on a malformed event; the message names fields, never values.

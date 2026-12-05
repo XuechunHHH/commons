@@ -7,6 +7,8 @@
 // themselves, on 12/4 an agent learns that would take about 4 more days, and
 // the team switches to Stripe invoices, linked to the decision it replaced.
 // Two facts disagree on VAT rounding, so the brief has something to settle.
+// On Dec 4 Ana runs Claude and Codex side by side on the webhook work: Codex
+// finds the timeouts, and Claude decides from what Codex recorded.
 
 import {
   EVENT_SCHEMA_VERSION,
@@ -719,7 +721,7 @@ const STEPS: Step[] = [
       task: r("t-webhooks"),
       scope: "project",
     },
-    { name: "f-event-ids", agent: "claude" },
+    { name: "f-event-ids", agent: "codex" },
   ),
   step(
     "2026-12-04T18:40:00Z",
@@ -734,7 +736,7 @@ const STEPS: Step[] = [
       task: r("t-webhooks"),
       scope: "project",
     },
-    { name: "f-timeouts", agent: "claude" },
+    { name: "f-timeouts", agent: "codex" },
   ),
   step(
     "2026-12-04T19:00:00Z",

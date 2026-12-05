@@ -2,11 +2,13 @@
 
 .stack {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--s-8);
 }
 
 .section {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--s-4);
 }
 
@@ -32,6 +34,7 @@
 
 .column {
   max-width: var(--column);
+  min-width: 0;
 }
 
 .aside {
@@ -66,10 +69,8 @@
 }
 
 .lineLabel {
-  font-size: var(--t-xs);
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-size: var(--t-sm);
+  font-weight: 500;
   color: var(--ink-3);
 }
 
@@ -165,6 +166,7 @@ a.card:hover {
 
 .panel {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--s-4);
   padding: var(--s-5);
   background: var(--surface);
@@ -201,6 +203,7 @@ a.card:hover {
 
 .form {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--s-4);
 }
 
@@ -211,10 +214,73 @@ a.card:hover {
   align-items: end;
 }
 
+.inlineField {
+  display: flex;
+  gap: var(--s-3);
+  align-items: center;
+}
+
 .lede {
   font-size: var(--t-lg);
   color: var(--ink-2);
   max-width: 60ch;
+}
+
+.choices {
+  display: grid;
+  gap: var(--s-2);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.choicesLegend {
+  margin-bottom: var(--s-2);
+  font-size: var(--t-sm);
+  font-weight: 550;
+}
+
+.choice {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: var(--s-3);
+  align-items: start;
+  padding: var(--s-3) var(--s-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  cursor: pointer;
+  transition: border-color var(--fast) var(--ease);
+}
+
+.choice:has(input:checked) {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-wash);
+}
+
+.choice input {
+  margin-top: 4px;
+  accent-color: var(--accent);
+}
+
+.choiceBody {
+  display: grid;
+  gap: 2px;
+}
+
+.choiceTitle {
+  font-weight: 550;
+}
+
+.hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: var(--s-7);
+  align-items: end;
+}
+
+.agentsCard {
+  align-self: end;
 }
 
 .display {
@@ -225,6 +291,10 @@ a.card:hover {
 }
 
 @media (max-width: 860px) {
+  .hero {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s-6);
+  }
   .columns {
     grid-template-columns: minmax(0, 1fr);
     gap: var(--s-7);

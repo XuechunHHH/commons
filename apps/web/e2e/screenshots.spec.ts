@@ -8,6 +8,13 @@ import { open, SAMPLE } from "./support";
 
 const OUT = join(dirname(fileURLToPath(import.meta.url)), "..", "screenshots");
 
+/**
+ * The day the screenshots show: Dec 15 2026, 10 AM in California, inside the
+ * judging window. The sample's history ends Dec 4, so this is what judges see:
+ * no decisions this week, and every claim ended.
+ */
+const JUDGING_DAY = new Date("2026-12-15T18:00:00Z");
+
 const WIDTHS = [
   { name: "desktop", width: 1280, height: 860, scale: 1 },
   { name: "phone", width: 390, height: 844, scale: 2 },
@@ -17,6 +24,7 @@ type Shot = { name: string; hash: string; prepare?: (page: Page) => Promise<void
 
 const SHOTS: Shot[] = [
   { name: "home", hash: "#/" },
+  { name: "licenses", hash: "/licenses/index.html" },
   {
     name: "brief",
     hash: `#/p/${SAMPLE}`,
@@ -79,9 +87,14 @@ for (const size of WIDTHS) {
         deviceScaleFactor: size.scale,
       });
       const page = await context.newPage();
+      // Only the clock is fixed: timers still run, so the agent example plays.
+      await page.clock.setFixedTime(JUDGING_DAY);
       if (shot.hash.startsWith("#join")) {
         await page.goto(`/${shot.hash}`);
         await expect(page.getByText("Joining isn't available")).toBeVisible();
+      } else if (shot.hash.startsWith("/")) {
+        await page.goto(shot.hash);
+        await expect(page.locator("h1")).toBeVisible();
       } else {
         await open(page, shot.hash);
       }

@@ -130,6 +130,14 @@ export type ChangeItem =
       workItem: { id: string; title: string };
       change: "opened" | "closed";
       author: Person;
+    }
+  | {
+      /** A work item or task got a new title; `item.title` is the title it has now. */
+      kind: "renamed";
+      at: number;
+      target: "workItem" | "task";
+      item: { id: string; title: string };
+      author: Person;
     };
 
 /** The project brief. */
@@ -152,6 +160,8 @@ export type ProjectHeader = {
   sample: boolean;
   /** Created from an imported file, whose events are not signed yet. */
   imported: boolean;
+  /** The template the project started from, or null for a sample or imported project. */
+  template: TemplateSummary | null;
   members: Person[];
   eventCount: number;
   lastChange: number | null;
@@ -164,7 +174,12 @@ export type BlockedTask = { project: string; task: TaskCard; workItemTitle: stri
 export type Overview = {
   projects: (ProjectHeader & { openWorkItems: number; openTasks: number; blocked: number })[];
   blocked: BlockedTask[];
+  /**
+   * Decisions from the last 7 days across projects. When there are none, the
+   * most recent ones instead, and `decisionsWindow` says which.
+   */
   decisionsThisWeek: { project: string; projectName: string; decision: DecisionCard }[];
+  decisionsWindow: "week" | "recent";
   /** Open tasks left in closed work items. */
   leftBehind: { project: string; projectName: string; workItemTitle: string; task: TaskCard }[];
   /** Current-state summaries whose facts were superseded. A stub until LLD-08. */
@@ -250,15 +265,49 @@ export type Hello = {
   persistence: Persistence;
   model: { available: boolean; note: string | null };
   sync: SyncStatus;
+  limits: Limits;
+  /** One slider step: core's HOUR_MS, so the page needs no copy of it. */
+  hourMs: number;
+};
+
+/**
+ * Input limits, sent by the worker so the page uses core's constants without
+ * importing core's code (which would put zod and libsodium in the page).
+ */
+export type Limits = {
+  /** Fact text, decision reasons, goals: core's MAX_TEXT_LENGTH. */
+  text: number;
+  /** Names and titles: core's MAX_NAME_LENGTH. */
+  name: number;
+  /** A question to the ask box. */
+  question: number;
+  /** The largest project file import reads. */
+  fileBytes: number;
+};
+
+/** A template a project can start from: core's built-in templates, as the screens need them. */
+export type TemplateSummary = {
+  id: string;
+  name: string;
+  /** The sections a new work item asks for, without Tasks and Decisions, which have their own places. */
+  sections: string[];
+  /** The template's working rules, as sentences. */
+  rules: string[];
 };
 
 /** Every request, by method name: its params and its result. */
 export type Api = {
   hello: { params: Record<string, never>; result: Hello };
   overview: { params: { now: number }; result: Overview };
-  createProject: { params: { name: string; goal: string }; result: { id: string } };
+  templates: { params: Record<string, never>; result: TemplateSummary[] };
+  createProject: {
+    params: { name: string; goal: string; template: string };
+    result: { id: string };
+  };
   header: { params: { project: string }; result: ProjectHeader };
   brief: { params: { project: string; now: number }; result: Brief };
+  /** Records that the person saw the brief, so the next visit shows what changed since. */
+  visit: { params: { project: string; now: number }; result: Record<string, never> };
   ask: { params: { project: string; question: string }; result: AskResult };
   decision: { params: { project: string; id: string }; result: DecisionDetail };
   decisions: { params: { project: string }; result: DecisionCard[] };
@@ -287,7 +336,13 @@ export type Api = {
   };
   workItems: { params: { project: string; now: number }; result: WorkItemDetail[] };
   openWorkItem: {
-    params: { project: string; title: string; goal: string };
+    params: {
+      project: string;
+      title: string;
+      goal: string;
+      /** The template's sections the person filled in. */
+      sections: { heading: string; text: string }[];
+    };
     result: { id: string };
   };
   closeWorkItem: {
@@ -325,6 +380,55 @@ export type Api = {
 /** A method name. */
 export type Method = keyof Api;
 
+/**
+ * Whether each method changes anything. A tab never resends a write after
+ * the tab that owns the worker changes, because the old worker may already
+ * have run it. `satisfies` makes every new method pick one.
+ */
+export const METHOD_KINDS = {
+  hello: "read",
+  overview: "read",
+  templates: "read",
+  createProject: "write",
+  header: "read",
+  brief: "read",
+  visit: "write",
+  ask: "read",
+  decision: "read",
+  decisions: "read",
+  facts: "read",
+  recordDecision: "write",
+  remember: "write",
+  workItems: "read",
+  openWorkItem: "write",
+  closeWorkItem: "write",
+  createTask: "write",
+  setTaskStatus: "write",
+  tasks: "read",
+  claim: "write",
+  release: "write",
+  timeline: "read",
+  timelineAt: "read",
+  diff: "read",
+  exportProject: "read",
+  importProject: "write",
+  renameMe: "write",
+  invite: "write",
+  join: "write",
+  setSyncPaused: "write",
+  assistant: "read",
+  saveAssistant: "write",
+  clearAssistant: "write",
+} as const satisfies Record<Method, "read" | "write">;
+
+/**
+ * The version of these messages. Tabs of different versions share one
+ * worker's lock, so the owner refuses a request from another version and the
+ * page asks the person to reload their other windows. Bump it on any change
+ * to Api, Reply, or Notice that an older tab could misread.
+ */
+export const PROTOCOL_VERSION = 2;
+
 /** The params of a method. */
 export type Params<M extends Method> = Api[M]["params"];
 
@@ -341,6 +445,7 @@ export const ERROR_CODES = [
   "unavailable",
   "storage-locked",
   "conflict",
+  "version-mismatch",
   "internal",
 ] as const;
 

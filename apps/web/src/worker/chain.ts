@@ -30,9 +30,8 @@ export async function chainFromHead(
     `MATCH p = (head:Decision {id: $head})-[:SUPERSEDES*0..${MAX_CHAIN_HOPS}]->(d:Decision) ` +
       "WHERE d.author IS NOT NULL AND d.retracted IS NULL " +
       "OPTIONAL MATCH (d)-[:BASED_ON]->(f:Fact) " +
-      "OPTIONAL MATCH (f)-[:SOURCED_FROM]->(s:Source) " +
-      "RETURN d.id AS decision, min(length(p)) AS depth, collect(DISTINCT f.id) AS facts, " +
-      "count(DISTINCT s) AS sources ORDER BY depth",
+      "RETURN d.id AS decision, min(length(p)) AS depth, collect(DISTINCT f.id) AS facts " +
+      "ORDER BY depth",
     { head },
   );
   return rows.flatMap((row) => {

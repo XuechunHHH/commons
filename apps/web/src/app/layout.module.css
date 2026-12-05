@@ -62,10 +62,8 @@
 }
 
 .eyebrow {
-  font-size: var(--t-xs);
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-size: var(--t-sm);
+  font-weight: 500;
   color: var(--ink-3);
 }
 
@@ -157,6 +155,10 @@
   background: var(--accent);
 }
 
+.statusLink {
+  color: var(--ink-3);
+}
+
 .statusSpacer {
   flex: 1;
 }
@@ -174,8 +176,14 @@
   .tabs {
     margin-bottom: var(--s-6);
   }
+  .tabs {
+    flex-wrap: wrap;
+    justify-content: space-between;
+    overflow-x: visible;
+  }
   .tab {
-    padding: var(--s-3) var(--s-2);
+    padding: var(--s-3) 5px;
+    font-size: 0.8125rem;
   }
   .goal {
     font-size: var(--t-md);

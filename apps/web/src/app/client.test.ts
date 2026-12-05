@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Reply, Request, WorkerMessage } from "../shared/protocol";
-import { connect } from "./client";
+import { PROTOCOL_VERSION } from "../shared/protocol";
+import { connect, OWNER_LOCK, VERSION_MISMATCH_MESSAGE } from "./client";
 
 // A fake worker that answers every request with its method name.
 function fakeWorker(): Worker {
@@ -135,12 +136,82 @@ describe("the tab client", () => {
       onOwner: () => new Promise<void>((resolve) => (finishBoot = resolve)),
     });
     const follower = connect({ createWorker: fakeWorker, locks, channel: b });
-    const write = follower.call("createProject", { name: "n", goal: "" });
+    const write = follower.call("createProject", { name: "n", goal: "", template: "" });
     await new Promise((resolve) => setTimeout(resolve, 20));
     finishBoot();
     expect(await settled(write)).toEqual({ state: "resolved", value: "createProject" });
     a.close();
     b.close();
+  });
+
+  it("refuses a request from a tab of another version, with a message the screen shows", async () => {
+    const [a, b] = channels();
+    connect({ createWorker: fakeWorker, locks: undefined, channel: a });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const reply = new Promise((resolve) => {
+      b.onmessage = (event) => resolve(event.data);
+    });
+    b.postMessage({
+      v: PROTOCOL_VERSION - 1,
+      type: "request",
+      from: "old-tab",
+      request: { id: 1, method: "hello", params: {} },
+    });
+    expect(await reply).toMatchObject({
+      type: "reply",
+      to: "old-tab",
+      reply: { ok: false, error: { code: "version-mismatch", message: VERSION_MISMATCH_MESSAGE } },
+    });
+    a.close();
+    b.close();
+  });
+
+  it("answers a request with no version, as a tab from before versions sends", async () => {
+    const [a, b] = channels();
+    connect({ createWorker: fakeWorker, locks: undefined, channel: a });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const reply = new Promise((resolve) => {
+      b.onmessage = (event) => resolve(event.data);
+    });
+    b.postMessage({
+      type: "request",
+      from: "old-tab",
+      request: { id: 1, method: "hello", params: {} },
+    });
+    expect(await reply).toMatchObject({
+      reply: { ok: false, error: { code: "version-mismatch" } },
+    });
+    a.close();
+    b.close();
+  });
+
+  it("never uses a result, or an owner, from another version", async () => {
+    const [mine, theirs] = channels();
+    // An old owner already holds the lock, so this tab follows it.
+    const locks = sharedLocks();
+    void locks.request(OWNER_LOCK, () => new Promise(() => undefined));
+    theirs.onmessage = (event) => {
+      const message = event.data as { type: string; from: string; request: { id: number } };
+      if (message.type === "request") {
+        // An owner from before versions: no `v`, and an ok result.
+        theirs.postMessage({
+          type: "reply",
+          to: message.from,
+          reply: { id: message.request.id, ok: true, result: "old" },
+        });
+      }
+    };
+    const client = connect({ createWorker: fakeWorker, locks, channel: mine });
+    await expect(client.call("overview", { now: 0 })).rejects.toMatchObject({
+      code: "version-mismatch",
+    });
+    // An owner-ready from another version fails what is still waiting.
+    theirs.onmessage = null;
+    const waiting = client.call("timeline", { project: "p" });
+    theirs.postMessage({ type: "owner-ready", adopted: [] });
+    await expect(waiting).rejects.toMatchObject({ code: "version-mismatch" });
+    mine.close();
+    theirs.close();
   });
 
   it("starts its own worker when the browser has no Web Locks", async () => {

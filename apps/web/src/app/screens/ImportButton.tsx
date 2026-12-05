@@ -2,13 +2,15 @@
 // which checks every event before it applies any.
 
 import { type ChangeEvent, useId, useRef, useState } from "react";
-import { useClient } from "../api";
+import { useClient, useHello } from "../api";
 import { navigate } from "../router";
+import { count } from "../ui/format";
 import { Button } from "../ui/ui";
 
 /** A button that picks a project file (`.commons.json`) and imports it as a new project. */
 export function ImportButton({ label = "Import" }: { label?: string }) {
   const client = useClient();
+  const hello = useHello();
   const input = useRef<HTMLInputElement>(null);
   const id = useId();
   const [message, setMessage] = useState<string | null>(null);
@@ -19,12 +21,17 @@ export function ImportButton({ label = "Import" }: { label?: string }) {
     if (file === undefined) {
       return;
     }
+    const limit = hello?.limits.fileBytes;
+    if (limit !== undefined && file.size > limit) {
+      setMessage(`That file is larger than ${Math.round(limit / 2 ** 20)} MB.`);
+      return;
+    }
     setBusy(true);
     setMessage(null);
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
       const result = await client.call("importProject", { bytes });
-      setMessage(`Imported ${result.events} new events.`);
+      setMessage(`Imported ${count(result.events, "event")}.`);
       navigate({ name: "project", project: result.id, tab: "brief" });
     } catch (error) {
       setMessage(error instanceof Error ? error.message : String(error));
