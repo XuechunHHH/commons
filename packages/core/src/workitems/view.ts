@@ -13,6 +13,7 @@ import type {
   TemplateChoiceView,
   WorkItemView,
 } from "../projector.js";
+import { oneLine } from "./text.js";
 
 /** One project's work. */
 export type ProjectView = {
@@ -37,6 +38,8 @@ export type ProjectView = {
    * private facts.
    */
   viewer: string | null;
+  /** The member who created the project: their renames, like an item's author's, count. */
+  creator: string;
 };
 
 /**
@@ -69,6 +72,7 @@ export async function readProjectView(
     template,
     retracted: new Set(retracted),
     viewer,
+    creator: projector.creator,
   };
 }
 
@@ -113,7 +117,7 @@ export function sectionOf(fact: FactView): { workItem: string; heading: string }
  * `## open questions` are one section.
  */
 export function sectionKey(heading: string): string {
-  return heading.replace(/\s+/g, " ").trim().toLowerCase();
+  return oneLine(heading).toLowerCase();
 }
 
 /**
@@ -138,7 +142,7 @@ export function sectionsOf(
     sections.set(sectionKey(fact.section ?? ""), fact);
   }
   return [...sections.values()].map((fact) => ({
-    heading: (fact.section ?? "").replace(/\s+/g, " ").trim(),
+    heading: oneLine(fact.section ?? ""),
     fact,
   }));
 }

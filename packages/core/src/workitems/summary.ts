@@ -8,7 +8,14 @@ import { compareCodeUnits } from "../canonical.js";
 import { compareEventOrder } from "../events.js";
 import type { DecisionView, FactView } from "../projector.js";
 import { isoDate, oneLine } from "./text.js";
-import { canSee, decisionsOf, memberName, type ProjectView, sectionsOf } from "./view.js";
+import {
+  canSee,
+  decisionsOf,
+  memberName,
+  type ProjectView,
+  sectionKey,
+  sectionsOf,
+} from "./view.js";
 
 /** The kinds of summary. */
 export const SUMMARY_KINDS = ["current-state"] as const;
@@ -35,6 +42,8 @@ export type StaleReason =
   | { kind: "superseded"; decision: string; by: string[] }
   /** A fact it states is contradicted by a visible fact. */
   | { kind: "contradicted"; fact: string; by: string[] }
+  /** A section fact it states was rewritten: `by` is the section's latest fact now. */
+  | { kind: "replaced"; fact: string; by: string }
   /** A decision or fact it states is gone: retracted, or no longer visible. */
   | { kind: "gone"; id: string };
 
@@ -120,11 +129,25 @@ export function buildSummary(view: ProjectView): Summary {
  */
 export function summaryStaleness(
   summary: Summary,
-  view: Pick<ProjectView, "decisions" | "facts" | "contradictions">,
+  view: Pick<ProjectView, "decisions" | "facts" | "contradictions"> & {
+    viewer?: string | null | undefined;
+  },
 ): StaleReason[] {
   const reasons: StaleReason[] = [];
   const decisions = new Map(view.decisions.map((decision) => [decision.id, decision]));
-  const facts = new Set(view.facts.map((fact) => fact.id));
+  const facts = new Map(view.facts.map((fact) => [fact.id, fact]));
+  // Each section's latest fact the viewer may see, by work item and heading.
+  const latest = new Map<string, FactView>();
+  for (const fact of view.facts) {
+    if (fact.workItem === null || fact.section === null || !canSee(fact, view.viewer ?? null)) {
+      continue;
+    }
+    const key = `${fact.workItem}\u0000${sectionKey(fact.section)}`;
+    const known = latest.get(key);
+    if (known === undefined || compareEventOrder(known, fact) < 0) {
+      latest.set(key, fact);
+    }
+  }
   for (const id of summary.decisions) {
     const decision = decisions.get(id);
     if (decision === undefined) {
@@ -134,9 +157,16 @@ export function summaryStaleness(
     }
   }
   for (const id of summary.facts) {
-    if (!facts.has(id)) {
+    const fact = facts.get(id);
+    if (fact === undefined) {
       reasons.push({ kind: "gone", id });
       continue;
+    }
+    if (fact.workItem !== null && fact.section !== null) {
+      const now = latest.get(`${fact.workItem}\u0000${sectionKey(fact.section)}`);
+      if (now !== undefined && now.id !== id) {
+        reasons.push({ kind: "replaced", fact: id, by: now.id });
+      }
     }
     const by = view.contradictions
       .filter((contradiction) => contradiction.contradicts === id)

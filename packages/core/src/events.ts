@@ -19,7 +19,18 @@ import {
   TEMPLATE_ID_PATTERN,
 } from "./ids.js";
 
-/** The schema version this code writes and projects. */
+/**
+ * The schema version this code writes and projects.
+ *
+ * The lockstep rule: optional fields added to a kind this version already
+ * has (such as `FactAdded.workItem` or `MemberAdded.invite`) stay version 1,
+ * and every schema is strict, so a peer whose code predates a field refuses
+ * any event that sets it. Every peer of a project, web app and daemon alike,
+ * must run code that knows a field before any peer writes it. A new kind is
+ * safe without that: older code stores an unknown kind and projects it after
+ * an upgrade. A change older code must be able to store, not refuse, needs
+ * version 2.
+ */
 export const EVENT_SCHEMA_VERSION = 1;
 
 /** The longest text field an event may hold, in UTF-16 code units. */
@@ -97,6 +108,8 @@ export const RETRACTABLE_KINDS = [
   "TaskCreated",
   "Claimed",
   "HandedOff",
+  "WorkItemRenamed",
+  "TaskRenamed",
 ] as const;
 
 /** A kind of event a `Retracted` can target. */

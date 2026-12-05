@@ -591,8 +591,43 @@ describe("MembershipLog", () => {
     );
     expect(await log.apply(forged)).toEqual({
       applied: false,
-      reason: "the rotation does not match its manifest",
+      reason: "the rotation's signature does not verify",
     });
+    // Each failed check of the rotation has its own reason.
+    const otherWorld = await newWorld();
+    const cases: [Record<string, unknown>, string][] = [
+      [{ project: otherWorld.project }, "the rotation is for another project"],
+      [
+        { signer: (await newMember()).deviceId },
+        "the rotation is not signed by the admin who signed its manifest",
+      ],
+      [{ sealedKeys: [] }, "the rotation does not seal the key to exactly the manifest's devices"],
+      [{ sig: 7 }, "the rotation is malformed"],
+    ];
+    for (const [change, reason] of cases) {
+      const bad = await record(
+        world,
+        "KeyRotated",
+        { ...tampered, rotation: { ...tampered.rotation, ...change } },
+        world.ana.memberId,
+        { device: world.ana.deviceId },
+      );
+      expect((await log.apply(bad)).applied, reason).toBe(false);
+      expect(await log.apply(bad), reason).toEqual({ applied: false, reason });
+    }
+  });
+
+  it("gives callers a frozen registry view with no way to change it", async () => {
+    const world = await newWorld();
+    const log = await bootstrap(world);
+    const view = log.registry as unknown as Record<string, unknown>;
+    expect(Object.isFrozen(view)).toBe(true);
+    expect(view.addDevice).toBeUndefined();
+    expect(view.spendInvite).toBeUndefined();
+    expect(() => {
+      view.memberOf = () => "mallory";
+    }).toThrow(TypeError);
+    expect(log.registry.memberOf(world.ana.deviceId)).toBe(world.ana.memberId);
   });
 
   it("refuses MemberAdded records that break each rule, in the log itself", async () => {

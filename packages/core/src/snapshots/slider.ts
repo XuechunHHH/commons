@@ -77,12 +77,28 @@ export type SealedEventLoaderOptions = {
 // event body is refused before the event schema walks it.
 const parseEventBytes = (bytes: Uint8Array) => readEvent(parseDecryptedJson(bytes, "event")).event;
 
-// An invite key may sign only the MemberAdded that adds its own member.
-function isOwnMemberAdded(bytes: Uint8Array, signer: { readonly author: string }): boolean {
+// An invite key may sign only the MemberAdded that adds its own member and
+// names that invite key, as the intake requires (LLD-04), so a store
+// restored from a snapshot counts the same invite spends.
+function isOwnMemberAdded(
+  bytes: Uint8Array,
+  signer: { readonly author: string; readonly device: string },
+): boolean {
   try {
     const event = parseEventBytes(bytes);
-    const { member } = event.body as { member?: unknown };
-    return event.kind === "MemberAdded" && member === signer.author;
+    const { member, invite } = event.body as { member?: unknown; invite?: unknown };
+    return event.kind === "MemberAdded" && member === signer.author && invite === signer.device;
+  } catch {
+    return false;
+  }
+}
+
+// Whether opened event bytes are a MemberAdded that names an invite, which
+// only that invite's own signature may do.
+function namesInvite(bytes: Uint8Array): boolean {
+  try {
+    const event = parseEventBytes(bytes);
+    return event.kind === "MemberAdded" && event.body.invite !== undefined;
   } catch {
     return false;
   }
@@ -121,6 +137,9 @@ export function sealedEventLoader(options: SealedEventLoaderOptions): EventLoade
       throw new SnapshotIntegrityError(
         `the envelope of ${id} does not open: ${error instanceof Error ? error.message : "error"}`,
       );
+    }
+    if (opened.via !== "invite" && namesInvite(opened.eventBytes)) {
+      throw new SnapshotIntegrityError(`event ${id} names an invite that did not sign it`);
     }
     return parseDecryptedJson(opened.eventBytes, "event");
   };

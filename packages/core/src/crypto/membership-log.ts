@@ -39,7 +39,7 @@ import { DeviceRegistry } from "./devices.js";
 import type { OpenedEnvelope, SignerKind } from "./envelope.js";
 import { memberIdOf, SIGN_PUBLIC_KEY_BYTES } from "./keys.js";
 import { manifestHash, type RelayManifest, verifyManifest } from "./manifest.js";
-import { verifyKeyRotation } from "./rotation.js";
+import { KeyRotationError, type KeyRotationRefusal, verifyKeyRotation } from "./rotation.js";
 import { checkDerivedProjectId } from "./validate.js";
 
 /** A membership event as `openEnvelope` opened it. */
@@ -74,8 +74,37 @@ export type MembershipRefusal =
   | "the event does not parse"
   | "the record's epoch is not a non-negative integer"
   | "the relay's chain does not hold the rotation's manifest yet"
-  | "the rotation does not match its manifest"
+  | "the rotation is for another project"
+  | "the rotation is not signed by the admin who signed its manifest"
+  | "the rotation does not match the manifest that rotates to its epoch"
+  | "the rotation does not seal the key to exactly the manifest's devices"
+  | "the rotation's signature does not verify"
+  | "the rotation is malformed"
+  | "the rotation's manifest does not follow the one before it"
   | "the rotation's manifest is malformed";
+
+const ROTATION_REFUSALS: Record<KeyRotationRefusal, MembershipRefusal> = {
+  "another-project": "the rotation is for another project",
+  "signer-is-not-manifest-signer":
+    "the rotation is not signed by the admin who signed its manifest",
+  "does-not-match-manifest": "the rotation does not match the manifest that rotates to its epoch",
+  "wrong-recipients": "the rotation does not seal the key to exactly the manifest's devices",
+  "bad-signature": "the rotation's signature does not verify",
+};
+
+// The fixed reason for an error `verifyKeyRotation` threw.
+function rotationRefusal(error: unknown): MembershipRefusal {
+  if (error instanceof KeyRotationError) {
+    return ROTATION_REFUSALS[error.reason];
+  }
+  if (error instanceof CryptoFormatError) {
+    return "the rotation is malformed";
+  }
+  if (error instanceof CryptoVerifyError) {
+    return "the rotation's manifest does not follow the one before it";
+  }
+  throw error;
+}
 
 export type MembershipOutcome =
   | { readonly applied: true }
@@ -122,6 +151,12 @@ export async function isInviteMemberAdded(
 
 export class MembershipLog {
   readonly #registry = new DeviceRegistry();
+  readonly #registryView: ReadonlyDeviceRegistry = Object.freeze({
+    authorize: (author: string, device: string, epoch: number) =>
+      this.#registry.authorize(author, device, epoch),
+    memberOf: (device: string) => this.#registry.memberOf(device),
+    isRemoved: (device: string, epoch: number) => this.#registry.isRemoved(device, epoch),
+  });
   readonly #project: string;
   readonly #chain: RelayManifest[] = [];
   readonly #hashes = new Map<string, number>();
@@ -164,8 +199,12 @@ export class MembershipLog {
   }
 
   /** Read-only queries on who may sign. Only `apply` and `appendManifest` change it. */
+  /**
+   * A frozen view of the registry with only its read methods, so no caller
+   * can reach `addDevice` or `spendInvite` through a cast.
+   */
   get registry(): ReadonlyDeviceRegistry {
-    return this.#registry;
+    return this.#registryView;
   }
 
   /**
@@ -412,8 +451,8 @@ export class MembershipLog {
     const previous = this.#chain[index - 1] as RelayManifest;
     try {
       await verifyKeyRotation(event.body.rotation, { previous, manifest });
-    } catch {
-      return refused("the rotation does not match its manifest");
+    } catch (error) {
+      return refused(rotationRefusal(error));
     }
     return { applied: true };
   }

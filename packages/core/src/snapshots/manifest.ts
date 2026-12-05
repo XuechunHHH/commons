@@ -24,7 +24,12 @@ import {
   type SnapshotStorage,
   STORAGE_NAME_PATTERN,
 } from "../storage/storage.js";
-import { SnapshotIntegrityError, SnapshotKeyError, SnapshotWriteError } from "./errors.js";
+import {
+  checkSnapshotVersion,
+  SnapshotIntegrityError,
+  SnapshotKeyError,
+  SnapshotWriteError,
+} from "./errors.js";
 import { HASH_NAMES, type HashFunction, snapshotHash, toHex } from "./hash.js";
 import { merkleRoot, sortEventIds } from "./merkle.js";
 
@@ -272,7 +277,9 @@ export async function loadManifest(
   if (toHex(hash.digest(bytes)) !== manifestHashHex) {
     throw new SnapshotIntegrityError(`manifest ${manifestHashHex} does not match its hash`);
   }
-  const parsed = manifestSchema.safeParse(decodeJson(bytes, `manifest ${manifestHashHex}`));
+  const value = decodeJson(bytes, `manifest ${manifestHashHex}`);
+  checkSnapshotVersion(value, MANIFEST_VERSION, `manifest ${manifestHashHex}`);
+  const parsed = manifestSchema.safeParse(value);
   if (!parsed.success) {
     throw new SnapshotIntegrityError(`manifest ${manifestHashHex} is not a valid manifest`);
   }
@@ -418,7 +425,9 @@ export async function loadEventIds(
   if (bytes === undefined) {
     throw new SnapshotIntegrityError(`the ID list for root ${root} is missing`);
   }
-  const wrapper = sealedIdListSchema.safeParse(decodeJson(bytes, `the ID list for root ${root}`));
+  const stored = decodeJson(bytes, `the ID list for root ${root}`);
+  checkSnapshotVersion(stored, ID_LIST_VERSION, `the ID list for root ${root}`);
+  const wrapper = sealedIdListSchema.safeParse(stored);
   if (!wrapper.success) {
     throw new SnapshotIntegrityError(`the ID list for root ${root} is not a sealed list`);
   }

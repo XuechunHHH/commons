@@ -322,7 +322,8 @@ export class EventIntake {
             read.known &&
             read.event.kind === "MemberAdded" &&
             read.event.author === signer.author &&
-            read.event.body.member === signer.author
+            read.event.body.member === signer.author &&
+            read.event.body.invite === signer.device
           );
         },
         eventIdOf: (bytes) => sha256Hex(fromUtf8(bytes)),

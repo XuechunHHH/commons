@@ -26,17 +26,43 @@ export const PROJECT_SUBKEY = {
 
 export type ProjectSubkeyPurpose = keyof typeof PROJECT_SUBKEY;
 
+declare const SUBKEY_PURPOSE: unique symbol;
+
+/**
+ * A subkey `projectSubkey` derived for purpose `P`. The brand keeps a raw
+ * project key, or another purpose's subkey, from being passed where a
+ * subkey is due; `isProjectSubkey` checks the same at run time.
+ */
+export type ProjectSubkey<P extends ProjectSubkeyPurpose = ProjectSubkeyPurpose> = Uint8Array & {
+  readonly [SUBKEY_PURPOSE]: P;
+};
+
+// Every subkey this module derived, and its purpose, so a seal can refuse
+// bytes that did not come from `projectSubkey`.
+const DERIVED = new WeakMap<Uint8Array, ProjectSubkeyPurpose>();
+
 /** The 32-byte subkey of `projectKey` for `purpose`. The caller wipes it after use. */
-export async function projectSubkey(
+export async function projectSubkey<P extends ProjectSubkeyPurpose>(
   projectKey: Uint8Array,
-  purpose: ProjectSubkeyPurpose,
-): Promise<Uint8Array> {
+  purpose: P,
+): Promise<ProjectSubkey<P>> {
   checkLength(projectKey, SYMMETRIC_KEY_BYTES, "project key");
   const sodium = await getSodium();
-  return sodium.crypto_kdf_derive_from_key(
+  const subkey = sodium.crypto_kdf_derive_from_key(
     SYMMETRIC_KEY_BYTES,
     PROJECT_SUBKEY[purpose],
     PROJECT_SUBKEY_CONTEXT,
     projectKey,
   );
+  DERIVED.set(subkey, purpose);
+  return subkey as ProjectSubkey<P>;
+}
+
+/** Whether `key` is a subkey `projectSubkey` derived, for `purpose` if given. */
+export function isProjectSubkey(key: unknown, purpose?: ProjectSubkeyPurpose): boolean {
+  if (!(key instanceof Uint8Array)) {
+    return false;
+  }
+  const derived = DERIVED.get(key);
+  return derived !== undefined && (purpose === undefined || derived === purpose);
 }
