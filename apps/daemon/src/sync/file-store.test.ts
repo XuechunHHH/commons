@@ -70,11 +70,13 @@ describe("FileSyncStore", () => {
   it("keeps the invite ledger, so the lowest event ID still wins after a restart", async () => {
     const store = await FileSyncStore.open(dir);
     const ledger = (await store.ledger()) as PersistentInviteLedger;
-    ledger.record("invite-key", "b-event");
-    ledger.record("invite-key", "a-event");
+    ledger.record("invite-key", "b-event", 2);
+    ledger.record("invite-key", "a-event", 3);
     // Core's record() is synchronous, so its writes are not awaited; wait for them here.
     await ledger.flushed();
     const again = await (await FileSyncStore.open(dir)).ledger();
+    // The epoch of the first spend is kept too.
+    expect(again.spentIn("invite-key")).toBe(2);
     expect(again.spend("invite-key")).toEqual({
       invite: "invite-key",
       winner: "a-event",

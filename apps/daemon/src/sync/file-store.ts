@@ -6,7 +6,8 @@
 //   that arrived after its envelope. Appended as they come. A retraction
 //   rewrites the file without the retracted key record, so the record is
 //   gone from disk, not only from memory.
-// - state.json: the outbox, held events, pending retracts, and tombstones.
+// - state.json: the outbox, held events, pending retracts, tombstones, and
+//   agent writes not shared yet.
 // - manifests.json: the verified manifest chain, first to last.
 // - invites.json: every invite-signed MemberAdded seen, for the invite rule.
 //
@@ -15,7 +16,7 @@
 
 import { appendFile, chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Envelope, KeyRecord } from "@commons/core";
+import type { Envelope, Event, KeyRecord } from "@commons/core";
 import {
   InviteLedger,
   type InviteSpend,
@@ -42,6 +43,8 @@ type State = {
   held: string[];
   pendingRetracts: string[];
   tombstones: string[];
+  /** Agent writes kept on this device until the person shares them, by event ID. */
+  unshared?: { id: string; event: Event }[];
 };
 
 /** A `SyncStore` in files, loaded into memory when opened. */
@@ -52,6 +55,7 @@ export class FileSyncStore implements SyncStore {
   readonly #held = new Set<string>();
   readonly #pendingRetracts = new Set<string>();
   readonly #tombstones = new Set<string>();
+  readonly #unshared = new Map<string, Event>();
   readonly #manifests: unknown[] = [];
   #queue: Promise<unknown> = Promise.resolve();
 
@@ -125,6 +129,22 @@ export class FileSyncStore implements SyncStore {
 
   async release(eventId: string): Promise<void> {
     if (this.#held.delete(eventId)) {
+      await this.#saveState();
+    }
+  }
+
+  /** Agent writes that wait for the person to share them, oldest first. */
+  async unshared(): Promise<Event[]> {
+    return [...this.#unshared.values()];
+  }
+
+  async addUnshared(eventId: string, event: Event): Promise<void> {
+    this.#unshared.set(eventId, event);
+    await this.#saveState();
+  }
+
+  async removeUnshared(eventId: string): Promise<void> {
+    if (this.#unshared.delete(eventId)) {
       await this.#saveState();
     }
   }
@@ -224,6 +244,9 @@ export class FileSyncStore implements SyncStore {
     for (const id of state.pendingRetracts) {
       this.#pendingRetracts.add(id);
     }
+    for (const { id, event } of state.unshared ?? []) {
+      this.#unshared.set(id, event);
+    }
     const manifests = (await readJsonFile(join(this.#dir, MANIFESTS_FILE))) as
       | unknown[]
       | undefined;
@@ -244,6 +267,7 @@ export class FileSyncStore implements SyncStore {
         held: [...this.#held],
         pendingRetracts: [...this.#pendingRetracts],
         tombstones: [...this.#tombstones],
+        unshared: [...this.#unshared].map(([id, event]) => ({ id, event })),
       } satisfies State),
     );
   }
@@ -275,10 +299,13 @@ export class FileSyncStore implements SyncStore {
   }
 }
 
+/** One invite-signed MemberAdded the ledger saw, and the epoch it was spent in. */
+type LedgerRecord = { invite: string; eventId: string; epoch?: number };
+
 /** An `InviteLedger` that keeps every recorded spend in a file, so the invite rule holds across restarts. */
 export class PersistentInviteLedger extends InviteLedger {
   readonly #path: string;
-  readonly #records: { invite: string; eventId: string }[] = [];
+  readonly #records: LedgerRecord[] = [];
   #loading = false;
   // Writes run one after another, each with every record so far, so a
   // later write never lands before an earlier one and loses a record.
@@ -291,11 +318,10 @@ export class PersistentInviteLedger extends InviteLedger {
 
   static async open(path: string): Promise<PersistentInviteLedger> {
     const ledger = new PersistentInviteLedger(path);
-    const records =
-      ((await readJsonFile(path)) as { invite: string; eventId: string }[] | undefined) ?? [];
+    const records = ((await readJsonFile(path)) as LedgerRecord[] | undefined) ?? [];
     ledger.#loading = true;
-    for (const { invite, eventId } of records) {
-      ledger.record(invite, eventId);
+    for (const { invite, eventId, epoch } of records) {
+      ledger.record(invite, eventId, epoch);
     }
     ledger.#loading = false;
     return ledger;
@@ -306,10 +332,11 @@ export class PersistentInviteLedger extends InviteLedger {
     return this.#writes;
   }
 
-  override record(invite: string, eventId: string): InviteSpend {
-    const spend = super.record(invite, eventId);
+  override record(invite: string, eventId: string, epoch?: number): InviteSpend {
+    const spend = super.record(invite, eventId, epoch);
     if (!this.#records.some((entry) => entry.invite === invite && entry.eventId === eventId)) {
-      this.#records.push({ invite, eventId });
+      // The epoch the invite was spent in, so `spentIn` holds across restarts.
+      this.#records.push(epoch === undefined ? { invite, eventId } : { invite, eventId, epoch });
       if (!this.#loading) {
         // Core's record() is synchronous, so the write starts here and is not
         // awaited. A crash before it lands loses only this record, and the

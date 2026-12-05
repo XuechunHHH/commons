@@ -1,7 +1,8 @@
 // The built CLI, two COMMONS_HOME folders, and a local relay: `connect --new`,
 // `commons sync` holding the project, `commons invite` through it,
-// `connect <link>` joining, `commons status`, writes from MCP agents on both
-// sides, the relay going down while both write, coming back on the same
+// `connect <link>` joining later (no admin online at first), `commons status`,
+// writes from MCP agents on both sides shared with `commons share`, a restart
+// of one side, the relay going down while both write, coming back on the same
 // port with its data, and the two stores matching once both are stopped.
 // Needs the build (`tsc -b`), which `npm run check` runs first.
 
@@ -148,38 +149,71 @@ describe("commons sync between two homes", () => {
     expect(created.code, created.stderr).toBe(0);
     const project = /\(([A-Za-z0-9_-]{43})\)/.exec(created.stdout)?.[1] as string;
     expect(project).toBeDefined();
-    const anaSync = await startSync(ana, project);
+    let anaSync = await startSync(ana, project);
 
     // The invite goes through the running `commons sync`, which lets Bo in.
     const invite = await cli(ana, ["invite", `--project=${project}`]);
     expect(invite.code, invite.stderr).toBe(0);
     const link = /(http:\/\/127\.0\.0\.1\/#join=\S+)/.exec(invite.stdout)?.[1] as string;
     expect(link).toBeDefined();
-    const joined = await cli(bo, ["connect", link, "--as", "Bo", `--relay=${relay.url}`]);
-    expect(joined.code, joined.stderr).toBe(0);
-    expect(joined.stdout).toContain(`Joined project "Billing rewrite" (${project}).`);
+    // Ana's process stops before Bo joins, so `connect` gives up waiting at once,
+    // and the join finishes later, once both run again.
+    await stop(anaSync);
+    const joined = await cli(bo, [
+      "connect",
+      link,
+      "--as",
+      "Bo",
+      `--relay=${relay.url}`,
+      "--wait=0",
+    ]);
+    expect(joined.code, joined.stdout).toBe(1);
+    expect(await new KeyFileIdentityStore(bo).loadInviteKey(project)).toBeDefined();
 
     const notRunning = await cli(bo, ["status"]);
     expect(notRunning.stdout).toContain("Sync: not running.");
-    const boSync = await startSync(bo, project);
+    anaSync = await startSync(ana, project);
+    let boSync = await startSync(bo, project);
     await until(
       async () => (await cli(bo, ["status"])).stdout.includes("Sync: live"),
       "bo's status to say live",
     );
+    expect((await cli(bo, ["status"])).stdout).toContain("Members' devices: 2");
+    expect(await new KeyFileIdentityStore(bo).loadInviteKey(project)).toBeUndefined();
     const status = (await cli(ana, ["status", `--project=${project}`])).stdout;
     expect(status).toContain("Members' devices: 2, and this device is an admin");
     expect(status).toMatch(/Last in sync: \d+ s ago/);
 
     // Agents on both sides write through `commons mcp`, which passes through each `commons sync`.
     const anaAgent = await agent(ana, project, "claude");
-    const boAgent = await agent(bo, project, "codex");
+    let boAgent = await agent(bo, project, "codex");
     await decide(anaAgent, "Use Stripe invoices");
     await decide(boAgent, "Round tax per line");
+    // What agents write waits on the device until the person shares it.
+    await until(
+      async () => (await cli(bo, ["status"])).stdout.includes("Not shared yet: 1 agent write"),
+      "bo's agent write to wait unshared",
+    );
+    for (const home of [ana, bo]) {
+      const shared = await cli(home, ["share", `--project=${project}`]);
+      expect(shared.code, shared.stderr).toBe(0);
+      expect(shared.stdout).toContain("Shared 1 item.");
+    }
+
+    // Bo's process restarts. It rebuilds who may sign from its stored
+    // envelopes, so Ana's device still takes Bo's next write.
+    await boAgent.close();
+    await stop(boSync);
+    boSync = await startSync(bo, project);
+    boAgent = await agent(bo, project, "codex");
 
     // The relay goes down; both write; it comes back on the same port with its data.
     await relay.close();
     await decide(anaAgent, "Ship in January");
     await decide(boAgent, "Keep PDFs for a month");
+    for (const home of [ana, bo]) {
+      expect((await cli(home, ["share", `--project=${project}`])).code).toBe(0);
+    }
     await until(
       async () => (await cli(bo, ["status"])).stdout.includes("Waiting to send: 1 change"),
       "bo's write to wait",

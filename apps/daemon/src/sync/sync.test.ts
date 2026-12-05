@@ -115,6 +115,9 @@ describe("two daemons through a local relay", () => {
     }
     await until(() => boSync.client.status.state === "live", "bo live");
 
+    const sameGraph = async () =>
+      JSON.stringify(JSON.parse(await anaHost.project.projector.dump())) ===
+      (await withoutPrivate(boHost));
     // Both write. Bo's private fact stays on Bo's device.
     await anaHost.memory.decide("claude", { choice: "Use Stripe invoices", reason: "fast" });
     await boHost.memory.remember("codex", {
@@ -123,15 +126,23 @@ describe("two daemons through a local relay", () => {
       scope: "project",
     });
     await boHost.memory.remember("codex", { text: "My own note", source: SOURCE });
-    const sameGraph = async () =>
-      JSON.stringify(JSON.parse(await anaHost.project.projector.dump())) ===
-      (await withoutPrivate(boHost));
+    // Agents' writes wait on their device until the person shares them.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(await anaSync.unsharedCount()).toBe(1);
+    expect(await boSync.unsharedCount()).toBe(1);
+    expect(boSync.client.status.outbox).toBe(0);
+    expect(await sameGraph()).toBe(false);
+    expect(await anaSync.share()).toBe(1);
+    expect(await boSync.share()).toBe(1);
+    expect(await boSync.unsharedCount()).toBe(0);
     await until(sameGraph, "both writes on both devices");
 
     // Bo goes offline. Both write; Bo's write waits in its outbox.
     boSync.client.pause();
     await anaHost.memory.decide("claude", { choice: "Ship in January", reason: "plan" });
     await boHost.memory.decide("codex", { choice: "Round per line", reason: "law" });
+    await anaSync.share();
+    await boSync.share();
     expect(boSync.client.status.outbox).toBe(1);
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(await sameGraph()).toBe(false);
@@ -153,6 +164,43 @@ describe("two daemons through a local relay", () => {
 
     // A restart keeps everything: outbox, chain, and membership.
     await boHost.close();
+    await anaHost.close();
+  }, 60_000);
+
+  it("lets in two members who join at the same time", async () => {
+    const anaHome = await home();
+    const ana = await new KeyFileIdentityStore(anaHome).loadOrCreate("Ana");
+    const { settings, opened } = await createSyncedProject({
+      home: anaHome,
+      identity: ana,
+      name: "Billing rewrite",
+      goal: "Stripe by January",
+      template: DEFAULT_TEMPLATE,
+      relay: relay.url,
+    });
+    const anaHost = await StoreHost.start({ home: anaHome, settings, identity: ana, opened });
+    const anaSync = anaHost.sync;
+    if (anaSync === undefined) {
+      throw new Error("no sync");
+    }
+    await until(() => anaSync.client.status.state === "live", "ana live");
+    const links = [(await anaSync.invite(SITE)).link, (await anaSync.invite(SITE)).link];
+    const joins = await Promise.all(
+      ["Bo", "Cy"].map(async (name, index) => {
+        const joinerHome = await home();
+        const identity = await new KeyFileIdentityStore(joinerHome).loadOrCreate(name);
+        return joinProject({
+          home: joinerHome,
+          identity,
+          link: links[index] as string,
+          relay: relay.url,
+          waitMs: 15_000,
+        });
+      }),
+    );
+    expect(joins.map((join) => join.admitted)).toEqual([true, true]);
+    expect(anaSync.membership.chain.latest.devices).toHaveLength(3);
+    expect(anaSync.membership.chain.latest.invites).toEqual([]);
     await anaHost.close();
   }, 60_000);
 });

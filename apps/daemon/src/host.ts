@@ -38,12 +38,13 @@ const HANDSHAKE_TIMEOUT_MS = 5_000;
 type Handshake = { token: string; agent?: string; origin?: string; control?: true };
 
 /** A request on a control connection: one JSON line, answered by one line. */
-export type ControlRequest = { op: "invite"; site: string } | { op: "status" };
+export type ControlRequest = { op: "invite"; site: string } | { op: "status" } | { op: "share" };
 
 /** The answer to a control request. */
 export type ControlReply =
   | { ok: true; link: string; expiresAt: number }
   | { ok: true; status: SyncStatusFile | null }
+  | { ok: true; shared: number }
   | { ok: false; error: string };
 
 /** The longest control request line the host reads. */
@@ -83,6 +84,16 @@ async function answerControl(line: string, project: OpenProject): Promise<Contro
   const sync = project.sync;
   if (request?.op === "status") {
     return { ok: true, status: sync?.status() ?? null };
+  }
+  if (request?.op === "share") {
+    if (sync === undefined) {
+      return { ok: false, error: "This project was made without sync, so it cannot share." };
+    }
+    try {
+      return { ok: true, shared: await sync.share() };
+    } catch {
+      return { ok: false, error: "Commons could not share the agents' writes." };
+    }
   }
   if (request?.op === "invite" && typeof request.site === "string") {
     if (sync === undefined) {

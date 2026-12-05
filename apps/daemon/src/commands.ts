@@ -475,7 +475,7 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
         ],
         env: [{ name: COMMONS_HOME_ENV, value: home.root }],
       },
-      outbox: fileOutbox(home, settings.id),
+      outbox: shareOutbox(host, home, settings.id),
       target: adapter.stream,
     });
     const failed = adapter.ended.then(() => {
@@ -714,6 +714,20 @@ export class LiveAnswerer implements Answerer {
   }
 }
 
+// What "Share all" does: with sync, the agent writes that wait on this device
+// are published now; without it, their IDs are kept for later.
+function shareOutbox(host: StoreHost, home: CommonsHome, project: string): ShareOutbox {
+  const sync = host.sync;
+  if (sync === undefined) {
+    return fileOutbox(home, project);
+  }
+  return {
+    async add(eventIds) {
+      await sync.share(eventIds);
+    },
+  };
+}
+
 // The share outbox: event IDs the person chose to share, for sync (LLD-04) to send.
 function fileOutbox(home: CommonsHome, project: string): ShareOutbox {
   return {
@@ -903,6 +917,11 @@ export function statusLines(
       `  Last in sync: ${status.lastSyncAt === null ? "never" : `${agoText(now - status.lastSyncAt)} (${new Date(status.lastSyncAt).toISOString()})`}`,
     );
     lines.push(`  Waiting to send: ${status.outbox} ${status.outbox === 1 ? "change" : "changes"}`);
+    if (status.unshared > 0) {
+      lines.push(
+        `  Not shared yet: ${plural(status.unshared, "agent write")} (commons share sends them)`,
+      );
+    }
     lines.push(
       `  Members' devices: ${status.devices}${status.admin ? ", and this device is an admin" : ""}`,
     );
@@ -961,6 +980,65 @@ export async function syncCommand(
   return signal === "SIGINT" ? 0 : SIGNAL_EXIT_CODES[signal];
 }
 
+/**
+ * `commons share`: publishes the agent writes that wait on this device,
+ * through the process that holds the project, or by holding it here until
+ * they are sent.
+ */
+export async function shareCommand(
+  home: CommonsHome,
+  options: { project?: string },
+  io: Io,
+): Promise<number> {
+  const identity = await requireIdentity(home);
+  const settings = await resolveProject(home, options.project);
+  if (settings.sync === undefined) {
+    throw new NotReadyError(`Project "${settings.name}" was made without sync.`);
+  }
+  const out = (text: string) => io.stdout.write(`${text}\n`);
+  const reply = await controlRequest(home, settings.id, { op: "share" });
+  if (reply !== undefined) {
+    if (!reply.ok) {
+      throw new NotReadyError(reply.error);
+    }
+    if ("shared" in reply) {
+      out(
+        `Shared ${plural(reply.shared, "item")}. The Commons process that holds the project sends them.`,
+      );
+    }
+    return 0;
+  }
+  let host: StoreHost;
+  try {
+    host = await StoreHost.start({ home, settings, identity });
+  } catch (error) {
+    throw error instanceof StoreBusyError
+      ? new NotReadyError(
+          `Project "${settings.name}" is open in another Commons process that does not answer.`,
+        )
+      : error;
+  }
+  try {
+    const sync = host.sync;
+    if (sync === undefined) {
+      throw new NotReadyError(`Project "${settings.name}" has no sync.`);
+    }
+    const shared = await sync.share();
+    const sent = await pollUntil(
+      () => sync.client.status.state === "live" && sync.client.status.outbox === 0,
+      INVITE_CONNECT_WAIT_MS,
+    );
+    out(
+      sent
+        ? `Shared ${plural(shared, "item")}.`
+        : `Shared ${plural(shared, "item")}. They wait to send until a Commons process for this project reaches the relay.`,
+    );
+    return 0;
+  } finally {
+    await host.close();
+  }
+}
+
 async function pollUntil(
   check: () => boolean,
   timeoutMs: number,
@@ -974,4 +1052,8 @@ async function pollUntil(
     await sleep(STATUS_POLL_MS);
   }
   return true;
+}
+
+function plural(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }

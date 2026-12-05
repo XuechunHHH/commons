@@ -13,6 +13,7 @@ import {
   mcpCommand,
   NotReadyError,
   runCommand,
+  shareCommand,
   statusCommand,
   syncCommand,
   UsageError,
@@ -42,6 +43,8 @@ export const COMMAND_USAGE = {
       the new member in.`,
   status: `  commons status [--project <id>]
       Shows each project's sync state, the last time it was in sync, and what waits to send.`,
+  share: `  commons share [--project <id>]
+      Shares with the project what agents wrote on this device and you kept.`,
   sync: `  commons sync [--project <id>]
       Holds the project and keeps it synced until Ctrl-C. Agents' commons mcp pass through it.`,
   run: `  commons run <claude|codex> [--project <id>] [--prompt <text>] [--cwd <dir>]
@@ -201,6 +204,7 @@ export async function main(args: readonly string[], io: Io, cliPath: string): Pr
         );
       }
       case "status":
+      case "share":
       case "sync": {
         const { values } = parseArgs({
           args: rest,
@@ -210,8 +214,11 @@ export async function main(args: readonly string[], io: Io, cliPath: string): Pr
           return help(COMMAND_USAGE[command]);
         }
         const projectOption = values.project === undefined ? {} : { project: values.project };
-        return command === "status"
-          ? await statusCommand(home, projectOption, io)
+        if (command === "status") {
+          return await statusCommand(home, projectOption, io);
+        }
+        return command === "share"
+          ? await shareCommand(home, projectOption, io)
           : await syncCommand(home, projectOption, io);
       }
       case "mcp": {

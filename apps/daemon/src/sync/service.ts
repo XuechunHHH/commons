@@ -4,14 +4,17 @@
 // - FileSyncStore keeps envelopes, the outbox, held events, tombstones, the
 //   manifest chain, and the invite ledger on disk.
 // - SyncMembership is rebuilt at start from the chain and from every stored
-//   envelope, replayed through an intake whose sink applies nothing, so who
-//   may sign is the same after a restart.
+//   envelope, replayed through an intake into the Projector (which skips what
+//   it already holds), so who may sign is the same after a restart, and an
+//   envelope stored before a crash still reaches the graph.
 // - EventIntake applies what arrives to the Projector, and SyncClient talks
-//   to the relay. Every local write is sealed as an envelope and published;
-//   a private fact is applied here and never leaves the device.
-// - An admin's device lets a new member in: when an invite-signed MemberAdded
-//   arrives with a valid device proof, it publishes the next manifest, with
-//   the new device listed and the spent invite removed.
+//   to the relay. A person's write is sealed as an envelope and published.
+//   An agent's write waits on this device until the person shares it, and a
+//   private fact never leaves the device.
+// - An admin's device lets a new member in: for each open invite whose
+//   winning MemberAdded it holds, with a device its membership log accepted,
+//   it publishes the next manifest, with the device listed and the invite
+//   removed. Manifest work runs one piece at a time.
 // - The state, the last sync time, and the outbox size go to status.json for
 //   `commons status`.
 
@@ -26,11 +29,11 @@ import {
   type JsonValue,
   type Projector,
   parseEvent,
+  type RelayManifest,
   type SigningKeyPair,
 } from "@commons/core";
 import {
   EventIntake,
-  type IntakeOutcome,
   isSyncable,
   MemorySyncStore,
   type SocketFactory,
@@ -39,6 +42,7 @@ import {
   type SyncState,
   sealForSync,
 } from "@commons/core/sync";
+import { terminalSafe } from "../acp/render.js";
 import type { CommonsHome } from "../home.js";
 import { writePrivateJson } from "../home.js";
 import type { DeviceIdentity } from "../identity.js";
@@ -90,11 +94,13 @@ export type SyncStatusFile = {
   /** Whether this device joined by invite and is waiting for an admin to list it. */
   waitingForAdmin: boolean;
   outbox: number;
-  /** ms since the Unix epoch of the last acknowledgement or received envelope, or null. */
+  /** ms since the Unix epoch of the last moment this device was live with nothing to send, or null. */
   lastSyncAt: number | null;
   manifestVersion: number;
   devices: number;
   admin: boolean;
+  /** Agent writes that wait on this device until the person shares them. */
+  unshared: number;
   updatedAt: number;
 };
 
@@ -129,14 +135,6 @@ class RecordingSink {
   }
 }
 
-// An event sink that applies nothing and reports every event as already
-// held, so replaying stored envelopes feeds only membership.
-const REPLAY_SINK = {
-  async apply(input: unknown): Promise<ApplyResult> {
-    return { outcomes: [{ status: "duplicate", id: await eventId(parseEvent(input)) }] };
-  },
-};
-
 export class ProjectSync {
   readonly membership: SyncMembership;
   readonly store: FileSyncStore;
@@ -154,7 +152,14 @@ export class ProjectSync {
   #joining: boolean;
   #started = false;
   #lastSyncAt: number | null = null;
+  #unshared = 0;
   #timer: ReturnType<typeof setInterval> | undefined;
+  /**
+   * Work that builds the next manifest from the latest one (admitting a
+   * member, creating an invite) runs here one piece at a time, so two never
+   * build the same version.
+   */
+  #manifestWork: Promise<unknown> = Promise.resolve();
 
   private constructor(
     options: ProjectSyncOptions,
@@ -192,7 +197,7 @@ export class ProjectSync {
   }
 
   #makeClient(): SyncClient {
-    const { options } = { options: this.#options };
+    const options = this.#options;
     const reconnectMax = Number(process.env[RECONNECT_MAX_ENV]);
     return new SyncClient({
       relayUrl: this.relay,
@@ -208,14 +213,15 @@ export class ProjectSync {
       onReceive: (outcomes) => {
         if (outcomes.some((outcome) => outcome.status === "applied")) {
           options.afterReceive?.();
+          this.#admitPending();
         }
-        void this.#admitNewMembers(outcomes);
       },
       onManifest: () => {
         if (this.#joining && this.isListed) {
-          void this.#letIn();
+          this.#background(this.#letIn());
         }
-        void this.#writeStatus();
+        this.#admitPending();
+        this.#background(this.#writeStatus());
       },
       onReject: (id, reason) => {
         // The relay closes an invite's connections once the invite leaves the
@@ -227,7 +233,7 @@ export class ProjectSync {
           reason === "hello refused" &&
           this.#signer !== options.identity.keys.sign
         ) {
-          void this.#useDeviceKey();
+          this.#background(this.#useDeviceKey());
           return;
         }
         options.onNotice?.(
@@ -286,11 +292,15 @@ export class ProjectSync {
       projectKeys,
     });
     const ledger = await store.ledger();
-    // Rebuild membership from what this device already holds.
+    // Rebuild membership from what this device already holds, through the
+    // real projector: it answers "duplicate" for every event the graph has,
+    // and applies any the graph is missing, such as one stored just before
+    // a crash that came before the store's checkpoint. An event from a newer
+    // version of Commons is kept and applied the same way, never refused.
     const replay = new EventIntake({
       project: settings.id,
       creator: settings.creator,
-      sink: REPLAY_SINK,
+      sink: options.projector,
       store: new MemorySyncStore(),
       membership,
       ledger,
@@ -325,8 +335,10 @@ export class ProjectSync {
       this.#client = this.#makeClient();
     }
     await this.#client.start();
-    this.#timer = setInterval(() => void this.#writeStatus(), STATUS_INTERVAL_MS);
+    this.#timer = setInterval(() => this.#background(this.#writeStatus()), STATUS_INTERVAL_MS);
     this.#timer.unref();
+    // A member whose MemberAdded arrived before a restart is let in now.
+    this.#admitPending();
     await this.#writeStatus();
   }
 
@@ -335,6 +347,7 @@ export class ProjectSync {
     this.#started = false;
     clearInterval(this.#timer);
     this.#client.stop();
+    await this.#manifestWork;
     await this.#ledger.flushed();
     await this.#writeStatus();
   }
@@ -350,13 +363,51 @@ export class ProjectSync {
   }
 
   /**
-   * Applies and publishes a local event. A private fact is applied here only.
-   * Returns the projector's result for the event.
+   * Applies a local event, and publishes it unless it must wait. A private
+   * fact is applied here only, and never leaves the device. A write an agent
+   * made (one with `agent`) is applied here and waits, unshared, until the
+   * person shares it (`share`): nothing leaves the device unless the person
+   * shares it (tenet 2, HLD section 7). Returns the projector's result.
    */
   async write(event: Event): Promise<ApplyResult> {
     if (!isSyncable(event)) {
       return this.#options.projector.apply(event);
     }
+    if (event.agent !== undefined) {
+      const result = await this.#options.projector.apply(event);
+      if (result.outcomes[0]?.status === "applied") {
+        await this.store.addUnshared(await eventId(event), event);
+      }
+      return result;
+    }
+    return this.#publish(event);
+  }
+
+  /** How many agent writes wait for the person to share them. */
+  async unsharedCount(): Promise<number> {
+    return (await this.store.unshared()).length;
+  }
+
+  /**
+   * Shares agent writes that wait on this device: all of them, or those with
+   * these event IDs. Each is sealed and published. Returns how many.
+   */
+  async share(ids?: readonly string[]): Promise<number> {
+    const wanted = ids === undefined ? undefined : new Set(ids);
+    let shared = 0;
+    for (const event of await this.store.unshared()) {
+      const id = await eventId(event);
+      if (wanted !== undefined && !wanted.has(id)) {
+        continue;
+      }
+      await this.#publish(event);
+      await this.store.removeUnshared(id);
+      shared += 1;
+    }
+    return shared;
+  }
+
+  async #publish(event: Event): Promise<ApplyResult> {
     // An invite key signs one MemberAdded and nothing else.
     if (this.#joining && event.kind !== "MemberAdded") {
       throw new SyncError(
@@ -384,7 +435,11 @@ export class ProjectSync {
    * on the relay. Needs an admin device and a live connection. Returns the
    * link to give the new member, once.
    */
-  async invite(site: string): Promise<{ link: string; expiresAt: number }> {
+  invite(site: string): Promise<{ link: string; expiresAt: number }> {
+    return this.#serialManifest(() => this.#invite(site));
+  }
+
+  async #invite(site: string): Promise<{ link: string; expiresAt: number }> {
     if (!this.isAdmin) {
       throw new SyncError("Only an admin of the project can invite. This device is not one.");
     }
@@ -423,7 +478,7 @@ export class ProjectSync {
         {
           admins: latest.admins,
           devices: latest.devices,
-          invites: [...latest.invites, invite.manifestEntry],
+          invites: [...this.#openInvites(latest), invite.manifestEntry],
         },
         this.#options.identity.keys.sign,
       ),
@@ -436,6 +491,7 @@ export class ProjectSync {
 
   /** The sync state for `commons status`. */
   status(): SyncStatusFile {
+    // Read at the last status write; `#writeStatus` keeps it current.
     const status = this.client.status;
     const latest = this.membership.chain.latest;
     return {
@@ -448,48 +504,97 @@ export class ProjectSync {
       manifestVersion: this.membership.chain.version,
       devices: latest.devices.length,
       admin: this.isAdmin,
+      unshared: this.#unshared,
       updatedAt: this.#now(),
     };
   }
 
-  // An admin lets in a member whose invite-signed MemberAdded arrived: the
-  // next manifest lists the new device and drops the spent invite.
-  async #admitNewMembers(outcomes: readonly IntakeOutcome[]): Promise<void> {
-    if (!this.isAdmin) {
-      return;
+  // Runs manifest-building work after any already queued.
+  #serialManifest<T>(work: () => Promise<T>): Promise<T> {
+    const result = this.#manifestWork.then(work);
+    this.#manifestWork = result.catch(() => undefined);
+    return result;
+  }
+
+  // Runs background work, and reports a failure instead of letting it end the process.
+  #background(work: Promise<unknown>): void {
+    work.catch((error: unknown) => {
+      this.#options.onNotice?.(
+        `Sync had a problem: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
+  }
+
+  // The invites of a manifest that have not expired, for the next manifest.
+  #openInvites(manifest: RelayManifest): RelayManifest["invites"] {
+    const now = this.#now();
+    return manifest.invites.filter((entry) => now < entry.expiresAt);
+  }
+
+  // Queues a check for members to let in.
+  #admitPending(): void {
+    if (this.isAdmin) {
+      this.#background(this.#serialManifest(() => this.#admitAll()));
     }
-    for (const outcome of outcomes) {
-      if (outcome.status !== "applied" || outcome.eventId === null) {
-        continue;
-      }
-      const stored = await this.store.get(outcome.eventId);
+  }
+
+  /**
+   * An admin's device lets in every member it can, from what it holds, not
+   * from what just arrived: so a member whose MemberAdded came before a
+   * restart, or before a failed publish, is still let in. For each open
+   * invite in the latest manifest, the winning MemberAdded it signed must be
+   * in the graph and accepted by this device's membership log for that
+   * device. Then the next manifest lists the device and drops the invite.
+   */
+  async #admitAll(): Promise<void> {
+    for (;;) {
       const latest = this.membership.chain.latest;
-      const invite = latest.invites.find((entry) => entry.key === stored?.envelope.device);
-      if (stored === undefined || invite === undefined) {
-        continue;
+      if (!latest.admins.includes(this.#options.identity.deviceId)) {
+        return;
       }
-      const event = await this.#storedEvent(outcome.eventId);
-      if (event?.kind !== "MemberAdded" || event.body.device === undefined) {
-        continue;
+      const admission = await this.#nextAdmission(latest);
+      if (admission === undefined) {
+        return;
       }
-      const device = event.body.device.sign;
-      if (latest.devices.includes(device)) {
-        continue;
-      }
-      // The intake applied it as the invite's winning MemberAdded, with a valid proof.
-      await this.client.publishManifest(
+      await this.#client.publishManifest(
         await createNextManifest(
           latest,
           {
             admins: latest.admins,
-            devices: [...latest.devices, device],
-            invites: latest.invites.filter((entry) => entry.key !== invite.key),
+            devices: [...latest.devices, admission.device],
+            invites: this.#openInvites(latest).filter((entry) => entry.key !== admission.invite),
           },
           this.#options.identity.keys.sign,
         ),
       );
-      this.#options.onNotice?.(`Let ${event.body.name} into the project.`);
+      this.#options.onNotice?.(`Let ${terminalSafe(admission.name)} into the project.`);
     }
+  }
+
+  async #nextAdmission(
+    latest: RelayManifest,
+  ): Promise<{ device: string; invite: string; name: string } | undefined> {
+    for (const invite of this.#openInvites(latest)) {
+      const winner = this.#ledger.spend(invite.key)?.winner;
+      if (winner === undefined) {
+        continue;
+      }
+      const event = await this.#storedEvent(winner);
+      if (event?.kind !== "MemberAdded" || event.body.device === undefined) {
+        continue;
+      }
+      const device = event.body.device.sign;
+      if (
+        event.body.invite !== invite.key ||
+        latest.devices.includes(device) ||
+        // This device's own membership log must have accepted the member.
+        this.membership.log.registry.memberOf(device) !== event.body.member
+      ) {
+        continue;
+      }
+      return { device, invite: invite.key, name: event.body.name };
+    }
+    return undefined;
   }
 
   async #storedEvent(id: string): Promise<Event | undefined> {
@@ -501,12 +606,14 @@ export class ProjectSync {
     return typeof json === "string" ? parseEvent(JSON.parse(json)) : undefined;
   }
 
-  // "In sync as of": the last time the client was live with nothing waiting.
+  // "In sync as of": the last time the client was live with nothing waiting,
+  // while this device was listed.
   async #writeStatus(): Promise<void> {
     const { state, outbox } = this.client.status;
-    if (state === "live" && outbox === 0) {
+    if (state === "live" && outbox === 0 && !this.#joining) {
       this.#lastSyncAt = this.#now();
     }
+    this.#unshared = await this.unsharedCount();
     await writePrivateJson(
       this.#options.home.syncStatusFile(this.#options.settings.id),
       this.status(),

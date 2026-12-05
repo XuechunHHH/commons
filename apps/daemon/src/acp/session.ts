@@ -469,9 +469,10 @@ export class AgentSession {
     });
     if (answer === "share") {
       await outbox.add(written.map((item) => item.id));
-      // With sync, everything but private facts already went to the project as it was written.
+      this.view.notice("Shared with the project. Private facts stay on this device.");
+    } else {
       this.view.notice(
-        "Decisions, tasks, claims, and handoffs reach the project as they are written. Private facts stay on this device.",
+        "Kept on this device. Run `commons share` to share what your agents wrote later.",
       );
     }
   }
