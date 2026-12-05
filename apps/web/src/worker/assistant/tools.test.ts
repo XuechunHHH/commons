@@ -7,7 +7,14 @@ import { DEFAULT_ROW_LIMIT, TOOL_NAMES } from "@commons/core/tools";
 import { describe, expect, it } from "vitest";
 import { ProjectStore } from "../project";
 import { wasmMemoryStore } from "../test-support";
-import { PLAN_TOOL, runTool, type ToolContext, ToolError, toolSpecs } from "./tools";
+import {
+  PLAN_TOOL,
+  PRIVATE_READ_NOTE,
+  runTool,
+  type ToolContext,
+  ToolError,
+  toolSpecs,
+} from "./tools";
 
 const ME = "member-me";
 const OTHER = "member-other";
@@ -38,6 +45,7 @@ async function project(answer: boolean | "never" = "never") {
     write: <K extends EventKind>(kind: K, body: EventBody<K>) =>
       mine.write(kind, body, { agent: "commons-assistant" }),
     cursor: { get: () => cursor, set: (hlc) => (cursor = hlc) },
+    turn: { readPrivate: false },
     confirm: async (question) => {
       asked.push(question);
       if (answer === "never") {
@@ -256,5 +264,40 @@ describe("the assistant's tools", () => {
     expect(questions[0]?.detail).toContain("Replaces: Email PDFs");
     const current = (await p.context.store.projector.decisions()).filter((d) => d.current);
     expect(current.map((d) => d.choice)).toEqual(["Email PDFs"]);
+  });
+
+  it("asks before any shared write once the turn has read a private fact", async () => {
+    const p = await project(false);
+    await p.run("remember", {
+      text: "The customer's contract renews at 40k",
+      source: { kind: "other", ref: "call notes" },
+    });
+    // A read that returns no private fact leaves shared writes unasked.
+    await p.run("work", {});
+    expect(p.context.turn.readPrivate).toBe(false);
+    await p.run("recall", { query: "contract renews" });
+    expect(p.context.turn.readPrivate).toBe(true);
+    await expect(
+      p.run("decide", { choice: "Sync notes", reason: "The contract renews at 40k" }),
+    ).rejects.toThrow("declined to share this decision");
+    await expect(
+      p.run("handoff", { task: p.task, done: "Read notes", remaining: "Renews at 40k" }),
+    ).rejects.toThrow("declined to share this handoff");
+    expect(p.asked.map((question) => question.title)).toEqual([
+      "Share this decision with the project?",
+      "Share this handoff with the project?",
+    ]);
+    expect(p.asked.every((question) => question.detail.includes(PRIVATE_READ_NOTE))).toBe(true);
+    expect(await p.context.store.projector.decisions()).toEqual([]);
+  });
+
+  it("leaves shared writes unasked when the turn read no private fact", async () => {
+    const p = await project();
+    await p.run("recall", { query: "webhook" });
+    await p.run("tasks", {});
+    expect(p.context.turn.readPrivate).toBe(false);
+    await p.run("decide", { choice: "Queue webhooks", reason: "Timeouts" });
+    await p.run("handoff", { task: p.task, done: "Half", remaining: "Rest" });
+    expect(p.asked).toEqual([]);
   });
 });

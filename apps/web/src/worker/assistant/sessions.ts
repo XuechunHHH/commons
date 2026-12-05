@@ -274,6 +274,7 @@ export class AssistantSessions {
           }
         },
         cursor: { get: () => cursor, set: (hlc) => (cursor = hlc) },
+        turn: { readPrivate: false },
         confirm: (question) => {
           if (signal.aborted) {
             return Promise.resolve(false);

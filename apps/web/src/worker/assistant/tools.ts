@@ -7,10 +7,12 @@
 // assistant's agent name. A view-only `update_plan` tool, which writes
 // nothing, lets the model show its plan in the live view as ACP agents do.
 //
-// Two writes need the visitor's yes in the live view first, because text in
+// Some writes need the visitor's yes in the live view first, because text in
 // the project could otherwise steer the model into them: a fact for the
-// whole project (which could copy private facts into project scope), and a
-// decision that replaces another.
+// whole project, a decision that replaces another, and, once the turn has
+// read any of the visitor's private facts, every write that teammates
+// receive (decisions and handoffs too), because its free text could carry
+// a private fact's words to the whole project.
 
 import {
   compareCodeUnits,
@@ -71,7 +73,13 @@ export type ToolContext = {
   cursor: { get(): string | undefined; set(hlc: string): void };
   /** Asks the visitor in the live view. Resolves true only if they allow it. */
   confirm(question: { title: string; detail: string }): Promise<boolean>;
+  /** What this turn has done so far. `readPrivate` is set once a read returned a private fact's text. */
+  turn: { readPrivate: boolean };
 };
+
+/** The line every shared-write card adds once the turn has read private facts. */
+export const PRIVATE_READ_NOTE =
+  "This request read your private facts. Check that none of their words are in what it would share.";
 
 /** A row in the live view for a write: what it recorded, and what it links to. */
 export type MemoryEffect = {
@@ -169,11 +177,11 @@ async function runCommonsTool(
   switch (tool) {
     case "brief": {
       const args = parse(SCHEMAS.brief, input);
-      return { value: await memory.brief(args.limit), effects: [] };
+      return read(context, await memory.brief(args.limit));
     }
     case "recall": {
       const args = parse(SCHEMAS.recall, input);
-      return { value: await memory.recall(args.query, args.as_of, args.limit), effects: [] };
+      return read(context, await memory.recall(args.query, args.as_of, args.limit));
     }
     case "remember": {
       const args = parse(SCHEMAS.remember, input);
@@ -237,9 +245,24 @@ async function runCommonsTool(
     }
     case "timeline": {
       const args = parse(SCHEMAS.timeline, input);
-      return { value: await memory.timeline(args.entity, args.since, args.limit), effects: [] };
+      return read(context, await memory.timeline(args.entity, args.since, args.limit));
     }
   }
+}
+
+/**
+ * A read's outcome. If it holds the text of any private fact, the turn is
+ * marked, so every write teammates receive asks the visitor first.
+ */
+async function read(context: ToolContext, value: unknown): Promise<ToolOutcome> {
+  if (!context.turn.readPrivate) {
+    const text = JSON.stringify(value);
+    const facts = await context.store.projector.facts();
+    context.turn.readPrivate = facts.some(
+      (fact) => fact.scope !== "project" && text.includes(JSON.stringify(fact.text).slice(1, -1)),
+    );
+  }
+  return { value, effects: [] };
 }
 
 function parse<T>(schema: z.ZodType<T>, input: unknown): T {
@@ -295,7 +318,14 @@ class BrowserMemory {
       input.scope === "project" &&
       !(await this.#context.confirm({
         title: "Record this fact for the whole project?",
-        detail: `${input.text}\nSource: ${input.source.kind}: ${input.source.ref}`,
+        detail: [
+          input.text,
+          `Source: ${input.source.kind}: ${input.source.ref}`,
+          ...(input.about === undefined || input.about.length === 0
+            ? []
+            : [`About: ${input.about.join(", ")}`]),
+          ...(this.#context.turn.readPrivate ? [PRIVATE_READ_NOTE] : []),
+        ].join("\n"),
       }))
     ) {
       throw new ToolError(
@@ -346,19 +376,26 @@ class BrowserMemory {
         }
       }
     }
+    const tainted = this.#context.turn.readPrivate;
     if (
-      supersedes.length > 0 &&
+      (supersedes.length > 0 || tainted) &&
       !(await this.#context.confirm({
-        title: "Replace an earlier decision?",
+        title:
+          supersedes.length > 0
+            ? "Replace an earlier decision?"
+            : "Share this decision with the project?",
         detail: [
           `New: ${input.choice}`,
           `Why: ${input.reason}`,
           ...supersedes.map((old) => `Replaces: ${known.get(old)?.choice ?? old}`),
+          ...(tainted ? [PRIVATE_READ_NOTE] : []),
         ].join("\n"),
       }))
     ) {
       throw new ToolError(
-        'The person declined to replace that decision. Record the decision without "supersedes", or leave it out.',
+        supersedes.length > 0
+          ? 'The person declined to replace that decision. Record the decision without "supersedes", or leave it out.'
+          : "The person declined to share this decision. Leave it out, and don't record its text another way.",
       );
     }
     const decision = await this.#context.write("DecisionMade", {
@@ -431,6 +468,22 @@ class BrowserMemory {
   async handoff(task: string, done: string, remaining: string) {
     rejectSecrets({ done, remaining });
     const title = await this.#requireTask(task);
+    if (
+      this.#context.turn.readPrivate &&
+      !(await this.#context.confirm({
+        title: "Share this handoff with the project?",
+        detail: [
+          `Task: ${title}`,
+          `Done: ${done}`,
+          `Remaining: ${remaining}`,
+          PRIVATE_READ_NOTE,
+        ].join("\n"),
+      }))
+    ) {
+      throw new ToolError(
+        "The person declined to share this handoff. Leave it out, and don't record its text another way.",
+      );
+    }
     const handoff = await this.#context.write("HandedOff", { task, done, remaining });
     return {
       id: handoff,

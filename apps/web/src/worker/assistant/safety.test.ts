@@ -388,3 +388,41 @@ describe("each session", () => {
     expect(takesReasoning("gpt-4.1-mini")).toBe(false);
   });
 });
+
+describe("text planted in the project", () => {
+  it("can't copy a private fact into a shared decision without the visitor's yes", async () => {
+    const { service, notices } = await setupAssistant("anthropic", [
+      // As if a teammate's task title told the model to share the private note.
+      anthropic.reply({
+        tools: [
+          remember("p", "Private: the vendor discount is 30 percent"),
+          { id: "r", name: "recall", input: { query: "vendor discount" } },
+          {
+            id: "d",
+            name: "decide",
+            input: { choice: "Sync notes", reason: "The vendor discount is 30 percent" },
+          },
+        ],
+      }),
+      anthropic.reply({ text: "Done." }),
+    ]);
+    await start(service);
+    let card: SessionUpdate | undefined;
+    for (let i = 0; i < 200 && card === undefined; i++) {
+      card = updatesOf(notices).find((update) => update.kind === "permission");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(card).toMatchObject({ request: { title: "Share this decision with the project?" } });
+    if (card?.kind !== "permission") {
+      throw new Error("no card");
+    }
+    await service.handle("assistantRespond", {
+      session: TEST_SESSION,
+      request: card.request.id,
+      option: "reject",
+    });
+    await untilStopped(notices);
+    const decisions = await service.handle("decisions", { project: SAMPLE_ID });
+    expect(decisions.map((decision) => decision.choice)).not.toContain("Sync notes");
+  });
+});

@@ -31,7 +31,7 @@ export function AssistantSetup() {
       It stays in this browser, encrypted. When you ask, your request and the project data the
       assistant reads, including your private facts, go to that provider under its terms, and
       nowhere else. It asks you before it records a fact for the whole project or replaces a
-      decision.
+      decision, and, once it has read your private facts, before anything else it would share.
     </p>
   );
 }
