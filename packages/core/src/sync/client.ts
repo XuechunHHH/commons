@@ -37,6 +37,10 @@ export const RECONNECT_INITIAL_MS = 1_000;
 export const RECONNECT_MAX_MS = 30_000;
 /** How long to wait before sending writes the relay refused for a passing reason, in ms. */
 export const OUTBOX_RETRY_MS = 1_000;
+/** Writes the client keeps unacknowledged at once on a connection. */
+export const OUTBOX_WINDOW = 300;
+/** IDs per `want` when asking again after the relay dropped one. */
+export const WANT_BATCH = 200;
 /** How often held events are tried again while connected, in ms. */
 export const HELD_RETRY_MS = 30_000;
 /** How long a refused envelope is not asked for again, in ms. */
@@ -145,6 +149,9 @@ export class SyncClient {
   readonly #ackTimes: number[] = [];
   /** Callers waiting for the relay's answer about an invite bundle, by bundle ID. */
   readonly #inviteWaiters = new Map<string, ((bundle: Record<string, unknown> | null) => void)[]>();
+  /** Event IDs asked for with `want` and not received yet, on this connection. */
+  readonly #pendingWants = new Set<string>();
+  #resyncTimer: ReturnType<typeof setTimeout> | undefined;
   /** ms since the Unix epoch before which the relay asked not to be tried again. */
   #retryAfterUntil = 0;
   /** Retracts sent on the current connection and not yet answered. */
@@ -194,6 +201,10 @@ export class SyncClient {
 
   /** Closes the socket and stops reconnecting. Writes still go to the outbox. */
   pause(): void {
+    // A removed device stays removed: pause and resume never reconnect it.
+    if (this.#state === "removed") {
+      return;
+    }
     this.#state = "paused";
     this.#disconnect();
   }
@@ -420,13 +431,14 @@ export class SyncClient {
       this.#dropInviteWaiters();
       this.#stopConnectionTimers();
       if ((event as { code?: unknown } | null)?.code === CLOSE_CODES.removed) {
-        // A relay older than the invite close code also uses 4003 for an invite
-        // connection: only a key this device's chain lists as an invite is spared.
+        // A close code alone proves nothing: the relay is not trusted. Only a
+        // verified manifest that dropped this device makes it "removed";
+        // otherwise this is an ordinary close and the client reconnects.
         void this.#serial(async () => {
-          if (await this.#signsWithInvite()) {
-            this.#scheduleReconnect();
-          } else {
+          if (await this.#wasRemoved()) {
             this.#markRemoved();
+          } else if (this.#state !== "paused" && this.#state !== "stopped") {
+            this.#scheduleReconnect();
           }
         });
         return;
@@ -453,7 +465,10 @@ export class SyncClient {
   #stopConnectionTimers(): void {
     clearInterval(this.#heldTimer);
     this.#heldTimer = undefined;
+    clearTimeout(this.#resyncTimer);
+    this.#resyncTimer = undefined;
     this.#sentAt.clear();
+    this.#pendingWants.clear();
   }
 
   #disconnect(): void {
@@ -632,6 +647,9 @@ export class SyncClient {
         missing.push(id);
       }
     }
+    for (const id of missing) {
+      this.#pendingWants.add(id);
+    }
     if (missing.length > 0) {
       this.#send({ type: "want", eventIds: missing });
     }
@@ -660,6 +678,11 @@ export class SyncClient {
         typeof envelope.eventId === "string" ? records.get(envelope.eventId) : undefined;
       return keyRecord === undefined ? { envelope } : { envelope, keyRecord };
     });
+    for (const envelope of message.envelopes) {
+      if (typeof envelope.eventId === "string") {
+        this.#pendingWants.delete(envelope.eventId);
+      }
+    }
     const outcomes = await this.#options.intake.receive(incoming);
     for (const [index, outcome] of outcomes.entries()) {
       const envelope = message.envelopes[index];
@@ -701,6 +724,10 @@ export class SyncClient {
         this.#ackTimes.shift();
       }
     }
+    // Room in the window: send the next writes.
+    if (this.#state === "live") {
+      await this.#flushOutbox();
+    }
   }
 
   async #onReject(message: Extract<RelayMessage, { type: "reject" }>): Promise<void> {
@@ -732,6 +759,8 @@ export class SyncClient {
           this.#options.onReject?.(eventId, reason);
         }
       } else {
+        // Sent again on the retry, as part of the window.
+        this.#sentAt.delete(eventId);
         this.#scheduleOutboxRetry();
       }
       return;
@@ -743,16 +772,46 @@ export class SyncClient {
         return;
       }
       this.#options.onReject?.(null, reason);
+      if (this.#state === "live" && (reason === "relay busy" || reason === "rate limited")) {
+        // A live connection stays open: the relay dropped one message, so
+        // after the wait, ask again for what is still missing and resend the
+        // outbox. Reconnecting would only start the whole catch-up again.
+        this.#scheduleResync();
+        return;
+      }
       if (
         reason === "hello refused" ||
         reason === "too many connections" ||
         reason === "relay busy" ||
         reason === "rate limited"
       ) {
-        // Closing starts a fresh catch-up on the next connection, after the backoff.
+        // Before joining, closing retries on a new connection after the backoff.
         this.#socket?.close(CLOSE_CODES.normal, "refused");
       }
     }
+  }
+
+  /** After the relay's wait, asks again for missing envelopes and resends unacknowledged writes. */
+  #scheduleResync(): void {
+    if (this.#resyncTimer !== undefined) {
+      return;
+    }
+    const wait = Math.max(OUTBOX_RETRY_MS, this.#retryAfterUntil - this.#now());
+    this.#resyncTimer = setTimeout(() => {
+      this.#resyncTimer = undefined;
+      if (this.#state !== "live") {
+        return;
+      }
+      void this.#serial(async () => {
+        const pending = [...this.#pendingWants].slice(0, WANT_BATCH);
+        if (pending.length > 0) {
+          this.#send({ type: "want", eventIds: pending });
+        }
+        // Writes sent but not acknowledged go again.
+        this.#sentAt.clear();
+        await this.#flushOutbox();
+      });
+    }, wait);
   }
 
   /**
@@ -770,14 +829,6 @@ export class SyncClient {
     return !lists(chain.latest) && chain.after(0).some(lists);
   }
 
-  /** Whether this client signs with a key the verified chain lists as an invite. */
-  async #signsWithInvite(): Promise<boolean> {
-    const key = await deviceIdOf(this.#options.signer.publicKey);
-    return this.#options.chain
-      .after(0)
-      .some((manifest) => manifest.invites.some((invite) => invite.key === key));
-  }
-
   #scheduleOutboxRetry(): void {
     if (this.#retryTimer !== undefined || this.#stalled) {
       return;
@@ -791,9 +842,30 @@ export class SyncClient {
     }, wait);
   }
 
+  /**
+   * Sends outbox writes not yet sent on this connection, at most
+   * OUTBOX_WINDOW unacknowledged at a time; each ack sends more. A device
+   * coming back with many offline writes then goes at the relay's pace
+   * instead of sending them all at once and having most refused.
+   */
   async #flushOutbox(): Promise<void> {
+    if (this.#stalled) {
+      return;
+    }
+    let inFlight = 0;
+    for (const id of this.#sentAt.keys()) {
+      if (this.#writtenAt.has(id)) {
+        inFlight += 1;
+      }
+    }
     const items = [];
     for (const id of await this.#options.store.outbox()) {
+      if (inFlight + items.length >= OUTBOX_WINDOW) {
+        break;
+      }
+      if (this.#sentAt.has(id)) {
+        continue;
+      }
       const item = await this.#options.store.get(id);
       if (item !== undefined) {
         items.push(item);
@@ -828,7 +900,9 @@ export class SyncClient {
       }
       envelopes.push(item.envelope);
       const id = (item.envelope as { eventId?: unknown }).eventId;
-      if (typeof id === "string" && this.#writtenAt.has(id)) {
+      // The first send on this connection starts the ack time, so resends
+      // after a refusal count the whole wait.
+      if (typeof id === "string" && this.#writtenAt.has(id) && !this.#sentAt.has(id)) {
         this.#sentAt.set(id, this.#now());
       }
       if (item.keyRecord !== undefined) {

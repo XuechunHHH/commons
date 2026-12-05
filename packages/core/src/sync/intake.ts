@@ -180,6 +180,17 @@ export class EventIntake {
     return this.#ledger;
   }
 
+  /** Whether membership has heard of `device`: registered to a member, or listed by a verified manifest. */
+  #knowsDevice(device: string): boolean {
+    const membership = this.#options.membership;
+    if (membership === undefined) {
+      return false;
+    }
+    return (
+      membership.log.registry.memberOf(device) !== undefined || membership.chain.listedEver(device)
+    );
+  }
+
   /** Applies a local event and stores its envelope. The caller then queues it in the outbox. */
   async local(event: Event, sealed: SealedEnvelope, via: SignerKind = "device"): Promise<void> {
     await this.#options.sink.apply(event);
@@ -310,7 +321,10 @@ export class EventIntake {
           if (kind === false && this.#ledger.spentIn(device) === epoch) {
             kind = "invite";
           }
-          unknownSigner = kind === false;
+          // Hold only a signer this device knows nothing about yet. A device
+          // it knows, signing for an author it does not belong to, is a
+          // forgery: refused, never kept.
+          unknownSigner = kind === false && !this.#knowsDevice(device);
           return kind;
         },
         isMemberAdded: (bytes, signer) => {

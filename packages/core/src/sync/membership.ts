@@ -14,10 +14,16 @@
 // callers fill it by hand; `membershipAuthorizer` combines the two.
 
 import { compareCodeUnits } from "../canonical.js";
-import { CryptoVerifyError } from "../crypto/bytes.js";
+import { CryptoVerifyError, fromBase64Url } from "../crypto/bytes.js";
 import type { DeviceRegistry } from "../crypto/devices.js";
 import type { SignerKind } from "../crypto/envelope.js";
-import { type DeviceKeys, deviceIdOf, projectKeyId } from "../crypto/keys.js";
+import {
+  type DeviceKeys,
+  deviceIdOf,
+  memberIdOf,
+  projectKeyId,
+  SIGN_PUBLIC_KEY_BYTES,
+} from "../crypto/keys.js";
 import { manifestHash, type RelayManifest, verifyManifest } from "../crypto/manifest.js";
 import { MembershipLog, type MembershipRecord } from "../crypto/membership-log.js";
 import { openRotatedProjectKey } from "../crypto/rotation.js";
@@ -100,6 +106,11 @@ export class ManifestChain {
     }
     this.#keysByEpoch.set(next.epoch, keys);
     return true;
+  }
+
+  /** Whether any verified manifest listed `key` as a device. */
+  listedEver(key: string): boolean {
+    return this.#chain.some((manifest) => manifest.devices.includes(key));
   }
 
   /** The epoch rule: whether a manifest of `epoch` listed `key` as a device or invite key. */
@@ -191,6 +202,15 @@ export function membershipAuthorizer(
     }
     return registry.authorize(author, device, epoch);
   };
+}
+
+/**
+ * The member ID a device would have as its member's first device: the hash
+ * of its signing key (LLD-05). The relay uses it to tell which authors a
+ * manifest vouches for.
+ */
+export async function memberIdOfDevice(device: string): Promise<string> {
+  return memberIdOf(await fromBase64Url(device, "device", SIGN_PUBLIC_KEY_BYTES));
 }
 
 /** The kinds `MembershipLog` applies. */
