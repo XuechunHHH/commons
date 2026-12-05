@@ -76,6 +76,8 @@ async function boot(): Promise<CommonsService> {
     sync: unavailableSync,
     invites: unavailableInvites,
     summaries: noSummaries,
+    // The assistant calls only the provider origins in PROVIDER_INFO, which the CSP allows.
+    assistant: { fetch: (input, init) => fetch(input, init) },
   });
 }
 

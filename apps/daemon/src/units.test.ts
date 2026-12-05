@@ -4,6 +4,7 @@
 import { readFileSync } from "node:fs";
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { deviceIdOf, memberIdOf } from "@commons/core";
 import { decidePermission } from "@commons/core/work";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -16,11 +17,10 @@ import {
 import { bestTaskMatch, draftHandoff, titleSimilarity } from "./acp/plan.js";
 import { type Answerer, QuestionBroker, YES_NO } from "./acp/questions.js";
 import { terminalSafe } from "./acp/render.js";
-import { LiveAnswerer, parseInviteLink } from "./commands.js";
+import { LiveAnswerer } from "./commands.js";
 import type { CommonsHome } from "./home.js";
 import { readJsonFile, writePrivateJson } from "./home.js";
-import { IdentityFileError, MemberNameError, PlaceholderIdentityStore } from "./identity.js";
-import { randomProjectId } from "./project.js";
+import { IdentityFileError, KeyFileIdentityStore, MemberNameError } from "./identity.js";
 import { findSecret } from "./secrets.js";
 import {
   builtInTemplate,
@@ -93,7 +93,7 @@ describe("plan steps and tasks", () => {
   });
 });
 
-describe("placeholder identity", () => {
+describe("device keys", () => {
   let home: CommonsHome;
   let cleanup: () => Promise<void>;
   beforeEach(async () => {
@@ -101,41 +101,45 @@ describe("placeholder identity", () => {
   });
   afterEach(() => cleanup());
 
-  it("creates a random member id once, in a 0600 file", async () => {
-    const store = new PlaceholderIdentityStore(home);
+  it("are made once, in a 0600 keys.json, and the member id is derived from them", async () => {
+    const store = new KeyFileIdentityStore(home);
     expect(await store.load()).toBeUndefined();
     const created = await store.loadOrCreate("Ana");
-    expect(created.memberId).toMatch(/^[A-Za-z0-9_-]{22}$/);
-    expect(await store.loadOrCreate("Bob")).toEqual(created);
-    expect((await stat(home.identityFile)).mode & 0o777).toBe(0o600);
+    expect(created.memberId).toBe(await memberIdOf(created.keys.sign.publicKey));
+    expect(created.deviceId).toBe(await deviceIdOf(created.keys.sign.publicKey));
+    const again = await store.loadOrCreate("Bob");
+    expect(again.memberId).toBe(created.memberId);
+    expect(again.name).toBe("Ana");
+    expect((await stat(home.keysFile)).mode & 0o777).toBe(0o600);
   });
 
-  it("refuses a damaged identity file", async () => {
-    await writePrivateJson(home.identityFile, { memberId: "has spaces", name: "Ana" });
-    await expect(new PlaceholderIdentityStore(home).load()).rejects.toBeInstanceOf(
-      IdentityFileError,
-    );
-  });
-});
-
-describe("project ids", () => {
-  it("never start with a dash, so they are never read as an option", () => {
-    for (let index = 0; index < 2_000; index += 1) {
-      expect(randomProjectId()).toMatch(/^[A-Za-z0-9_][A-Za-z0-9_-]{15}$/);
+  it("refuse a damaged key file, and a placeholder identity from an earlier version", async () => {
+    await writePrivateJson(home.keysFile, { v: 1, name: "Ana", secrets: {} });
+    await expect(new KeyFileIdentityStore(home).load()).rejects.toBeInstanceOf(IdentityFileError);
+    const { home: legacy, cleanup: cleanLegacy } = await temporaryHome();
+    try {
+      await writePrivateJson(legacy.legacyIdentityFile, { memberId: "abc", name: "Ana" });
+      await expect(new KeyFileIdentityStore(legacy).load()).rejects.toThrow(
+        "placeholder identity from an earlier version",
+      );
+    } finally {
+      await cleanLegacy();
     }
   });
-});
 
-describe("invite links", () => {
-  it("read the project from the fragment", () => {
-    expect(parseInviteLink("https://commons.example/#join=abc_123.s3cr3t")).toEqual({
-      project: "abc_123",
-    });
-    expect(parseInviteLink("https://commons.example/join/abc")).toBeUndefined();
-    expect(parseInviteLink("not a link")).toBeUndefined();
+  it("keep a project key and an invite key, and delete the invite key", async () => {
+    const store = new KeyFileIdentityStore(home);
+    await store.loadOrCreate("Ana");
+    const key = new Uint8Array(32).fill(7);
+    const keyId = await store.saveProjectKey("project-1", 0, key);
+    expect(await store.loadProjectKey("project-1", 0, keyId)).toEqual(key);
+    const invite = { publicKey: new Uint8Array(32).fill(1), secretKey: new Uint8Array(64).fill(2) };
+    await store.saveInviteKey("project-1", invite);
+    expect(await store.loadInviteKey("project-1")).toEqual(invite);
+    await store.deleteInviteKey("project-1");
+    expect(await store.loadInviteKey("project-1")).toBeUndefined();
   });
 });
-
 describe("questions", () => {
   it("take the first answer from any answerer", async () => {
     const broker = new QuestionBroker();
@@ -248,12 +252,12 @@ describe("identity names", () => {
   it("are trimmed and checked, and rename keeps the member id", async () => {
     const { home, cleanup } = await temporaryHome();
     try {
-      const store = new PlaceholderIdentityStore(home);
+      const store = new KeyFileIdentityStore(home);
       await expect(store.loadOrCreate("  ")).rejects.toBeInstanceOf(MemberNameError);
       const created = await store.loadOrCreate("  Ana ");
       expect(created.name).toBe("Ana");
       const renamed = await store.rename("Ana Lopez");
-      expect(renamed).toEqual({ memberId: created.memberId, name: "Ana Lopez" });
+      expect(renamed).toEqual({ ...created, name: "Ana Lopez" });
       expect(await store.load()).toEqual(renamed);
     } finally {
       await cleanup();
