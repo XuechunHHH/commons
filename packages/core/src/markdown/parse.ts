@@ -104,6 +104,62 @@ type Line = { number: number; text: string; literal: boolean };
  *   has a marker with a malformed ID
  */
 export function parseWorkItem(markdown: string): ParsedWorkItem {
+  const parsed = parseWith(markdown, undefined);
+  if (parsed.format !== FORMAT_1) {
+    return parsed;
+  }
+  // A marker without `format` was written either by format 1, or by the
+  // first exports with today's indentation rules (#24), which wrote no
+  // `format` either. Read it both ways: if they agree, the file means one
+  // thing; if not, importing it could change its structure, so refuse.
+  let today: ParsedWorkItem | undefined;
+  try {
+    today = parseWith(markdown, CURRENT_RULES);
+  } catch {
+    today = undefined;
+  }
+  if (today === undefined || shapeOf(today) !== shapeOf(parsed)) {
+    throw new MarkdownImportError([
+      {
+        line: parsed.titleLine,
+        message:
+          "this file was exported by an older Commons and can be read two ways; export the work item again, then edit",
+      },
+    ]);
+  }
+  return parsed;
+}
+
+// What a parse says, without line numbers and warnings, to compare two reads.
+function shapeOf(parsed: ParsedWorkItem): string {
+  return JSON.stringify({
+    title: parsed.title,
+    goal: parsed.goal,
+    sections: parsed.sections.map(({ heading, text, fact }) => [heading, text, fact]),
+    tasks: parsed.tasks.map(({ id, title, status, note, seen, named }) => [
+      id,
+      title,
+      status,
+      note,
+      seen,
+      named,
+    ]),
+    decisions: parsed.decisions.map(({ id, choice, reason, supersedes, replaces }) => [
+      id,
+      choice,
+      reason,
+      supersedes,
+      replaces,
+    ]),
+  });
+}
+
+/** The format of a file whose work-item marker has no `format`. */
+const FORMAT_1 = 1;
+
+// Reads a file. `forced` replaces format 1's rules for a marker without
+// `format`, so `parseWorkItem` can read such a file both ways.
+function parseWith(markdown: string, forced: StructureRules | undefined): ParsedWorkItem {
   if (markdown.length > MAX_MARKDOWN_LENGTH) {
     throw new MarkdownImportError([
       { line: 1, message: `the file is longer than ${MAX_MARKDOWN_LENGTH} characters` },
@@ -136,9 +192,9 @@ export function parseWorkItem(markdown: string): ParsedWorkItem {
     status = value === "open" || value === "closed" ? value : null;
     named = seenOf(marker, "named", first.number, errors);
     const format = marker.attributes.format;
-    fileFormat = format === undefined ? 1 : MARKDOWN_FORMAT;
+    fileFormat = format === undefined ? FORMAT_1 : MARKDOWN_FORMAT;
     if (format === undefined) {
-      rules = FORMAT_1_RULES;
+      rules = forced ?? FORMAT_1_RULES;
     } else if (format !== String(MARKDOWN_FORMAT)) {
       throw new MarkdownImportError([
         {

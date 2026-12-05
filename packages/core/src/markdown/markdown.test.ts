@@ -742,7 +742,7 @@ describe("markdown import", () => {
     expect(own.events.map((event) => event.kind)).toEqual(["WorkItemRenamed", "TaskRenamed"]);
   });
 
-  it("reads a file exported before format 2 by its own column-0 rules", async () => {
+  it("refuses a format 1 file whose indented lines today's rules would read as structure", async () => {
     const project = await openTestProject();
     const workItem = await project.write("WorkItemOpened", { title: "W" });
     const requirements = await section(project, workItem, "Requirements", "Open:\n  ```");
@@ -760,12 +760,12 @@ describe("markdown import", () => {
       .replaceAll("  \\```", "  ```")
       .replace(" \\## not a heading", " ## not a heading")
       .replace("\n# install", "\n\\# install");
-    const result = await importWorkItem(format1, view, project.writer, TEST_SOURCE);
-    expect(result).toEqual({ workItem, events: [], warnings: [] });
-    expect(parseWorkItem(format1).sections.map(({ heading }) => heading)).toEqual([
-      "Requirements",
-      "Design",
-    ]);
+    // Format 1 reads it one way, today's rules another, and the marker cannot
+    // tell a format 1 file from an early format 2 one: refuse, never guess.
+    await expect(importWorkItem(format1, view, project.writer, TEST_SOURCE)).rejects.toThrow(
+      /can be read two ways/,
+    );
+    expect(parseWorkItem.bind(null, format1)).toThrow(MarkdownImportError);
     expect([requirements, design]).toHaveLength(2);
   });
 
@@ -802,6 +802,34 @@ describe("markdown import", () => {
     expect(result.warnings.map((warning) => warning.message)).toEqual([
       "the section was changed in Commons since this file was written, so the file's change is left out",
     ]);
+  });
+
+  it("refuses an export without format that reads differently by format 1 and today's rules", async () => {
+    const project = await openTestProject();
+    const workItem = await project.write("WorkItemOpened", { title: "W" });
+    await section(project, workItem, "Design", "Steps:\n  ```\n## inside fence\n  ```");
+    await section(project, workItem, "Notes", "Tax.\n  ## not a heading");
+    const view = await project.view();
+    // As the first exports with today's rules (#24) wrote it: no `format`.
+    const file = exportWorkItem(view, workItem, FEATURE_WORK_TEMPLATE).text.replace(
+      " format=2",
+      "",
+    );
+    await expect(importWorkItem(file, view, project.writer, TEST_SOURCE)).rejects.toThrow(
+      /exported by an older Commons and can be read two ways; export the work item again/,
+    );
+    // An export without format whose lines read the same both ways still imports.
+    const plain = await openTestProject({ project: "plain" });
+    const other = await plain.write("WorkItemOpened", { title: "P" });
+    await section(plain, other, "Design", "Plain text\n# escaped at column 0");
+    const plainView = await plain.view();
+    const plainFile = exportWorkItem(plainView, other, FEATURE_WORK_TEMPLATE).text.replace(
+      " format=2",
+      "",
+    );
+    expect((await importWorkItem(plainFile, plainView, plain.writer, TEST_SOURCE)).events).toEqual(
+      [],
+    );
   });
 
   it("refuses a file of a newer markdown format", async () => {
