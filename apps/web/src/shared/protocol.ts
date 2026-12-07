@@ -261,8 +261,8 @@ export type ProjectSyncView = {
   state: "live" | "connecting" | "offline" | "paused" | "joining" | "waiting" | "stopped";
   /** Changes written here that the relay hasn't acknowledged yet. */
   outbox: number;
-  /** How long the relay took to acknowledge the last change, in ms. */
-  lastAckMs: number | null;
+  /** When the relay last acknowledged everything this device wrote, in ms since the epoch. */
+  syncedAt: number | null;
   relayUrl: string;
   /** The last problem the relay or a check reported. Never holds event content. */
   lastError: string | null;
@@ -395,7 +395,11 @@ export type Api = {
   importProject: { params: { bytes: Uint8Array }; result: { id: string; events: number } };
   renameMe: { params: { name: string }; result: Me };
   /** A one-time invite link for the project. Only an admin's device can make one. */
-  invite: { params: { project: string; site: string }; result: { link: string } };
+  invite: {
+    params: { project: string; site: string };
+    /** The link, and when it stops working, in ms since the epoch. */
+    result: { link: string; expiresAt: number };
+  };
   /** Joins the project an invite link names, and returns its id. */
   join: { params: { link: string }; result: { id: string } };
   setSyncPaused: { params: { paused: boolean }; result: SyncSettings };
@@ -479,7 +483,7 @@ export const METHOD_KINDS = {
  * page asks the person to reload their other windows. Bump it on any change
  * to Api, Reply, or Notice that an older tab could misread.
  */
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
 
 /** The params of a method. */
 export type Params<M extends Method> = Api[M]["params"];

@@ -3,7 +3,7 @@
 // and the worker fetches the invite from the relay, opens it with the secret,
 // and opens the project. The secret is never shown, stored, or logged.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useClient, useNow } from "../api";
 import { forgetJoinLink, heldJoinLink } from "../joinLink";
 import { links, navigate } from "../router";
@@ -15,7 +15,14 @@ import styles from "./screens.module.css";
 export function Join() {
   const now = useNow();
   const client = useClient();
-  const [link] = useState(heldJoinLink);
+  const [link, setLink] = useState(heldJoinLink);
+  // A second invite link opened while this screen shows replaces the first.
+  useEffect(() => {
+    // After the router's own listener has taken the new secret out of the address.
+    const reread = () => setTimeout(() => setLink(heldJoinLink()), 0);
+    window.addEventListener("hashchange", reread);
+    return () => window.removeEventListener("hashchange", reread);
+  }, []);
   const [state, setState] = useState<
     { state: "ready" } | { state: "joining" } | { state: "error"; message: string }
   >({ state: "ready" });
@@ -56,7 +63,7 @@ export function Join() {
                 <Button variant="primary" onClick={join} disabled={state.state === "joining"}>
                   {state.state === "joining" ? "Joining" : "Join the project"}
                 </Button>
-                <ButtonLink href={links.home()} variant="quiet">
+                <ButtonLink href={links.home()} variant="quiet" onClick={forgetJoinLink}>
                   Not now
                 </ButtonLink>
               </div>

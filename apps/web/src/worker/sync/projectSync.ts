@@ -18,12 +18,17 @@ import {
   type Event,
   type GraphStore,
   type JsonValue,
+  MAX_NAME_LENGTH,
+  MAX_TEXT_LENGTH,
+  MEMBER_ID_PATTERN,
   type RelayManifest,
   type SigningKeyPair,
 } from "@commons/core";
 import {
   EventIntake,
   type EventSink,
+  InviteLedger,
+  MemorySyncStore,
   type SocketFactory,
   SyncClient,
   SyncMembership,
@@ -33,6 +38,11 @@ import { BUILT_IN_TEMPLATES } from "@commons/core/work";
 import type { ProjectSyncView } from "../../shared/protocol";
 import { WriteError } from "../project";
 import type { SnapshotSyncStore } from "./syncStore";
+
+/** Thrown when an invite can't be made or used. The message is for the person. */
+export class InviteError extends Error {
+  override readonly name = "InviteError";
+}
 
 /** What an invite carries besides the project key: enough to open the project on a new device. */
 export type InviteDetails = {
@@ -58,18 +68,31 @@ type InvitePayload = {
   manifests: unknown[];
 };
 
+/** The most manifests an invite may carry: each invite and admission adds one. */
+export const MAX_INVITE_MANIFESTS = 10_000;
+
 /** Reads an invite payload from either app, or null when it isn't one. */
 export function readInvitePayload(
   value: unknown,
 ): { details: InviteDetails; manifests: unknown[] } | null {
   const record = value as Partial<InvitePayload> | null;
+  // The same limits an event's fields have, so the project record can't
+  // hold what no event could.
   if (
     typeof record !== "object" ||
     record === null ||
     typeof record.name !== "string" ||
-    !(typeof record.goal === "string" || record.goal === null) ||
+    record.name.trim() === "" ||
+    record.name.length > MAX_NAME_LENGTH ||
+    !(
+      record.goal === null ||
+      (typeof record.goal === "string" && record.goal.length <= MAX_TEXT_LENGTH)
+    ) ||
     typeof record.creator !== "string" ||
-    !Array.isArray(record.manifests)
+    !MEMBER_ID_PATTERN.test(record.creator) ||
+    !Array.isArray(record.manifests) ||
+    record.manifests.length === 0 ||
+    record.manifests.length > MAX_INVITE_MANIFESTS
   ) {
     return null;
   }
@@ -138,6 +161,9 @@ export class ProjectSync {
   #lastError: string | null = null;
   #statusTimer: ReturnType<typeof setInterval> | undefined;
   #manifestWork: Promise<void> = Promise.resolve();
+  // When the outbox last emptied, and whether it has held anything since.
+  #syncedAt: number | null = null;
+  #sending = false;
 
   private constructor(
     options: ProjectSyncOptions,
@@ -161,13 +187,29 @@ export class ProjectSync {
       deviceKeys: options.device,
       projectKeys: options.projectKeys,
     });
+    // Membership and the invite ledger are rebuilt from every stored
+    // envelope, through the projector, which answers "duplicate" for what
+    // the graph holds. So after a reload a member's added device, a rotated
+    // key from a KeyRotated, and every invite spend are known again.
+    const ledger = new InviteLedger();
+    const now = options.now === undefined ? {} : { now: options.now };
+    await new EventIntake({
+      project: options.project,
+      creator: options.creator,
+      sink: options.sink,
+      store: new MemorySyncStore(),
+      membership,
+      ledger,
+      ...now,
+    }).receive(await options.store.list());
     const intake = new EventIntake({
       project: options.project,
       creator: options.creator,
       sink: options.sink,
       store: options.store,
       membership,
-      ...(options.now === undefined ? {} : { now: options.now }),
+      ledger,
+      ...now,
     });
     const deviceId = await deviceIdOf(options.device.sign.publicKey);
     return new ProjectSync(options, membership, intake, deviceId);
@@ -218,6 +260,13 @@ export class ProjectSync {
   /** The connection as the screens show it. */
   view(): ProjectSyncView {
     const status = this.#client.status;
+    // ponytail: the status poll reads this every second, so the time is within a second.
+    if (status.outbox > 0) {
+      this.#sending = true;
+    } else if (this.#sending && status.state === "live") {
+      this.#sending = false;
+      this.#syncedAt = (this.#options.now ?? Date.now)();
+    }
     const state = this.#paused
       ? "paused"
       : this.#joining
@@ -232,7 +281,7 @@ export class ProjectSync {
     return {
       state,
       outbox: status.outbox,
-      lastAckMs: status.lastAckMs ?? null,
+      syncedAt: this.#syncedAt,
       relayUrl: this.#options.relayUrl,
       lastError: this.#lastError,
     };
@@ -272,8 +321,12 @@ export class ProjectSync {
 
   /** The current epoch and its key. */
   #epochKey(): { epoch: number; key: Uint8Array } {
-    const epoch = this.membership.chain.latest.epoch;
-    const key = this.#options.projectKeys.get(epoch);
+    const latest = this.membership.chain.latest;
+    const epoch = latest.epoch;
+    // A key held on this device, or one membership opened from a KeyRotated.
+    const key =
+      this.#options.projectKeys.get(epoch) ??
+      (latest.keyId === null ? undefined : this.membership.projectKeyFor(epoch, latest.keyId));
     if (key === undefined) {
       throw new Error("this device has no key for the project's current epoch");
     }
@@ -323,10 +376,12 @@ export class ProjectSync {
     const deadline = Date.now() + INVITE_WAIT_MS;
     while (this.#client.status.state !== "live") {
       if (this.#paused) {
-        throw new Error("sync is paused, so the invite can't reach the relay");
+        throw new InviteError(
+          "Sync is paused on this device. Resume it in Settings to make an invite.",
+        );
       }
       if (Date.now() > deadline) {
-        throw new Error("the relay can't be reached right now");
+        throw new InviteError("The relay can't be reached right now. Try again in a moment.");
       }
       await new Promise((resolve) => setTimeout(resolve, LIVE_POLL_MS));
     }
@@ -341,16 +396,19 @@ export class ProjectSync {
    * Creates an invite: a one-time key in the next manifest, and its bundle
    * on the relay. Returns the link to share. Only an admin can.
    */
-  async invite(site: string, details: InviteDetails): Promise<string> {
+  async invite(site: string, details: InviteDetails): Promise<{ link: string; expiresAt: number }> {
     if (!this.isAdmin) {
-      throw new Error("only an admin of the project can invite");
+      throw new InviteError("Only the project's admins can invite people.");
     }
     // The manifest and the bundle go to the relay at once, so the connection must be up.
     await this.#waitLive();
     return this.#serial(() => this.#makeInvite(site, details));
   }
 
-  async #makeInvite(site: string, details: InviteDetails): Promise<string> {
+  async #makeInvite(
+    site: string,
+    details: InviteDetails,
+  ): Promise<{ link: string; expiresAt: number }> {
     const { epoch, key } = this.#epochKey();
     const latest = this.membership.chain.latest;
     // The joiner gets the chain up to now. The manifest that lists this
@@ -370,15 +428,18 @@ export class ProjectSync {
       {
         admins: latest.admins,
         devices: latest.devices,
+        // ponytail: expired invites stay listed. Dropping one could strand a
+        // joiner whose spend reaches this device late; the relay refuses an
+        // expired invite's signature on its own.
         invites: [...latest.invites, created.manifestEntry],
       },
       this.#options.device.sign,
     );
     await this.#client.publishManifest(next);
     if (!(await this.#client.putInvite(created.bundle))) {
-      throw new Error("the relay didn't take the invite");
+      throw new InviteError("The relay didn't take the invite. Try again in a moment.");
     }
-    return created.link;
+    return { link: created.link, expiresAt: created.manifestEntry.expiresAt };
   }
 
   // Runs manifest changes one at a time, so each is built on the one before.
@@ -401,9 +462,10 @@ export class ProjectSync {
 
   /**
    * As an admin: lists the devices of new members who joined by invite, and
-   * drops their spent invites, in one new manifest. It reads what is stored,
-   * not only what just arrived, so a joiner whose MemberAdded came while this
-   * device was closed, or whose admission failed, is let in on the next try.
+   * drops their spent invites, in one new manifest. It reads the invite
+   * ledger, which is rebuilt from what is stored, not only what just arrived,
+   * so a joiner whose MemberAdded came while this device was closed, or whose
+   * admission failed, is let in on the next try.
    */
   async #admit(): Promise<void> {
     if (!this.isAdmin) {
@@ -414,14 +476,12 @@ export class ProjectSync {
     if (openInvites.size === 0) {
       return;
     }
-    // ponytail: scans every stored envelope; index invite-signed ones if projects grow large.
-    // Core counts only the lowest event ID among one invite's spends.
+    // The ledger knows each invite's winning spend: the lowest event ID, as core counts it.
     const winners = new Map<string, string>();
-    for (const stored of await this.#options.store.list()) {
-      const { device, eventId } = stored.envelope;
-      const best = winners.get(device);
-      if (openInvites.has(device) && (best === undefined || eventId < best)) {
-        winners.set(device, eventId);
+    for (const invite of openInvites) {
+      const winner = this.#intake.ledger.spend(invite)?.winner;
+      if (winner !== undefined) {
+        winners.set(invite, winner);
       }
     }
     const admitted: string[] = [];

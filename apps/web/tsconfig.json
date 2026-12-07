@@ -9,7 +9,7 @@
     "types": ["vite/client"],
     "tsBuildInfoFile": "dist/.tsbuildinfo.app"
   },
-  "include": ["src/app", "src/shared", "src/*.ts", "src/*.tsx", "src/vite-env.d.ts"],
+  "include": ["src/app", "src/landing", "src/shared", "src/*.ts", "src/*.tsx", "src/vite-env.d.ts"],
   "exclude": ["src/**/*.test.ts", "src/**/*.test.tsx", "src/**/test-support.ts"],
   "references": [
     {

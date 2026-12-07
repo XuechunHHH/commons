@@ -1,5 +1,7 @@
+import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import { defaultClientConditions, defineConfig, type Plugin } from "vite";
+import { videoOrigin } from "./src/landing/config";
 import { ASSISTANT_API_ORIGINS } from "./src/shared/assistant";
 import { DEFAULT_RELAY_URL } from "./src/shared/relay";
 import { licenses } from "./vite-licenses";
@@ -59,6 +61,16 @@ export const WORKER_CONTENT_SECURITY_POLICY = policy(
   `'self' ${RELAY_ORIGIN} ws://127.0.0.1:* ${ASSISTANT_API_ORIGINS.join(" ")}`,
 );
 
+/**
+ * The landing page's policy (LLD-09): the site's, plus `frame-src` for the
+ * video's origin only, or none while there is no video. The landing page
+ * starts no worker and connects to nothing, so `connect-src` is `'self'`.
+ */
+export const LANDING_CONTENT_SECURITY_POLICY = `${policy("'self'")}; frame-src ${videoOrigin() ?? "'none'"}`;
+
+/** The landing page's paths: `/` and the file behind it. */
+export const LANDING_PATHS: readonly string[] = ["/", "/index.html"];
+
 /** The path of the worker's script in the built site. */
 export const WORKER_SCRIPT_PATH = /^\/assets\/worker-[\w-]+\.js$/;
 
@@ -71,19 +83,31 @@ export const SECURITY_HEADERS: Record<string, string> = {
 
 /** The headers of one path: the worker's script gets the worker's policy. */
 export function headersFor(path: string): Record<string, string> {
-  return WORKER_SCRIPT_PATH.test(path)
-    ? { ...SECURITY_HEADERS, "Content-Security-Policy": WORKER_CONTENT_SECURITY_POLICY }
-    : SECURITY_HEADERS;
+  if (WORKER_SCRIPT_PATH.test(path)) {
+    return { ...SECURITY_HEADERS, "Content-Security-Policy": WORKER_CONTENT_SECURITY_POLICY };
+  }
+  if (LANDING_PATHS.includes(path)) {
+    return {
+      ...SECURITY_HEADERS,
+      "Content-Security-Policy": `${LANDING_CONTENT_SECURITY_POLICY}; frame-ancestors 'none'`,
+    };
+  }
+  return SECURITY_HEADERS;
 }
 
 function contentSecurityPolicy(): Plugin {
   return {
     name: "commons-csp",
     apply: "build",
-    transformIndexHtml: () => [
+    transformIndexHtml: (_html, context) => [
       {
         tag: "meta",
-        attrs: { "http-equiv": "Content-Security-Policy", content: CONTENT_SECURITY_POLICY },
+        attrs: {
+          "http-equiv": "Content-Security-Policy",
+          content: LANDING_PATHS.includes(context.path)
+            ? LANDING_CONTENT_SECURITY_POLICY
+            : CONTENT_SECURITY_POLICY,
+        },
         injectTo: "head-prepend",
       },
     ],
@@ -91,16 +115,20 @@ function contentSecurityPolicy(): Plugin {
     // read. `! Name` detaches the site-wide header before the worker's own.
     generateBundle() {
       const lines = Object.entries(SECURITY_HEADERS).map(([name, value]) => `  ${name}: ${value}`);
-      const worker = [
-        "/assets/worker-*",
+      const own = (path: string, csp: string) => [
+        path,
         "  ! Content-Security-Policy",
-        `  Content-Security-Policy: ${WORKER_CONTENT_SECURITY_POLICY}`,
+        `  Content-Security-Policy: ${csp}`,
       ];
-      this.emitFile({
-        type: "asset",
-        fileName: "_headers",
-        source: `/*\n${lines.join("\n")}\n${worker.join("\n")}\n`,
-      });
+      const rules = [
+        "/*",
+        ...lines,
+        ...own("/assets/worker-*", WORKER_CONTENT_SECURITY_POLICY),
+        ...LANDING_PATHS.flatMap((path) =>
+          own(path, `${LANDING_CONTENT_SECURITY_POLICY}; frame-ancestors 'none'`),
+        ),
+      ];
+      this.emitFile({ type: "asset", fileName: "_headers", source: `${rules.join("\n")}\n` });
     },
   };
 }
@@ -112,6 +140,13 @@ function previewHeaders(): Plugin {
     configurePreviewServer(server) {
       server.middlewares.use((request, response, next) => {
         const path = (request.url ?? "/").split("?")[0] ?? "/";
+        // As Cloudflare Pages does, a folder's address without its slash redirects to it.
+        if (path === APP_FOLDER) {
+          response.statusCode = 308;
+          response.setHeader("Location", `${APP_FOLDER}/`);
+          response.end();
+          return;
+        }
         for (const [name, value] of Object.entries(headersFor(path))) {
           response.setHeader(name, value);
         }
@@ -120,6 +155,9 @@ function previewHeaders(): Plugin {
     },
   };
 }
+
+/** The app's folder in the built site, without its trailing slash. */
+const APP_FOLDER = "/app";
 
 const license = licenses();
 
@@ -133,5 +171,16 @@ export default defineConfig({
   preview: { host: "127.0.0.1", port: 4173 },
   worker: { format: "es", plugins: () => [license.collect()] },
   optimizeDeps: { exclude: ["@relate/relate-wasm", "onnxruntime-web"] },
-  build: { target: "es2022", sourcemap: true },
+  // Two pages: the landing page at `/` and the app at `/app/` (LLD-09).
+  appType: "mpa",
+  build: {
+    target: "es2022",
+    sourcemap: true,
+    rollupOptions: {
+      input: {
+        landing: fileURLToPath(new URL("./index.html", import.meta.url)),
+        app: fileURLToPath(new URL("./app/index.html", import.meta.url)),
+      },
+    },
+  },
 });

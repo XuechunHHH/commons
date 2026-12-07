@@ -7,6 +7,14 @@
   "bin": {
     "commons": "./dist/cli.js"
   },
+  "exports": {
+    "./invite": {
+      "@commons/source": "./src/sync/invite-payload.ts",
+      "types": "./dist/sync/invite-payload.d.ts",
+      "import": "./dist/sync/invite-payload.js",
+      "default": "./dist/sync/invite-payload.js"
+    }
+  },
   "dependencies": {
     "@agentclientprotocol/sdk": "2.12.1",
     "@commons/core": "*",

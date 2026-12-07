@@ -207,7 +207,7 @@ test("a turn streams into the live view, writes to the project, and the key goes
 });
 
 test("only the worker's script lets the browser reach the providers", async ({ page }) => {
-  const response = await page.goto("/");
+  const response = await page.goto("/app/");
   const pagePolicy = response?.headers()["content-security-policy"] ?? "";
   for (const origin of ASSISTANT_API_ORIGINS) {
     expect(pagePolicy).not.toContain(origin);
