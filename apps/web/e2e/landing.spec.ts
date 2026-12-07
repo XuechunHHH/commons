@@ -102,6 +102,21 @@ test("old app addresses at / go on to the same screen under /app/", async ({ pag
   expect(app.headers().location).toBe(APP_PATH);
 });
 
+test("an app address that arrives as a fragment change on the landing page goes on to /app/", async ({
+  page,
+}) => {
+  await openLanding(page);
+  // Same path, new fragment: the browser changes only the fragment, with no reload.
+  await page.goto("/#join=not-a-project.not-a-secret");
+  await expect(page).toHaveURL(new RegExp(`${APP_PATH}#join$`));
+  expect(page.url()).not.toContain("not-a-secret");
+  await openLanding(page);
+  await page.evaluate((hash) => {
+    window.location.hash = hash;
+  }, `#/p/${SAMPLE}/work`);
+  await expect(page).toHaveURL(new RegExp(`${APP_PATH}#/p/${SAMPLE}/work$`));
+});
+
 for (const size of WIDTHS) {
   test(`axe finds no serious or critical issue on the landing page (${size.name})`, async ({
     page,
