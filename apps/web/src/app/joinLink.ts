@@ -10,6 +10,11 @@
 /** The fragment an invite link's route has once its secret is taken out. */
 export const JOIN_HASH = "#join";
 
+/** Whether a fragment is an invite link's route, with or without its secret. */
+export function isJoinHash(hash: string): boolean {
+  return hash === JOIN_HASH || hash.startsWith(`${JOIN_HASH}=`);
+}
+
 let held: string | null = null;
 const listeners = new Set<(link: string) => void>();
 

@@ -30,6 +30,7 @@ Commons uses the components below. Each one is used under its own license, and c
 | [Testing Library](https://github.com/testing-library) (`@testing-library/react`, `@testing-library/dom`, `@testing-library/user-event`) | The web app's component tests (dev dependency) | MIT |
 | [Playwright Test](https://github.com/microsoft/playwright) (`@playwright/test`) | The web app's browser tests (dev dependency) | Apache-2.0 |
 | [axe-core](https://github.com/dequelabs/axe-core) and [@axe-core/playwright](https://github.com/dequelabs/axe-core-npm) | The accessibility scan in the web app's browser tests (dev dependency, never in a build) | MPL-2.0 |
+| [Wrangler](https://github.com/cloudflare/workers-sdk) | Deploys the website and the relay from the owner's machine, pinned in `deploy/package-lock.json` (deploy tool, outside the workspace, never in a build). Its dependencies include sharp's prebuilt libvips (LGPL-3.0-or-later) and one CC0-1.0 package, and esbuild, workerd, and fsevents declare install scripts, which never run because of `--ignore-scripts`. | MIT OR Apache-2.0 |
 
 The web app's built-in assistant calls Anthropic's Messages API or OpenAI's Responses API from the browser, with plain `fetch` and the visitor's own key. It uses no SDK from either provider, and each provider's API is used under that provider's own terms.
 

@@ -1,0 +1,13 @@
+{
+  "name": "commons-deploy",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Wrangler, pinned with a lockfile, for deploying the website and the relay. Not part of the product. See apps/web/DEPLOY.md and apps/relay-worker/DEPLOY.md.",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": "^22.12.0 || >=24"
+  },
+  "dependencies": {
+    "wrangler": "4.171.0"
+  }
+}

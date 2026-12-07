@@ -47,22 +47,25 @@
   max-width: 860px;
 }
 
-.eyebrow {
-  margin: 0 0 var(--s-4);
-  font-size: var(--t-sm);
-  color: var(--accent-strong);
-  letter-spacing: 0.02em;
+.headline {
+  font-size: clamp(2.5rem, 6vw, 4.5rem);
+  line-height: 1.05;
+  letter-spacing: -0.025em;
+  font-weight: 450;
+  max-width: 14ch;
 }
 
+/* The pitch, under the headline: the full sentence, in the reading face. */
 .pitch {
-  font-size: clamp(2.25rem, 4.6vw, 3.75rem);
-  line-height: 1.12;
-  letter-spacing: -0.02em;
-  font-weight: 450;
+  margin: var(--s-5) 0 0;
+  max-width: 34rem;
+  font-size: var(--t-xl);
+  line-height: 1.45;
+  color: var(--ink);
 }
 
 .lede {
-  margin: var(--s-5) 0 0;
+  margin: var(--s-4) 0 0;
   max-width: 620px;
   font-size: var(--t-lg);
   color: var(--ink-2);
@@ -93,10 +96,29 @@
   background: var(--accent-strong);
 }
 
-.small {
+/* The header's "Try Commons": outlined, so the hero's button is the one filled accent above the fold. */
+.outline {
+  display: inline-flex;
+  align-items: center;
   min-height: 40px;
   padding: 0 var(--s-4);
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  color: var(--ink);
   font-size: var(--t-sm);
+  font-weight: 600;
+  text-decoration: none;
+  transition: border-color var(--fast) var(--ease);
+}
+
+.outline:hover {
+  border-color: var(--ink-3);
+}
+
+.actionsNote {
+  margin: var(--s-4) 0 0;
+  font-size: var(--t-sm);
+  color: var(--ink-3);
 }
 
 .quiet {
@@ -144,10 +166,10 @@
   border: 0;
 }
 
+/* Until there is a video, the slot is only as tall as its text. */
 .placeholder {
   display: flex;
-  align-items: center;
-  justify-content: center;
+  aspect-ratio: auto;
   background: linear-gradient(160deg, var(--surface), var(--sunk));
 }
 
@@ -298,11 +320,6 @@
 
   .placeholderInner {
     padding: var(--s-4);
-  }
-
-  .placeholder {
-    aspect-ratio: auto;
-    min-height: 0;
   }
 
   .navLink {

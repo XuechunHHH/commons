@@ -62,7 +62,16 @@ Once it is published, the same commands are `npx @commons-memory/cli connect …
 - The first `run` of an agent installs its adapter into `~/.commons/adapters` with `npm ci`, from a lockfile in this repo, from the public npm registry, with install scripts off. The Claude adapter includes Anthropic's Claude Agent SDK, which comes under Anthropic's own terms.
 - During a turn, Ctrl-C stops the turn. Press it again, or type `/exit` at the prompt, to end the session.
 
-The core product needs no API key. The optional built-in assistant uses your own key, and this section will name the provider, the model, and where you enter the key.
+The core product needs no API key. The optional built-in assistant in the web app uses your own key from Anthropic or OpenAI. With Anthropic it calls the Messages API with `claude-sonnet-5-5` (Claude Sonnet 5.5); with OpenAI, the Responses API with `gpt-6.2-astra` (GPT-6.2 Astra). Enter the key in the app under Settings → Assistant, where you can also pick another model. One key works for every project in that browser. It is stored there encrypted and sent only to the provider you pick, along with your request and the project data the assistant reads.
+
+## Limits
+
+- **Beta.** Commons hasn't had an external security audit yet.
+- **One browser holds a project's recent history.** The web app keeps up to 100,000 events per project in this browser, in OPFS. A browser that refuses persistent storage may clear it under storage pressure, and the status bar says so; export keeps a copy.
+- **The sample doesn't sync.** It, and projects made before sync, stay in the browser they were made in. Invites, sync, and offline merging work on a project you create.
+- **The browser can't open a `.rl` file.** Relate's WebAssembly build keeps its own layout in OPFS, so the browser moves projects as `.commons` files. `data/billing-rewrite.rl` opens with Relate's Node.js build.
+- **Terminal agents need a clone for now.** `@commons-memory/cli` isn't on npm yet, and the web app's Agent tab shows a recorded example or the built-in assistant, which needs your own Anthropic or OpenAI key.
+- **Sync needs a relay.** The hosted relay holds only ciphertext, keeps idle projects for 30 days, and has the abuse limits in `apps/relay-worker/DEPLOY.md`.
 
 ## Where the data lives
 
