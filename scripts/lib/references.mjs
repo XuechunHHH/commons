@@ -1,8 +1,9 @@
 // Rules for the project references. Every tsconfig file in a package or app
 // folder, and the scripts tsconfig, must be listed in the root tsconfig.json
-// references, so `tsc -b` builds and checks it. A package's `@commons/*`
-// dependencies in package.json must match the workspace packages that its
-// tsconfig files reference.
+// references, so `tsc -b` builds and checks it. A package's workspace
+// dependencies in package.json (`@commons/*`, and any other workspace
+// package, such as the CLI's `@commons-memory/cli`) must match the workspace
+// packages that its tsconfig files reference.
 
 import { posix } from "node:path";
 
@@ -47,17 +48,19 @@ export function findMissingReferences(referencePaths, tsconfigPaths) {
 }
 
 /**
- * The `@commons/*` names in every dependency field of a package.json.
+ * The workspace names in every dependency field of a package.json: every
+ * `@commons/*` name, and every name in `workspaceNames`.
  * @param {Record<string, unknown>} manifest
+ * @param {ReadonlySet<string>} [workspaceNames]
  * @returns {string[]}
  */
-export function workspaceDependencies(manifest) {
+export function workspaceDependencies(manifest, workspaceNames = new Set()) {
   const names = new Set();
   for (const field of DEPENDENCY_FIELDS) {
     const deps = manifest[field];
     if (typeof deps === "object" && deps !== null) {
       for (const name of Object.keys(deps)) {
-        if (name.startsWith(WORKSPACE_SCOPE)) {
+        if (name.startsWith(WORKSPACE_SCOPE) || workspaceNames.has(name)) {
           names.add(name);
         }
       }
@@ -67,7 +70,7 @@ export function workspaceDependencies(manifest) {
 }
 
 /**
- * Lists each mismatch between a package's `@commons/*` dependencies and the
+ * Lists each mismatch between a package's workspace dependencies and the
  * other workspace packages that its tsconfig files reference. A reference
  * inside the package itself, such as a test config referencing the build
  * config, is not a dependency.
@@ -76,6 +79,7 @@ export function workspaceDependencies(manifest) {
  */
 export function findDependencyMismatches(packages) {
   const nameByDir = new Map(packages.map((pkg) => [pkg.dir, pkg.name]));
+  const workspaceNames = new Set(packages.map((pkg) => pkg.name));
   const findings = [];
   for (const pkg of packages) {
     const referenced = new Set();
@@ -94,7 +98,7 @@ export function findDependencyMismatches(packages) {
         }
       }
     }
-    const declared = new Set(workspaceDependencies(pkg.manifest));
+    const declared = new Set(workspaceDependencies(pkg.manifest, workspaceNames));
     for (const name of [...declared].sort()) {
       if (!referenced.has(name)) {
         findings.push(

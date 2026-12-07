@@ -223,9 +223,8 @@ export function SessionView({
             <p className={screens.muted}>{shareNote}</p>
           ) : state.stop.reason === "end_turn" ? (
             <div className={styles.options}>
-              <Button variant="primary" disabled={!live}>
-                Share with the project
-              </Button>
+              {/* The assistant's Ask is this page's one primary button. */}
+              <Button disabled={!live}>Share with the project</Button>
               <Button disabled={!live}>Review first</Button>
             </div>
           ) : null}
