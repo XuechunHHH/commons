@@ -16,12 +16,12 @@ import {
   type RequestPermissionResponse,
   type Stream,
 } from "@agentclientprotocol/sdk";
+import { MAX_ROW_LIMIT, showTime } from "@commons/core/tools";
 import { decidePermission, rulesText } from "@commons/core/work";
 import type { WrittenEvent } from "../event-writer.js";
 import { MCP_SERVER_VERSION } from "../mcp.js";
-import { MAX_ROW_LIMIT, type ProjectMemory, withOrigin } from "../memory.js";
+import { type ProjectMemory, withOrigin } from "../memory.js";
 import { commandOf, pathsOf, ruleCoversTool } from "../template.js";
-import { showTime } from "../time.js";
 import { bestTaskMatch, draftHandoff } from "./plan.js";
 import { type QuestionBroker, YES_NO } from "./questions.js";
 import { SessionView } from "./view.js";

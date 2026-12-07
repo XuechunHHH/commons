@@ -35,12 +35,10 @@ export async function runMcpCommand(
 ): Promise<{ mode: "proxy"; done: Promise<void> } | { mode: "host"; host: StoreHost }> {
   let lastError: unknown;
   for (let attempt = 0; attempt < HOST_ATTEMPTS; attempt += 1) {
-    const connection = await connectToHost(
-      options.home,
-      options.settings.id,
-      options.agent,
-      options.origin,
-    );
+    const connection = await connectToHost(options.home, options.settings.id, {
+      ...(options.agent === undefined ? {} : { agent: options.agent }),
+      ...(options.origin === undefined ? {} : { origin: options.origin }),
+    });
     if (connection !== undefined) {
       const { socket, rest } = connection;
       if (rest.length > 0) {

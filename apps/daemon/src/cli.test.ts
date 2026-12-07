@@ -155,7 +155,19 @@ describe("commons CLI", () => {
     const blankAs = await cli(["connect", "--as", ""]);
     expect(blankAs.code).toBe(2);
     expect(blankAs.stderr).toBe("--as: A name must be 1 to 200 characters, not blank.\n");
+    // A link that does not parse, a remote ws:// relay, and --wait with --new are
+    // wrong command lines, refused before any key is made.
+    const badLink = await cli(["connect", "https://commons.example/#join=nope"]);
+    expect(badLink.code).toBe(2);
+    expect(badLink.stderr).toContain("That is not a Commons invite link.");
+    const plainRelay = await cli(["connect", "--new", "x", "--relay", "ws://relay.example"]);
+    expect(plainRelay.code).toBe(2);
+    expect(plainRelay.stderr).toContain("--relay may use ws:// only for this machine");
+    expect((await cli(["connect", "--new", "x", "--wait", "1"])).stderr).toBe(
+      "--wait goes with an invite link.\n",
+    );
     expect(existsSync(home.keysFile)).toBe(false);
+    expect((await cli(["remove"])).code).toBe(2);
 
     const unknown = await cli(["run", "gemini"]);
     expect(unknown.code).toBe(2);
@@ -185,16 +197,29 @@ describe("commons CLI", () => {
     const secret = "A".repeat(43);
     const again = await cli(["connect", `https://commons.example/#join=${project}.${secret}`]);
     expect(again.code).toBe(1);
-    expect(again.stderr).toBe(`This device already has project ${project}.\n`);
+    expect(again.stderr).toBe(`This device is already in project ${project}.\n`);
     // No relay answers, so there is no invite to fetch.
     const unknown = randomBytes(32).toString("base64url");
     const other = await cli(["connect", `https://commons.example/#join=${unknown}.${secret}`]);
     expect(other.code).toBe(1);
-    expect(other.stderr).toContain("has no open invite for this link");
-    expect((await cli(["connect", "https://commons.example/#join=nope"])).stderr).toContain(
-      "That is not a Commons invite link.",
-    );
+    expect(other.stderr).toContain("Could not reach the relay at");
+    const badSite = await cli([
+      "invite",
+      `--project=${project}`,
+      "--site",
+      "http://commons.example",
+    ]);
+    expect(badSite.code).toBe(2);
+    expect(badSite.stderr).toContain("--site must be an https:// origin");
   }, 30_000);
+
+  it("share works with no relay: the writes wait in the outbox", async () => {
+    const project = await connect();
+    const shared = await cli(["share", `--project=${project}`]);
+    expect(shared.code, shared.stderr).toBe(0);
+    expect(shared.stdout).toContain("Shared 0 items.");
+    expect(shared.stdout).toContain("Not everything reached the relay yet.");
+  }, 45_000);
 
   it("explains an adapter that cannot start", async () => {
     await connect();
