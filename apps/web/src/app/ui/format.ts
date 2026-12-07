@@ -1,5 +1,6 @@
 // How the screens write times, people, and agents.
 
+import type { TaskStatus } from "@commons/core";
 import type { Person } from "../../shared/protocol";
 
 const AGENT_NAMES: Record<string, string> = {
@@ -16,8 +17,20 @@ export function agentName(agent: string): string {
 
 /** "Ana Ruiz", or "Ana Ruiz's Claude" when an agent wrote it. */
 export function byline(person: Person, agent: string | null): string {
+  if (person.me === true) {
+    // "Your Claude", never "You's Claude" for someone who hasn't set a name.
+    return agent === null ? person.name : `Your ${agentName(agent)}`;
+  }
   return agent === null ? person.name : `${person.name}'s ${agentName(agent)}`;
 }
+
+/** Task statuses as the screens say them, typed against core's TaskStatus. */
+export const STATUS_LABELS = {
+  todo: "To do",
+  doing: "Doing",
+  blocked: "Blocked",
+  done: "Done",
+} as const satisfies Record<TaskStatus, string>;
 
 /** "Dec 4". */
 export function formatDay(ms: number): string {
@@ -61,6 +74,11 @@ export function formatAgo(ms: number, now: number): string {
     return `${hours} h ago`;
   }
   return formatDay(ms);
+}
+
+/** "40 ms" under a second, "1.2 s" from there. */
+export function formatDuration(ms: number): string {
+  return ms < 1_000 ? `${Math.max(1, Math.round(ms))} ms` : `${(ms / 1_000).toFixed(1)} s`;
 }
 
 /** "1 thing" or "3 things". */

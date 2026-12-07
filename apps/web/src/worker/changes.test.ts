@@ -66,14 +66,14 @@ describe("change lines", () => {
         at: AT,
         target: "workItem",
         item: { id: WORK, title: "Billing v2" },
-        author: ME,
+        author: { ...ME, me: true },
       },
       {
         kind: "renamed",
         at: AT,
         target: "task",
         item: { id: TASK, title: "Webhook retries" },
-        author: ME,
+        author: { ...ME, me: true },
       },
     ]);
   });

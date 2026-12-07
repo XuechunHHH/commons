@@ -66,6 +66,7 @@
 
 .taskActions {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--s-2);
   align-items: center;
 }

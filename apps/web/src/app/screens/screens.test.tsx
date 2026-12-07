@@ -177,14 +177,22 @@ describe("Agent", () => {
 });
 
 describe("Settings", () => {
-  it("shows invites and sync as unavailable, and offers export", async () => {
+  it("says the sample can't be shared, and offers pause, the relay, and export", async () => {
     renderWith(await sample(), <Settings project={SAMPLE_ID} />);
     expect(await screen.findByText("Ana Ruiz")).toBeTruthy();
-    expect(
-      (screen.getByRole("button", { name: "Copy invite link" }) as HTMLButtonElement).disabled,
-    ).toBe(true);
-    expect(screen.getByText("Sync is off")).toBeTruthy();
+    expect(screen.getByText(/lives only on this device, so it can't be shared/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Make an invite link" })).toBeNull();
+    expect(screen.getByLabelText("Pause sync on this device")).toBeTruthy();
+    expect(screen.getByLabelText("Relay")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Export this project" })).toBeTruthy();
+  });
+
+  it("offers an invite link on a project this device created", async () => {
+    const { service } = await startTestService();
+    const { id } = await service.handle("createProject", { name: "Ours", goal: "", template: "" });
+    renderWith(serviceClient(service), <Settings project={id} />);
+    expect(await screen.findByRole("button", { name: "Make an invite link" })).toBeTruthy();
+    service.stop();
   });
 
   it("shows loading while the members load", () => {

@@ -1,6 +1,7 @@
 import react from "@vitejs/plugin-react";
 import { defaultClientConditions, defineConfig, type Plugin } from "vite";
 import { ASSISTANT_API_ORIGINS } from "./src/shared/assistant";
+import { DEFAULT_RELAY_URL } from "./src/shared/relay";
 import { licenses } from "./vite-licenses";
 
 /** The policy's directives, with `connect-src` given by the caller. */
@@ -26,8 +27,8 @@ function policy(connect: string): string {
  * - `wasm-unsafe-eval` lets Relate and onnxruntime-web compile WebAssembly;
  *   it does not allow eval of JavaScript.
  * - `connect-src` adds `ws://127.0.0.1:*`, the Commons daemon's local live
- *   view (LLD-03), and nothing else. The page never calls a model provider:
- *   the worker does (WORKER_CONTENT_SECURITY_POLICY).
+ *   view (LLD-03), and nothing else. The page never calls the relay or a
+ *   model provider: the worker does (WORKER_CONTENT_SECURITY_POLICY).
  * - `frame-ancestors 'none'` keeps other sites from framing the app. It works
  *   only as an HTTP header, which the preview server and `_headers` send.
  *
@@ -38,13 +39,25 @@ function policy(connect: string): string {
 export const CONTENT_SECURITY_POLICY = policy("'self' ws://127.0.0.1:*");
 
 /**
+ * The relay the build syncs through by default: the hosted one, or the one
+ * `VITE_COMMONS_RELAY_URL` names (L3 and self-hosted builds), which the
+ * worker reads too.
+ */
+const RELAY_ORIGIN = process.env.VITE_COMMONS_RELAY_URL || DEFAULT_RELAY_URL;
+
+/**
  * The policy of the worker's script. A dedicated worker takes its policy
  * from its own script's response, not from the page, so only the worker may
- * reach the built-in assistant's two provider APIs (LLD-09), which get only
- * the visitor's own key and requests. On a host that can't set headers, the
- * worker has no policy and its code calls only those two origins.
+ * reach the relay (LLD-04), a relay on this computer (`ws://127.0.0.1:*`),
+ * and the built-in assistant's two provider APIs (LLD-09), which get only
+ * the visitor's own key and requests. Sync runs in the worker, so the page
+ * needs none of them. A relay the person names in Settings elsewhere needs a
+ * build with that relay here. On a host that can't set headers, the worker
+ * has no policy and its code calls only these origins.
  */
-export const WORKER_CONTENT_SECURITY_POLICY = policy(`'self' ${ASSISTANT_API_ORIGINS.join(" ")}`);
+export const WORKER_CONTENT_SECURITY_POLICY = policy(
+  `'self' ${RELAY_ORIGIN} ws://127.0.0.1:* ${ASSISTANT_API_ORIGINS.join(" ")}`,
+);
 
 /** The path of the worker's script in the built site. */
 export const WORKER_SCRIPT_PATH = /^\/assets\/worker-[\w-]+\.js$/;
