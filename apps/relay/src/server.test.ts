@@ -188,6 +188,26 @@ describe("folder storage", () => {
     await expect(new FolderProjectStorage(dir, team.project).load()).rejects.toThrow(/corrupt/);
   });
 
+  it("keeps device bindings across a reopen, keeps the first, and fails closed on a corrupt file", async () => {
+    const dir = await tempDir();
+    const team = await newTeam();
+    const storage = new FolderProjectStorage(dir, team.project);
+    await storage.bindDevice(team.devices[1].device, team.devices[1].member);
+    await storage.bindDevice(team.devices[1].device, team.devices[0].member);
+    const reopened = new FolderProjectStorage(dir, team.project);
+    expect([...(await reopened.deviceAuthors())]).toEqual([
+      [team.devices[1].device, team.devices[1].member],
+    ]);
+    await writeFile(join(dir, team.project, "devices.json"), '{"a":1}');
+    await expect(new FolderProjectStorage(dir, team.project).deviceAuthors()).rejects.toThrow(
+      /corrupt/,
+    );
+    await writeFile(join(dir, team.project, "devices.json"), "{");
+    await expect(new FolderProjectStorage(dir, team.project).deviceAuthors()).rejects.toThrow(
+      /corrupt/,
+    );
+  });
+
   it("does not open a project the sweep finds still active", async () => {
     const dir = await tempDir();
     const team = await newTeam();

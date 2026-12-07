@@ -257,6 +257,12 @@ export class AgentSession {
     params: RequestPermissionRequest,
     requestSignal: AbortSignal,
   ): Promise<RequestPermissionResponse> {
+    // Answer only after Commons finished what earlier updates started, such
+    // as a claim offer: the agent waits for this answer, so its later writes
+    // come after Commons' own, and the person gets one question at a time.
+    // Without this, a claim offer and the agent's next tool call race, and
+    // the memory rows come out in either order.
+    await Promise.allSettled([...this.#pending]);
     const { toolCall, options } = params;
     const row = this.view.tool(toolCall.toolCallId);
     const title = toolCall.title ?? row?.title ?? "a tool call";

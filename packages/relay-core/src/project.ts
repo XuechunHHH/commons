@@ -68,6 +68,10 @@ export class Session {
   strikes = 0;
   /** Messages of this connection waiting in the project's queue. */
   queued = 0;
+  /** Text of this connection waiting in the project's queue. */
+  queuedLength = 0;
+  /** Messages other than manifests sent before this connection's hello was handled. */
+  unjoinedMessages = 0;
   readonly bucket: TokenBucket;
   /** Envelopes the relay may still send this connection in answer to `want`. */
   readonly served: TokenBucket;
@@ -212,8 +216,14 @@ export class RelayProject {
     const spentEnvelopes = new Set(snapshot.spentInvites.map((spent) => spent.envelope));
     for (const { eventId, author } of snapshot.events) {
       if (!relay.#members.has(author)) {
+        // Only a spent invite's MemberAdded can pass, so read storage only
+        // while some spent envelope is still unfound: a project full of
+        // unvouched rows costs no reads once they are all accounted for.
+        if (spentEnvelopes.size === 0) {
+          continue;
+        }
         const stored = await storage.getEnvelope(eventId);
-        if (stored === undefined || !spentEnvelopes.has(stored.hash)) {
+        if (stored === undefined || !spentEnvelopes.delete(stored.hash)) {
           continue;
         }
       }
@@ -365,13 +375,28 @@ export class RelayProject {
     // hashes), but connections without a hello share a small part of the
     // queue, so they can never fill it for joined devices.
     const unjoined = !session.joined;
-    if (
-      unjoined &&
-      (session.queued >= UNJOINED_QUEUED_MESSAGES ||
-        this.#unjoinedQueuedLength + length > UNJOINED_QUEUED_LENGTH)
-    ) {
-      this.#reject(session, null, "not joined");
-      return Promise.resolve();
+    if (unjoined) {
+      // One connection may hold only its own part of the share, so it can
+      // never take the whole share from the others: refused as its own fault.
+      // Manifests don't count toward the message cap: a device putting back
+      // a long chain on a relay that expired the project sends them all
+      // before its hello.
+      const manifest = typeof data === "string" && data.startsWith(MANIFEST_MESSAGE_PREFIX);
+      if (
+        (!manifest && session.unjoinedMessages >= UNJOINED_QUEUED_MESSAGES) ||
+        session.queuedLength + length > UNJOINED_SESSION_LENGTH
+      ) {
+        this.#reject(session, null, "not joined");
+        return Promise.resolve();
+      }
+      // A full shared share is not this connection's fault: a time to try again.
+      if (this.#unjoinedQueuedLength + length > UNJOINED_QUEUED_LENGTH) {
+        this.#busy(session, null, QUEUE_FULL_RETRY_MS);
+        return Promise.resolve();
+      }
+      if (!manifest) {
+        session.unjoinedMessages += 1;
+      }
     }
     if (session.queued >= this.limits.maxQueuedPerSession) {
       this.#reject(session, null, "rate limited");
@@ -383,6 +408,7 @@ export class RelayProject {
       return Promise.resolve();
     }
     session.queued += 1;
+    session.queuedLength += length;
     this.#queuedLength += length;
     if (unjoined) {
       this.#unjoinedQueuedLength += length;
@@ -395,6 +421,7 @@ export class RelayProject {
       })
       .finally(() => {
         session.queued -= 1;
+        session.queuedLength -= length;
         this.#queuedLength -= length;
         if (unjoined) {
           this.#unjoinedQueuedLength -= length;
@@ -1244,6 +1271,10 @@ const QUEUE_FULL_RETRY_MS = 1_000;
 const UNJOINED_QUEUED_MESSAGES = 8;
 /** Text all connections without a hello may have waiting together, in UTF-16 code units. */
 const UNJOINED_QUEUED_LENGTH = 2 * 1024 * 1024;
+/** Text one connection without a hello may have waiting: one message of the protocol's size. */
+const UNJOINED_SESSION_LENGTH = MAX_MESSAGE_LENGTH;
+/** How a manifest message starts, as `encodeMessage` writes it. */
+const MANIFEST_MESSAGE_PREFIX = '{"type":"manifest"';
 
 /** The author part of a bucket name, `<author>.<hex digit>`. */
 function authorOfBucket(bucket: string): string {
