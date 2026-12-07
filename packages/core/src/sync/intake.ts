@@ -182,6 +182,16 @@ export class EventIntake {
     return this.#ledger;
   }
 
+  /**
+   * Whether membership has registered `device` to a member. A device that a
+   * manifest lists but no `DeviceAdded` has registered yet, such as a
+   * member's second device whose event arrived first, is not known yet: its
+   * writes are held until the `DeviceAdded` applies.
+   */
+  #knowsDevice(device: string): boolean {
+    return this.#options.membership?.log.registry.memberOf(device) !== undefined;
+  }
+
   /** Applies a local event and stores its envelope. The caller then queues it in the outbox. */
   async local(event: Event, sealed: SealedEnvelope, via: SignerKind = "device"): Promise<void> {
     await this.#options.sink.apply(event);
@@ -305,7 +315,10 @@ export class EventIntake {
         projectKeyFor: this.#projectKeyFor,
         isAuthorDevice: async (author, device, epoch) => {
           const kind = await this.#signerKind(author, device, epoch);
-          unknownSigner = kind === false;
+          // Hold only a signer this device knows nothing about yet. A device
+          // it knows, signing for an author it does not belong to, is a
+          // forgery: refused, never kept.
+          unknownSigner = kind === false && !this.#knowsDevice(device);
           return kind;
         },
         // One invite rule for every reader: crypto's, as the snapshot loader uses it.

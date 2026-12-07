@@ -332,7 +332,10 @@ describe("envelope checks", () => {
     await put(ana, ...batch);
     await put(bo, await sealFor(team, team.devices[1], factEvent(team, team.devices[1], "b")));
     expect(ana.of("ack")[0]?.eventIds).toHaveLength(3);
-    expect(rejects(bo)).toEqual(["rate limited"]);
+    // Shared traffic is not bo's fault: "relay busy" with a time to try again.
+    expect(rejects(bo)).toEqual(["relay busy"]);
+    expect(bo.of("reject")[0]?.retryAfterMs).toBeGreaterThan(0);
+    expect(bo.closed).toBeUndefined();
   });
 
   it("refuses a malformed message", async () => {
