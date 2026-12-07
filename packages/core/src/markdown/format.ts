@@ -96,6 +96,56 @@ export function headingText(line: string): string {
   return line.replace(/^ {0,3}#{1,2}/, "");
 }
 
+/**
+ * The markdown format version export writes, as `format=` on the work-item
+ * marker. Format 2 reads `#`, `##`, and fences indented by up to three
+ * spaces as structure, as CommonMark does. A file whose marker has no
+ * `format` was exported as format 1, which read only column-0 structure and
+ * escaped only that; import reads it by format 1's rules, so an old export
+ * never changes its structure.
+ */
+export const MARKDOWN_FORMAT = 2;
+
+/** How a format reads structure: what is a heading or a fence, and how text was escaped. */
+export interface StructureRules {
+  isTitleLine(line: string): boolean;
+  isSectionLine(line: string): boolean;
+  headingText(line: string): string;
+  unescapeLine(line: string): string;
+  fenceOpener(line: string): string | null;
+  closingRun(line: string): string | null;
+}
+
+const FORMAT_1_ESCAPED = /^\\+(?:#{1,2}(?:[ \t]|\r?$)|`{3}|~{3}|<!-- commons:)/;
+const FORMAT_1_FENCE_OPEN = /^(`{3,}|~{3,})/;
+const FORMAT_1_FENCE_CLOSE = /^(`{3,}|~{3,})[ \t]*$/;
+
+/** Format 1's rules: structure only at column 0. */
+export const FORMAT_1_RULES: StructureRules = {
+  isTitleLine: (line) => /^#(?:[ \t]|$)/.test(line),
+  isSectionLine: (line) => /^##(?:[ \t]|$)/.test(line),
+  headingText: (line) => line.replace(/^#{1,2}/, ""),
+  unescapeLine: (line) => (FORMAT_1_ESCAPED.test(line) ? line.slice(1) : line),
+  fenceOpener: (line) => FORMAT_1_FENCE_OPEN.exec(line.replace(/\r$/, ""))?.[1] ?? null,
+  closingRun: (line) => FORMAT_1_FENCE_CLOSE.exec(line.replace(/\r$/, ""))?.[1] ?? null,
+};
+
+/** The rules of `MARKDOWN_FORMAT`, which export writes. */
+export const CURRENT_RULES: StructureRules = {
+  isTitleLine: (line) => isTitleLine(line),
+  isSectionLine: (line) => isSectionLine(line),
+  headingText: (line) => headingText(line),
+  unescapeLine: (line) => unescapeLine(line),
+  fenceOpener: (line) => fenceOpener(line),
+  closingRun: (line) => closingRun(line),
+};
+
+/** Whether a line closes the fence `opener` opened, under `rules`. */
+export function closesFenceBy(rules: StructureRules, opener: string, line: string): boolean {
+  const run = rules.closingRun(line);
+  return run !== null && run[0] === opener[0] && run.length >= opener.length;
+}
+
 /** Whether a heading names the decisions list. */
 export function isDecisionsHeading(heading: string): boolean {
   return sectionKey(heading) === sectionKey(DECISIONS_SECTION);

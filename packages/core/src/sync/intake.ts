@@ -21,7 +21,7 @@ import {
   sealEnvelope,
 } from "../crypto/envelope.js";
 import type { SigningKeyPair } from "../crypto/keys.js";
-import { isInviteMemberAdded } from "../crypto/membership-log.js";
+import { claimsInviteSpend, isInviteMemberAdded } from "../crypto/membership-log.js";
 import {
   DEFAULT_FACT_SCOPE,
   type Event,
@@ -326,19 +326,8 @@ export class EventIntake {
           unknownSigner = kind === false && !this.#knowsDevice(device);
           return kind;
         },
-        isMemberAdded: (bytes, signer) => {
-          if (options.membership !== undefined) {
-            return isInviteMemberAdded(bytes, signer);
-          }
-          const read = readEvent(JSON.parse(fromUtf8(bytes)));
-          return (
-            read.known &&
-            read.event.kind === "MemberAdded" &&
-            read.event.author === signer.author &&
-            read.event.body.member === signer.author &&
-            read.event.body.invite === signer.device
-          );
-        },
+        // One invite rule for every reader: crypto's, as the snapshot loader uses it.
+        isMemberAdded: isInviteMemberAdded,
         eventIdOf: (bytes) => sha256Hex(fromUtf8(bytes)),
         isRetracted: (eventId) => options.store.isRetracted(eventId),
       });
@@ -376,7 +365,7 @@ export class EventIntake {
       // A newer version or kind: apply it anyway, so every peer keeps the same events.
       return this.#apply(id, other);
     }
-    if (event.kind === "MemberAdded" && event.body.invite !== undefined && via !== "invite") {
+    if (claimsInviteSpend(event) && via !== "invite") {
       // Only an invite's own signature may name it, so no one can outrank a spend.
       return { eventId: id, status: "refused", reason: "names an invite that did not sign it" };
     }
@@ -425,8 +414,38 @@ export class EventIntake {
     const allowed =
       event.author === this.#options.creator ||
       (target !== undefined && target.envelope.author === event.author);
-    if (allowed) {
+    // The projector applies a retraction only to a target of the kind it
+    // names, so the key record goes only then too; otherwise a peer that
+    // later restores from its store would build another graph.
+    if (allowed && (await this.#kindMatches(target, event.body.targetKind))) {
       await this.#options.store.retract(event.body.target);
+    }
+  }
+
+  // Whether a stored target is of `kind`. A target this device cannot open
+  // (not stored yet, already retracted, or no key for it) is taken as
+  // matching, as before: the retraction then waits as a tombstone.
+  async #kindMatches(target: StoredEnvelope | undefined, kind: string): Promise<boolean> {
+    if (target === undefined || target.keyRecord === undefined) {
+      return true;
+    }
+    try {
+      const opened = await openEnvelope({
+        envelope: target.envelope,
+        keyRecord: target.keyRecord,
+        project: this.#options.project,
+        projectKeyFor: this.#projectKeyFor,
+        isAuthorDevice: async (author, device, epoch) =>
+          (await this.#authorize(author, device, epoch)) ||
+          (this.#ledger.spentIn(device) === epoch ? "invite" : false),
+        isMemberAdded: isInviteMemberAdded,
+        eventIdOf: (bytes) => sha256Hex(fromUtf8(bytes)),
+        isRetracted: () => false,
+      });
+      const value = JSON.parse(fromUtf8(opened.eventBytes)) as { kind?: unknown };
+      return value.kind === kind;
+    } catch {
+      return true;
     }
   }
 }

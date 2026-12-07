@@ -41,7 +41,7 @@ export type ProjectSubkey<P extends ProjectSubkeyPurpose = ProjectSubkeyPurpose>
 // bytes that did not come from `projectSubkey`.
 const DERIVED = new WeakMap<Uint8Array, ProjectSubkeyPurpose>();
 
-/** The 32-byte subkey of `projectKey` for `purpose`. The caller wipes it after use. */
+/** The 32-byte subkey of `projectKey` for `purpose`. The caller wipes it with `wipeSubkey`. */
 export async function projectSubkey<P extends ProjectSubkeyPurpose>(
   projectKey: Uint8Array,
   purpose: P,
@@ -56,6 +56,16 @@ export async function projectSubkey<P extends ProjectSubkeyPurpose>(
   );
   DERIVED.set(subkey, purpose);
   return subkey as ProjectSubkey<P>;
+}
+
+/**
+ * Zeroes a subkey and forgets it, so a wiped key can never seal or open
+ * again. Use it instead of `fill(0)`. A copy of a subkey (`slice`, a
+ * structured clone) is never a subkey: derive again where it is needed.
+ */
+export function wipeSubkey(key: ProjectSubkey): void {
+  key.fill(0);
+  DERIVED.delete(key);
 }
 
 /** Whether `key` is a subkey `projectSubkey` derived, for `purpose` if given. */

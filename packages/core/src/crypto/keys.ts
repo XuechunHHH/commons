@@ -80,7 +80,6 @@ export async function deviceKeysFromSeeds(
   };
 }
 
-/** A device ID is its signing public key, base64url. */
 /**
  * Checks a signing key pair's lengths before it signs, so a wrong key is a
  * `CryptoFormatError`, as every signing function promises, not an error from
@@ -91,6 +90,7 @@ export function checkSigningKeyLengths(signer: SigningKeyPair, what = "signer"):
   checkLength(signer.secretKey, SIGN_SECRET_KEY_BYTES, `${what}'s secret key`);
 }
 
+/** A device ID is its signing public key, base64url. */
 export async function deviceIdOf(signPublicKey: Uint8Array): Promise<string> {
   checkLength(signPublicKey, SIGN_PUBLIC_KEY_BYTES, "signing public key");
   return toBase64Url(signPublicKey);
