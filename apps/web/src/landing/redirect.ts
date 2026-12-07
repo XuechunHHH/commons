@@ -1,15 +1,17 @@
 // Before LLD-09 the app lived at `/`, so links to its screens look like
-// `/#/p/<project>` and invite links like `/#join=<project>.<secret>`. The
-// landing page now has `/`: any address with an app route in its fragment
-// goes to the same route under /app/. `location.replace` adds no history
-// entry, so an invite secret is only in the new address, and the app then
-// takes it out of the address bar first thing (app/joinLink.ts).
+// `/#/p/<project>`. Invite links still look like `/#join=<project>.<secret>`:
+// core builds them from the site's origin (packages/core/src/crypto/invite.ts),
+// so every invite arrives here first. Any address at `/` whose fragment names
+// an app route goes to the same route under /app/. `location.replace` adds no
+// history entry, and the app then takes an invite's secret out of the
+// address bar first thing (app/joinLink.ts).
 
+import { isJoinHash } from "../app/joinLink";
 import { APP_PATH } from "./config";
 
-/** Whether a fragment names an app route: a screen, or an invite link. */
+/** Whether a fragment names an app route: a screen (`#/…`, `#p/…`), or an invite link. */
 export function isAppRoute(hash: string): boolean {
-  return hash.startsWith("#/") || hash === "#join" || hash.startsWith("#join=");
+  return hash.startsWith("#/") || hash.startsWith("#p/") || isJoinHash(hash);
 }
 
 /** The app address for an old one, or null when the address is the landing page's own. */
@@ -25,4 +27,22 @@ export function redirectOldRoute(location: Location): boolean {
   }
   location.replace(target);
   return true;
+}
+
+let leaving = false;
+
+/** Whether this page has started leaving for /app/, so main.tsx renders nothing. */
+export function isLeaving(): boolean {
+  return leaving;
+}
+
+/**
+ * Sends this page on to /app/ if its address names an app route, now and on
+ * any later fragment change. Called once, by redirectFirst.ts.
+ */
+export function startRedirects(window: Window): void {
+  leaving = redirectOldRoute(window.location);
+  window.addEventListener("hashchange", () => {
+    leaving = redirectOldRoute(window.location) || leaving;
+  });
 }

@@ -25,7 +25,7 @@ function Screens() {
   }, [route]);
   switch (route.name) {
     case "home":
-      return <Home />;
+      return <Home startCreating={route.create === true} />;
     case "join":
       return <Join />;
     case "decision":

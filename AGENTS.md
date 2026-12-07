@@ -109,5 +109,6 @@ Every pull request states the highest level it reached.
 - 0BSD is an allowed license, like MIT (owner decision). `tslib`, which the AWS SDK uses, is 0BSD.
 - `protobufjs` may declare an install script, as the one exception to the rule above (owner decision). `.npmrc` keeps `ignore-scripts=true`, so the script never runs.
 - `workerd` and `esbuild` may declare install scripts too (owner decision, LLD-04). `.npmrc` keeps `ignore-scripts=true`, so neither script runs.
+- Wrangler, the Cloudflare deploy tool, is pinned in `deploy/` with its own lockfile (owner decision, #39). LGPL-3.0-or-later is allowed only for deploy-only tools that never ship in a build or a package, which today means sharp's prebuilt libvips packages that Wrangler pulls in. `fsevents`, in the same tree, may declare an install script. `deploy/.npmrc` keeps `ignore-scripts=true`, so it never runs.
 - Two files may use a default export because their runtime requires it (owner decision, LLD-04): `apps/relay-worker/src/entry.ts` and `apps/relay-worker/src/sodium-shim.ts`.
 - TypeScript 7 ships only the native compiler, without the JavaScript compiler API. A tool that needs that API gets an aliased `typescript5` dev dependency.
