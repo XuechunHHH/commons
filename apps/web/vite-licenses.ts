@@ -58,15 +58,17 @@ const LICENSE_FALLBACKS: Record<string, () => string> = {
  *   their licenses and copyright notices as THIRDPARTY-NOTICES.md, copied
  *   here unchanged from its v1.5.0 release (apps/web/notices/).
  * - onnxruntime-web's npm package ships no notices file. Its notices file
- *   here lists the components its WebAssembly binary was built with (read
- *   from the binary's build paths), with each license's full text: BSD-3-Clause
- *   for Protocol Buffers and RE2, Apache-2.0 for Abseil and ONNX, and MPL-2.0
- *   for Eigen.
+ *   here is ONNX Runtime's own ThirdPartyNotices.txt for the same version,
+ *   copied unchanged from that version's PyPI wheel, with a short header.
  */
 const THIRD_PARTY_NOTICES: Record<string, (version: string) => string> = {
   "@relate/relate-wasm": (version) => vendoredNotices("relate", version, "Relate's release"),
   "onnxruntime-web": (version) =>
-    vendoredNotices("onnxruntime-web", version, "the binary's components and their licenses"),
+    vendoredNotices(
+      "onnxruntime-web",
+      version,
+      "ONNX Runtime's ThirdPartyNotices.txt in that version's PyPI wheel",
+    ),
 };
 
 // A notices file kept in apps/web/notices for one version. A version with no

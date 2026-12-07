@@ -428,7 +428,10 @@ export class ProjectSync {
       {
         admins: latest.admins,
         devices: latest.devices,
-        invites: [...this.#openInvites(latest), created.manifestEntry],
+        // ponytail: expired invites stay listed. Dropping one could strand a
+        // joiner whose spend reaches this device late; the relay refuses an
+        // expired invite's signature on its own.
+        invites: [...latest.invites, created.manifestEntry],
       },
       this.#options.device.sign,
     );
@@ -437,13 +440,6 @@ export class ProjectSync {
       throw new InviteError("The relay didn't take the invite. Try again in a moment.");
     }
     return { link: created.link, expiresAt: created.manifestEntry.expiresAt };
-  }
-
-  // The latest manifest's invites that haven't expired. Each new manifest
-  // drops the rest, so an expired invite key stops being one the relay takes.
-  #openInvites(latest: RelayManifest): RelayManifest["invites"] {
-    const now = (this.#options.now ?? Date.now)();
-    return latest.invites.filter((entry) => now < entry.expiresAt);
   }
 
   // Runs manifest changes one at a time, so each is built on the one before.
@@ -507,7 +503,7 @@ export class ProjectSync {
       {
         admins: latest.admins,
         devices: [...latest.devices, ...admitted],
-        invites: this.#openInvites(latest).filter((entry) => !spent.has(entry.key)),
+        invites: latest.invites.filter((entry) => !spent.has(entry.key)),
       },
       this.#options.device.sign,
     );

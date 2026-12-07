@@ -268,6 +268,8 @@ export class SyncHub {
       },
     });
     this.#syncs.set(record.id, sync);
+    // Opening replayed the stored envelopes, which may have filled the graph.
+    store.invalidate();
     store.publisher = (event) => sync.publish(event);
     if (!this.#deps.paused()) {
       await sync.start();

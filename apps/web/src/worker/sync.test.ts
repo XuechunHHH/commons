@@ -184,6 +184,30 @@ describe("sync between two people's browsers", () => {
     );
   }, 60_000);
 
+  it("rebuilds the project from its stored envelopes when it opens", async () => {
+    const ana = await device();
+    const { id: project } = await ana.service.handle("createProject", {
+      name: "Kept",
+      goal: "",
+      template: "",
+    });
+    await decide(ana.service, project, "Stored in the sync store");
+    await ana.service.handle("setSyncPaused", { paused: true });
+    ana.service.stop();
+    // The graph is gone, as after a crash before its checkpoint, and sync is
+    // paused, so only the stored envelopes can bring the decision back.
+    const again = await startTestService({
+      realTime: true,
+      stores: new Map(),
+      registry: ana.registry,
+      secrets: ana.deps.secrets as InMemorySecretStore,
+      syncPlaces: ana.syncPlaces,
+    });
+    expect(await decisions(again.service, project)).toContain("Stored in the sync store");
+    expect((await again.service.handle("header", { project })).canInvite).toBe(true);
+    again.service.stop();
+  }, 60_000);
+
   it("stores nothing when a member opens an invite to a project it already has", async () => {
     const ana = await device();
     const { id: project } = await ana.service.handle("createProject", {
