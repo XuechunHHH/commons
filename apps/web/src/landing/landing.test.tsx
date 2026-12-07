@@ -2,6 +2,7 @@
 // L1 tests of the landing page: what it shows, and how old app addresses
 // find their way to /app/.
 
+import { INVITE_PATH } from "@commons/core";
 import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { APP_PATH, TRY_URL, videoOrigin } from "./config";
@@ -53,6 +54,10 @@ describe("old app addresses", () => {
     expect(appAddress({ search: "", hash: "#video" })).toBeNull();
     expect(isAppRoute("#join")).toBe(true);
     expect(isAppRoute("#joined")).toBe(false);
+  });
+
+  it("match the path core's invite links point at", () => {
+    expect(APP_PATH).toBe(INVITE_PATH);
   });
 });
 

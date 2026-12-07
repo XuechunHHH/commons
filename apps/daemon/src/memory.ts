@@ -32,6 +32,7 @@ import {
   DEFAULT_ROW_LIMIT,
   describeEvent,
   findSecret,
+  isRename,
   nameOf,
   parseTime,
   parseUntil,
@@ -350,9 +351,12 @@ export class ProjectMemory {
     const truncated = arrivals.length > position + walked.length;
     const names = await this.memberNames();
     const hidden = await this.#hidden(events.map((item) => item.id));
+    const uncounted = await this.#uncountedRenames(events);
     const dates = await this.#decisionDates();
     const changes = events
-      .filter(({ id, event }) => !hidden.has(id) && event.kind !== "Retracted")
+      .filter(
+        ({ id, event }) => !hidden.has(id) && !uncounted.has(id) && event.kind !== "Retracted",
+      )
       .map((item) => this.#summary(item, names, dates));
     const disagreements = await this.#projector.disagreements(this.#now());
     const last = events.at(-1)?.event.hlc;
@@ -570,20 +574,27 @@ export class ProjectMemory {
       },
     );
     const named = entity === undefined || byId ? undefined : entity.toLowerCase();
-    const items = rows
-      .map((row) => ({ id: String(row.id), event: JSON.parse(String(row.json)) as Event }))
+    const found = rows.map((row) => ({
+      id: String(row.id),
+      event: JSON.parse(String(row.json)) as Event,
+    }));
+    const hidden = await this.#hidden(found.map((item) => item.id));
+    const uncounted = await this.#uncountedRenames(found);
+    // Retracted text, and the title of a rename that does not count, is never shown or searched.
+    const shown = (id: string) => !hidden.has(id) && !uncounted.has(id);
+    const items = found
       .filter(
         (item) =>
           named === undefined ||
-          stringValues(item.event.body).some((value) => value.toLowerCase().includes(named)),
+          (shown(item.id) &&
+            stringValues(item.event.body).some((value) => value.toLowerCase().includes(named))),
       )
       .slice(0, limit + 1);
     const names = await this.memberNames();
-    const hidden = await this.#hidden(items.map((item) => item.id));
     const dates = await this.#decisionDates();
     return limitRows(
       items.map((item) => ({
-        ...this.#summary(item, names, dates),
+        ...this.#summary(item, names, dates, shown(item.id)),
         retracted: hidden.has(item.id),
       })),
       limit,
@@ -760,6 +771,21 @@ export class ProjectMemory {
     return new Set([...nodes, ...claims].map((row) => String(row.id)));
   }
 
+  // The renames among `items` that do not hold their item's current title:
+  // by someone who may not rename it, retracted, or renamed again since.
+  async #uncountedRenames(items: readonly { id: string; event: Event }[]): Promise<Set<string>> {
+    const renames = items.filter((item) => isRename(item.event.kind)).map((item) => item.id);
+    if (renames.length === 0) {
+      return new Set();
+    }
+    const rows = await this.#store.run(
+      "MATCH (n) WHERE n.titleEvent IN $ids RETURN n.titleEvent AS id",
+      { ids: renames },
+    );
+    const current = new Set(rows.map((row) => String(row.id)));
+    return new Set(renames.filter((id) => !current.has(id)));
+  }
+
   async #decisionDates(): Promise<Map<string, number>> {
     const rows = await this.#store.run(
       `MATCH (d:${L.decision}) WHERE d.at IS NOT NULL RETURN d.id AS id, d.at AS at`,
@@ -771,6 +797,7 @@ export class ProjectMemory {
     item: { id: string; event: Event },
     names: Map<string, string>,
     decisionDates: Map<string, number>,
+    text = true,
   ) {
     const { event } = item;
     return {
@@ -779,7 +806,7 @@ export class ProjectMemory {
       date: showTime(parseHlc(event.hlc).ms),
       by: nameOf(names, event.author),
       ...(event.agent === undefined ? {} : { agent: event.agent }),
-      what: describeEvent(event, names, decisionDates),
+      what: describeEvent(event, names, decisionDates, text),
     };
   }
 }

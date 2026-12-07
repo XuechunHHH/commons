@@ -12,12 +12,27 @@ export function nameOf(names: ReadonlyMap<string, string>, key: unknown): string
   return names.get(String(key)) ?? String(key);
 }
 
-/** One sentence for an event. `decisionDates` adds the date of a replaced decision. */
+const RENAMES: ReadonlySet<string> = new Set(["WorkItemRenamed", "TaskRenamed"]);
+
+/** Whether an event of `kind` sets a title. A timeline shows its title only if it set the current one. */
+export function isRename(kind: string): boolean {
+  return RENAMES.has(kind);
+}
+
+/**
+ * One sentence for an event. `decisionDates` adds the date of a replaced
+ * decision. With `text` false (the event is retracted, or a rename that does
+ * not count) the sentence leaves out everything the event's author wrote.
+ */
 export function describeEvent(
   event: Event,
   names: ReadonlyMap<string, string>,
   decisionDates: ReadonlyMap<string, number>,
+  text = true,
 ): string {
+  if (!text) {
+    return describeWithoutText(event, names);
+  }
   switch (event.kind) {
     case "MemberAdded":
       return `Added member: ${event.body.name}`;
@@ -58,11 +73,43 @@ export function describeEvent(
     case "DeviceAdded":
       return `${nameOf(names, event.body.member)} added a device`;
     case "DeviceRemoved":
-      return `Removed a device of ${nameOf(names, event.body.member)} from epoch ${event.body.fromEpoch}`;
+      return `Removed a device of ${nameOf(names, event.body.member)}, starting at key epoch ${event.body.fromEpoch}`;
     case "KeyRotated":
-      return `Rotated the project key to epoch ${event.body.epoch}`;
+      return `Rotated the project key (epoch ${event.body.epoch})`;
     default:
       // A kind from a newer version of Commons, stored but not projected.
+      return `Recorded a ${(event as { kind: string }).kind} event`;
+  }
+}
+
+function describeWithoutText(event: Event, names: ReadonlyMap<string, string>): string {
+  switch (event.kind) {
+    case "FactAdded":
+      return "Recorded a fact";
+    case "DecisionMade":
+      return "Recorded a decision";
+    case "WorkItemOpened":
+      return "Opened a work item";
+    case "TaskCreated":
+      return "Created a task";
+    case "HandedOff":
+      return "Handed off a task";
+    case "WorkItemRenamed":
+      return "Renamed a work item";
+    case "TaskRenamed":
+      return "Renamed a task";
+    case "TaskStatusChanged":
+    case "Claimed":
+    case "Released":
+    case "Retracted":
+    case "WorkItemClosed":
+    case "TemplateChosen":
+    case "DeviceAdded":
+    case "DeviceRemoved":
+    case "KeyRotated":
+      // These carry no text an author wrote.
+      return describeEvent(event, names, new Map());
+    default:
       return `Recorded a ${(event as { kind: string }).kind} event`;
   }
 }

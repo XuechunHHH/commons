@@ -154,7 +154,7 @@ describe("commons sync between two homes", () => {
     // The invite goes through the running `commons sync`, which lets Bo in.
     const invite = await cli(ana, ["invite", `--project=${project}`]);
     expect(invite.code, invite.stderr).toBe(0);
-    const link = /(https:\/\/commons-memory\.pages\.dev\/#join=\S+)/.exec(
+    const link = /(https:\/\/commons-memory\.pages\.dev\/app\/#join=\S+)/.exec(
       invite.stdout,
     )?.[1] as string;
     expect(link).toBeDefined();

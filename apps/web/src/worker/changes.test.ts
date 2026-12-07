@@ -94,4 +94,18 @@ describe("change lines", () => {
     );
     expect(lines).toEqual([]);
   });
+
+  it("show one line for two counted renames, with the current title", () => {
+    const lines = changeLines(
+      [
+        event("WorkItemRenamed", { workItem: WORK, title: "Billing v1.5" }, 1),
+        event("WorkItemRenamed", { workItem: WORK, title: "Billing v2" }, 2),
+      ],
+      graph([[WORK, "2".repeat(64)]]),
+      ME,
+      { from: AT, to: AT + 1 },
+      { includeTaskCreated: false },
+    );
+    expect(lines.map((line) => line.kind === "renamed" && line.item.title)).toEqual(["Billing v2"]);
+  });
 });

@@ -42,7 +42,7 @@ describe("an invite from the daemon", () => {
       projectKey: await generateProjectKey(),
       now,
     });
-    expect(invite.link.startsWith("https://commons-memory.pages.dev/#join=")).toBe(true);
+    expect(invite.link.startsWith("https://commons-memory.pages.dev/app/#join=")).toBe(true);
 
     // What the web app does with the link and the relay's bundle.
     const link = await parseInviteLink(invite.link);

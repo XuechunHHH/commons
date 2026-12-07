@@ -67,7 +67,7 @@ test("invite, join, sync both ways, keep working apart, and merge with the confl
   const linkField = ana.getByLabel("Invite link");
   await expect(linkField).toBeVisible();
   const link = await linkField.inputValue();
-  expect(link).toMatch(/#join=[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
+  expect(link).toMatch(/\/app\/#join=[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
   await scan(ana);
   await shoot(ana, "invite");
 

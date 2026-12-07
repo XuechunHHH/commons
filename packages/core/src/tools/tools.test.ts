@@ -76,6 +76,29 @@ describe("describeEvent", () => {
       say(
         makeEvent("DeviceRemoved", { member: "bob", device: `${"A".repeat(42)}E`, fromEpoch: 3 }),
       ),
-    ).toBe("Removed a device of Bob from epoch 3");
+    ).toBe("Removed a device of Bob, starting at key epoch 3");
+    // Only the fields the sentence reads.
+    expect(say({ kind: "DeviceAdded", body: { member: "bob" } } as never)).toBe(
+      "Bob added a device",
+    );
+    expect(say({ kind: "KeyRotated", body: { epoch: 4 } } as never)).toBe(
+      "Rotated the project key (epoch 4)",
+    );
+  });
+
+  it("leaves out what the author wrote when the text is not shown", () => {
+    const id = "a".repeat(64);
+    const hide = (event: Parameters<typeof describeEvent>[0]) =>
+      describeEvent(event, new Map(), new Map(), false);
+    expect(hide(makeEvent("WorkItemRenamed", { workItem: id, title: "Hijacked" }))).toBe(
+      "Renamed a work item",
+    );
+    expect(hide(makeEvent("TaskRenamed", { task: id, title: "Hijacked" }))).toBe("Renamed a task");
+    expect(
+      hide(makeEvent("FactAdded", { text: "secret", sources: [{ kind: "file", ref: "a.md" }] })),
+    ).toBe("Recorded a fact");
+    expect(hide(makeEvent("DecisionMade", { choice: "secret", reason: "r" }))).toBe(
+      "Recorded a decision",
+    );
   });
 });

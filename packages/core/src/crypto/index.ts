@@ -41,6 +41,7 @@ export {
   type CreateInviteInput,
   createInvite,
   DEFAULT_INVITE_TTL_MS,
+  INVITE_PATH,
   type InviteBundle,
   type InviteContents,
   type InviteLink,

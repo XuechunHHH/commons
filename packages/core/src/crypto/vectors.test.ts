@@ -61,7 +61,7 @@ const ENVELOPE_HASH = "r61SySKd_Awio7axu0CxpgWOIX0sTAPe7kpF-_zH0-A";
 const MANIFEST_HASH = "s0YlkAvt2gQAfYTGYFlx7wWcnEd8k_sZfa_9iFZ3TWI";
 const RECOVERY_KEY = "kYTTaebES5nIjtVciQTx1RyAOzGnLWgfjKXNXxMeCz8";
 const INVITE_LINK =
-  "https://commons.example/#join=tvz8nMa215NoEyVD2GJu0BZb6-fXwFzOwnlLMjbII-s.DQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0";
+  "https://commons.example/app/#join=tvz8nMa215NoEyVD2GJu0BZb6-fXwFzOwnlLMjbII-s.DQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0";
 const SEALED_KEY_PAYLOAD =
   '{"device":"iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w","epoch":8,"keyId":"ZDCcNTt8rmgxw1Qs-tb38J6h3ZJvFYiOjFd3NdmiIRQ","project":"tvz8nMa215NoEyVD2GJu0BZb6-fXwFzOwnlLMjbII-s","projectKey":"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ","v":1}';
 

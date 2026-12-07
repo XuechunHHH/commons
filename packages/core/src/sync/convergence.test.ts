@@ -4,18 +4,25 @@
 
 import fc from "fast-check";
 import { beforeAll, describe, expect, it } from "vitest";
+import { canonicalJson } from "../canonical.js";
 import { formatHlc } from "../clock.js";
+import { utf8 } from "../crypto/bytes.js";
 import {
   newMember,
   newProject,
   type TestMember,
   type TestProject,
 } from "../crypto/crypto.test-support.js";
-import type { SealedEnvelope } from "../crypto/envelope.js";
-import { type Event, parseEvent } from "../events.js";
+import { type SealedEnvelope, sealEnvelope } from "../crypto/envelope.js";
+import { type Event, eventId, parseEvent } from "../events.js";
 import { Projector } from "../projector.js";
 import { nodeMemoryStore } from "../test-support.js";
-import { EventIntake, sealForSync } from "./intake.js";
+import {
+  EventIntake,
+  type EventSink,
+  MAX_DEFERRED_RETRACTIONS_PER_AUTHOR,
+  sealForSync,
+} from "./intake.js";
 import { ManifestChain, membershipAuthorizer } from "./membership.js";
 import { MemorySyncStore } from "./store.js";
 
@@ -86,10 +93,38 @@ beforeAll(async () => {
   ];
 });
 
-async function peer(store: MemorySyncStore = new MemorySyncStore(), reuse?: Projector) {
+// Seals any event, even one `parseEvent` refuses, as a peer could send it.
+async function sealRaw(by: TestMember, value: Record<string, unknown>) {
+  const raw = { v: 1, project: project.project, author: by.memberId, ...value };
+  return sealEnvelope({
+    eventBytes: utf8(canonicalJson(raw as never)),
+    eventId: await eventId(raw as unknown as Event),
+    project: project.project,
+    epoch: 0,
+    author: by.memberId,
+    signer: by.keys.sign,
+    projectKey: project.keys.get(0) as Uint8Array,
+  });
+}
+
+interface PeerOptions {
+  store?: MemorySyncStore;
+  /** The graph to use, as after a restart. */
+  reuse?: Projector;
+  /** What this peer can open yet: the epoch key, and the other member's signature. */
+  gates?: { key: boolean; signer: boolean };
+  sink?: (projector: Projector) => EventSink;
+  onError?: (error: unknown) => void;
+}
+
+async function peer(input: MemorySyncStore | PeerOptions = {}, reuse?: Projector) {
+  const options: PeerOptions =
+    input instanceof MemorySyncStore ? { store: input, ...(reuse ? { reuse } : {}) } : input;
+  const store = options.store ?? new MemorySyncStore();
+  const gates = options.gates ?? { key: true, signer: true };
   const chain = await ManifestChain.fromChain(project.project, [project.genesis]);
   const projector =
-    reuse ??
+    options.reuse ??
     (await Projector.open(nodeMemoryStore(), {
       project: project.project,
       creator: admin.memberId,
@@ -97,11 +132,15 @@ async function peer(store: MemorySyncStore = new MemorySyncStore(), reuse?: Proj
   const intake = new EventIntake({
     project: project.project,
     creator: admin.memberId,
-    sink: projector,
+    sink: options.sink?.(projector) ?? projector,
     store,
-    projectKeyFor: (epoch) => project.keys.get(epoch),
-    authorize: membershipAuthorizer(project.registry, chain),
+    projectKeyFor: (epoch) => (gates.key ? project.keys.get(epoch) : undefined),
+    authorize: (author, device, epoch) =>
+      gates.signer || author !== other.memberId
+        ? membershipAuthorizer(project.registry, chain)(author, device, epoch)
+        : false,
     now: () => NOW,
+    ...(options.onError === undefined ? {} : { onError: options.onError }),
   });
   return { projector, store, intake };
 }
@@ -183,5 +222,143 @@ describe("sync convergence", () => {
     expect(await store.isRetracted(id)).toBe(true);
     expect((await store.get(id))?.keyRecord).toBeUndefined();
     expect(await after.projector.tasks()).toEqual([]);
+  });
+
+  // What `state` says of the events at `indexes`, from a peer that took every event in order.
+  async function inOrder(indexes: number[]) {
+    const first = await peer();
+    for (const item of sealed) {
+      await first.intake.receive([item]);
+    }
+    const records = (await state(first)).records;
+    return indexes.map((index) => records[(sealed[index] as SealedEnvelope).envelope.eventId]);
+  }
+
+  // sealed[2] is the other member's task; sealed[4] their right-kind and sealed[6] their wrong-kind retraction.
+  for (const gate of ["key", "signer"] as const) {
+    it(`decides retractions of a target held for a missing ${gate === "key" ? "epoch key" : "signer"} once it opens`, async () => {
+      const gates = { key: true, signer: true };
+      gates[gate] = false;
+      const p = await peer({ gates });
+      const order = [6, 2, 4];
+      for (const index of order) {
+        const [outcome] = await p.intake.receive([sealed[index] as SealedEnvelope]);
+        expect(outcome?.status).toBe("held");
+      }
+      gates[gate] = true;
+      await p.intake.retryHeld();
+      expect(await p.store.held()).toEqual([]);
+      const records = (await state(p)).records;
+      expect(
+        order.map((index) => records[(sealed[index] as SealedEnvelope).envelope.eventId]),
+      ).toEqual(await inOrder(order));
+      expect(records[(sealed[2] as SealedEnvelope).envelope.eventId]).toBe("retracted");
+    });
+  }
+
+  it("keeps the key record of an unknown-kind target whose retraction came first", async () => {
+    const target = await sealRaw(admin, {
+      kind: "SomethingNewer",
+      hlc: formatHlc({ ms: NOW, counter: 20, member: admin.memberId }),
+      body: { anything: true },
+    });
+    const id = target.envelope.eventId;
+    const retraction = await seal(
+      admin,
+      event(admin, "Retracted", { target: id, targetKind: "TaskCreated", reason: "r" }, 21),
+    );
+    const p = await peer();
+    await p.intake.receive([retraction]);
+    expect(await p.store.deferredRetractions(id)).toHaveLength(1);
+    const [outcome] = await p.intake.receive([target]);
+    expect(outcome?.status).toBe("applied");
+    expect((await p.store.get(id))?.keyRecord).toBeDefined();
+    expect(await p.store.deferredRetractions(id)).toEqual([]);
+  });
+
+  it("settles a waiting retraction on a target the graph already has", async () => {
+    const target = sealed[0] as SealedEnvelope;
+    const id = target.envelope.eventId;
+    // A graph restored with the task, and an empty store.
+    const restored = await peer();
+    await restored.intake.receive([target]);
+    const p = await peer({ reuse: restored.projector });
+    await p.intake.receive([sealed[7] as SealedEnvelope]);
+    const [outcome] = await p.intake.receive([target]);
+    expect(outcome?.status).toBe("duplicate");
+    expect((await p.store.get(id))?.keyRecord).toBeUndefined();
+    expect(await p.store.deferredRetractions(id)).toEqual([]);
+  });
+
+  it("drops the retractions waiting for a target that is refused", async () => {
+    const target = await sealRaw(admin, {
+      kind: "FactAdded",
+      hlc: formatHlc({ ms: NOW, counter: 22, member: admin.memberId }),
+      body: { text: "private", sources: [{ kind: "file", ref: "a.md" }] },
+    });
+    const id = target.envelope.eventId;
+    const p = await peer();
+    await p.intake.receive([
+      await seal(
+        admin,
+        event(admin, "Retracted", { target: id, targetKind: "FactAdded", reason: "r" }, 23),
+      ),
+    ]);
+    expect(await p.store.deferredRetractions(id)).toHaveLength(1);
+    const [outcome] = await p.intake.receive([target]);
+    expect(outcome).toMatchObject({ status: "refused", reason: "private facts are never synced" });
+    expect(await p.store.deferredRetractions(id)).toEqual([]);
+  });
+
+  it("keeps one entry per author and kind, and none past an author's cap", async () => {
+    const store = new MemorySyncStore();
+    const p = await peer({ store });
+    const missing = "f".repeat(64);
+    const retract = (counter: number) =>
+      seal(
+        admin,
+        event(
+          admin,
+          "Retracted",
+          { target: missing, targetKind: "TaskCreated", reason: "r" },
+          counter,
+        ),
+      );
+    await p.intake.receive([await retract(30), await retract(31)]);
+    expect(await store.deferredRetractions(missing)).toHaveLength(1);
+    const full = new MemorySyncStore();
+    Object.assign(full, {
+      deferredRetractionCount: async () => MAX_DEFERRED_RETRACTIONS_PER_AUTHOR,
+    });
+    const capped = await peer({ store: full });
+    await capped.intake.receive([await retract(32)]);
+    expect(await full.deferredRetractions(missing)).toEqual([]);
+  });
+
+  it("refuses one envelope that Commons fails on, and goes on with the others", async () => {
+    const errors: unknown[] = [];
+    let calls = 0;
+    const p = await peer({
+      onError: (error) => errors.push(error),
+      sink: (projector) => ({
+        apply: (input) => {
+          calls += 1;
+          if (calls === 1) {
+            throw new TypeError("a bug");
+          }
+          return projector.apply(input);
+        },
+      }),
+    });
+    const outcomes = await p.intake.receive([
+      sealed[0] as SealedEnvelope,
+      sealed[1] as SealedEnvelope,
+    ]);
+    expect(outcomes.map((outcome) => [outcome.status, outcome.reason])).toEqual([
+      ["refused", "Commons failed on it"],
+      ["applied", undefined],
+    ]);
+    expect(outcomes[0]?.eventId).toBe((sealed[0] as SealedEnvelope).envelope.eventId);
+    expect(errors).toHaveLength(1);
   });
 });
