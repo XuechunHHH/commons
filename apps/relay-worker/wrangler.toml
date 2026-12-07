@@ -43,6 +43,8 @@ MESSAGES_PER_MINUTE_PER_CONNECTION = "600"
 DAILY_CONNECTIONS = "10000"
 DAILY_MESSAGES = "600000"
 DAILY_ENVELOPES = "15000"
+# A project idle this long is deleted: 30 days.
+IDLE_EXPIRY_MS = "2592000000"
 
 # The relay logs nothing itself. Keep Workers Logs off so request metadata is
 # not stored either.
