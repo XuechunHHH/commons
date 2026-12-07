@@ -495,23 +495,16 @@ export class ProjectSync {
         winners.set(invite, winner);
       }
     }
-    const admitted: string[] = [];
-    const spent = new Set<string>();
-    for (const [invite, eventId] of winners) {
-      const joined = await this.#joinedDevice(eventId);
-      if (joined === null || joined.invite !== invite) {
-        continue;
-      }
-      // This device's own membership log must have accepted the member, as
-      // on the daemon, so every admin lets in the same devices.
-      if (this.membership.log.registry.memberOf(joined.device) !== joined.member) {
-        continue;
-      }
-      spent.add(invite);
-      if (!latest.devices.includes(joined.device)) {
-        admitted.push(joined.device);
-      }
+    const joined = new Map<string, JoinedMember | null>();
+    for (const eventId of winners.values()) {
+      joined.set(eventId, await this.#joinedDevice(eventId));
     }
+    const { admitted, spent } = chooseAdmissions({
+      winners,
+      joined,
+      listed: latest.devices,
+      memberOf: (device) => this.membership.log.registry.memberOf(device),
+    });
     if (spent.size === 0) {
       return;
     }
@@ -529,9 +522,7 @@ export class ProjectSync {
   }
 
   // The device a MemberAdded names, read back from the event the intake applied.
-  async #joinedDevice(
-    eventId: string,
-  ): Promise<{ device: string; member: string; invite: string } | null> {
+  async #joinedDevice(eventId: string): Promise<JoinedMember | null> {
     const rows = await this.#options.graph.run("MATCH (e:Event {id: $id}) RETURN e.json AS json", {
       id: eventId,
     });
@@ -553,6 +544,39 @@ export class ProjectSync {
       ? { device: sign, member, invite }
       : null;
   }
+}
+
+/** What a joiner's MemberAdded says: its device, its member, and the invite that signed it. */
+export type JoinedMember = { device: string; member: string; invite: string };
+
+/**
+ * Which devices an admin lets in, and which invites that spends. For each
+ * open invite's winning MemberAdded: it must name that invite, and this
+ * device's membership log must have accepted its member for the device, as
+ * on the daemon, so every admin lets in the same devices.
+ */
+export function chooseAdmissions(input: {
+  winners: ReadonlyMap<string, string>;
+  joined: ReadonlyMap<string, JoinedMember | null>;
+  listed: readonly string[];
+  memberOf: (device: string) => string | undefined;
+}): { admitted: string[]; spent: Set<string> } {
+  const admitted: string[] = [];
+  const spent = new Set<string>();
+  for (const [invite, eventId] of input.winners) {
+    const joined = input.joined.get(eventId) ?? null;
+    if (joined === null || joined.invite !== invite) {
+      continue;
+    }
+    if (input.memberOf(joined.device) !== joined.member) {
+      continue;
+    }
+    spent.add(invite);
+    if (!input.listed.includes(joined.device)) {
+      admitted.push(joined.device);
+    }
+  }
+  return { admitted, spent };
 }
 
 /** How long making an invite waits for the relay connection. */

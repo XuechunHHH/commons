@@ -227,4 +227,9 @@ export class SnapshotSyncStore implements SyncStore {
   appendManifest(manifest: unknown): Promise<void> {
     return this.#save((state) => ({ ...state, manifests: [...state.manifests, manifest] }));
   }
+
+  /** Appends several manifests in one write, so a failure leaves none of them. */
+  appendManifests(manifests: readonly unknown[]): Promise<void> {
+    return this.#save((state) => ({ ...state, manifests: [...state.manifests, ...manifests] }));
+  }
 }
