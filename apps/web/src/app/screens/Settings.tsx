@@ -70,11 +70,13 @@ function Invite({
   canInvite,
   synced,
   sample,
+  imported,
 }: {
   project: string;
   canInvite: boolean;
   synced: boolean;
   sample: boolean;
+  imported: boolean;
 }) {
   const client = useClient();
   const [link, setLink] = useState<{ link: string; expiresAt: number } | null>(null);
@@ -85,7 +87,9 @@ function Invite({
       <p className={styles.muted}>
         {sample
           ? "This is the sample project. It stays in this browser. Create a project to invite teammates."
-          : "This project was made before sync, so it stays on this device. New projects sync and can be shared."}
+          : imported
+            ? "This project came from a file, so it stays in this browser. Projects you create here sync and can be shared."
+            : "This project was made before sync, so it stays in this browser. New projects sync and can be shared."}
       </p>
     );
   }
@@ -119,7 +123,7 @@ function Invite({
       ) : (
         <Field
           label="Invite link"
-          hint={`Works once, until ${formatDateTime(link.expiresAt)}. Anyone who has it can join, so send it privately. Your teammate gets in the next time you open this project.`}
+          hint={`Works once, until ${formatDateTime(link.expiresAt)}. Anyone who has it can join, so send it privately. Your teammate gets in while this project is open here.`}
         >
           {(props) => (
             <span className={styles.inlineField}>
@@ -215,7 +219,7 @@ function SyncSettingsSection() {
           hint={
             settings.relayUrl === settings.defaultRelayUrl
               ? "The default relay. Everyone on a project uses the same one. This site can also reach a relay on this computer, at ws://127.0.0.1."
-              : `Your own relay. The default is ${settings.defaultRelayUrl}.`
+              : `A relay on this computer. Everyone on a project uses the same one. The default is ${settings.defaultRelayUrl}.`
           }
         >
           {(props) => (
@@ -290,6 +294,7 @@ export function Settings({ project }: { project: string }) {
             canInvite={header.data.canInvite}
             synced={synced}
             sample={header.data.sample}
+            imported={header.data.imported}
           />
         ) : null}
       </section>

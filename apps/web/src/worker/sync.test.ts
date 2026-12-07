@@ -253,6 +253,60 @@ describe("sync between two people's browsers", () => {
     );
     again.service.stop();
   }, 60_000);
+
+  it("moves an open project to a new relay at once", async () => {
+    const other = await startRelay({ port: 0 });
+    try {
+      const ana = await device();
+      const { id: project } = await ana.service.handle("createProject", {
+        name: "Moving",
+        goal: "",
+        template: "",
+      });
+      await ana.service.handle("setRelayUrl", { url: other.url });
+      await waitFor(async () => {
+        const sync = (await ana.service.handle("header", { project })).sync;
+        return sync?.state === "live" && sync.relayUrl === new URL(other.url).href;
+      }, "the project to be live on the new relay");
+      await decide(ana.service, project, "Written after the move");
+      expect(await decisions(ana.service, project)).toContain("Written after the move");
+    } finally {
+      await other.close();
+    }
+  }, 60_000);
+
+  it("lets a device that was never let in join with a fresh link", async () => {
+    const ana = await device();
+    const { id: project } = await ana.service.handle("createProject", {
+      name: "Second try",
+      goal: "",
+      template: "",
+    });
+    const first = await ana.service.handle("invite", { project, site: SITE });
+    // Ana's device closes before it lets Bo in, and stays closed.
+    ana.service.stop();
+    const bo = await device();
+    await bo.service.handle("join", { link: first.link });
+    await waitFor(
+      async () => (await bo.service.handle("header", { project })).sync?.state === "waiting",
+      "Bo to wait",
+    );
+    // Ana opens again and sends a new link; Bo's device uses it.
+    const again = await startTestService({
+      realTime: true,
+      stores: ana.stores,
+      registry: ana.registry,
+      secrets: ana.deps.secrets as InMemorySecretStore,
+      syncPlaces: ana.syncPlaces,
+    });
+    const second = await again.service.handle("invite", { project, site: SITE });
+    expect(await bo.service.handle("join", { link: second.link })).toEqual({ id: project });
+    await waitFor(
+      async () => (await bo.service.handle("header", { project })).sync?.state === "live",
+      "Bo to be let in",
+    );
+    again.service.stop();
+  }, 60_000);
 });
 
 describe("invite payloads", () => {

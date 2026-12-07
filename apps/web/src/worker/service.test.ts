@@ -4,6 +4,7 @@ import { NO_EMBEDDER } from "./embedder";
 import { MAX_OPEN_STORES } from "./limits";
 import { WriteError } from "./project";
 import { plainProjectFile } from "./projectFile";
+import type { RegistryData } from "./registry";
 import { emptyRegistry, memoryRegistry, RegistryCorruptError } from "./registry";
 import { SAMPLE_ID } from "./sample";
 import { DEFAULT_TEMPLATE, writeFailure } from "./service";
@@ -164,7 +165,7 @@ describe("a new project", () => {
     const { service } = await startTestService();
     const file = await service.handle("exportProject", { project: SAMPLE_ID });
     await expect(service.handle("importProject", { bytes: file.bytes })).rejects.toThrow(
-      "already on this device",
+      "already in this browser",
     );
   });
 
@@ -261,18 +262,28 @@ describe("a new project", () => {
       "ws://localhost:8791",
       "ws://user:pw@127.0.0.1:8791",
       "ws://127.0.0.1:8791/#x",
+      "ws://127.0.0.1:8791#",
     ]) {
       await expect(service.handle("setRelayUrl", { url })).rejects.toThrow(
-        "needs a build of the site",
+        "can connect only to its own relay",
       );
     }
+    // Stored as the URL parser writes it.
     expect((await service.handle("setRelayUrl", { url: "ws://127.0.0.1:8791" })).relayUrl).toBe(
-      "ws://127.0.0.1:8791",
+      "ws://127.0.0.1:8791/",
     );
     expect((await service.handle("setRelayUrl", { url: UNREACHABLE_RELAY })).relayUrl).toBe(
       UNREACHABLE_RELAY,
     );
     expect((await service.handle("setRelayUrl", { url: "" })).relayUrl).toBe(UNREACHABLE_RELAY);
+  });
+
+  it("uses the build's relay instead of a saved one its policy blocks", async () => {
+    const first = await startTestService();
+    const saved = await first.registry.load();
+    await first.registry.save({ ...(saved as RegistryData), relayUrl: "wss://relay.example" });
+    const { service } = await startTestService({ registry: first.registry });
+    expect((await service.handle("hello", {})).sync.relayUrl).toBe(UNREACHABLE_RELAY);
   });
 });
 
@@ -415,6 +426,31 @@ describe("the project list", () => {
     deps.openStore = open;
     const overview = await service.handle("overview", { now: NOW });
     expect(overview.projects.map((p) => p.name)).not.toContain("Orphan");
+  });
+
+  it("forgets a failed project's keys too", async () => {
+    // Records which secrets the project wrote, so the test can check each is gone.
+    class Watched extends InMemorySecretStore {
+      readonly written = new Set<string>();
+      override async put(name: string, value: Uint8Array): Promise<void> {
+        this.written.add(name);
+        await super.put(name, value);
+      }
+    }
+    const secrets = new Watched();
+    const { service, deps } = await startTestService({ secrets });
+    const before = new Set(secrets.written);
+    deps.openStore = async () => {
+      throw new Error("storage locked");
+    };
+    await expect(
+      service.handle("createProject", { name: "Orphan", goal: "", template: "" }),
+    ).rejects.toThrow();
+    const added = [...secrets.written].filter((name) => !before.has(name));
+    expect(added.length).toBeGreaterThan(0);
+    for (const name of added) {
+      expect(await secrets.get(name)).toBeUndefined();
+    }
   });
 
   it("refuses method names that aren't requests", async () => {

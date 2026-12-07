@@ -141,7 +141,8 @@ export class SyncHub {
   async redeem(
     link: string,
     storeNameOf: (project: string) => Promise<string>,
-    known: (project: string) => boolean,
+    /** `member`: on this device and let in; `waiting`: here but not let in yet; `new`: not here. */
+    standing: (project: string) => Promise<"member" | "waiting" | "new">,
   ): Promise<Joined> {
     let parsed: { project: string; secret: Uint8Array };
     try {
@@ -149,7 +150,8 @@ export class SyncHub {
     } catch {
       throw new InviteError("That isn't a Commons invite link.");
     }
-    if (known(parsed.project)) {
+    const before = await standing(parsed.project);
+    if (before === "member") {
       // Already a member here: nothing is fetched or stored, and the invite stays unspent.
       return { id: parsed.project, details: null };
     }
@@ -179,17 +181,26 @@ export class SyncHub {
     } catch {
       throw new InviteError("This invite can't be opened. Ask for a new link.");
     }
-    // Everything is checked; only now does anything get stored.
-    await this.#saveKey(parsed.project, contents.epoch, contents.projectKey);
-    await this.#deps.secrets.put(
-      inviteKeySecret(parsed.project),
-      new Uint8Array([...contents.inviteKeys.publicKey, ...contents.inviteKeys.secretKey]),
-    );
-    const store = await this.#store(await storeNameOf(parsed.project));
-    if ((await store.manifests()).length === 0) {
-      for (const manifest of payload.manifests) {
-        await store.appendManifest(manifest);
+    // Everything is checked; only now does anything get stored. A storage
+    // failure partway leaves nothing behind for a project new to this device.
+    const storeName = await storeNameOf(parsed.project);
+    try {
+      await this.#saveKey(parsed.project, contents.epoch, contents.projectKey);
+      await this.#deps.secrets.put(
+        inviteKeySecret(parsed.project),
+        new Uint8Array([...contents.inviteKeys.publicKey, ...contents.inviteKeys.secretKey]),
+      );
+      const store = await this.#store(storeName);
+      if ((await store.manifests()).length === 0) {
+        for (const manifest of payload.manifests) {
+          await store.appendManifest(manifest);
+        }
       }
+    } catch (error) {
+      if (before === "new") {
+        await this.forget(parsed.project, storeName).catch(() => undefined);
+      }
+      throw error;
     }
     return { id: parsed.project, details: payload.details };
   }
@@ -259,10 +270,10 @@ export class SyncHub {
         ) {
           this.#joinWritten.delete(record.id);
           void this.#finishJoin(record.id, sync).catch((error: unknown) => {
-            // The invite key is kept, so the next open tries again.
-            this.#joinWritten.add(record.id);
-            this.#deps.notify({ kind: "sync", project: record.id, status: sync.view() });
-            void error;
+            // The invite key is deleted only after the switch, so the next open tries again.
+            sync.noteError(
+              `This device couldn't switch to its own key: ${error instanceof Error ? error.message : String(error)}. Reload to try again.`,
+            );
           });
         }
       },
@@ -279,15 +290,14 @@ export class SyncHub {
     if (inviteKeys !== undefined) {
       // A joining device's first write is its own MemberAdded, signed by the
       // invite. After a reload it may already be written, and only waiting.
-      const rows = await store.store.run(
-        "MATCH (m:Member {key: $me}) WHERE m.name IS NOT NULL RETURN count(m) AS n",
-        { me: this.#deps.member },
-      );
-      if (Number(rows[0]?.n ?? 0) === 0) {
+      // It is written once per invite: a device that waited and got a new
+      // link writes a new one, naming the new invite.
+      const invite = await deviceIdOf(inviteKeys.publicKey);
+      if (!(await this.#wroteMemberAdded(store, invite))) {
         // Core counts an invite spend only when the event names the invite key that signed it.
         await store.write("MemberAdded", {
           ...(await this.ownMemberAdded(record.id, myName)),
-          invite: await deviceIdOf(inviteKeys.publicKey),
+          invite,
         });
       }
       this.#joinWritten.add(record.id);
@@ -295,11 +305,40 @@ export class SyncHub {
     return sync;
   }
 
+  // Whether this device's MemberAdded naming `invite` is in the graph.
+  async #wroteMemberAdded(store: ProjectStore, invite: string): Promise<boolean> {
+    const rows = await store.store.run(
+      "MATCH (e:Event {kind: 'MemberAdded'}) RETURN e.json AS json",
+      {},
+    );
+    return rows.some((row) => {
+      const body = (
+        JSON.parse(String(row.json)) as { body?: { member?: unknown; invite?: unknown } }
+      ).body;
+      return body?.member === this.#deps.member && body.invite === invite;
+    });
+  }
+
+  /**
+   * Whether this device is listed in the project's latest manifest: a full
+   * member, not one still joining or waiting to be let in.
+   */
+  async listed(project: string, storeName: string): Promise<boolean> {
+    const sync = this.#syncs.get(project);
+    if (sync !== undefined) {
+      return !sync.joiningOrWaiting;
+    }
+    const chain = await (await this.#store(storeName)).manifests();
+    const latest = chain[chain.length - 1] as { devices?: unknown } | undefined;
+    const devices = Array.isArray(latest?.devices) ? latest.devices : [];
+    return devices.includes(await deviceIdOf(this.#deps.device.sign.publicKey));
+  }
+
   // Once the invite-signed MemberAdded reached the relay: forget the invite
   // key, and connect with this device's own key.
   async #finishJoin(project: string, sync: ProjectSync): Promise<void> {
-    await this.#deps.secrets.delete(inviteKeySecret(project));
     await sync.finishJoin();
+    await this.#deps.secrets.delete(inviteKeySecret(project));
   }
 
   /** The announcement a new synced project's creator writes first. */
@@ -324,7 +363,12 @@ export class SyncHub {
     this.#syncs.delete(project);
   }
 
-  /** Stops every project's sync, so each reconnects to a new relay when it opens again. */
+  /** The projects whose sync is open. */
+  openProjects(): string[] {
+    return [...this.#syncs.keys()];
+  }
+
+  /** Stops every project's sync, when the service stops. */
   closeAll(): string[] {
     const projects = [...this.#syncs.keys()];
     for (const project of projects) {

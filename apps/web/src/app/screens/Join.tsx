@@ -5,7 +5,7 @@
 
 import { useEffect, useState } from "react";
 import { useClient, useNow } from "../api";
-import { forgetJoinLink, heldJoinLink } from "../joinLink";
+import { forgetJoinLink, heldJoinLink, onJoinLink } from "../joinLink";
 import { links, navigate } from "../router";
 import { Shell } from "../Shell";
 import { Button, ButtonLink, Note } from "../ui/ui";
@@ -16,16 +16,25 @@ export function Join() {
   const now = useNow();
   const client = useClient();
   const [link, setLink] = useState(heldJoinLink);
-  // A second invite link opened while this screen shows replaces the first.
-  useEffect(() => {
-    // After the router's own listener has taken the new secret out of the address.
-    const reread = () => setTimeout(() => setLink(heldJoinLink()), 0);
-    window.addEventListener("hashchange", reread);
-    return () => window.removeEventListener("hashchange", reread);
-  }, []);
+  const [changed, setChanged] = useState(false);
   const [state, setState] = useState<
     { state: "ready" } | { state: "joining" } | { state: "error"; message: string }
   >({ state: "ready" });
+  // A second invite link opened while this screen shows replaces the first,
+  // and the screen says so, since another page can change this tab's address.
+  useEffect(
+    () =>
+      onJoinLink((next) => {
+        setLink((current) => {
+          if (current !== null && current !== next) {
+            setChanged(true);
+          }
+          return next;
+        });
+        setState({ state: "ready" });
+      }),
+    [],
+  );
   const join = async () => {
     if (link === null) {
       return;
@@ -54,6 +63,11 @@ export function Join() {
                 Joining copies the project's memory to this browser and keeps it in sync, encrypted,
                 through the relay. Nobody signs up, and the relay can't read anything.
               </p>
+              {changed ? (
+                <Note title="This is a different invite link">
+                  The page was opened again with another link. Join only if you expected it.
+                </Note>
+              ) : null}
               {state.state === "error" ? (
                 <Note tone="error" title="This invite didn't work">
                   {state.message}

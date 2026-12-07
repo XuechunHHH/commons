@@ -33,7 +33,7 @@ export function syncText(
       : { on: true, text: "Sync on" };
   }
   if (sync === null) {
-    return { on: false, text: "This project lives only on this device" };
+    return { on: false, text: "This project stays in this browser" };
   }
   const waiting = count(sync.outbox, "change");
   switch (sync.state) {

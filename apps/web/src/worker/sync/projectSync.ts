@@ -161,9 +161,8 @@ export class ProjectSync {
   #lastError: string | null = null;
   #statusTimer: ReturnType<typeof setInterval> | undefined;
   #manifestWork: Promise<void> = Promise.resolve();
-  // When the outbox last emptied, and whether it has held anything since.
+  // When this device was last live with nothing waiting to send.
   #syncedAt: number | null = null;
-  #sending = false;
 
   private constructor(
     options: ProjectSyncOptions,
@@ -252,6 +251,11 @@ export class ProjectSync {
     return this.membership.chain.latest.admins.includes(this.#deviceId);
   }
 
+  /** Whether this device is still joining, or waiting for an admin to let it in. */
+  get joiningOrWaiting(): boolean {
+    return this.#joining || this.waiting;
+  }
+
   /** Whether this device is waiting for an admin to let it in. */
   get waiting(): boolean {
     return !this.#joining && !this.membership.chain.latest.devices.includes(this.#deviceId);
@@ -260,11 +264,9 @@ export class ProjectSync {
   /** The connection as the screens show it. */
   view(): ProjectSyncView {
     const status = this.#client.status;
-    // ponytail: the status poll reads this every second, so the time is within a second.
-    if (status.outbox > 0) {
-      this.#sending = true;
-    } else if (this.#sending && status.state === "live") {
-      this.#sending = false;
+    // Synced means live with nothing waiting to send, as on the daemon. The
+    // status poll reads this every second, so the time is within a second.
+    if (status.state === "live" && status.outbox === 0 && !this.#paused && !this.#joining) {
       this.#syncedAt = (this.#options.now ?? Date.now)();
     }
     const state = this.#paused
@@ -365,10 +367,19 @@ export class ProjectSync {
     if (!this.#joining) {
       return;
     }
+    // The new client exists before the old one stops, so a failure here
+    // leaves this device joining with the invite key, ready to try again.
+    const client = this.#newClient(this.#options.device.sign);
     this.#client.stop();
+    this.#client = client;
     this.#joining = false;
-    this.#client = this.#newClient(this.#options.device.sign);
     await this.start();
+  }
+
+  /** Shows a problem in the status, for a step the hub runs. */
+  noteError(message: string): void {
+    this.#lastError = message;
+    this.#options.onStatus();
   }
 
   // Waits until the connection is live, or throws after INVITE_WAIT_MS.
@@ -487,12 +498,18 @@ export class ProjectSync {
     const admitted: string[] = [];
     const spent = new Set<string>();
     for (const [invite, eventId] of winners) {
-      const device = await this.#joinedDevice(eventId);
-      if (device !== null) {
-        spent.add(invite);
-        if (!latest.devices.includes(device)) {
-          admitted.push(device);
-        }
+      const joined = await this.#joinedDevice(eventId);
+      if (joined === null || joined.invite !== invite) {
+        continue;
+      }
+      // This device's own membership log must have accepted the member, as
+      // on the daemon, so every admin lets in the same devices.
+      if (this.membership.log.registry.memberOf(joined.device) !== joined.member) {
+        continue;
+      }
+      spent.add(invite);
+      if (!latest.devices.includes(joined.device)) {
+        admitted.push(joined.device);
       }
     }
     if (spent.size === 0) {
@@ -512,7 +529,9 @@ export class ProjectSync {
   }
 
   // The device a MemberAdded names, read back from the event the intake applied.
-  async #joinedDevice(eventId: string): Promise<string | null> {
+  async #joinedDevice(
+    eventId: string,
+  ): Promise<{ device: string; member: string; invite: string } | null> {
     const rows = await this.#options.graph.run("MATCH (e:Event {id: $id}) RETURN e.json AS json", {
       id: eventId,
     });
@@ -520,9 +539,19 @@ export class ProjectSync {
     if (typeof json !== "string") {
       return null;
     }
-    const event = JSON.parse(json) as { kind?: unknown; body?: { device?: { sign?: unknown } } };
+    const event = JSON.parse(json) as {
+      kind?: unknown;
+      body?: { member?: unknown; invite?: unknown; device?: { sign?: unknown } };
+    };
     const sign = event.body?.device?.sign;
-    return event.kind === "MemberAdded" && typeof sign === "string" ? sign : null;
+    const member = event.body?.member;
+    const invite = event.body?.invite;
+    return event.kind === "MemberAdded" &&
+      typeof sign === "string" &&
+      typeof member === "string" &&
+      typeof invite === "string"
+      ? { device: sign, member, invite }
+      : null;
   }
 }
 

@@ -261,7 +261,7 @@ export type ProjectSyncView = {
   state: "live" | "connecting" | "offline" | "paused" | "joining" | "waiting" | "stopped";
   /** Changes written here that the relay hasn't acknowledged yet. */
   outbox: number;
-  /** When the relay last acknowledged everything this device wrote, in ms since the epoch. */
+  /** When this device was last live with nothing waiting to send, in ms since the epoch. */
   syncedAt: number | null;
   relayUrl: string;
   /** The last problem the relay or a check reported. Never holds event content. */
