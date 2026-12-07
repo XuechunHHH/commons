@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { expect, type Page } from "@playwright/test";
 
 /** The sample project's id. */
-export const SAMPLE = "sample-billing-rewrite";
+export { SAMPLE_ID as SAMPLE } from "../src/shared/sample";
 
 /** Whether the embedding model is on the site, so search runs by meaning. */
 export const HAS_MODEL = existsSync(

@@ -5,9 +5,9 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
+import { SAMPLE_ID } from "../../shared/sample";
 import { failingClient, loadingClient, renderWith, serviceClient } from "../../test/render";
 import { emptyRegistry, memoryRegistry } from "../../worker/registry";
-import { SAMPLE_ID } from "../../worker/sample";
 import { startTestService } from "../../worker/test-support";
 import { digestOf, EMPTY_SESSION, EXAMPLE_SCRIPT, reduceSession } from "../agent/session";
 import { Agent } from "./Agent";

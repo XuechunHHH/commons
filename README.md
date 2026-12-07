@@ -22,6 +22,32 @@ Commons gives a project one shared memory that every agent and every teammate re
 - **Why this mode:** a project's memory is one Relate store: a `.rl` file in Node.js, and Relate's own layout in OPFS in the browser, through its WebAssembly build. Export downloads a portable `.commons` file of the project's encrypted events, which any Commons device can import, in Node.js or the browser. The daemon can also export the `.rl` file itself.
 - **What the graph models:** members, facts, decisions, work items, tasks, claims, handoffs, and their sources.
 
+## For judges
+
+Everything below runs at https://commons-memory.pages.dev with nothing to install, except where a command is shown, which runs from a clone with Node.js 22.12 or later after `npm ci --registry=https://registry.npmjs.org/`.
+
+**Relate and connected context.** Click "Try the sample" on the website. On the sample's brief, ask "Why did we switch to Stripe invoices?". Vector search over facts and decisions finds the decision, and one Cypher traversal follows `SUPERSEDES` back through the decisions it replaced and `BASED_ON` to the facts and their sources, all inside the page through Relate's WebAssembly build. Then open the Time tab and drag the slider to Dec 3 to see what the team knew before the switch. The same chain is in the committed store, through Relate's Node.js build:
+
+```sh
+node --input-type=module -e 'import { Database } from "@relate/relate"; const db = Database.open("data/billing-rewrite.rl", { readOnly: true }); console.table(db.connect().query("MATCH (new:Decision)-[:SUPERSEDES]->(old:Decision) RETURN new.choice AS decision, old.choice AS replaces").rows)'
+```
+
+**Functionality and completeness.** Click "Start a project", name it, and record a decision. In its Settings, under Members and invites, make an invite link and open it in a private window, keeping the first window open on the project, because that window lets the teammate in. Change something on each side and watch it arrive. Check "Pause sync on this device", change both sides, and uncheck it: both histories merge, and a conflict made while paused is flagged. In Settings, under Export and import, "Export this project" downloads it, and "Import a project file" opens it in another browser.
+
+**Usefulness.** The sample is two weeks of a team and its Claude and Codex agents in one memory: work items with their requirements, tasks with claims and handoffs, and a decision that replaced another, with the reason. Open its Work tab, then its Decisions tab. On the Agent tab, "Play a recorded example" shows an agent's plan, tool calls, and memory actions, and the built-in assistant does the same live with your own key (see "Setup and run").
+
+**Documentation and reproducibility.** "Setup and run" and "Terminal agents" below give every command, and "Limits" lists what doesn't work yet. To run the whole product locally and its tests:
+
+```sh
+npm ci --registry=https://registry.npmjs.org/
+npm run check                       # types, lint, and every unit and integration test
+npm run assets -w apps/web          # the embedding model, once
+npm run dev -w apps/web             # the site on http://127.0.0.1:5173, the app at /app/
+npx vitest run packages/core/src/projector.property.test.ts   # merging gives one graph, in every order
+```
+
+**Creativity.** One memory for people and for agents from any vendor, which works offline, rewinds to any hour, and keeps its database and search in the page, so no server reads the project. Agents in a terminal join the same project as another device of the same member (`node apps/daemon/dist/cli.js connect`, under "Terminal agents"), and `commons run` shows their plan, tool calls, and memory actions live in the terminal.
+
 ## Setup and run
 
 - **Try it in the browser:** open the website, once it launches. No install and no sign-up.

@@ -6,7 +6,7 @@
 
 import { afterEach, describe, expect, it } from "vitest";
 import { ANTHROPIC_BROWSER_HEADER } from "../../shared/assistant";
-import { SAMPLE_ID } from "../sample";
+import { SAMPLE_ID } from "../../shared/sample";
 import { startTestService } from "../test-support";
 import {
   closeProviders,

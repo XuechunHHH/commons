@@ -7,13 +7,7 @@
 // The browser's own history of visited pages may still list the first
 // address until it is cleared, so an invite works once and expires.
 
-/** The fragment an invite link's route has once its secret is taken out. */
-export const JOIN_HASH = "#join";
-
-/** Whether a fragment is an invite link's route, with or without its secret. */
-export function isJoinHash(hash: string): boolean {
-  return hash === JOIN_HASH || hash.startsWith(`${JOIN_HASH}=`);
-}
+import { JOIN_HASH } from "../shared/routes";
 
 let held: string | null = null;
 const listeners = new Set<(link: string) => void>();

@@ -18,6 +18,9 @@
 }
 
 .wordmark {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
   font-family: var(--font-display);
   font-size: var(--t-xl);
   color: var(--ink);
@@ -166,16 +169,18 @@
   border: 0;
 }
 
-/* Until there is a video, the slot is only as tall as its text. */
+/* Until there is a video, the slot is a centered card only as tall as its text. */
 .placeholder {
   display: flex;
+  justify-content: center;
   aspect-ratio: auto;
   background: linear-gradient(160deg, var(--surface), var(--sunk));
 }
 
 .placeholderInner {
-  max-width: 560px;
-  padding: var(--s-6);
+  width: 100%;
+  max-width: 620px;
+  padding: var(--s-7) var(--s-6);
 }
 
 .placeholderTitle {
@@ -256,8 +261,9 @@
 
 .criterionText {
   margin: 0;
-  color: var(--ink-2);
-  font-size: var(--t-sm);
+  color: var(--ink);
+  font-size: var(--t-md);
+  line-height: var(--leading);
 }
 
 .criterionLink {
@@ -320,9 +326,5 @@
 
   .placeholderInner {
     padding: var(--s-4);
-  }
-
-  .navLink {
-    display: none;
   }
 }

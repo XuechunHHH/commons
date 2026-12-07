@@ -9,7 +9,7 @@
 
 import { describe, expect, it } from "vitest";
 import { ASSISTANT_PROVIDERS, type AssistantProvider } from "../../shared/assistant";
-import { SAMPLE_ID } from "../sample";
+import { SAMPLE_ID } from "../../shared/sample";
 import { startTestService } from "../test-support";
 import { untilStopped, updatesOf } from "./service/test-support";
 import { TEST_SESSION } from "./test-support";

@@ -2,21 +2,23 @@
 // video, "Try Commons", how it works, and where each judging criterion is
 // shown. It is a plain page: it starts no worker and opens no store.
 
-import { NEW_PROJECT_HASH } from "../app/router";
-import {
-  APP_PATH,
-  HEADLINE,
-  LICENSES_URL,
-  PITCH,
-  README_URL,
-  REPO_URL,
-  sampleUrl,
-  TRY_URL,
-  VIDEO_EMBED_URL,
-} from "./config";
+import { links, type ProjectTab } from "../app/router";
+import { Mark } from "../app/ui/Mark";
+import { APP_PATH, NEW_PROJECT_HASH } from "../shared/routes";
+import { SAMPLE_ID } from "../shared/sample";
+import { LICENSES_PATH } from "../shared/site";
+import { HEADLINE, PITCH, README_URL, REPO_URL, VIDEO_EMBED_URL } from "./config";
 import styles from "./landing.module.css";
 
-/** "Start alone": the app, with the new-project dialog open. */
+/** A screen of the sample project in the app, through the app's own links. */
+export function sampleUrl(tab: ProjectTab = "brief"): string {
+  return `${APP_PATH}${links.tab(SAMPLE_ID, tab)}`;
+}
+
+/** "Try the sample": the app, opened on the sample project's brief. */
+export const TRY_URL = sampleUrl();
+
+/** "Start a project": the app, with the new-project dialog open. */
 export const START_URL = `${APP_PATH}${NEW_PROJECT_HASH}`;
 
 /** The scenes of the video, from HLD section 20 "Video", shown until it is recorded. */
@@ -64,7 +66,7 @@ const CRITERIA: {
     name: "Functionality and completeness",
     points: 25,
     where:
-      "Start a project of your own, make an invite link in its Settings, and open it in a private window. Pause sync, change both sides, and resume. Export the project and import it elsewhere. The sample stays in this browser, so try sync on your own project.",
+      "Start a project of your own, make an invite link in its Settings, and open the link in a private window while the first window stays open on the project: the first window lets the teammate in. Pause sync, change both sides, and resume. Export the project and import it elsewhere. The sample stays in this browser, so try sync on your own project.",
     link: { href: START_URL, label: "Start a project" },
   },
   {
@@ -113,7 +115,7 @@ function Video() {
   return (
     <div className={`${styles.frame} ${styles.placeholder}`}>
       <div className={styles.placeholderInner}>
-        <p className={styles.placeholderTitle}>The video is coming soon. Here is what it shows:</p>
+        <p className={styles.placeholderTitle}>The two-minute video is coming soon. It shows:</p>
         <ol className={styles.scenes}>
           {VIDEO_SCENES.map((scene) => (
             <li key={scene}>{scene}</li>
@@ -134,6 +136,7 @@ export function Landing() {
     <div className={styles.page}>
       <header className={styles.top}>
         <a className={styles.wordmark} href="/">
+          <Mark />
           Commons
         </a>
         <nav className={styles.nav} aria-label="Site">
@@ -161,7 +164,7 @@ export function Landing() {
               Try the sample
             </a>
             <a className={styles.quiet} href={START_URL}>
-              Start alone
+              Start a project
             </a>
             {VIDEO_EMBED_URL === null ? null : (
               <a className={styles.quiet} href="#video">
@@ -170,14 +173,15 @@ export function Landing() {
             )}
           </div>
           <p className={styles.actionsNote}>
-            Start alone opens a new, empty project: invite a teammate, or connect your own agents to
-            it.
+            Start a project opens a new, empty one in this browser. Ask the built-in assistant to
+            work in it with your own Anthropic or OpenAI key, or invite a teammate. Claude Code and
+            Codex connect from a clone of the repo.
           </p>
         </section>
 
         <section id="video" className={styles.section} aria-labelledby="video-title">
           <h2 id="video-title" className={styles.heading}>
-            Commons in two minutes
+            {VIDEO_EMBED_URL === null ? "What the video shows" : "Commons in two minutes"}
           </h2>
           <Video />
         </section>
@@ -227,7 +231,7 @@ export function Landing() {
         </p>
         <nav className={styles.footerLinks} aria-label="More">
           <a href={REPO_URL}>Source on GitHub</a>
-          <a href={LICENSES_URL}>Third-party licenses</a>
+          <a href={LICENSES_PATH}>Third-party licenses</a>
           <a href={APP_PATH}>The app</a>
         </nav>
       </footer>

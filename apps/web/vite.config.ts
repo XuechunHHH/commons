@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import { defaultClientConditions, defineConfig, type Plugin } from "vite";
@@ -109,9 +110,13 @@ function contentSecurityPolicy(): Plugin {
         tag: "meta",
         attrs: {
           "http-equiv": "Content-Security-Policy",
-          content: LANDING_PATHS.includes(context.path)
-            ? LANDING_CONTENT_SECURITY_POLICY
-            : CONTENT_SECURITY_POLICY,
+          // The 404 page runs no more code than the landing page, so its meta tag
+          // narrows the site-wide header to the landing policy: the browser
+          // enforces both.
+          content:
+            LANDING_PATHS.includes(context.path) || context.path === NOT_FOUND_PATH
+              ? LANDING_CONTENT_SECURITY_POLICY
+              : CONTENT_SECURITY_POLICY,
         },
         injectTo: "head-prepend",
       },
@@ -137,10 +142,29 @@ function contentSecurityPolicy(): Plugin {
 }
 
 /** The built file behind a path: a folder's path means its index.html. */
-function builtFile(path: string): string {
-  const relative = decodeURIComponent(path).replace(/^\/+/, "");
-  const file = relative === "" || relative.endsWith("/") ? `${relative}index.html` : relative;
-  return fileURLToPath(new URL(`./dist/${file}`, import.meta.url));
+/** The built site's folder. */
+const DIST = fileURLToPath(new URL("./dist/", import.meta.url));
+
+/** The 404 page's path in the built site. */
+export const NOT_FOUND_PATH = "/404.html";
+
+/**
+ * The built file behind a path, or null when the path can't name one: it
+ * doesn't decode, or it resolves outside dist/. A folder's path means its
+ * index.html.
+ */
+function builtFile(path: string): string | null {
+  let relative: string;
+  try {
+    relative = decodeURIComponent(path).replace(/^\/+/, "");
+  } catch {
+    return null;
+  }
+  const file = resolve(
+    DIST,
+    relative === "" || relative.endsWith("/") ? `${relative}index.html` : relative,
+  );
+  return file.startsWith(DIST) ? file : null;
 }
 
 /** The preview server sends each path's headers, as the static host does. */
@@ -162,10 +186,11 @@ function previewHeaders(): Plugin {
         }
         // Like Cloudflare Pages, a path the site doesn't have gets 404.html
         // with status 404, under the site-wide headers.
-        if (!existsSync(builtFile(path))) {
+        const file = builtFile(path);
+        if (file === null || !existsSync(file)) {
           response.statusCode = 404;
           response.setHeader("Content-Type", "text/html; charset=utf-8");
-          response.end(readFileSync(builtFile("/404.html")));
+          response.end(readFileSync(resolve(DIST, NOT_FOUND_PATH.slice(1))));
           return;
         }
         next();
@@ -189,7 +214,7 @@ export default defineConfig({
   worker: {
     format: "es",
     plugins: () => [license.collect()],
-    rollupOptions: { output: { entryFileNames: "assets/worker-[hash].js" } },
+    rolldownOptions: { output: { entryFileNames: "assets/worker-[hash].js" } },
   },
   optimizeDeps: { exclude: ["@relate/relate-wasm", "onnxruntime-web"] },
   // Three pages: the landing page at `/`, the app at `/app/` (LLD-09), and the 404 page.
@@ -197,17 +222,28 @@ export default defineConfig({
   build: {
     target: "es2022",
     sourcemap: true,
-    rollupOptions: {
+    // Every browser the es2022 target covers supports modulepreload, so no
+    // polyfill: it would otherwise be the landing entry's first import, ahead
+    // of the redirect.
+    modulePreload: { polyfill: false },
+    rolldownOptions: {
       input: {
         landing: fileURLToPath(new URL("./index.html", import.meta.url)),
         app: fileURLToPath(new URL("./app/index.html", import.meta.url)),
         notFound: fileURLToPath(new URL("./404.html", import.meta.url)),
       },
       output: {
-        // Stable, readable names: React gets its own chunk, shared by every page.
-        manualChunks: (id) =>
-          /node_modules\/(react|react-dom|scheduler)\//.test(id) ? "react" : undefined,
-        chunkFileNames: "assets/[name]-[hash].js",
+        codeSplitting: {
+          groups: [
+            // React gets its own chunk, shared by every page.
+            { name: "react", test: /node_modules\/(react|react-dom|scheduler)\// },
+            // The landing page's redirect, and the route constants it reads, each in a
+            // chunk that imports nothing (or only the other), so the landing entry's
+            // first import runs the redirect before any other code (redirectFirst.ts).
+            { name: "routes", test: /src\/shared\/routes\.ts$/ },
+            { name: "redirect", test: /src\/landing\/redirect(First)?\.ts$/ },
+          ],
+        },
       },
     },
   },
