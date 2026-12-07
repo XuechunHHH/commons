@@ -234,7 +234,7 @@ test("the recorded agent session runs to its share digest, with a permission car
 test("the page reaches only this computer, and the worker's own policy adds the relay", async ({
   page,
 }) => {
-  const response = await page.goto("/");
+  const response = await page.goto("/app/");
   const policy = response?.headers()["content-security-policy"] ?? "";
   expect(policy).toContain("frame-ancestors 'none'");
   expect(policy).toContain("connect-src 'self' ws://127.0.0.1:*;");

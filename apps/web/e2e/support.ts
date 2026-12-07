@@ -18,7 +18,7 @@ export const HAS_MODEL = existsSync(
 
 /** Opens a screen and waits until the worker has answered. */
 export async function open(page: Page, hash: string): Promise<void> {
-  await page.goto(`/${hash}`);
+  await page.goto(`/app/${hash}`);
   await expect(page.getByRole("link", { name: "Commons" })).toBeVisible();
   await expect(page.locator("h1")).toBeVisible();
   await expect(page.locator("[data-loading]")).toHaveCount(0);

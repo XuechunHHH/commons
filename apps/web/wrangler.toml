@@ -1,0 +1,10 @@
+# The website on Cloudflare Pages (LLD-09): the landing page at `/` and the
+# app at `/app/`, both static, from `npm run build -w apps/web`. See
+# DEPLOY.md. No account ID is committed: set CLOUDFLARE_ACCOUNT_ID at deploy
+# time. The build writes `dist/_headers`, which gives every page its Content
+# Security Policy, and gives the worker's script and the landing page their
+# own, after detaching the site-wide one with `! Content-Security-Policy`.
+
+name = "commons-memory"
+pages_build_output_dir = "dist"
+compatibility_date = "2026-11-01"
