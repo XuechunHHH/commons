@@ -25,6 +25,7 @@ import {
 } from "@commons/core/sync";
 import { type RunningRelay, startRelay } from "@commons/relay";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { statusLines } from "../commands.js";
 import type { EventWriter } from "../event-writer.js";
 import type { CommonsHome } from "../home.js";
 import { readJsonFile } from "../home.js";
@@ -437,6 +438,38 @@ describe("two daemons through a local relay", () => {
       "bo to be let in after the expiry",
     );
     await later.stop();
+    await ana.host.close();
+  }, 60_000);
+
+  it("opens with sync off when rebuilding membership fails on a stored event, and refuses writes", async () => {
+    const ana = await adminHost();
+    await ana.sync.stop();
+    // A graph that throws on every event, with event text in its message.
+    const { projector } = ana.host.project;
+    const broken = Object.create(projector) as typeof projector;
+    broken.apply = async () => {
+      throw new TypeError("could not read: SECRET TEXT");
+    };
+    const sync = await ProjectSync.open({
+      home: ana.home,
+      settings: ana.host.memory.settings,
+      identity: ana.identity,
+      projector: broken,
+      store: ana.host.project.store,
+    });
+    const failed = sync.status().failed ?? "";
+    expect(failed).toMatch(
+      /^Commons could not rebuild this project's members from stored event [0-9a-f]{64} \(TypeError\)\.$/,
+    );
+    await sync.start();
+    expect(sync.client.status.state).not.toBe("live");
+    await expect(sync.write({} as never)).rejects.toThrow("sync is off for this project");
+    await expect(sync.invite(SITE)).rejects.toThrow("Sync is off for this project");
+    await expect(sync.share()).rejects.toThrow("Sync is off for this project");
+    const lines = statusLines(ana.host.memory.settings, { status: sync.status(), running: true });
+    expect(lines.join("\n")).toContain("Sync: off. Commons could not rebuild");
+    expect(lines.join("\n")).not.toContain("SECRET");
+    await sync.stop();
     await ana.host.close();
   }, 60_000);
 

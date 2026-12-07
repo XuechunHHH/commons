@@ -32,12 +32,14 @@ export {
 export {
   EventIntake,
   type EventSink,
+  failReplay,
   type Incoming,
   type IntakeOptions,
   type IntakeOutcome,
   type IntakeStatus,
   isSyncable,
   NotSyncableError,
+  ReplayError,
   type SealForSyncInput,
   sealForSync,
 } from "./intake.js";

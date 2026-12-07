@@ -1189,6 +1189,12 @@ export function statusLines(
     );
     return lines;
   }
+  if (status?.failed !== undefined) {
+    lines.push(
+      `  Sync: off. ${terminalSafe(status.failed)} The project opens to read; writes are refused until an updated Commons opens it.`,
+    );
+    return lines;
+  }
   if (!running) {
     lines.push(
       `  Sync: not running. No Commons process holds this project; start one with commons sync --project=${settings.id}`,
