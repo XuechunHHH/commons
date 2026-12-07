@@ -133,11 +133,11 @@ function checkRelayUrl(value: string): string {
 
 // The first line of stdin: `commons connect -` reads the invite link there,
 // so the link stays out of the process list and the shell history.
-async function readLine(stdin: Readable): Promise<string> {
+async function readLine(stdin: Readable, options: { blank?: boolean } = {}): Promise<string> {
   const lines = createInterface({ input: stdin });
   try {
     for await (const line of lines) {
-      if (line.trim() !== "") {
+      if (options.blank === true || line.trim() !== "") {
         return line.trim();
       }
     }
@@ -835,6 +835,23 @@ export function inviteSite(flag: string | undefined, env: NodeJS.ProcessEnv = pr
   return site;
 }
 
+/**
+ * Asks the person at the terminal to confirm a removal, which cannot be
+ * undone. Only "yes" (any case) confirms; Enter alone does not. Outside a
+ * terminal there is no one to ask, so it is a usage error: the caller must
+ * pass --yes. This guards against accidents, not against a program that
+ * passes --yes or uses the control socket.
+ */
+export async function confirmRemoval(io: Io, member: string, project: string): Promise<boolean> {
+  if (!isTerminal(io.stdin)) {
+    throw new UsageError("remove cannot be undone: pass --yes to confirm it.");
+  }
+  io.stderr.write(
+    `Remove ${terminalSafe(member)} from "${terminalSafe(project)}"? Their devices leave the project for good. Type yes to confirm: `,
+  );
+  return (await readLine(io.stdin, { blank: true })).toLowerCase() === "yes";
+}
+
 // Whether a stream is a terminal a person types into.
 function isTerminal(stream: Readable): boolean {
   return (stream as { isTTY?: boolean }).isTTY === true;
@@ -1041,23 +1058,15 @@ export async function removeCommand(
   const identity = await requireIdentity(home);
   const settings = await resolveSyncedProject(home, options.project);
   const out = (text: string) => io.stdout.write(`${text}\n`);
-  // Removal cannot be undone, so a person confirms it. Anything else, such
-  // as an agent running the command, must say --yes.
-  if (options.yes !== true) {
-    if (!isTerminal(io.stdin)) {
-      throw new UsageError("remove cannot be undone: pass --yes to confirm it.");
-    }
-    io.stderr.write(
-      `Remove ${terminalSafe(options.member)} from "${terminalSafe(settings.name)}"? Their devices leave the project for good. Type yes to confirm: `,
-    );
-    if ((await readLine(io.stdin)).toLowerCase() !== "yes") {
-      out("Nothing was removed.");
-      return 1;
-    }
+  if (options.yes !== true && !(await confirmRemoval(io, options.member, settings.name))) {
+    out("Nothing was removed.");
+    return 1;
   }
   const report = (result: RemoveResult) => {
     out(
-      `Removed ${terminalSafe(result.name)} (member ${terminalSafe(result.member)}, ${plural(result.removed, "device")}) from "${terminalSafe(settings.name)}". The key rotated to epoch ${result.epoch}, so they cannot read what is written from now on. What they already had stays with them.`,
+      result.rotated
+        ? `Removed ${terminalSafe(result.name)} (member ${terminalSafe(result.member)}, ${plural(result.removed, "device")}) from "${terminalSafe(settings.name)}". The key rotated to epoch ${result.epoch}, so they cannot read what is written from now on. What they already had stays with them.`
+        : `Recorded the removal of ${terminalSafe(result.name)}'s ${plural(result.removed, "device")}, which an earlier remove did not finish. Their devices were already out of the project; nothing rotated, and the key stays at epoch ${result.epoch}.`,
     );
     if (result.droppedInvites > 0) {
       out(

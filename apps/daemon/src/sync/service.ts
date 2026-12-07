@@ -28,7 +28,6 @@ import {
   createNextManifest,
   deviceIdOf,
   type Event,
-  type EventOf,
   eventId,
   GRAPH_LABELS,
   type GraphStore,
@@ -448,9 +447,7 @@ export class ProjectSync {
     }
     await this.#client.start();
     await this.ensureMemberAdded();
-    if (this.store.tornLineDropped) {
-      this.#background(this.#resealLost());
-    }
+    this.#background(this.#resealLost());
     this.#timer = setInterval(() => this.#background(this.#writeStatus()), STATUS_INTERVAL_MS);
     this.#timer.unref();
     // A member whose MemberAdded arrived before a restart is let in now.
@@ -492,47 +489,27 @@ export class ProjectSync {
   }
 
   /**
-   * After a crash tore the envelope log, seals again what this device wrote
-   * that the graph holds and the store lost, so teammates still get it. A
-   * private fact, its retraction, and an agent write not shared yet stay here.
+   * After a crash tore the last line of the envelope log, seals that one
+   * event again if this device wrote it, so teammates still get it. Only
+   * that event: it was the envelope being written, so it had been shared;
+   * nothing else in the graph is assumed to be. A private fact never has an
+   * envelope, so it is never the torn one. While joining, that can be the
+   * invite-signed MemberAdded, which `#publish` still allows.
    */
   async #resealLost(): Promise<void> {
-    if (this.#joining) {
+    const id = this.store.resealPending;
+    if (id === undefined) {
       return;
     }
-    const unshared = new Set(
-      await Promise.all((await this.store.unshared()).map((event) => eventId(event))),
-    );
-    const rows = await this.#options.store.run(
-      `MATCH (e:${GRAPH_LABELS.event}) RETURN e.id AS id, e.json AS json ORDER BY e.hlc, e.id`,
-    );
-    let sealed = 0;
-    for (const row of rows) {
-      const id = String(row.id);
-      let event: Event;
-      try {
-        event = parseEvent(JSON.parse(String(row.json)));
-      } catch {
-        // A kind from a newer version of Commons: this device did not write it.
-        continue;
+    if ((await this.store.get(id)) === undefined) {
+      // A kind from a newer version of Commons: this device did not write it.
+      const event = await this.#storedEvent(id).catch(() => undefined);
+      if (event?.author === this.#options.identity.memberId && isSyncable(event)) {
+        await this.#publish(event);
+        this.#notice?.("Sent again 1 change a crash had cut from the sync log.");
       }
-      if (
-        event.author !== this.#options.identity.memberId ||
-        unshared.has(id) ||
-        (await this.store.get(id)) !== undefined ||
-        !isSyncable(event) ||
-        (await this.#retractsPrivateFact(event))
-      ) {
-        continue;
-      }
-      await this.#publish(event);
-      sealed += 1;
     }
-    if (sealed > 0) {
-      this.#notice?.(
-        `Sent again ${sealed === 1 ? "1 change" : `${sealed} changes`} a crash had cut from the sync log.`,
-      );
-    }
+    await this.store.resealed();
   }
 
   /** Gives sync the writer for this device's events. `openProject` calls it once. */
@@ -780,8 +757,16 @@ export class ProjectSync {
     /** Devices removed. */
     removed: number;
     droppedInvites: number;
+    /** False when this only recorded a removal an earlier run did not finish. */
+    rotated: boolean;
   }> {
     return this.#serialManifest(async () => {
+      // Both paths below write for the project, so both are for admins.
+      if (!this.isAdmin) {
+        throw new SyncError(
+          "Only an admin of the project can remove a member. This device is not one.",
+        );
+      }
       const { id, name } = await this.#findMember(member);
       if (id === this.#options.identity.memberId) {
         throw new SyncError(
@@ -823,6 +808,7 @@ export class ProjectSync {
           devices: chain.latest.devices.length,
           removed: missing.length,
           droppedInvites: 0,
+          rotated: false,
         };
       }
       const rotated = await this.#rotate(devices);
@@ -830,18 +816,18 @@ export class ProjectSync {
       for (const device of devices) {
         await writer.write("DeviceRemoved", { member: id, device, fromEpoch: rotated.epoch });
       }
-      return { member: id, name, removed: devices.length, ...rotated };
+      return { member: id, name, removed: devices.length, rotated: true, ...rotated };
     });
   }
 
   // The devices a DeviceRemoved in the graph names.
+  // Only removals the Projector counts (by the member or an admin of that
+  // epoch), not every DeviceRemoved claim: a refused claim records nothing.
   async #removedDevices(): Promise<Set<string>> {
     const rows = await this.#options.store.run(
-      `MATCH (e:${GRAPH_LABELS.event} {kind: 'DeviceRemoved'}) RETURN e.json AS json`,
+      `MATCH (r:${GRAPH_LABELS.deviceRemoval}) RETURN r.device AS device`,
     );
-    return new Set(
-      rows.map((row) => (JSON.parse(String(row.json)) as EventOf<"DeviceRemoved">).body.device),
-    );
+    return new Set(rows.map((row) => String(row.device)));
   }
 
   // A member by ID, or by name when exactly one member has it.

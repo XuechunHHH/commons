@@ -229,9 +229,12 @@ describe("two daemons through a local relay", () => {
         ana.identity.keys.sign,
       ),
     );
+    // Only an admin may finish it.
+    await expect(bo.sync.remove(otherBo.identity.memberId)).rejects.toThrow("Only an admin");
     expect(await ana.sync.remove(otherBo.identity.memberId)).toMatchObject({
       epoch: before.epoch,
       removed: 1,
+      rotated: false,
     });
     await expect(ana.sync.remove(otherBo.identity.memberId)).rejects.toThrow("was already removed");
     // Dee joins after two rotations: the bundle holds only the current
@@ -320,31 +323,61 @@ describe("two daemons through a local relay", () => {
     await ana.host.close();
   }, 60_000);
 
-  it("sends again what a crash cut from the end of the sync log", async () => {
+  it("sends again only the write a crash cut from the end of the sync log", async () => {
     const ana = await adminHost();
     const bo = await joinedHost(ana.sync, "Bo");
-    // Bo writes offline, then a crash tears that envelope off the end of the log.
     bo.sync.client.pause();
+    // Writes that must stay on Bo's device: a private fact, and an agent's
+    // decision that a crash dropped from the unshared list before it was saved.
+    await bo.host.memory.remember("codex", {
+      text: "My own note about tax",
+      source: { kind: "file", ref: "src/tax.ts" },
+    });
+    const agentWrite = await bo.host.memory.decide("codex", { choice: "Agent idea", reason: "r" });
+    await bo.sync.store.removeUnshared(agentWrite.id);
+    // Bo's own decision, offline, is the last envelope; a crash tears it.
     await bo.host.memory.decide(undefined, { choice: "Round per line", reason: "law" });
     await bo.sync.stop();
     const log = join(bo.home.syncDir(bo.host.memory.settings.id), "envelopes.jsonl");
-    const lines = (await readFile(log, "utf8")).trimEnd().split("\n");
-    const last = lines.pop() as string;
-    await writeFile(log, `${[...lines, last.slice(0, last.length / 2)].join("\n")}`);
-    // The next sync for the project seals it again from the graph.
+    await tearLastLine(log);
+    const reopen = async (notices: string[]) => {
+      const sync = await ProjectSync.open({
+        home: bo.home,
+        settings: bo.host.memory.settings,
+        identity: bo.identity,
+        projector: bo.host.project.projector,
+        store: bo.host.project.store,
+        onNotice: (text) => notices.push(text),
+      });
+      await sync.start();
+      return sync;
+    };
     const notices: string[] = [];
-    const again = await ProjectSync.open({
-      home: bo.home,
-      settings: bo.host.memory.settings,
-      identity: bo.identity,
-      projector: bo.host.project.projector,
-      store: bo.host.project.store,
-      onNotice: (text) => notices.push(text),
-    });
-    await again.start();
+    const again = await reopen(notices);
     await until(async () => (await choices(ana.host)).includes("Round per line"), "bo's write");
-    expect(notices.join(" ")).toContain("Sent again 1 change");
+    expect(notices.filter((text) => text.startsWith("Sent again"))).toEqual([
+      "Sent again 1 change a crash had cut from the sync log.",
+    ]);
+    // Give anything else a moment to arrive, then check nothing else did.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(await choices(ana.host)).not.toContain("Agent idea");
+    expect((await ana.host.memory.recall("note tax")).facts.rows).toEqual([]);
+
+    // When the torn envelope came from Ana, Bo has nothing of its own to send.
+    const { id: anaWrite } = await ana.host.memory.decide(undefined, {
+      choice: "Ship in January",
+      reason: "plan",
+    });
+    await until(async () => (await again.store.get(anaWrite)) !== undefined, "ana's write on bo");
     await again.stop();
+    await tearLastLine(log);
+    const quiet: string[] = [];
+    const third = await reopen(quiet);
+    // Sync fetches Ana's envelope again.
+    await until(async () => (await third.store.get(anaWrite)) !== undefined, "ana's write back");
+    expect(quiet.filter((text) => text.startsWith("Sent again"))).toEqual([]);
+    expect(third.store.resealPending).toBeUndefined();
+    await third.stop();
     await ana.host.close();
   }, 60_000);
 
@@ -433,6 +466,13 @@ async function joinedHost(
   const sync = host.sync as ProjectSync;
   await until(() => sync.client.status.state === "live", `${name} live`);
   return { host, sync, home: joinerHome, identity };
+}
+
+// Cuts the last line of a log in half, as a crash during an append does.
+async function tearLastLine(path: string): Promise<void> {
+  const lines = (await readFile(path, "utf8")).trimEnd().split("\n");
+  const last = lines.pop() as string;
+  await writeFile(path, [...lines, last.slice(0, last.length / 2)].join("\n"));
 }
 
 // The clock of the newest event in a host's graph.

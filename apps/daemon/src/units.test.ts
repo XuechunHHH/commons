@@ -4,6 +4,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { PassThrough, Readable } from "node:stream";
 import { deviceIdOf, formatHlc, memberIdOf } from "@commons/core";
 import { findSecret, parseUntil } from "@commons/core/tools";
 import { decidePermission } from "@commons/core/work";
@@ -18,7 +19,7 @@ import {
 import { bestTaskMatch, draftHandoff, titleSimilarity } from "./acp/plan.js";
 import { type Answerer, QuestionBroker, YES_NO } from "./acp/questions.js";
 import { terminalSafe } from "./acp/render.js";
-import { LiveAnswerer } from "./commands.js";
+import { confirmRemoval, LiveAnswerer } from "./commands.js";
 import type { CommonsHome } from "./home.js";
 import { readJsonFile, writePrivateJson } from "./home.js";
 import { IdentityFileError, KeyFileIdentityStore, MemberNameError } from "./identity.js";
@@ -222,6 +223,40 @@ describe("brief by arrival, with briefs at once", () => {
     await memory.decide(undefined, { choice: "Two", reason: "r" });
     await Promise.all([memory.brief("a"), memory.brief("b")]);
     expect((await memory.brief("c")).changes.rows).toHaveLength(3);
+  });
+});
+
+describe("remove's confirmation", () => {
+  // A terminal's stdin with the person's answer typed in.
+  const answering = (text: string, terminal = true) => {
+    const stdin = Object.assign(Readable.from([text]), { isTTY: terminal });
+    const stderr = new PassThrough();
+    return { stdin, stdout: new PassThrough(), stderr };
+  };
+
+  it("goes ahead only on yes, in any case", async () => {
+    expect(await confirmRemoval(answering("yes\n"), "Bo", "Billing")).toBe(true);
+    expect(await confirmRemoval(answering("YES\n"), "Bo", "Billing")).toBe(true);
+    expect(await confirmRemoval(answering("no\n"), "Bo", "Billing")).toBe(false);
+    // Enter alone means no, and does not wait for more.
+    expect(await confirmRemoval(answering("\nyes\n"), "Bo", "Billing")).toBe(false);
+    expect(await confirmRemoval(answering(""), "Bo", "Billing")).toBe(false);
+  });
+
+  it("names the member and the project in the question", async () => {
+    const io = answering("no\n");
+    let asked = "";
+    io.stderr.on("data", (chunk) => {
+      asked += chunk;
+    });
+    await confirmRemoval(io, "Bo", "Billing");
+    expect(asked).toContain('Remove Bo from "Billing"?');
+  });
+
+  it("is a usage error outside a terminal", async () => {
+    await expect(confirmRemoval(answering("yes\n", false), "Bo", "Billing")).rejects.toThrow(
+      "pass --yes to confirm it",
+    );
   });
 });
 

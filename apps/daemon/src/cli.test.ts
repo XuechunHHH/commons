@@ -222,13 +222,17 @@ describe("commons CLI", () => {
     const unconfirmed = await cli(["remove", "Bo", `--project=${project}`]);
     expect(unconfirmed.code).toBe(2);
     expect(unconfirmed.stderr).toBe("remove cannot be undone: pass --yes to confirm it.\n");
+    // --yes gets past the question; with no relay, it stops at the connection.
+    const confirmed = await cli(["remove", "Bo", "--yes", `--project=${project}`]);
+    expect(confirmed.code).toBe(1);
+    expect(confirmed.stderr).toContain("Could not reach the relay");
     // connect - with nothing on stdin says so.
     const noLink = await cli(["connect", "-"]);
     expect(noLink.code).toBe(2);
     expect(noLink.stderr).toBe(
       "No invite link on stdin. Paste the link, or pass it as an argument.\n",
     );
-  }, 30_000);
+  }, 60_000);
 
   it("share works with no relay: the writes wait in the outbox", async () => {
     const project = await connect();

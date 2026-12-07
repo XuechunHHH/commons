@@ -111,16 +111,21 @@ describe("FileSyncStore", () => {
     await expect(FileSyncStore.open(dir)).rejects.toThrow(SyntaxError);
   });
 
-  it("drops a torn last line alone, and says it did", async () => {
+  it("drops a torn last line alone, and keeps its event ID until it is sealed again", async () => {
+    const torn = "a".repeat(64);
     const store = await FileSyncStore.open(dir);
-    await store.put({ envelope: envelope("a") });
-    expect(store.tornLineDropped).toBe(false);
-    await appendFile(join(dir, "envelopes.jsonl"), '{"e":{"eventId":"b');
+    await store.put({ envelope: envelope("b") });
+    expect(store.resealPending).toBeUndefined();
+    await appendFile(join(dir, "envelopes.jsonl"), `{"e":{"eventId":"${torn}","auth`);
     const reopened = await FileSyncStore.open(dir);
-    expect(reopened.tornLineDropped).toBe(true);
-    expect((await reopened.list()).map((item) => item.envelope.eventId)).toEqual(["a"]);
-    // The log is rewritten without it, so the next open finds nothing torn.
-    expect((await FileSyncStore.open(dir)).tornLineDropped).toBe(false);
+    expect(reopened.resealPending).toBe(torn);
+    expect((await reopened.list()).map((item) => item.envelope.eventId)).toEqual(["b"]);
+    // The log is rewritten without the torn line, but the ID survives another
+    // restart until sync seals the event again.
+    const again = await FileSyncStore.open(dir);
+    expect(again.resealPending).toBe(torn);
+    await again.resealed();
+    expect((await FileSyncStore.open(dir)).resealPending).toBeUndefined();
   });
 
   it("keeps refused envelopes across a reopen, until they are forgotten", async () => {

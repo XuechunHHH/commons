@@ -48,6 +48,11 @@ type State = {
   unshared?: { id: string; event: Event }[];
   /** Envelopes this device refused, and until when it does not ask for them again. */
   refusals?: Refusal[];
+  /**
+   * The event of an envelope a crash tore off the end of the log, kept until
+   * sync seals it again, so a process that stops first does not forget it.
+   */
+  resealPending?: string;
 };
 
 /** A `SyncStore` in files, loaded into memory when opened. */
@@ -62,7 +67,7 @@ export class FileSyncStore implements SyncStore {
   readonly #refusals = new Map<string, Refusal>();
   readonly #manifests: unknown[] = [];
   #queue: Promise<unknown> = Promise.resolve();
-  #tornLineDropped = false;
+  #resealPending: string | undefined;
 
   private constructor(dir: string) {
     this.#dir = dir;
@@ -77,9 +82,20 @@ export class FileSyncStore implements SyncStore {
     return store;
   }
 
-  /** Whether opening dropped a torn last line of the envelope log. */
-  get tornLineDropped(): boolean {
-    return this.#tornLineDropped;
+  /**
+   * The event ID of an envelope a crash tore off the end of the log, until
+   * `resealed` is called. Only that envelope: nothing else was being written.
+   */
+  get resealPending(): string | undefined {
+    return this.#resealPending;
+  }
+
+  /** Records that the torn envelope's event was sealed again, or need not be. */
+  async resealed(): Promise<void> {
+    if (this.#resealPending !== undefined) {
+      this.#resealPending = undefined;
+      await this.#saveState();
+    }
   }
 
   async list(): Promise<StoredEnvelope[]> {
@@ -247,11 +263,16 @@ export class FileSyncStore implements SyncStore {
       } catch (error) {
         // A crash during an append leaves a torn last line. Dropping it loses
         // that envelope: one from the relay comes back by sync, and one this
-        // device wrote is sealed again from the graph (see `tornLineDropped`).
+        // device wrote is sealed again from the graph (see `resealPending`).
         // A bad line anywhere else is real damage.
         if (lines.slice(index + 1).every((rest) => rest.trim() === "")) {
           torn = true;
-          this.#tornLineDropped = true;
+          // The event ID is near the start of an envelope line, before the
+          // ciphertext, so a torn line almost always still names it.
+          const named = /"eventId":"([0-9a-f]{64})"/.exec(line)?.[1];
+          if (named !== undefined) {
+            this.#resealPending = named;
+          }
           continue;
         }
         throw error;
@@ -300,7 +321,12 @@ export class FileSyncStore implements SyncStore {
     }
     // Rewrite the log without a torn line, or without a key record a
     // retraction removed while a crash stopped the rewrite.
+    this.#resealPending ??= state.resealPending;
     if (torn || staleKeys) {
+      // Remember the torn event before the log forgets it.
+      if (torn) {
+        await this.#saveState();
+      }
       await this.#compact();
     }
     const manifests = (await readJsonFile(join(this.#dir, MANIFESTS_FILE))) as
@@ -325,6 +351,7 @@ export class FileSyncStore implements SyncStore {
         tombstones: [...this.#tombstones],
         unshared: [...this.#unshared].map(([id, event]) => ({ id, event })),
         refusals: [...this.#refusals.values()],
+        ...(this.#resealPending === undefined ? {} : { resealPending: this.#resealPending }),
       } satisfies State),
     );
   }
