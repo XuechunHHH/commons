@@ -201,6 +201,10 @@ export class ProjectSync {
       membership,
       ledger,
       ...now,
+      // A failure here would open the project with membership missing an event.
+      onError: (error) => {
+        throw error;
+      },
     }).receive(await options.store.list());
     const intake = new EventIntake({
       project: options.project,

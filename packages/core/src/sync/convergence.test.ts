@@ -114,7 +114,7 @@ interface PeerOptions {
   /** What this peer can open yet: the epoch key, and the other member's signature. */
   gates?: { key: boolean; signer: boolean };
   sink?: (projector: Projector) => EventSink;
-  onError?: (error: unknown) => void;
+  onError?: (error: unknown, eventId: string | null) => void;
 }
 
 async function peer(input: MemorySyncStore | PeerOptions = {}, reuse?: Projector) {
@@ -310,36 +310,44 @@ describe("sync convergence", () => {
     expect(await p.store.deferredRetractions(id)).toEqual([]);
   });
 
-  it("keeps one entry per author and kind, and none past an author's cap", async () => {
+  const retractMissing = (counter: number, target = "f".repeat(64)) =>
+    seal(
+      admin,
+      event(admin, "Retracted", { target, targetKind: "TaskCreated", reason: "r" }, counter),
+    );
+
+  it("keeps one entry per author and kind, and tombstones at once past an author's cap", async () => {
+    const missing = "f".repeat(64);
     const store = new MemorySyncStore();
     const p = await peer({ store });
-    const missing = "f".repeat(64);
-    const retract = (counter: number) =>
-      seal(
-        admin,
-        event(
-          admin,
-          "Retracted",
-          { target: missing, targetKind: "TaskCreated", reason: "r" },
-          counter,
-        ),
-      );
-    await p.intake.receive([await retract(30), await retract(31)]);
+    await p.intake.receive([await retractMissing(30), await retractMissing(31)]);
     expect(await store.deferredRetractions(missing)).toHaveLength(1);
-    const full = new MemorySyncStore();
-    Object.assign(full, {
-      deferredRetractionCount: async () => MAX_DEFERRED_RETRACTIONS_PER_AUTHOR,
+    const atCap = async (count: number) => {
+      const full = new MemorySyncStore();
+      Object.assign(full, { deferredRetractionCount: async () => count });
+      const q = await peer({ store: full });
+      await q.intake.receive([await retractMissing(32)]);
+      return {
+        waiting: (await full.deferredRetractions(missing)).length,
+        tombstoned: await full.isRetracted(missing),
+      };
+    };
+    // One under the cap it still waits; at the cap the creator's retraction fails closed.
+    expect(await atCap(MAX_DEFERRED_RETRACTIONS_PER_AUTHOR - 1)).toEqual({
+      waiting: 1,
+      tombstoned: false,
     });
-    const capped = await peer({ store: full });
-    await capped.intake.receive([await retract(32)]);
-    expect(await full.deferredRetractions(missing)).toEqual([]);
+    expect(await atCap(MAX_DEFERRED_RETRACTIONS_PER_AUTHOR)).toEqual({
+      waiting: 0,
+      tombstoned: true,
+    });
   });
 
-  it("refuses one envelope that Commons fails on, and goes on with the others", async () => {
-    const errors: unknown[] = [];
+  it("marks one envelope Commons fails on as failed, stores nothing of it, and goes on", async () => {
+    const reported: (string | null)[] = [];
     let calls = 0;
     const p = await peer({
-      onError: (error) => errors.push(error),
+      onError: (_error, id) => reported.push(id),
       sink: (projector) => ({
         apply: (input) => {
           calls += 1;
@@ -350,15 +358,150 @@ describe("sync convergence", () => {
         },
       }),
     });
-    const outcomes = await p.intake.receive([
-      sealed[0] as SealedEnvelope,
-      sealed[1] as SealedEnvelope,
-    ]);
+    const first = sealed[0] as SealedEnvelope;
+    const outcomes = await p.intake.receive([first, sealed[1] as SealedEnvelope]);
     expect(outcomes.map((outcome) => [outcome.status, outcome.reason])).toEqual([
-      ["refused", "Commons failed on it"],
+      ["failed", "Commons failed on it"],
       ["applied", undefined],
     ]);
-    expect(outcomes[0]?.eventId).toBe((sealed[0] as SealedEnvelope).envelope.eventId);
-    expect(errors).toHaveLength(1);
+    expect(reported).toEqual([first.envelope.eventId]);
+    expect(await p.store.get(first.envelope.eventId)).toBeUndefined();
+    // Sync sends it again, and it is taken in.
+    expect((await p.intake.receive([first]))[0]?.status).toBe("applied");
+  });
+
+  it("never leaves an envelope stored but neither applied nor held when a store write fails", async () => {
+    const store = new MemorySyncStore();
+    const put = store.put.bind(store);
+    let fail = true;
+    Object.assign(store, {
+      put: async (item: Parameters<MemorySyncStore["put"]>[0]) => {
+        if (fail) {
+          fail = false;
+          throw new Error("disk full");
+        }
+        return put(item);
+      },
+    });
+    const gates = { key: false, signer: true };
+    const p = await peer({ store, gates, onError: () => {} });
+    const target = sealed[0] as SealedEnvelope;
+    const id = target.envelope.eventId;
+    // Held for a missing key: the hold is written, the put fails.
+    expect((await p.intake.receive([target]))[0]?.status).toBe("failed");
+    expect(await store.get(id)).toBeUndefined();
+    // `retryHeld` drops the held ID with nothing behind it; sync sends it again.
+    await p.intake.retryHeld();
+    expect(await store.held()).toEqual([]);
+    expect((await p.intake.receive([target]))[0]?.status).toBe("held");
+    gates.key = true;
+    expect((await p.intake.retryHeld())[0]?.status).toBe("applied");
+  });
+
+  it("reports a held envelope that fails on retry as held, once", async () => {
+    const reported: (string | null)[] = [];
+    let throwing = false;
+    const gates = { key: false, signer: true };
+    const p = await peer({
+      gates,
+      onError: (_error, id) => reported.push(id),
+      sink: (projector) => ({
+        apply: (input) => {
+          if (throwing) {
+            throw new TypeError("a bug");
+          }
+          return projector.apply(input);
+        },
+      }),
+    });
+    const target = sealed[0] as SealedEnvelope;
+    const id = target.envelope.eventId;
+    expect((await p.intake.receive([target]))[0]?.status).toBe("held");
+    gates.key = true;
+    throwing = true;
+    for (let pass = 0; pass < 2; pass++) {
+      expect(await p.intake.retryHeld()).toEqual([
+        { eventId: id, status: "held", reason: "Commons failed on it" },
+      ]);
+    }
+    expect(await p.store.held()).toEqual([id]);
+    expect(reported).toEqual([id]);
+    throwing = false;
+    expect((await p.intake.retryHeld())[0]?.status).toBe("applied");
+  });
+
+  it("still deletes the target's key record when a retraction failed after the graph took it", async () => {
+    const store = new MemorySyncStore();
+    const retract = store.retract.bind(store);
+    let fail = true;
+    Object.assign(store, {
+      retract: async (id: string) => {
+        if (fail) {
+          fail = false;
+          throw new Error("disk full");
+        }
+        return retract(id);
+      },
+    });
+    const p = await peer({ store, onError: () => {} });
+    const target = sealed[0] as SealedEnvelope;
+    const retraction = sealed[7] as SealedEnvelope;
+    await p.intake.receive([target]);
+    expect((await p.intake.receive([retraction]))[0]?.status).toBe("failed");
+    // Sync sends it again; the graph already has it.
+    expect((await p.intake.receive([retraction]))[0]?.status).toBe("duplicate");
+    expect((await store.get(target.envelope.eventId))?.keyRecord).toBeUndefined();
+  });
+
+  it("keeps waiting retractions when deleting the key record fails, so a retry deletes it", async () => {
+    const store = new MemorySyncStore();
+    const retract = store.retract.bind(store);
+    let fail = true;
+    Object.assign(store, {
+      retract: async (id: string) => {
+        if (fail) {
+          fail = false;
+          throw new Error("disk full");
+        }
+        return retract(id);
+      },
+    });
+    const p = await peer({ store, onError: () => {} });
+    const target = sealed[0] as SealedEnvelope;
+    const id = target.envelope.eventId;
+    await p.intake.receive([sealed[7] as SealedEnvelope]);
+    expect((await p.intake.receive([target]))[0]?.status).toBe("failed");
+    expect(await store.deferredRetractions(id)).toHaveLength(1);
+    expect((await p.intake.receive([target]))[0]?.status).toBe("duplicate");
+    expect((await store.get(id))?.keyRecord).toBeUndefined();
+    expect(await store.deferredRetractions(id)).toEqual([]);
+  });
+
+  it("drops waiting retractions only for a refusal of the event itself, never for a forgery", async () => {
+    // The graph rejects the target.
+    const rejected = sealed[0] as SealedEnvelope;
+    const rejecting = await peer({
+      sink: () => ({ apply: async () => ({ outcomes: [{ status: "rejected" }] }) as never }),
+    });
+    await rejecting.intake.receive([sealed[7] as SealedEnvelope]);
+    expect((await rejecting.intake.receive([rejected]))[0]?.reason).toBe(
+      "the graph rejected the event",
+    );
+    expect(await rejecting.store.deferredRetractions(rejected.envelope.eventId)).toEqual([]);
+
+    // (A MemberAdded naming an invite that did not sign it fails verification
+    // first, in crypto, so that refusal keeps waiting entries too.)
+
+    // A forged copy of the target does not verify: the real one's retraction keeps waiting.
+    const forger = await peer();
+    await forger.intake.receive([sealed[7] as SealedEnvelope]);
+    const forged = {
+      envelope: { ...rejected.envelope, sig: "A".repeat(86) },
+      keyRecord: rejected.keyRecord,
+    };
+    expect((await forger.intake.receive([forged]))[0]?.reason).toBe("does not verify");
+    expect(await forger.store.deferredRetractions(rejected.envelope.eventId)).toHaveLength(1);
+    await forger.intake.receive([rejected]);
+    expect((await forger.store.get(rejected.envelope.eventId))?.keyRecord).toBeUndefined();
   });
 });

@@ -42,8 +42,8 @@ type DeferralMethod =
 
 /**
  * The most retractions one author may have waiting for targets this device
- * has not applied. A retraction past it is not kept, so its target, if it
- * ever arrives, keeps its key record here.
+ * has not applied. Past it, an allowed retraction tombstones its target at
+ * once, as on a store without deferrals: it fails closed.
  */
 export const MAX_DEFERRED_RETRACTIONS_PER_AUTHOR = 1000;
 
@@ -77,11 +77,13 @@ export interface IntakeOptions {
   readonly now?: () => number;
   readonly ledger?: InviteLedger;
   /**
-   * Gets an error thrown while taking in one envelope: a bug in Commons, not
-   * bad data, which fails a check instead. That envelope is refused and the
-   * others go on. `console.error` by default.
+   * Gets an error thrown while taking in one envelope: a bug in Commons or a
+   * store that failed, not bad data, which fails a check instead. That
+   * envelope's outcome is "failed" (or "held", from `retryHeld`) and the
+   * others go on. Called at most once per event ID. By default it logs the
+   * error's name and the event ID only: an error's message may hold event text.
    */
-  readonly onError?: (error: unknown) => void;
+  readonly onError?: (error: unknown, eventId: string | null) => void;
 }
 
 export type IntakeStatus =
@@ -98,12 +100,17 @@ export type IntakeStatus =
    */
   | "stored"
   /** Not stored: it failed a check. */
-  | "refused";
+  | "refused"
+  /**
+   * Not taken in: Commons failed on it (see `onError`). Nothing says it is
+   * bad: it is not stored, and sync asks for it again.
+   */
+  | "failed";
 
 export interface IntakeOutcome {
   readonly eventId: string | null;
   readonly status: IntakeStatus;
-  /** Why, for "held", "stored", and "refused". Never holds event content. */
+  /** Why, for "held", "stored", "refused", and "failed". Never holds event content. */
   readonly reason?: string;
 }
 
@@ -164,6 +171,8 @@ export class EventIntake {
   ) => SignerKind | false | Promise<SignerKind | false>;
   /** Whether membership or keys changed since held events were last tried. */
   #changed = false;
+  /** Event IDs already passed to `onError`. */
+  readonly #reported = new Set<string>();
 
   constructor(options: IntakeOptions) {
     this.#options = options;
@@ -239,7 +248,9 @@ export class EventIntake {
       try {
         outcomes.push(await this.#receiveOne(item));
       } catch (error) {
-        outcomes.push(this.#failed(claimedEventId(item.envelope), error));
+        const id = claimedEventId(item.envelope);
+        this.#report(id, error);
+        outcomes.push({ eventId: id, status: "failed", reason: FAILED });
       }
     }
     // A membership event or a new key may let held events through now.
@@ -249,9 +260,14 @@ export class EventIntake {
     return outcomes;
   }
 
-  #failed(eventId: string | null, error: unknown): IntakeOutcome {
-    (this.#options.onError ?? console.error)(error);
-    return { eventId, status: "refused", reason: "Commons failed on it" };
+  #report(eventId: string | null, error: unknown): void {
+    if (eventId !== null) {
+      if (this.#reported.has(eventId)) {
+        return;
+      }
+      this.#reported.add(eventId);
+    }
+    (this.#options.onError ?? logFailure)(error, eventId);
   }
 
   /** Tries the held events again, such as after the clock moved on or a key arrived. */
@@ -271,7 +287,8 @@ export class EventIntake {
           outcome = await this.#open(item, true);
         } catch (error) {
           // Stays held, so a fixed Commons takes it in later.
-          outcomes.push(this.#failed(id, error));
+          this.#report(id, error);
+          outcomes.push({ eventId: id, status: "held", reason: FAILED });
           continue;
         }
         if (outcome.status !== "held") {
@@ -327,12 +344,16 @@ export class EventIntake {
       }
       return { eventId: envelope.eventId, status: "refused", reason: "no key record" };
     }
+    // If this throws, nothing is stored and sync sends it again (`receive`).
     const outcome = await this.#open({ envelope, keyRecord }, false);
+    // Held before it is stored: a store that fails between the two writes
+    // leaves a held ID with nothing stored, which `retryHeld` drops and sync
+    // sends again, never a stored event that is not applied or held.
+    if (outcome.status === "held") {
+      await store.hold(envelope.eventId);
+    }
     if (outcome.status !== "refused") {
       await store.put({ envelope, keyRecord });
-      if (outcome.status === "held") {
-        await store.hold(envelope.eventId);
-      }
     }
     return outcome;
   }
@@ -428,7 +449,12 @@ export class EventIntake {
       return outcome;
     }
     const outcome = await this.#apply(id, event, event.kind, envelope.author);
-    if (outcome.status === "applied" && event.kind === "Retracted") {
+    // Also on "duplicate": an earlier try may have applied it and then
+    // failed. `#retractTarget` is idempotent.
+    if (
+      (outcome.status === "applied" || outcome.status === "duplicate") &&
+      event.kind === "Retracted"
+    ) {
       await this.#retractTarget(event);
     }
     if (outcome.status === "applied" || outcome.status === "duplicate") {
@@ -470,25 +496,22 @@ export class EventIntake {
       const deferral = this.#deferral();
       if (deferral !== undefined) {
         const waiting = await deferral.deferredRetractions(id);
-        const known = waiting.some(
-          (entry) => entry.kind === targetKind && entry.author === event.author,
-        );
+        if (waiting.some((entry) => entry.kind === targetKind && entry.author === event.author)) {
+          return;
+        }
         if (
-          !known &&
           (await deferral.deferredRetractionCount(event.author)) <
-            MAX_DEFERRED_RETRACTIONS_PER_AUTHOR
+          MAX_DEFERRED_RETRACTIONS_PER_AUTHOR
         ) {
           await deferral.deferRetraction(id, { kind: targetKind, author: event.author });
+          return;
         }
-      } else if (
-        event.author === this.#options.creator ||
-        target?.envelope.author === event.author
-      ) {
-        // ponytail: a store that cannot keep a deferral across restarts
-        // tombstones an allowed retraction at once, as before: it may
-        // delete a target a wrong-kind retraction names, but never keeps
-        // one a right one names. Such stores do not converge on wrong-kind
-        // retractions until they implement the three methods.
+      }
+      // ponytail: without a deferral kept across restarts (a store without
+      // the four methods, or an author past the cap), an allowed retraction
+      // tombstones at once, as before #33: it may delete a target a
+      // wrong-kind retraction names, but never keeps one a right one names.
+      if (event.author === this.#options.creator || target?.envelope.author === event.author) {
         await this.#options.store.retract(id);
       }
       return;
@@ -516,10 +539,11 @@ export class EventIntake {
     if (waiting.length === 0) {
       return;
     }
-    await deferral.clearDeferredRetractions(id);
     if (waiting.some((entry) => entry.kind === kind && this.#mayRetract(entry.author, author))) {
       await this.#options.store.retract(id);
     }
+    // Last, so a failed `retract` leaves them for the next try.
+    await deferral.clearDeferredRetractions(id);
   }
 
   // The store's deferral methods, only when it has all four, so deferrals
@@ -591,4 +615,13 @@ export class EventIntake {
 function claimedEventId(envelope: unknown): string | null {
   const id = (envelope as { eventId?: unknown } | null)?.eventId;
   return typeof id === "string" ? id : null;
+}
+
+const FAILED = "Commons failed on it";
+
+// The default `onError`: the error's name and the event ID, never its
+// message, which may quote event text.
+function logFailure(error: unknown, eventId: string | null): void {
+  const name = error instanceof Error ? error.name : typeof error;
+  console.error(`Commons sync failed on event ${eventId ?? "(no ID)"}: ${name}`);
 }

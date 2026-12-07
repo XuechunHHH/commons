@@ -399,6 +399,10 @@ export class ProjectSync {
       store: new MemorySyncStore(),
       membership,
       ledger,
+      // A failure here would open the project with membership missing an event.
+      onError: (error) => {
+        throw error;
+      },
     });
     await replay.receive(await store.list());
     const sink = new RecordingSink(options.projector);

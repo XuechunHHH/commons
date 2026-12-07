@@ -47,6 +47,9 @@ export interface SyncDeviceOptions {
   readonly now?: () => number;
   readonly onReject?: (eventId: string | null, reason: RejectReason) => void;
   readonly onRemoved?: () => void;
+  /** How many times the graph throws before it applies anything, as a bug in Commons would. */
+  readonly sinkFailures?: number;
+  readonly onError?: (error: unknown, eventId: string | null) => void;
 }
 
 export async function syncDevice(
@@ -70,11 +73,22 @@ export async function syncDevice(
     : undefined;
   const chain =
     membership?.chain ?? (await ManifestChain.fromChain(team.project, await store.manifests()));
+  let failures = options.sinkFailures ?? 0;
+  const sink = {
+    apply: (input: unknown) => {
+      if (failures > 0) {
+        failures -= 1;
+        throw new TypeError("a bug in Commons");
+      }
+      return projector.apply(input);
+    },
+  };
   const intake = new EventIntake({
     project: team.project,
     creator: team.devices[0].member,
-    sink: projector,
+    sink,
     store,
+    onError: options.onError ?? (() => {}),
     ...(options.now === undefined ? {} : { now: options.now }),
     ...(membership === undefined
       ? {

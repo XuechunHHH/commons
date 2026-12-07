@@ -25,7 +25,7 @@ function event(kind: string, body: unknown, counter: number) {
   };
 }
 
-function graph(titleEvents: [string, string][] = []): ProjectGraph {
+function graph(current: string[] = []): ProjectGraph {
   return {
     names: new Map([["ana", "Ana"]]),
     facts: new Map(),
@@ -41,7 +41,7 @@ function graph(titleEvents: [string, string][] = []): ProjectGraph {
       ],
     ]),
     continuedIn: new Map(),
-    titleEvents: new Map(titleEvents),
+    renames: new Map(current.map((id) => [id, "current" as const])),
     claims: [],
     handoffs: [],
     contradictions: [],
@@ -56,10 +56,7 @@ describe("change lines", () => {
         event("TaskRenamed", { task: TASK, title: "Webhook retries" }, 2),
         event("TemplateChosen", { template: "research", version: 1 }, 3),
       ],
-      graph([
-        [WORK, "1".repeat(64)],
-        [TASK, "2".repeat(64)],
-      ]),
+      graph(["1".repeat(64), "2".repeat(64)]),
       ME,
       { from: AT, to: AT + 1 },
       { includeTaskCreated: false },
@@ -87,7 +84,7 @@ describe("change lines", () => {
     // retracted, or made by someone who may not rename it.
     const lines = changeLines(
       [event("WorkItemRenamed", { workItem: WORK, title: "Hijacked" }, 1)],
-      graph([[WORK, "9".repeat(64)]]),
+      graph(["9".repeat(64)]),
       ME,
       { from: AT, to: AT + 1 },
       { includeTaskCreated: false },
@@ -101,7 +98,7 @@ describe("change lines", () => {
         event("WorkItemRenamed", { workItem: WORK, title: "Billing v1.5" }, 1),
         event("WorkItemRenamed", { workItem: WORK, title: "Billing v2" }, 2),
       ],
-      graph([[WORK, "2".repeat(64)]]),
+      graph(["2".repeat(64)]),
       ME,
       { from: AT, to: AT + 1 },
       { includeTaskCreated: false },

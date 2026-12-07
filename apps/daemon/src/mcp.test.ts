@@ -384,6 +384,40 @@ describe("tools", () => {
     expect(body(await call("brief")).counts).not.toHaveProperty("WorkItemRenamed");
   });
 
+  it("timeline keeps a replaced rename's title, and hides a retracted work item's renames", async () => {
+    const opened = await openTestProject({ now: () => clock++ });
+    memory = opened.memory;
+    client = await connect("claude");
+    const apply = async (kind: string, value: unknown, counter: number) => {
+      const event = parseEvent({
+        v: 1,
+        kind,
+        project: TEST_SETTINGS.id,
+        author: TEST_IDENTITY.memberId,
+        hlc: formatHlc({ ms: TEST_NOW + 1000, counter, member: TEST_IDENTITY.memberId }),
+        body: value,
+      });
+      await opened.projector.apply(event);
+      return eventId(event);
+    };
+    const work = await apply("WorkItemOpened", { title: "Billing" }, 0);
+    await apply("WorkItemRenamed", { workItem: work, title: "Payments" }, 1);
+    await apply("WorkItemRenamed", { workItem: work, title: "Invoicing" }, 2);
+    const whats = async (args: Record<string, unknown>) =>
+      (body(await call("timeline", args)).rows as { what: string }[]).map((row) => row.what);
+    expect(await whats({ entity: "payments" })).toEqual(["Renamed a work item to: Payments"]);
+    // The brief shows only the rename that set the current title.
+    const brief = body(await call("brief")).changes.rows as { what: string }[];
+    expect(brief.map((row) => row.what).filter((what) => what.startsWith("Renamed"))).toEqual([
+      "Renamed a work item to: Invoicing",
+    ]);
+    const gone = await apply("WorkItemOpened", { title: "Secret plan" }, 3);
+    await apply("WorkItemRenamed", { workItem: gone, title: "Secretname" }, 4);
+    await apply("Retracted", { target: gone, targetKind: "WorkItemOpened", reason: "oops" }, 5);
+    expect(await whats({ entity: "secretname" })).toEqual([]);
+    expect((await whats({ since: TEST_NOW })).join("\n")).not.toContain("Secretname");
+  });
+
   it("timeline lists events about an entity, or since a time", async () => {
     const first = body(await call("decide", { choice: "Render PDFs", reason: "no vendor" }));
     body(await call("decide", { choice: "Use Stripe", reason: "fast", supersedes: first.id }));

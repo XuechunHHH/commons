@@ -670,6 +670,11 @@ export class SyncClient {
     const outcomes = await this.#options.intake.receive(incoming);
     for (const [index, outcome] of outcomes.entries()) {
       const envelope = message.envelopes[index];
+      if (outcome.status === "failed") {
+        // Not counted, so its bucket differs from the relay's and the next
+        // exchange asks for it again.
+        continue;
+      }
       if (outcome.status === "refused") {
         if (outcome.eventId !== null && typeof envelope?.author === "string") {
           // Counted in the bucket hashes, so the bucket matches the relay's

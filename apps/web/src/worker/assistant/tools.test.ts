@@ -221,6 +221,26 @@ describe("the assistant's tools", () => {
     expect(brief.counts).not.toHaveProperty("WorkItemRenamed");
   });
 
+  it("timeline keeps a replaced rename's title, and hides a retracted work item's renames", async () => {
+    const p = await project();
+    const write = p.context.store.write.bind(p.context.store);
+    await write("WorkItemRenamed", { workItem: p.workItem, title: "Payments" });
+    await write("WorkItemRenamed", { workItem: p.workItem, title: "Invoicing" });
+    const whats = async (args: Record<string, unknown>) =>
+      ((await p.run("timeline", args)).value as { rows: { what: string }[] }).rows.map(
+        (row) => row.what,
+      );
+    expect(await whats({ entity: "payments" })).toEqual(["Renamed a work item to: Payments"]);
+    const brief = (await p.run("brief", {})).value as { changes: { rows: { what: string }[] } };
+    expect(
+      brief.changes.rows.map((row) => row.what).filter((what) => what.startsWith("Renamed")),
+    ).toEqual(["Renamed a work item to: Invoicing"]);
+    const gone = await write("WorkItemOpened", { title: "Secret plan" });
+    await write("WorkItemRenamed", { workItem: gone, title: "Secretname" });
+    await write("Retracted", { target: gone, targetKind: "WorkItemOpened", reason: "oops" });
+    expect(await whats({ entity: "secretname" })).toEqual([]);
+  });
+
   it("recall finds a decision as of a past time, and work lists work items", async () => {
     const p = await project(true);
     const decided = await p.run("decide", { choice: "Queue webhooks", reason: "Timeouts" });

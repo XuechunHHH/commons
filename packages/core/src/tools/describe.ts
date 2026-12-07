@@ -84,6 +84,8 @@ export function describeEvent(
 
 function describeWithoutText(event: Event, names: ReadonlyMap<string, string>): string {
   switch (event.kind) {
+    case "MemberAdded":
+      return "Added a member";
     case "FactAdded":
       return "Recorded a fact";
     case "DecisionMade":
@@ -107,9 +109,12 @@ function describeWithoutText(event: Event, names: ReadonlyMap<string, string>): 
     case "DeviceAdded":
     case "DeviceRemoved":
     case "KeyRotated":
-      // These carry no text an author wrote.
+      // These sentences hold no text an author wrote.
       return describeEvent(event, names, new Map());
-    default:
-      return `Recorded a ${(event as { kind: string }).kind} event`;
+    default: {
+      // A new kind fails to compile here until it is sorted into a case above.
+      const unsorted: never = event;
+      return `Recorded a ${(unsorted as { kind: string }).kind} event`;
+    }
   }
 }

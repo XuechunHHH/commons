@@ -117,7 +117,7 @@ export function changeLines(
         // graph does not count (by someone who may not rename, or retracted),
         // and an earlier rename since replaced, make none: the line shows the
         // current title anyway.
-        if (item !== undefined && graph.titleEvents.get(item.id) === id) {
+        if (item !== undefined && graph.renames.get(id) === "current") {
           lines.push({
             kind: "renamed",
             at,

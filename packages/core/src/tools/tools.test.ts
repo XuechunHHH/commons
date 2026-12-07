@@ -100,5 +100,13 @@ describe("describeEvent", () => {
     expect(hide(makeEvent("DecisionMade", { choice: "secret", reason: "r" }))).toBe(
       "Recorded a decision",
     );
+    // Only the fields the sentence reads.
+    const bare = (kind: string, body: unknown) => hide({ kind, body } as never);
+    expect(bare("MemberAdded", { member: "bob", name: "Secret name" })).toBe("Added a member");
+    expect(bare("WorkItemOpened", { title: "Secret" })).toBe("Opened a work item");
+    expect(bare("TaskCreated", { title: "Secret" })).toBe("Created a task");
+    expect(bare("HandedOff", { task: id, done: "Secret", remaining: "r" })).toBe(
+      "Handed off a task",
+    );
   });
 });
