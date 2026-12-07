@@ -80,7 +80,7 @@ export type MembershipRefusal =
   | "the rotation does not seal the key to exactly the manifest's devices"
   | "the rotation's signature does not verify"
   | "the rotation is malformed"
-  | "the rotation's manifest does not follow the one before it"
+  | "the rotation's manifest does not verify"
   | "the rotation's manifest is malformed";
 
 const ROTATION_REFUSALS: Record<KeyRotationRefusal, MembershipRefusal> = {
@@ -92,18 +92,21 @@ const ROTATION_REFUSALS: Record<KeyRotationRefusal, MembershipRefusal> = {
   "bad-signature": "the rotation's signature does not verify",
 };
 
-// The fixed reason for an error `verifyKeyRotation` threw.
-function rotationRefusal(error: unknown): MembershipRefusal {
+/**
+ * The fixed reason for an error `verifyKeyRotation` threw. A bad rotation is
+ * always refused, never thrown: an error of any other class is "malformed".
+ * Exported for tests.
+ */
+export function rotationRefusal(error: unknown): MembershipRefusal {
   if (error instanceof KeyRotationError) {
     return ROTATION_REFUSALS[error.reason];
   }
-  if (error instanceof CryptoFormatError) {
-    return "the rotation is malformed";
-  }
   if (error instanceof CryptoVerifyError) {
-    return "the rotation's manifest does not follow the one before it";
+    // The log checks each manifest when it is appended, so this means the
+    // stored chain itself no longer verifies.
+    return "the rotation's manifest does not verify";
   }
-  throw error;
+  return "the rotation is malformed";
 }
 
 export type MembershipOutcome =
@@ -126,6 +129,22 @@ const MEMBERSHIP_KINDS = new Set(["MemberAdded", "DeviceAdded", "DeviceRemoved",
  * signed it as `invite`. Pass it to `openEnvelope` as
  * `isMemberAdded`: it is the only event an invite key may sign.
  */
+/**
+ * Whether an event claims an invite spend: a `MemberAdded` that names an
+ * invite key. Only that invite's own signature may make the claim, so every
+ * reader that opens envelopes (sync's intake, the snapshot loader) refuses
+ * such an event unless `openEnvelope` reports it as invite-signed, and then
+ * checks it with `isInviteMemberAdded`.
+ */
+export function claimsInviteSpend(event: { kind: string; body: unknown }): boolean {
+  return (
+    event.kind === "MemberAdded" &&
+    typeof event.body === "object" &&
+    event.body !== null &&
+    (event.body as { invite?: unknown }).invite !== undefined
+  );
+}
+
 export async function isInviteMemberAdded(
   eventBytes: Uint8Array,
   signer: { readonly author: string; readonly device: string },
@@ -198,10 +217,10 @@ export class MembershipLog {
     return log;
   }
 
-  /** Read-only queries on who may sign. Only `apply` and `appendManifest` change it. */
   /**
-   * A frozen view of the registry with only its read methods, so no caller
-   * can reach `addDevice` or `spendInvite` through a cast.
+   * Read-only queries on who may sign: a frozen view of the registry with
+   * only its read methods, so no caller can reach `addDevice` or
+   * `spendInvite` through a cast. Only `apply` and `appendManifest` change it.
    */
   get registry(): ReadonlyDeviceRegistry {
     return this.#registryView;

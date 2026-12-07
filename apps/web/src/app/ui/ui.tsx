@@ -38,17 +38,19 @@ export function ButtonLink({
   children,
   variant = "secondary",
   size = "normal",
+  onClick,
 }: {
   href: string;
   children: ReactNode;
   variant?: "primary" | "secondary" | "quiet";
   size?: "normal" | "small";
+  onClick?: () => void;
 }) {
   const classes = [styles.button, styles[variant], size === "small" ? styles.small : ""]
     .filter(Boolean)
     .join(" ");
   return (
-    <a className={classes} href={href}>
+    <a className={classes} href={href} onClick={onClick}>
       {children}
     </a>
   );

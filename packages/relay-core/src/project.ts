@@ -37,6 +37,7 @@ import {
   MAX_IDS_PER_MESSAGE,
   MAX_MESSAGE_LENGTH,
   MAX_PUT_ENVELOPES,
+  memberIdOfDevice,
   newChallenge,
   ProtocolError,
   parseClientMessage,
@@ -148,6 +149,10 @@ export class RelayProject {
   #gate: RelayGate | undefined;
   /** The verified manifest chain, first to last, kept so hello never reads storage. */
   readonly #chain: RelayManifest[] = [];
+  /** Member IDs of every device any verified manifest listed: the authors a device may write as. */
+  readonly #members = new Set<string>();
+  /** Authors of stored envelopes. Capped, so `need` never exceeds `MAX_BUCKETS`. */
+  readonly #authors = new Set<string>();
   #usage = 0;
   #lastTouch: number | undefined;
   /** Whether storage holds an activity time yet. */
@@ -185,11 +190,14 @@ export class RelayProject {
     if (snapshot.manifests.length > 0) {
       relay.#gate = await RelayGate.resume(project, snapshot.manifests, snapshot.spentInvites);
       for (const manifest of snapshot.manifests) {
-        relay.#chain.push(await parseManifest(manifest));
+        const parsed = await parseManifest(manifest);
+        relay.#chain.push(parsed);
+        await relay.#learnMembers(parsed);
       }
     }
     for (const { eventId, author } of snapshot.events) {
       relay.#index.add(author, eventId);
+      relay.#authors.add(author);
     }
     // Manifests count toward the project's storage too.
     relay.#usage =
@@ -323,11 +331,19 @@ export class RelayProject {
       return Promise.resolve();
     }
     const length = typeof data === "string" ? data.length : 0;
-    if (
-      session.queued >= this.limits.maxQueuedPerSession ||
-      this.#queuedLength + length > this.limits.maxQueuedLength
-    ) {
+    // Before its hello a connection may send only small messages: manifests,
+    // a hello, an invite request. It may not fill the shared queue.
+    if (!session.joined && length > UNJOINED_MESSAGE_LENGTH) {
+      this.#reject(session, null, "not joined");
+      return Promise.resolve();
+    }
+    if (session.queued >= this.limits.maxQueuedPerSession) {
       this.#reject(session, null, "rate limited");
+      return Promise.resolve();
+    }
+    if (this.#queuedLength + length > this.limits.maxQueuedLength) {
+      // The project's queue is shared, so a full one is not this connection's fault.
+      this.#busy(session, null, QUEUE_FULL_RETRY_MS);
       return Promise.resolve();
     }
     session.queued += 1;
@@ -461,7 +477,31 @@ export class RelayProject {
       this.#touchStored = true;
       await this.#storage.touch(now);
       await this.#deleteClosedBundles(now);
+      await this.#scheduleWake(now);
     }
+  }
+
+  /**
+   * When the project next needs to wake: its idle expiry, or the expiry of
+   * its next open invite, whichever is first, so a bundle is deleted when its
+   * invite expires and an idle project costs no other wakes.
+   */
+  nextWakeAt(now: number): number {
+    let at = (this.#lastTouch ?? now) + this.limits.idleExpiryMs;
+    const gate = this.#gate;
+    if (gate !== undefined) {
+      const spent = new Set(gate.spentInvites.map((entry) => entry.key));
+      for (const invite of gate.manifest.invites) {
+        if (!spent.has(invite.key) && invite.expiresAt > now) {
+          at = Math.min(at, invite.expiresAt);
+        }
+      }
+    }
+    return Math.max(at, now + 1);
+  }
+
+  async #scheduleWake(now: number): Promise<void> {
+    await this.#storage.scheduleWake?.(this.nextWakeAt(now));
   }
 
   /**
@@ -546,6 +586,7 @@ export class RelayProject {
       }
       this.#gate = created;
       this.#chain.push(created.manifest);
+      await this.#learnMembers(created.manifest);
       this.#usage += JSON.stringify(created.manifest).length;
       await this.#touch(now);
       return;
@@ -592,7 +633,9 @@ export class RelayProject {
     this.#usage += length;
     await gate.update(manifest);
     this.#chain.push(manifest);
-    await this.#afterManifest(now);
+    await this.#learnMembers(manifest);
+    await this.#afterManifest(now, manifest);
+    await this.#scheduleWake(now);
     for (const other of this.#sessions) {
       if (other !== session && other.joined) {
         other.send({ type: "manifest", signed: { ...manifest } });
@@ -601,13 +644,16 @@ export class RelayProject {
   }
 
   /** Closes connections whose key left the manifest, and deletes closed invites' bundles. */
-  async #afterManifest(now: number): Promise<void> {
+  async #afterManifest(now: number, manifest: RelayManifest): Promise<void> {
     const gate = this.#gate;
     if (gate === undefined) {
       return;
     }
     for (const session of [...this.#sessions]) {
       if (session.joined && !this.#mayStay(session, now)) {
+        // The manifest first, so the device can verify why it is closed
+        // rather than trust a bare close code from the relay.
+        session.send({ type: "manifest", signed: { ...manifest } });
         // An invite session closes because its invite closed, usually because
         // an admin let the new device in: not a removal.
         if (session.state.via === "invite") {
@@ -646,7 +692,24 @@ export class RelayProject {
     // Read the manifest again after the await.
     const via = this.#keyKind(hello.device, now);
     if (!verified || via === undefined) {
+      // A device that proved its key, which an earlier manifest listed and
+      // the current one does not, was removed while it was away. Send it the
+      // manifests it lacks, which hold public keys only, so it can verify
+      // that for itself.
+      const removed =
+        verified &&
+        !this.#gate.manifest.devices.includes(hello.device) &&
+        this.#chain.some((manifest) => manifest.devices.includes(hello.device));
+      if (removed) {
+        for (const manifest of this.#chainAfter(hello.manifestVersion)) {
+          session.send({ type: "manifest", signed: { ...manifest } });
+        }
+      }
       this.#reject(session, null, "hello refused");
+      if (removed) {
+        session.close(CLOSE_CODES.removed, "removed from the manifest");
+        this.#sessions.delete(session);
+      }
       return;
     }
     if (this.#joinedCount() >= this.limits.maxConnectionsPerProject) {
@@ -658,7 +721,6 @@ export class RelayProject {
     session.state = { nonce: session.state.nonce, device: hello.device, via };
     session.transport.save?.(session.state);
     await this.#touch(now);
-    const gate = this.#gate;
     for (const manifest of this.#chainAfter(hello.manifestVersion)) {
       session.send({ type: "manifest", signed: { ...manifest } });
     }
@@ -680,6 +742,13 @@ export class RelayProject {
           eventIds: ids.slice(start, start + MAX_IDS_PER_MESSAGE),
         });
       }
+    }
+  }
+
+  /** Adds the member IDs of a verified manifest's devices to the authors devices may write as. */
+  async #learnMembers(manifest: RelayManifest): Promise<void> {
+    for (const device of manifest.devices) {
+      this.#members.add(await memberIdOfDevice(device));
     }
   }
 
@@ -720,10 +789,12 @@ export class RelayProject {
       return;
     }
     if (!this.#projectBucket.take(put.envelopes.length, now)) {
+      // The project's rate is shared by all its devices, so hitting it is not
+      // this connection's fault: no strike, and a time to try again.
+      const wait = this.#projectBucket.waitFor(put.envelopes.length);
       for (const envelope of put.envelopes) {
-        this.#reject(session, idOf(envelope), "rate limited", false);
+        this.#busy(session, idOf(envelope), wait);
       }
-      this.#strike(session);
       return;
     }
     const accepted: string[] = [];
@@ -830,6 +901,7 @@ export class RelayProject {
     if (!listed) {
       return "signer is not in the manifest";
     }
+    const listedAsInvite = !gate.manifest.devices.includes(envelope.device);
     if (!(await verifyEnvelopeSignature(envelope))) {
       return "signature does not verify";
     }
@@ -839,6 +911,20 @@ export class RelayProject {
       return "key record refused";
     }
     if (this.#usage + length + (record?.length ?? 0) > this.limits.maxProjectBytes) {
+      return "project storage full";
+    }
+    // The author must be a member a manifest vouches for: the member ID of a
+    // device any verified manifest listed. An invite-signed envelope is the
+    // new member's own MemberAdded, so its author is new. Either way the
+    // number of authors is capped, so made-up authors can never push the
+    // relay's bucket list past what clients accept.
+    if (!listedAsInvite && !this.#members.has(envelope.author)) {
+      return "signer is not in the manifest";
+    }
+    if (
+      !this.#authors.has(envelope.author) &&
+      this.#authors.size >= this.limits.maxAuthorsPerProject
+    ) {
       return "project storage full";
     }
     const result = await gate.check(envelope, now);
@@ -869,6 +955,7 @@ export class RelayProject {
       this.#usage += record.length;
     }
     this.#index.add(envelope.author, envelope.eventId);
+    this.#authors.add(envelope.author);
     return record === undefined
       ? { envelope, stored: true }
       : { envelope, keyRecord: record.record, stored: true };
@@ -1045,6 +1132,11 @@ function idOf(value: Record<string, unknown>): string | null {
   const id = value.eventId;
   return typeof id === "string" && EVENT_ID_PATTERN.test(id) ? id : null;
 }
+
+/** How long a device waits when the project's queue is full, in ms. */
+const QUEUE_FULL_RETRY_MS = 1_000;
+/** The largest message a connection may send before its hello, in UTF-16 code units: manifests fit. */
+const UNJOINED_MESSAGE_LENGTH = 256 * 1024;
 
 /** The author part of a bucket name, `<author>.<hex digit>`. */
 function authorOfBucket(bucket: string): string {

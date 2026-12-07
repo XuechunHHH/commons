@@ -19,7 +19,7 @@ import {
   SYMMETRIC_KEY_BYTES,
 } from "./keys.js";
 import { getSodium } from "./sodium.js";
-import { isProjectSubkey, type ProjectSubkey } from "./subkeys.js";
+import { isProjectSubkey, type ProjectSubkey, type ProjectSubkeyPurpose } from "./subkeys.js";
 
 /** The sizes the primitives use, in bytes. */
 export const CRYPTO_SIZES = {
@@ -44,12 +44,23 @@ export interface CryptoPrimitives {
   /**
    * XChaCha20-Poly1305 with a fresh random nonce, associated data encoded
    * from `context` (`encodeFields(tag, fields)`). Returns nonce || ciphertext.
-   * `key` must be a subkey from `projectSubkey`, never a project key itself:
+   * `key` must be a subkey `projectSubkey` derived for `purpose`, never a
+   * project key itself, a wiped subkey, or another purpose's subkey:
    * anything else throws `CryptoFormatError`.
    */
-  seal(message: Uint8Array, context: SealContext, key: ProjectSubkey): Uint8Array;
+  seal<P extends ProjectSubkeyPurpose>(
+    message: Uint8Array,
+    context: SealContext,
+    key: ProjectSubkey<P>,
+    purpose: P,
+  ): Uint8Array;
   /** Opens what `seal` returned. Throws `CryptoVerifyError` on any mismatch. */
-  open(sealed: Uint8Array, context: SealContext, key: ProjectSubkey): Uint8Array;
+  open<P extends ProjectSubkeyPurpose>(
+    sealed: Uint8Array,
+    context: SealContext,
+    key: ProjectSubkey<P>,
+    purpose: P,
+  ): Uint8Array;
   /**
    * Ed25519 over the BLAKE2b-256 digest of `encodeFields(tag, fields)`, so a
    * signature made for one use, named by its tag, never verifies for
@@ -71,13 +82,13 @@ let loaded: Promise<CryptoPrimitives> | undefined;
 export function cryptoPrimitives(): Promise<CryptoPrimitives> {
   loaded ??= getSodium().then((sodium) => {
     const variant = sodium.base64_variants.URLSAFE_NO_PADDING;
-    const checkKey = (key: Uint8Array) => {
+    const checkKey = (key: Uint8Array, purpose: ProjectSubkeyPurpose) => {
       if (!(key instanceof Uint8Array) || key.length !== SYMMETRIC_KEY_BYTES) {
         throw new CryptoFormatError(`a key is ${SYMMETRIC_KEY_BYTES} bytes`);
       }
-      if (!isProjectSubkey(key)) {
+      if (!isProjectSubkey(key, purpose)) {
         throw new CryptoFormatError(
-          "seal and open take a subkey from projectSubkey, not a project key",
+          `seal and open take a live ${purpose} subkey from projectSubkey, not a project key`,
         );
       }
     };
@@ -86,8 +97,8 @@ export function cryptoPrimitives(): Promise<CryptoPrimitives> {
     const associatedData = (context: SealContext) => encodeFields(context.tag, context.fields);
     return {
       blake2b256: (bytes) => sodium.crypto_generichash(HASH_BYTES, bytes, null),
-      seal(message, context, key) {
-        checkKey(key);
+      seal(message, context, key, purpose) {
+        checkKey(key, purpose);
         const nonce = sodium.randombytes_buf(AEAD_NONCE_BYTES);
         const ciphertext = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
           message,
@@ -98,8 +109,8 @@ export function cryptoPrimitives(): Promise<CryptoPrimitives> {
         );
         return concatBytes([nonce, ciphertext]);
       },
-      open(sealed, context, key) {
-        checkKey(key);
+      open(sealed, context, key, purpose) {
+        checkKey(key, purpose);
         if (sealed.length < AEAD_NONCE_BYTES + AEAD_TAG_BYTES) {
           throw new CryptoVerifyError("sealed bytes are too short");
         }

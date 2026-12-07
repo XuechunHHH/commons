@@ -77,8 +77,8 @@ export function ProjectLayout({
           {sync?.state === "waiting" || sync?.state === "joining" ? (
             <div style={{ marginBottom: "var(--s-6)" }}>
               <Note title="Waiting to be let in">
-                The project's creator's device lets this one in the next time it's online. Then the
-                project's history arrives, and your changes reach the team.
+                This device gets in the next time an admin of the project opens it in Commons. Then
+                its history arrives, and your changes reach the team.
               </Note>
             </div>
           ) : null}

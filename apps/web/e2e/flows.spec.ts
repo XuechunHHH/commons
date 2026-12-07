@@ -208,7 +208,9 @@ test("a task can be claimed, blocked with a reason, and shows on the home page",
 
 test("the sample can't be shared, and a broken invite link says so", async ({ page }) => {
   await open(page, `#/p/${SAMPLE}/settings`);
-  await expect(page.getByText(/lives only on this device, so it can't be shared/)).toBeVisible();
+  await expect(
+    page.getByText(/This is the sample project. It stays in this browser/),
+  ).toBeVisible();
   await page.goto("/#join=not-a-project.not-a-secret");
   // The secret left the address bar before anything ran.
   expect(new URL(page.url()).hash).toBe("#join");

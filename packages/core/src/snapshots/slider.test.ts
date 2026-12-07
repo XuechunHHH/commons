@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { proveDeviceKeys } from "../crypto/index.js";
+import { memberIdOf, proveDeviceKeys } from "../crypto/index.js";
 import type { Event } from "../events.js";
 import { memoryStorage } from "../storage/memory.js";
 import { envelopeKey } from "../storage/storage.js";
@@ -294,5 +294,40 @@ describe("sealedEventLoader", () => {
       isAuthorDevice: (_author, signer) => (signer === device.device ? "device" : false),
     });
     await expect(load(id)).rejects.toThrow(/names an invite that did not sign it/);
+  });
+
+  it("checks an invite-signed MemberAdded as sync does, device proof included", async () => {
+    const inviteKey = await newDevice();
+    const keys = await projectKeys();
+    const joiner = await newDevice();
+    const member = await memberIdOf(joiner.keys.sign.publicKey);
+    const good = await proveDeviceKeys(TEST_PROJECT, member, joiner.keys);
+    // A proof made for another project does not verify here.
+    const forged = await proveDeviceKeys("another-project", member, joiner.keys);
+    const load = (storage: ReturnType<typeof memoryStorage>) =>
+      sealedEventLoader({
+        storage,
+        project: TEST_PROJECT,
+        projectKeyFor: keys.projectKeyFor,
+        isAuthorDevice: (author, signer) =>
+          author === member && signer === inviteKey.device ? "invite" : false,
+      });
+    for (const [device, opens] of [
+      [good, true],
+      [forged, false],
+    ] as const) {
+      const storage = memoryStorage();
+      const { event, id } = await makeEventWithId(
+        "MemberAdded",
+        { member, name: "Bo", device, invite: inviteKey.device },
+        { author: member },
+      );
+      await storeSealed(storage, await sealEvent(event, id, inviteKey, keys.current));
+      if (opens) {
+        expect(await load(storage)(id)).toMatchObject({ kind: "MemberAdded" });
+      } else {
+        await expect(load(storage)(id)).rejects.toThrow(SnapshotIntegrityError);
+      }
+    }
   });
 });

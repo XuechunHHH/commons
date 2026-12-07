@@ -93,8 +93,11 @@ export class SnapshotSyncStore implements SyncStore {
   #save(change: (state: State) => State): Promise<void> {
     this.#state = change(this.#state);
     const text = JSON.stringify(this.#state);
-    this.#saving = this.#saving.then(() => this.#file.write(text));
-    return this.#saving;
+    // A failed write rejects only its own save; the next one still runs and
+    // writes the whole state, so memory and disk agree again.
+    const next = this.#saving.catch(() => undefined).then(() => this.#file.write(text));
+    this.#saving = next;
+    return next;
   }
 
   async list(): Promise<StoredEnvelope[]> {

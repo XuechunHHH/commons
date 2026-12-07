@@ -31,6 +31,7 @@ import {
   LIVE_HOST,
   type LiveClientMessage,
   LiveServer,
+  WEB_ORIGIN_ENV,
   webOriginsFromEnvironment,
 } from "./live.js";
 import { MCP_SERVER_NAME } from "./mcp.js";
@@ -51,6 +52,7 @@ import {
 } from "./sync/join.js";
 import {
   DEFAULT_RELAY_URL,
+  LOOPBACK_HOSTS,
   type ProjectSync,
   relayUrlOf,
   relayUrlProblem,
@@ -131,11 +133,11 @@ function checkRelayUrl(value: string): string {
 
 // The first line of stdin: `commons connect -` reads the invite link there,
 // so the link stays out of the process list and the shell history.
-async function readLine(stdin: Readable): Promise<string> {
+async function readLine(stdin: Readable, options: { blank?: boolean } = {}): Promise<string> {
   const lines = createInterface({ input: stdin });
   try {
     for await (const line of lines) {
-      if (line.trim() !== "") {
+      if (options.blank === true || line.trim() !== "") {
         return line.trim();
       }
     }
@@ -183,7 +185,16 @@ export async function connectCommand(
   if (options.waitMs !== undefined && options.invite === undefined) {
     throw new UsageError("--wait goes with an invite link.");
   }
-  const link = options.invite === "-" ? await readLine(io.stdin) : options.invite;
+  let link = options.invite;
+  if (link === "-") {
+    if (isTerminal(io.stdin)) {
+      io.stderr.write("Paste the invite link and press Enter: ");
+    }
+    link = await readLine(io.stdin);
+    if (link === "") {
+      throw new UsageError("No invite link on stdin. Paste the link, or pass it as an argument.");
+    }
+  }
   // A link that does not parse is a wrong command line: say so before any key is made.
   let joining: string | undefined;
   if (link !== undefined) {
@@ -250,6 +261,10 @@ export async function connectCommand(
           } else if (progress.step === "waiting") {
             out(
               `Waiting up to ${durationText(waitMs)} for an admin's device to let this device in. Ask an admin to run commons sync --project=${joining} (or commons run) for this project.`,
+            );
+          } else if (progress.step === "relay-slow") {
+            out(
+              "The relay has not sent the manifest that lists this invite yet. This device asks to join as soon as it does.",
             );
           } else if (progress.step === "admitted") {
             out("Let in. Fetching the project's history...");
@@ -802,19 +817,44 @@ export const DEFAULT_SITE_ORIGIN = "https://commons-memory.pages.dev";
  * createInvite requires; checked here so a bad --site is a usage error.
  */
 export function inviteSite(flag: string | undefined, env: NodeJS.ProcessEnv = process.env): string {
-  const site = flag ?? webOriginsFromEnvironment(env)[0] ?? DEFAULT_SITE_ORIGIN;
+  const fromEnv = webOriginsFromEnvironment(env)[0];
+  const site = flag ?? fromEnv ?? DEFAULT_SITE_ORIGIN;
+  // The error names where the bad value came from.
+  const source =
+    flag !== undefined ? "--site" : fromEnv !== undefined ? WEB_ORIGIN_ENV : "The site";
   let url: URL;
   try {
     url = new URL(site);
   } catch {
-    throw new UsageError("--site must be an https:// origin, such as https://commons.example.");
+    throw new UsageError(`${source} must be an https:// origin, such as https://commons.example.`);
   }
-  const local =
-    url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+  const local = url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname);
   if (url.protocol !== "https:" && !local) {
-    throw new UsageError("--site must be an https:// origin (http:// only for this machine).");
+    throw new UsageError(`${source} must be an https:// origin (http:// only for this machine).`);
   }
   return site;
+}
+
+/**
+ * Asks the person at the terminal to confirm a removal, which cannot be
+ * undone. Only "yes" (any case) confirms; Enter alone does not. Outside a
+ * terminal there is no one to ask, so it is a usage error: the caller must
+ * pass --yes. This guards against accidents, not against a program that
+ * passes --yes or uses the control socket.
+ */
+export async function confirmRemoval(io: Io, member: string, project: string): Promise<boolean> {
+  if (!isTerminal(io.stdin)) {
+    throw new UsageError("remove cannot be undone: pass --yes to confirm it.");
+  }
+  io.stderr.write(
+    `Remove ${terminalSafe(member)} from "${terminalSafe(project)}"? Their devices leave the project for good. Type yes to confirm: `,
+  );
+  return (await readLine(io.stdin, { blank: true })).toLowerCase() === "yes";
+}
+
+// Whether a stream is a terminal a person types into.
+function isTerminal(stream: Readable): boolean {
+  return (stream as { isTTY?: boolean }).isTTY === true;
 }
 
 /**
@@ -1012,15 +1052,21 @@ export async function rotateCommand(
 /** `commons remove <member>`: drops the member's devices and rotates the key without them (admins only). */
 export async function removeCommand(
   home: CommonsHome,
-  options: { project?: string; member: string },
+  options: { project?: string; member: string; yes?: boolean },
   io: Io,
 ): Promise<number> {
   const identity = await requireIdentity(home);
   const settings = await resolveSyncedProject(home, options.project);
   const out = (text: string) => io.stdout.write(`${text}\n`);
+  if (options.yes !== true && !(await confirmRemoval(io, options.member, settings.name))) {
+    out("Nothing was removed.");
+    return 1;
+  }
   const report = (result: RemoveResult) => {
     out(
-      `Removed ${terminalSafe(result.name)} (member ${result.member}, ${plural(result.removed, "device")}) from "${terminalSafe(settings.name)}". The key rotated to epoch ${result.epoch}, so they cannot read what is written from now on. What they already had stays with them.`,
+      result.rotated
+        ? `Removed ${terminalSafe(result.name)} (member ${terminalSafe(result.member)}, ${plural(result.removed, "device")}) from "${terminalSafe(settings.name)}". The key rotated to epoch ${result.epoch}, so they cannot read what is written from now on. What they already had stays with them.`
+        : `Recorded the removal of ${terminalSafe(result.name)}'s ${plural(result.removed, "device")}, which an earlier remove did not finish. Their devices were already out of the project; nothing rotated, and the key stays at epoch ${result.epoch}.`,
     );
     if (result.droppedInvites > 0) {
       out(
