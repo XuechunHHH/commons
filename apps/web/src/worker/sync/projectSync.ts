@@ -110,7 +110,8 @@ export function readInvitePayload(
   };
 }
 
-function invitePayload(details: InviteDetails, manifests: unknown[]): InvitePayload {
+/** The payload this app seals into an invite. Exported for the test that the daemon reads it. */
+export function invitePayload(details: InviteDetails, manifests: unknown[]): InvitePayload {
   return {
     name: details.name,
     goal: details.goal ?? "",
