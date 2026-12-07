@@ -25,14 +25,12 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   type ApplyResult,
-  createInvite,
   createNextManifest,
   deviceIdOf,
   type Event,
   eventId,
   GRAPH_LABELS,
   type GraphStore,
-  type JsonValue,
   type Projector,
   parseEvent,
   proveDeviceKeys,
@@ -59,6 +57,7 @@ import type { DeviceIdentity } from "../identity.js";
 import { KeyFileIdentityStore } from "../identity.js";
 import type { ProjectSettings } from "../project.js";
 import { FileSyncStore, type PersistentInviteLedger } from "./file-store.js";
+import { createProjectInvite } from "./invite-payload.js";
 import { wsSocketFactory } from "./socket.js";
 
 /** The hosted relay, used unless `--relay`, the project's settings, or COMMONS_RELAY names another. */
@@ -82,7 +81,7 @@ const REMOVED_AFTER_REFUSALS = 3;
 const STATUS_INTERVAL_MS = 1_000;
 
 /** Hosts a `ws://` relay may use: this machine only. Any other host needs `wss://`. */
-const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(["127.0.0.1", "localhost", "[::1]"]);
+export const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
 /**
  * What is wrong with a relay URL, or undefined if nothing: it must be
@@ -101,7 +100,7 @@ export function relayUrlProblem(value: string): string | undefined {
   if (url.protocol === "ws:") {
     return LOOPBACK_HOSTS.has(url.hostname)
       ? undefined
-      : "may use ws:// only for this machine (127.0.0.1); use wss:// for any other host";
+      : "may use ws:// only for this machine (127.0.0.1, localhost, or [::1]); use wss:// for any other host";
   }
   return "must be a ws:// or wss:// URL";
 }
@@ -138,19 +137,6 @@ export function relayUrlOf(
   }
   return relayFromEnvironment(env) ?? DEFAULT_RELAY_URL;
 }
-
-/** What an invite bundle carries besides the project key: what the new device needs to open the project. */
-export type InviteProject = {
-  name: string;
-  goal: string;
-  creator: string;
-  template: unknown;
-  /**
-   * The first manifest, whose hash is the project ID. The new device gets
-   * the rest of the chain from the relay. (Older bundles carry the whole chain.)
-   */
-  manifests: unknown[];
-};
 
 /** Thrown when a write or an invite needs something sync does not have. */
 export class SyncError extends Error {
@@ -463,6 +449,7 @@ export class ProjectSync {
     }
     await this.#client.start();
     await this.ensureMemberAdded();
+    this.#background(this.#resealLost());
     this.#timer = setInterval(() => this.#background(this.#writeStatus()), STATUS_INTERVAL_MS);
     this.#timer.unref();
     // A member whose MemberAdded arrived before a restart is let in now.
@@ -501,6 +488,30 @@ export class ProjectSync {
       "The relay no longer accepts this device: an admin removed it from the project, so sync stopped. What it holds stays here.",
     );
     this.#background(this.#writeStatus());
+  }
+
+  /**
+   * After a crash tore the last line of the envelope log, seals that one
+   * event again if this device wrote it, so teammates still get it. Only
+   * that event: it was the envelope being written, so it had been shared;
+   * nothing else in the graph is assumed to be. A private fact never has an
+   * envelope, so it is never the torn one. While joining, that can be the
+   * invite-signed MemberAdded, which `#publish` still allows.
+   */
+  async #resealLost(): Promise<void> {
+    const id = this.store.resealPending;
+    if (id === undefined) {
+      return;
+    }
+    if ((await this.store.get(id)) === undefined) {
+      // A kind from a newer version of Commons: this device did not write it.
+      const event = await this.#storedEvent(id).catch(() => undefined);
+      if (event?.author === this.#options.identity.memberId && isSyncable(event)) {
+        await this.#publish(event);
+        this.#notice?.("Sent again 1 change a crash had cut from the sync log.");
+      }
+    }
+    await this.store.resealed();
   }
 
   /** Gives sync the writer for this device's events. `openProject` calls it once. */
@@ -700,25 +711,12 @@ export class ProjectSync {
       );
     }
     const { settings } = this.#options;
-    const invite = await createInvite({
+    const invite = await createProjectInvite({
       site,
-      project: settings.id,
+      project: settings,
+      manifests: await this.store.manifests(),
       epoch: latest.epoch,
       projectKey,
-      // What the new device needs to open the project: its settings and the
-      // first manifest (it gets the rest from the relay, so the bundle stays
-      // small however many members join). Only the current epoch's key goes
-      // in the bundle; whether a new member gets earlier epochs' keys is the
-      // owner's call (AGENTS.md, encryption design).
-      members: JSON.parse(
-        JSON.stringify({
-          name: settings.name,
-          goal: settings.goal,
-          creator: settings.creator,
-          template: settings.template,
-          manifests: (await this.store.manifests()).slice(0, 1),
-        } satisfies InviteProject),
-      ) as JsonValue,
       now: this.#now(),
     });
     await this.client.publishManifest(
@@ -761,26 +759,77 @@ export class ProjectSync {
     /** Devices removed. */
     removed: number;
     droppedInvites: number;
+    /** False when this only recorded a removal an earlier run did not finish. */
+    rotated: boolean;
   }> {
     return this.#serialManifest(async () => {
+      // Both paths below write for the project, so both are for admins.
+      if (!this.isAdmin) {
+        throw new SyncError(
+          "Only an admin of the project can remove a member. This device is not one.",
+        );
+      }
       const { id, name } = await this.#findMember(member);
       if (id === this.#options.identity.memberId) {
-        throw new SyncError("This device's own member cannot be removed from here.");
+        throw new SyncError(
+          `You cannot remove yourself (${terminalSafe(name)}). Another admin can remove you.`,
+        );
       }
       const registry = this.membership.log.registry;
-      const devices = this.membership.chain.latest.devices.filter(
-        (device) => registry.memberOf(device) === id,
-      );
+      const chain = this.membership.chain;
+      const everListed = new Set<string>();
+      for (let version = 1; version <= chain.version; version += 1) {
+        for (const device of chain.at(version)?.devices ?? []) {
+          everListed.add(device);
+        }
+      }
+      const theirs = [...everListed].filter((device) => registry.memberOf(device) === id);
+      const devices = theirs.filter((device) => chain.latest.devices.includes(device));
       if (devices.length === 0) {
-        throw new SyncError(`${name} has no device in the project.`);
+        // Already out of the manifest. A removal that stopped before its
+        // DeviceRemoved records were written gets them now, so the history
+        // says what happened (tenet 5); nothing rotates again.
+        const recorded = await this.#removedDevices();
+        const missing = theirs.filter((device) => !recorded.has(device));
+        if (missing.length === 0) {
+          throw new SyncError(
+            theirs.length === 0
+              ? `${terminalSafe(name)} has no device in the project.`
+              : `${terminalSafe(name)} was already removed.`,
+          );
+        }
+        const writer = this.#requireWriter();
+        const epoch = chain.latest.epoch;
+        for (const device of missing) {
+          await writer.write("DeviceRemoved", { member: id, device, fromEpoch: epoch });
+        }
+        return {
+          member: id,
+          name,
+          epoch,
+          devices: chain.latest.devices.length,
+          removed: missing.length,
+          droppedInvites: 0,
+          rotated: false,
+        };
       }
       const rotated = await this.#rotate(devices);
       const writer = this.#requireWriter();
       for (const device of devices) {
         await writer.write("DeviceRemoved", { member: id, device, fromEpoch: rotated.epoch });
       }
-      return { member: id, name, removed: devices.length, ...rotated };
+      return { member: id, name, removed: devices.length, rotated: true, ...rotated };
     });
+  }
+
+  // The devices a DeviceRemoved in the graph names.
+  // Only removals the Projector counts (by the member or an admin of that
+  // epoch), not every DeviceRemoved claim: a refused claim records nothing.
+  async #removedDevices(): Promise<Set<string>> {
+    const rows = await this.#options.store.run(
+      `MATCH (r:${GRAPH_LABELS.deviceRemoval}) RETURN r.device AS device`,
+    );
+    return new Set(rows.map((row) => String(row.device)));
   }
 
   // A member by ID, or by name when exactly one member has it.
@@ -799,8 +848,8 @@ export class ProjectSync {
     }
     throw new SyncError(
       named.length === 0
-        ? `No member is named "${terminalSafe(ref)}". Members: ${members.map((member) => `${terminalSafe(member.name)} (${member.id})`).join(", ")}.`
-        : `More than one member is named "${terminalSafe(ref)}". Name one by member ID: ${named.map((member) => member.id).join(", ")}.`,
+        ? `No member is named "${terminalSafe(ref)}". Members: ${members.map((member) => `${terminalSafe(member.name)} (${terminalSafe(member.id)})`).join(", ")}.`
+        : `More than one member is named "${terminalSafe(ref)}". Name one by member ID: ${named.map((member) => terminalSafe(member.id)).join(", ")}.`,
     );
   }
 
@@ -818,10 +867,9 @@ export class ProjectSync {
     const writer = this.#requireWriter();
     const latest = this.membership.chain.latest;
     const devices = latest.devices.filter((device) => !drop.includes(device));
+    // This device is an admin and never drops itself (remove refuses this
+    // device's own member), so an admin always stays.
     const admins = latest.admins.filter((device) => !drop.includes(device));
-    if (admins.length === 0) {
-      throw new SyncError("That would leave the project with no admin.");
-    }
     const recipients: RotationRecipient[] = [];
     for (const device of devices) {
       const box = this.membership.log.boxKeyOf(device);
@@ -849,6 +897,11 @@ export class ProjectSync {
       rotation: JSON.parse(JSON.stringify(rotated.rotation)) as Record<string, unknown>,
       manifest: JSON.parse(JSON.stringify(rotated.manifest)) as Record<string, unknown>,
     });
+    // ponytail: publishManifest appends to the local chain before the relay
+    // answers, and this does not wait for it. With one admin device the
+    // relay takes the next version; with two admins rotating at once, one
+    // loses and the relay refuses its manifest. Wait for the relay's echo
+    // here once projects have more than one admin device.
     await this.#client.publishManifest(rotated.manifest);
     if (this.#keyFor(epoch) === undefined) {
       throw new SyncError("The key rotated, but this device could not open the new key.");

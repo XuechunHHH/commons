@@ -42,12 +42,8 @@ import { type OpenProject, openProject } from "../open-project.js";
 import { createProjectSettings, listProjects, type ProjectSettings } from "../project.js";
 import { type Template, templateFromSettings } from "../template.js";
 import { FileSyncStore } from "./file-store.js";
-import {
-  DEFAULT_RELAY_URL,
-  type InviteProject,
-  relayFromEnvironment,
-  SyncError,
-} from "./service.js";
+import { InvitePayloadError, type InviteProject, readInviteProject } from "./invite-payload.js";
+import { DEFAULT_RELAY_URL, relayFromEnvironment, SyncError } from "./service.js";
 import { wsSocketFactory } from "./socket.js";
 
 /** How long `commons connect <link>` waits for an admin to let the device in, by default. */
@@ -124,6 +120,8 @@ export async function createSyncedProject(options: {
 export type JoinProgress =
   | { step: "fetched"; name: string }
   | { step: "waiting" }
+  /** The relay has not sent the manifest that lists the invite yet. */
+  | { step: "relay-slow" }
   | { step: "admitted" }
   | { step: "caught-up" };
 
@@ -179,7 +177,7 @@ export async function joinProject(options: {
   if (bundle === null) {
     throw new SyncError(
       (await relayAnswers(relay, link.project, socket))
-        ? `The relay at ${relay} has no open invite for this link. It was used already or has expired; ask for a new one. If the project uses its own relay, pass --relay.`
+        ? `The relay at ${relay} has no open invite for this link. It was used already, has expired, or stopped working when an admin rotated the key or removed a member; ask for a new one. If the project uses its own relay, pass --relay.`
         : `Could not reach the relay at ${relay}. Check the network, or pass --relay.`,
     );
   }
@@ -207,6 +205,9 @@ export async function joinProject(options: {
       throw new SyncError("The invite names a creator its first manifest does not.");
     }
   } catch (error) {
+    if (error instanceof InvitePayloadError) {
+      throw new SyncError(error.message);
+    }
     if (error instanceof CryptoFormatError || error instanceof CryptoVerifyError) {
       throw new SyncError(
         "The invite does not open or does not verify. It may have expired or been changed; ask for a new one.",
@@ -253,10 +254,13 @@ export async function joinProject(options: {
     // The bundle holds only the first manifest: wait until the relay sent the
     // one that lists this invite, so the MemberAdded is sealed in its epoch.
     const inviteKey = await deviceIdOf(contents.inviteKeys.publicKey);
-    await pollUntil(
+    const listed = await pollUntil(
       () => sync.membership.chain.latest.invites.some((entry) => entry.key === inviteKey),
       INVITE_MANIFEST_WAIT_MS,
     );
+    if (!listed) {
+      options.onProgress?.({ step: "relay-slow" });
+    }
     await sync.ensureMemberAdded();
     opened.checkpoint();
     options.onProgress?.({ step: "waiting" });
@@ -275,25 +279,6 @@ export async function joinProject(options: {
     await sync.stop();
     opened.checkpoint();
   }
-}
-
-function readInviteProject(value: unknown): InviteProject {
-  const record = value as Partial<InviteProject> | null;
-  if (
-    typeof record?.name !== "string" ||
-    typeof record.goal !== "string" ||
-    typeof record.creator !== "string" ||
-    !Array.isArray(record.manifests)
-  ) {
-    throw new SyncError("The invite does not hold a Commons project.");
-  }
-  return {
-    name: record.name,
-    goal: record.goal,
-    creator: record.creator,
-    template: record.template,
-    manifests: record.manifests,
-  };
 }
 
 // Whether a relay answers for the project at all: its first message is a challenge.
