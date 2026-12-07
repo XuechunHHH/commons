@@ -6,20 +6,21 @@
 //   that arrived after its envelope. Appended as they come. A retraction
 //   rewrites the file without the retracted key record, so the record is
 //   gone from disk, not only from memory.
-// - state.json: the outbox, held events, pending retracts, tombstones, and
-//   agent writes not shared yet.
+// - state.json: the outbox, held events, pending retracts, tombstones,
+//   agent writes not shared yet, and refused envelopes.
 // - manifests.json: the verified manifest chain, first to last.
 // - invites.json: every invite-signed MemberAdded seen, for the invite rule.
 //
 // Only the process that holds the project's store open uses these files
 // (see host.ts), so there is one writer.
 
-import { appendFile, chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, open, readFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import type { Envelope, Event, KeyRecord } from "@commons/core";
 import {
   InviteLedger,
   type InviteSpend,
+  type Refusal,
   type StoredEnvelope,
   type SyncStore,
 } from "@commons/core/sync";
@@ -45,6 +46,8 @@ type State = {
   tombstones: string[];
   /** Agent writes kept on this device until the person shares them, by event ID. */
   unshared?: { id: string; event: Event }[];
+  /** Envelopes this device refused, and until when it does not ask for them again. */
+  refusals?: Refusal[];
 };
 
 /** A `SyncStore` in files, loaded into memory when opened. */
@@ -56,6 +59,7 @@ export class FileSyncStore implements SyncStore {
   readonly #pendingRetracts = new Set<string>();
   readonly #tombstones = new Set<string>();
   readonly #unshared = new Map<string, Event>();
+  readonly #refusals = new Map<string, Refusal>();
   readonly #manifests: unknown[] = [];
   #queue: Promise<unknown> = Promise.resolve();
 
@@ -149,6 +153,21 @@ export class FileSyncStore implements SyncStore {
     }
   }
 
+  async refusals(): Promise<Refusal[]> {
+    return [...this.#refusals.values()];
+  }
+
+  async refuse(refusal: Refusal): Promise<void> {
+    this.#refusals.set(refusal.eventId, refusal);
+    await this.#saveState();
+  }
+
+  async forgetRefusal(eventId: string): Promise<void> {
+    if (this.#refusals.delete(eventId)) {
+      await this.#saveState();
+    }
+  }
+
   async retract(eventId: string): Promise<void> {
     this.#tombstones.add(eventId);
     this.#pendingRetracts.add(eventId);
@@ -209,11 +228,32 @@ export class FileSyncStore implements SyncStore {
     for (const id of state.tombstones) {
       this.#tombstones.add(id);
     }
-    for (const line of text.split("\n")) {
+    const lines = text.split("\n");
+    let torn = false;
+    let staleKeys = false;
+    for (const [index, line] of lines.entries()) {
       if (line.trim() === "") {
         continue;
       }
-      const record = JSON.parse(line) as EnvelopeLine;
+      let record: EnvelopeLine;
+      try {
+        record = JSON.parse(line) as EnvelopeLine;
+      } catch (error) {
+        // A crash during an append leaves a torn last line. Dropping it loses
+        // only that envelope, which sync fetches again; a bad line anywhere
+        // else is real damage.
+        if (lines.slice(index + 1).every((rest) => rest.trim() === "")) {
+          torn = true;
+          continue;
+        }
+        throw error;
+      }
+      if (
+        record.k !== undefined &&
+        this.#tombstones.has("e" in record ? record.e.eventId : record.id)
+      ) {
+        staleKeys = true;
+      }
       if ("e" in record) {
         const id = record.e.eventId;
         if (!this.#items.has(id)) {
@@ -247,6 +287,14 @@ export class FileSyncStore implements SyncStore {
     for (const { id, event } of state.unshared ?? []) {
       this.#unshared.set(id, event);
     }
+    for (const refusal of state.refusals ?? []) {
+      this.#refusals.set(refusal.eventId, refusal);
+    }
+    // Rewrite the log without a torn line, or without a key record a
+    // retraction removed while a crash stopped the rewrite.
+    if (torn || staleKeys) {
+      await this.#compact();
+    }
     const manifests = (await readJsonFile(join(this.#dir, MANIFESTS_FILE))) as
       | unknown[]
       | undefined;
@@ -268,6 +316,7 @@ export class FileSyncStore implements SyncStore {
         pendingRetracts: [...this.#pendingRetracts],
         tombstones: [...this.#tombstones],
         unshared: [...this.#unshared].map(([id, event]) => ({ id, event })),
+        refusals: [...this.#refusals.values()],
       } satisfies State),
     );
   }
@@ -284,9 +333,14 @@ export class FileSyncStore implements SyncStore {
             : { e: item.envelope, k: item.keyRecord },
         ),
       );
-      await writeFile(temporary, lines.length === 0 ? "" : `${lines.join("\n")}\n`, {
-        mode: PRIVATE_FILE_MODE,
-      });
+      const handle = await open(temporary, "w", PRIVATE_FILE_MODE);
+      try {
+        await handle.writeFile(lines.length === 0 ? "" : `${lines.join("\n")}\n`);
+        // On disk before the rename, so a power cut keeps the old log or the new one.
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
       await rename(temporary, path);
     });
   }
@@ -307,6 +361,8 @@ export class PersistentInviteLedger extends InviteLedger {
   readonly #path: string;
   readonly #records: LedgerRecord[] = [];
   #loading = false;
+  /** The last write failure, for `flushed` to report. */
+  #failed: unknown;
   // Writes run one after another, each with every record so far, so a
   // later write never lands before an earlier one and loses a record.
   #writes: Promise<void> = Promise.resolve();
@@ -327,9 +383,14 @@ export class PersistentInviteLedger extends InviteLedger {
     return ledger;
   }
 
-  /** Resolves once every recorded spend is on disk. */
-  flushed(): Promise<void> {
-    return this.#writes;
+  /** Resolves once every recorded spend is on disk; rejects if a write failed. */
+  async flushed(): Promise<void> {
+    await this.#writes;
+    if (this.#failed !== undefined) {
+      const failed = this.#failed;
+      this.#failed = undefined;
+      throw failed;
+    }
   }
 
   override record(invite: string, eventId: string, epoch?: number): InviteSpend {
@@ -344,7 +405,9 @@ export class PersistentInviteLedger extends InviteLedger {
         const snapshot = [...this.#records];
         this.#writes = this.#writes
           .then(() => writePrivateJson(this.#path, snapshot))
-          .catch(() => undefined);
+          .catch((error: unknown) => {
+            this.#failed = error;
+          });
       }
     }
     return spend;

@@ -5,6 +5,8 @@
 
 import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
+import { RELAY_PORT } from "../playwright.config";
+import { DEFAULT_RELAY_URL } from "../src/shared/relay";
 import { HAS_MODEL, open, recordDecision, SAMPLE } from "./support";
 
 test("the sample project answers why we switched to Stripe, with sources", async ({ page }) => {
@@ -96,7 +98,10 @@ test("the time slider shows what the team knew on Dec 3, and the difference to D
   ).toBeVisible();
 });
 
-test("export a project, then import it into another browser", async ({ page, browser }) => {
+test("a new project exports a sealed .commons file that only a member's browser opens", async ({
+  page,
+  browser,
+}) => {
   await open(page, "#/");
   await page.getByRole("button", { name: "New project" }).first().click();
   await page.getByRole("dialog").getByLabel("Name").fill("Shared plan");
@@ -118,29 +123,27 @@ test("export a project, then import it into another browser", async ({ page, bro
   const downloading = page.waitForEvent("download");
   await page.getByRole("button", { name: "Export this project" }).click();
   const download = await downloading;
-  expect(download.suggestedFilename()).toBe("shared-plan.commons.json");
+  expect(download.suggestedFilename()).toBe("shared-plan.commons");
   const file = await download.path();
-  const exported = JSON.parse(readFileSync(file, "utf8"));
-  expect(exported.events).toHaveLength(2);
+  // Sealed: the decision's text is nowhere in the file.
+  expect(readFileSync(file, "utf8")).not.toContain("Ship on Fridays");
 
-  // A fresh context is another browser profile, with its own OPFS and its own member.
+  // Another browser, which isn't a member, can't open it.
   const other = await browser.newContext();
   const second = await other.newPage();
   await open(second, "#/");
   await second.getByTestId("import-file").first().setInputFiles(file);
-  await expect(second.getByRole("heading", { name: "Shared plan", level: 1 })).toBeVisible();
-  await expect(second.getByText("Imported from a file, not signed")).toBeVisible();
-  await second
+  await expect(second.getByText(/Join the project with its invite link first/)).toBeVisible();
+  await other.close();
+
+  // Its own browser merges it, adding nothing it already has, and opens the project.
+  await page.getByTestId("import-file").first().setInputFiles(file);
+  await expect(page.getByRole("heading", { name: "Shared plan", level: 1 })).toBeVisible();
+  await page
     .getByRole("navigation", { name: "Project" })
     .getByRole("link", { name: "Decisions" })
     .click();
-  await expect(second.getByRole("link", { name: "Ship on Fridays" })).toBeVisible();
-
-  // The file isn't signed, so it can't add to a project that is already there.
-  await open(second, "#/");
-  await second.getByTestId("import-file").first().setInputFiles(file);
-  await expect(second.getByText(/already on this device/)).toBeVisible();
-  await other.close();
+  await expect(page.getByRole("link", { name: "Ship on Fridays" })).toHaveCount(1);
 });
 
 test("projects survive a reload, because the worker keeps them in OPFS", async ({ page }) => {
@@ -203,12 +206,14 @@ test("a task can be claimed, blocked with a reason, and shows on the home page",
   await expect(page.getByText("Waiting for the payment provider's sandbox.")).toBeVisible();
 });
 
-test("invites and sync say they are not available, instead of pretending", async ({ page }) => {
+test("the sample can't be shared, and a broken invite link says so", async ({ page }) => {
   await open(page, `#/p/${SAMPLE}/settings`);
-  await expect(page.getByRole("button", { name: "Copy invite link" })).toBeDisabled();
-  await expect(page.getByText("Sync is off")).toBeVisible();
-  await page.goto("/#join=abc.not-a-real-secret");
-  await expect(page.getByText("Joining isn't available in this build")).toBeVisible();
+  await expect(page.getByText(/lives only on this device, so it can't be shared/)).toBeVisible();
+  await page.goto("/#join=not-a-project.not-a-secret");
+  // The secret left the address bar before anything ran.
+  expect(new URL(page.url()).hash).toBe("#join");
+  await page.getByRole("button", { name: "Join the project" }).click();
+  await expect(page.getByText("That isn't a Commons invite link.")).toBeVisible();
 });
 
 test("the recorded agent session runs to its share digest, with a permission card", async ({
@@ -224,18 +229,26 @@ test("the recorded agent session runs to its share digest, with a permission car
   await expect(page.getByRole("button", { name: "Share with the project" })).toBeDisabled();
 });
 
-test("the site's policy is a header the worker gets too, so the worker can't reach other sites", async ({
+test("the page reaches only this computer, and the worker's own policy adds the relay", async ({
   page,
 }) => {
   const response = await page.goto("/");
   const policy = response?.headers()["content-security-policy"] ?? "";
   expect(policy).toContain("frame-ancestors 'none'");
-  expect(policy).toContain("connect-src 'self' ws://127.0.0.1:*");
+  expect(policy).toContain("connect-src 'self' ws://127.0.0.1:*;");
+  expect(policy).not.toContain(DEFAULT_RELAY_URL);
   await open(page, "#/");
   const worker = page.workers()[0];
   expect(worker).toBeDefined();
+  // The L3 build syncs through the local relay, so the worker's policy names it.
+  const script = await page.request.get(worker?.url() ?? "");
+  expect(script.headers()["content-security-policy"] ?? "").toContain(
+    `connect-src 'self' ws://127.0.0.1:${RELAY_PORT} ws://127.0.0.1:*`,
+  );
+  // no-cors: without a CSP this resolves to an opaque response, so only the
+  // policy can make it fail. A CORS fetch would fail even with no policy.
   const outcome = await worker?.evaluate(() =>
-    fetch("https://example.com/").then(
+    fetch("https://example.com/", { mode: "no-cors" }).then(
       () => "fetched",
       () => "blocked",
     ),

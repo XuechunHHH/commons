@@ -61,8 +61,8 @@ function Screens() {
 
 function HelloKeeper({ onHello }: { onHello: (update: (hello: Hello) => Hello) => void }) {
   useNotices((notice) => {
-    if (notice.kind === "sync") {
-      onHello((hello) => ({ ...hello, sync: notice.status }));
+    if (notice.kind === "settings") {
+      onHello((hello) => ({ ...hello, sync: notice.settings }));
     }
   });
   return null;

@@ -1,10 +1,11 @@
 // Unit tests for the small pieces: template rules, plan matching, the
 // placeholder identity, invite links, questions, and time arguments.
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { deviceIdOf, memberIdOf } from "@commons/core";
+import { deviceIdOf, formatHlc, memberIdOf } from "@commons/core";
+import { findSecret, parseUntil } from "@commons/core/tools";
 import { decidePermission } from "@commons/core/work";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -21,7 +22,7 @@ import { LiveAnswerer } from "./commands.js";
 import type { CommonsHome } from "./home.js";
 import { readJsonFile, writePrivateJson } from "./home.js";
 import { IdentityFileError, KeyFileIdentityStore, MemberNameError } from "./identity.js";
-import { findSecret } from "./secrets.js";
+import { openProject } from "./open-project.js";
 import {
   builtInTemplate,
   commandOf,
@@ -30,8 +31,13 @@ import {
   ruleCoversTool,
   templateFromSettings,
 } from "./template.js";
-import { temporaryHome } from "./test-support.js";
-import { parseUntil } from "./time.js";
+import {
+  openTestProject,
+  TEST_IDENTITY,
+  TEST_NOW,
+  TEST_SETTINGS,
+  temporaryHome,
+} from "./test-support.js";
 
 describe("templates", () => {
   it("new projects get Feature work, which rejects credential changes", () => {
@@ -139,7 +145,86 @@ describe("device keys", () => {
     await store.deleteInviteKey("project-1");
     expect(await store.loadInviteKey("project-1")).toBeUndefined();
   });
+
+  it("lose no key when writers change keys.json at the same time", async () => {
+    await new KeyFileIdentityStore(home).loadOrCreate("Ana");
+    // Each writer reads, edits, and writes the whole file; the lock keeps every edit.
+    const ids = await Promise.all(
+      Array.from({ length: 8 }, (_, index) =>
+        new KeyFileIdentityStore(home).saveProjectKey(
+          `project-${index}`,
+          0,
+          new Uint8Array(32).fill(index),
+        ),
+      ),
+    );
+    const store = new KeyFileIdentityStore(home);
+    for (const [index, keyId] of ids.entries()) {
+      expect(await store.loadProjectKey(`project-${index}`, 0, keyId)).toEqual(
+        new Uint8Array(32).fill(index),
+      );
+    }
+    expect(existsSync(`${home.keysFile}.lock`)).toBe(false);
+  });
+
+  it("refuse a keys.json that is not JSON, with a message", async () => {
+    await writeFile(home.keysFile, '{"v": 1, "name": "An');
+    await expect(new KeyFileIdentityStore(home).load()).rejects.toBeInstanceOf(IdentityFileError);
+  });
 });
+describe("brief by arrival", () => {
+  it("moves a clock cursor onto the arrival log once, and passes over a torn line", async () => {
+    const { home, cleanup } = await temporaryHome();
+    try {
+      let tick = TEST_NOW;
+      // An agent briefed before the arrival log existed, up to TEST_NOW + 50,
+      // and a crash tore the log's last line.
+      await writePrivateJson(home.stateFile(TEST_SETTINGS.id), {
+        briefCursors: {
+          claude: formatHlc({ ms: TEST_NOW + 50, counter: 0, member: TEST_IDENTITY.memberId }),
+        },
+      });
+      await writeFile(home.arrivalsFile(TEST_SETTINGS.id), "torn-fra");
+      const project = await openProject({
+        home,
+        settings: TEST_SETTINGS,
+        identity: TEST_IDENTITY,
+        file: join(home.root, "project.rl"),
+        now: () => tick++,
+      });
+      await project.memory.addMember(TEST_IDENTITY.name);
+      await project.memory.decide(undefined, { choice: "Before the cursor", reason: "old" });
+      tick = TEST_NOW + 100;
+      await project.memory.decide(undefined, { choice: "After the cursor", reason: "new" });
+      const first = await project.memory.brief("claude");
+      expect(first.changes.rows.map((row) => row.what)).toEqual([
+        expect.stringContaining("After the cursor"),
+      ]);
+      expect((await project.memory.brief("claude")).changes.rows).toEqual([]);
+      // The torn line stays alone on its line; it never joins the next ID.
+      expect(readFileSync(home.arrivalsFile(TEST_SETTINGS.id), "utf8")).toMatch(
+        /^torn-fra\n[A-Za-z0-9_-]+\n/,
+      );
+      // A new agent sees everything once, and nothing twice.
+      const fresh = await project.memory.brief("codex");
+      expect(fresh.changes.rows).toHaveLength(3);
+      expect((await project.memory.brief("codex")).changes.rows).toEqual([]);
+    } finally {
+      await cleanup();
+    }
+  });
+});
+
+describe("brief by arrival, with briefs at once", () => {
+  it("adds each event to the arrival log once", async () => {
+    const { memory } = await openTestProject();
+    await memory.decide(undefined, { choice: "One", reason: "r" });
+    await memory.decide(undefined, { choice: "Two", reason: "r" });
+    await Promise.all([memory.brief("a"), memory.brief("b")]);
+    expect((await memory.brief("c")).changes.rows).toHaveLength(3);
+  });
+});
+
 describe("questions", () => {
   it("take the first answer from any answerer", async () => {
     const broker = new QuestionBroker();

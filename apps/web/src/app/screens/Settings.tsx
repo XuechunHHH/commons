@@ -3,12 +3,16 @@
 // encrypted with a key scripts cannot export, and never shown again.
 
 import { type FormEvent, useState } from "react";
+import { DEFAULT_SITE_URL } from "../../shared/relay";
 import { useApi, useClient, useHello } from "../api";
 import { AssistantSettings } from "../assistant/AssistantSettings";
 import { count } from "../ui/format";
 import { Button, Field, inputClass, Note, Skeleton } from "../ui/ui";
 import { ImportButton } from "./ImportButton";
 import styles from "./screens.module.css";
+
+// L3 builds name the local preview here, so the second browser opens the link locally.
+const INVITE_SITE = String(import.meta.env.VITE_COMMONS_SITE_URL || DEFAULT_SITE_URL);
 
 function download(fileName: string, bytes: Uint8Array): void {
   const url = URL.createObjectURL(
@@ -60,18 +64,187 @@ function YourName() {
   );
 }
 
+/** An invite link, made on request and shown once, with a copy button. */
+function Invite({
+  project,
+  canInvite,
+  synced,
+}: {
+  project: string;
+  canInvite: boolean;
+  synced: boolean;
+}) {
+  const client = useClient();
+  const [link, setLink] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  if (!synced) {
+    return (
+      <p className={styles.muted}>
+        This project lives only on this device, so it can't be shared. Projects you create from now
+        on sync, and can be.
+      </p>
+    );
+  }
+  if (!canInvite) {
+    return (
+      <p className={styles.muted}>Only the project's creator can invite people in this version.</p>
+    );
+  }
+  const make = async () => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const made = await client.call("invite", { project, site: INVITE_SITE });
+      setLink(made.link);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className={styles.form}>
+      {link === null ? (
+        <div>
+          <Button variant="primary" onClick={make} disabled={busy}>
+            {busy ? "Making a link" : "Make an invite link"}
+          </Button>
+        </div>
+      ) : (
+        <Field
+          label="Invite link"
+          hint="Works once, for 7 days. Anyone who has it can join, so send it privately."
+        >
+          {(props) => (
+            <span className={styles.inlineField}>
+              <input {...props} className={inputClass} value={link} readOnly spellCheck={false} />
+              <Button
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(link);
+                    setMessage("Copied.");
+                  } catch {
+                    setMessage("Select the link and copy it.");
+                  }
+                }}
+              >
+                Copy
+              </Button>
+            </span>
+          )}
+        </Field>
+      )}
+      <p className={styles.muted} role="status" aria-live="polite">
+        {message ?? (link === null ? "An invite link lets a teammate join with no account." : null)}
+      </p>
+    </div>
+  );
+}
+
+/** Pause sync, and the relay every project syncs through. */
+function SyncSettingsSection() {
+  const client = useClient();
+  const hello = useHello();
+  const settings = hello?.sync;
+  const [url, setUrl] = useState<string | null>(null);
+  // What the person just picked, shown until the worker's notice catches up.
+  const [pausedChoice, setPausedChoice] = useState<boolean | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  if (settings === undefined) {
+    return <Skeleton lines={2} label="Loading the sync settings" />;
+  }
+  const shown = url ?? settings.relayUrl;
+  const save = async (next: string) => {
+    try {
+      const saved = await client.call("setRelayUrl", { url: next });
+      setUrl(null);
+      setMessage(`Projects now sync through ${saved.relayUrl}.`);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : String(error));
+    }
+  };
+  return (
+    <div className={styles.form}>
+      <p className={styles.muted}>
+        Changes travel encrypted through a relay, which can't read them. The relay keeps them so
+        teammates can catch up, and deletes a project after 30 days with no activity.
+      </p>
+      <label className={styles.check}>
+        <input
+          type="checkbox"
+          checked={pausedChoice ?? settings.paused}
+          onChange={async (event) => {
+            const paused = event.target.checked;
+            setPausedChoice(paused);
+            try {
+              await client.call("setSyncPaused", { paused });
+              setMessage(
+                paused
+                  ? "Sync is paused. You can keep working; changes wait here until you resume."
+                  : "Sync resumed.",
+              );
+            } catch (error) {
+              setPausedChoice(null);
+              setMessage(error instanceof Error ? error.message : String(error));
+            }
+          }}
+        />
+        Pause sync on this device
+      </label>
+      <form
+        className={styles.form}
+        onSubmit={(event) => {
+          event.preventDefault();
+          void save(shown);
+        }}
+      >
+        <Field
+          label="Relay"
+          hint={
+            settings.relayUrl === settings.defaultRelayUrl
+              ? "The default relay. You can run your own and enter its address here."
+              : `Your own relay. The default is ${settings.defaultRelayUrl}.`
+          }
+        >
+          {(props) => (
+            <span className={styles.inlineField}>
+              <input
+                {...props}
+                className={inputClass}
+                value={shown}
+                onChange={(event) => setUrl(event.target.value)}
+                spellCheck={false}
+                autoComplete="off"
+              />
+              <Button type="submit" disabled={shown === settings.relayUrl}>
+                Save
+              </Button>
+            </span>
+          )}
+        </Field>
+        {settings.relayUrl !== settings.defaultRelayUrl ? (
+          <div>
+            <Button variant="quiet" size="small" onClick={() => save("")}>
+              Use the Commons relay
+            </Button>
+          </div>
+        ) : null}
+      </form>
+      <p className={styles.muted} role="status" aria-live="polite">
+        {message}
+      </p>
+    </div>
+  );
+}
+
 /** The settings screen for one project. */
 export function Settings({ project }: { project: string }) {
   const client = useClient();
   const hello = useHello();
   const header = useApi("header", { project });
   const [exportMessage, setExportMessage] = useState<string | null>(null);
-  const off = hello?.sync.state === "unavailable";
-  const syncTitle = off ? "Sync is off" : "Sync is on";
-  const syncReason =
-    hello?.sync.state === "unavailable"
-      ? hello.sync.reason
-      : "Changes reach your teammates as you make them.";
+  const synced = header.state === "ready" && header.data.sync !== null;
   const template = header.state === "ready" ? header.data.template : null;
   return (
     <div className={`${styles.stack} ${styles.column}`} style={{ gap: "var(--s-7)" }}>
@@ -93,19 +266,16 @@ export function Settings({ project }: { project: string }) {
             {header.data.members.map((member) => (
               <li key={member.id} className={styles.row}>
                 <span>{member.name}</span>
-                {member.id === hello?.me.id ? <span className={styles.muted}>You</span> : null}
+                {member.id === hello?.me.id ? (
+                  <span className={styles.muted}>This device</span>
+                ) : null}
               </li>
             ))}
           </ul>
         )}
-        <div className={styles.formRow}>
-          <Button variant="primary" disabled aria-describedby="invite-status">
-            Copy invite link
-          </Button>
-        </div>
-        <p id="invite-status" className={styles.muted}>
-          An invite link lets a teammate join with no account. It arrives with sync.
-        </p>
+        {header.state === "ready" ? (
+          <Invite project={project} canInvite={header.data.canInvite} synced={synced} />
+        ) : null}
       </section>
 
       {template !== null ? (
@@ -124,22 +294,15 @@ export function Settings({ project }: { project: string }) {
 
       <section className={styles.section} aria-labelledby="sync-title">
         <h2 id="sync-title">Sync</h2>
-        <Note title={syncTitle}>{syncReason}</Note>
-        <label
-          className={styles.muted}
-          style={{ display: "inline-flex", gap: 8, alignItems: "center" }}
-        >
-          <input type="checkbox" disabled checked={false} onChange={() => undefined} />
-          Pause sync. Available when sync arrives.
-        </label>
+        <SyncSettingsSection />
       </section>
 
       <section className={styles.section} aria-labelledby="export-title">
         <h2 id="export-title">Export and import</h2>
         <p className={styles.muted}>
-          Export saves every event of this project to a file on your computer. The file is not
-          encrypted or signed yet, so treat it like any document. Importing it in another browser
-          creates the project there; merging two copies arrives with sync.
+          {synced
+            ? "Export saves this project to a .commons file, sealed with the project's key. Any member's device can import it to merge what it holds."
+            : "Export saves this project's events to a .commons.json file. It isn't encrypted or signed, so treat it like any document. Importing it in another browser creates the project there."}
         </p>
         <div className={styles.formRow}>
           <Button

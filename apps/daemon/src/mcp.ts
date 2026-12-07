@@ -2,18 +2,12 @@
 // tools (MCP)". One server serves one agent connection. Results are JSON
 // with row limits, and errors say how to fix the call.
 
-import { DEFAULT_FACT_SCOPE, FACT_SCOPES, SOURCE_KINDS, TASK_STATUSES } from "@commons/core";
+import { DEFAULT_FACT_SCOPE } from "@commons/core";
+import { MAX_ROW_LIMIT, TOOL_ARGUMENTS, TOOL_DESCRIPTIONS, TOOL_NAMES } from "@commons/core/tools";
 import { rulesText } from "@commons/core/work";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { z } from "zod";
-import {
-  DEFAULT_ROW_LIMIT,
-  MAX_ROW_LIMIT,
-  type ProjectMemory,
-  ToolError,
-  withOrigin,
-} from "./memory.js";
+import { type ProjectMemory, ToolError, withOrigin } from "./memory.js";
 
 /** The MCP server name agents see, so Claude Code names tools `mcp__commons__<tool>`. */
 export const MCP_SERVER_NAME = "commons";
@@ -24,19 +18,8 @@ export const MCP_SERVER_VERSION = "0.0.0";
 /** The brief cursor of agents started without --agent. They share it. */
 export const UNNAMED_AGENT = "unnamed";
 
-/** Every tool the server registers. */
-export const TOOL_NAMES = [
-  "brief",
-  "recall",
-  "remember",
-  "decide",
-  "work",
-  "tasks",
-  "claim",
-  "release",
-  "handoff",
-  "timeline",
-] as const;
+/** Every tool the server registers: core's shared tool contract. */
+export { TOOL_NAMES };
 
 /** The resources the server exposes. */
 export const RESOURCE_URIS = {
@@ -44,18 +27,6 @@ export const RESOURCE_URIS = {
   decisions: "commons://project/decisions",
   rules: "commons://project/rules",
 } as const;
-
-const id = z.string().describe("An ID: 64 lowercase hex characters");
-const limit = z
-  .number()
-  .int()
-  .min(1)
-  .max(MAX_ROW_LIMIT)
-  .optional()
-  .describe(`Most rows to return, ${DEFAULT_ROW_LIMIT} by default, at most ${MAX_ROW_LIMIT}`);
-const time = z
-  .union([z.string(), z.number()])
-  .describe("An ISO 8601 time such as 2026-12-04T15:00:00Z, or epoch milliseconds");
 
 /** Builds an MCP server for one agent over a project's memory. */
 export function createMcpServer(
@@ -79,9 +50,8 @@ export function createMcpServer(
   server.registerTool(
     "brief",
     {
-      description:
-        "What changed in the project since you last called brief: new facts, decisions, tasks, claims, and open disagreements.",
-      inputSchema: { limit },
+      description: TOOL_DESCRIPTIONS.brief,
+      inputSchema: TOOL_ARGUMENTS.brief,
       annotations: { readOnlyHint: false, idempotentHint: false },
     },
     (args) => run(() => memory.brief(agent ?? UNNAMED_AGENT, args.limit)),
@@ -90,13 +60,8 @@ export function createMcpServer(
   server.registerTool(
     "recall",
     {
-      description:
-        "Facts and decisions relevant to a query, matched by words, optionally as they stood at a past time.",
-      inputSchema: {
-        query: z.string().describe("Words to look for, such as 'tax rounding'"),
-        as_of: time.optional(),
-        limit,
-      },
+      description: TOOL_DESCRIPTIONS.recall,
+      inputSchema: TOOL_ARGUMENTS.recall,
       annotations: { readOnlyHint: true },
     },
     (args) => run(() => memory.recall(args.query, args.as_of, args.limit)),
@@ -105,25 +70,8 @@ export function createMcpServer(
   server.registerTool(
     "remember",
     {
-      description:
-        "Record a fact you learned. Every fact needs a source: a file and commit, a URL, or the command whose output showed it.",
-      inputSchema: {
-        text: z.string().describe("The fact, in one or two sentences"),
-        about: z.array(z.string()).optional().describe("Names of what the fact is about"),
-        source: z
-          .object({
-            kind: z.enum(SOURCE_KINDS),
-            ref: z.string().describe("For example src/tax.ts@3f2a1c, a URL, or a command"),
-          })
-          .describe("Where the fact came from"),
-        scope: z
-          .enum(FACT_SCOPES)
-          .optional()
-          .describe(
-            `Who the fact is for: "${DEFAULT_FACT_SCOPE}" (the default) keeps it to you, "project" is for the whole project`,
-          ),
-        task: id.optional().describe("The task you learned it while doing"),
-      },
+      description: TOOL_DESCRIPTIONS.remember,
+      inputSchema: TOOL_ARGUMENTS.remember,
     },
     (args) =>
       run(async () => {
@@ -145,17 +93,8 @@ export function createMcpServer(
   server.registerTool(
     "decide",
     {
-      description:
-        "Record a decision with its reason. To change an earlier decision, pass its id as supersedes: the old one stays in the history.",
-      inputSchema: {
-        choice: z.string().describe("What was decided"),
-        reason: z.string().describe("Why"),
-        supersedes: z
-          .union([id, z.array(id).min(1)])
-          .optional()
-          .describe("The decision this one replaces, or a list of decisions"),
-        based_on: z.array(id).optional().describe("Facts the decision rests on"),
-      },
+      description: TOOL_DESCRIPTIONS.decide,
+      inputSchema: TOOL_ARGUMENTS.decide,
     },
     (args) =>
       run(async () => {
@@ -176,16 +115,8 @@ export function createMcpServer(
   server.registerTool(
     "work",
     {
-      description: "List work items with their open and finished task counts.",
-      inputSchema: {
-        filter: z
-          .object({
-            status: z.enum(["open", "closed", "all"]).optional(),
-            text: z.string().optional().describe("Words in the title or goal"),
-          })
-          .optional(),
-        limit,
-      },
+      description: TOOL_DESCRIPTIONS.work,
+      inputSchema: TOOL_ARGUMENTS.work,
       annotations: { readOnlyHint: true },
     },
     (args) =>
@@ -201,18 +132,8 @@ export function createMcpServer(
   server.registerTool(
     "tasks",
     {
-      description:
-        "List tasks with their status and live claims. By default, every task that is not done.",
-      inputSchema: {
-        filter: z
-          .object({
-            status: z.enum([...TASK_STATUSES, "open", "all"]).optional(),
-            work_item: id.optional(),
-            text: z.string().optional().describe("Words in the title"),
-          })
-          .optional(),
-        limit,
-      },
+      description: TOOL_DESCRIPTIONS.tasks,
+      inputSchema: TOOL_ARGUMENTS.tasks,
       annotations: { readOnlyHint: true },
     },
     (args) =>
@@ -229,13 +150,8 @@ export function createMcpServer(
   server.registerTool(
     "claim",
     {
-      description: "Claim a task so other agents pick something else. Claims last at most 7 days.",
-      inputSchema: {
-        task: id,
-        until: z
-          .union([z.string(), z.number()])
-          .describe('A duration such as "2h" or "90m", or an ISO 8601 time'),
-      },
+      description: TOOL_DESCRIPTIONS.claim,
+      inputSchema: TOOL_ARGUMENTS.claim,
     },
     (args) =>
       run(async () => {
@@ -247,8 +163,8 @@ export function createMcpServer(
   server.registerTool(
     "release",
     {
-      description: "Give back your claim on a task.",
-      inputSchema: { task: id },
+      description: TOOL_DESCRIPTIONS.release,
+      inputSchema: TOOL_ARGUMENTS.release,
     },
     (args) =>
       run(async () => {
@@ -260,12 +176,8 @@ export function createMcpServer(
   server.registerTool(
     "handoff",
     {
-      description: "Record what you finished on a task and what is left, for the next agent.",
-      inputSchema: {
-        task: id,
-        done: z.string().describe("What you finished"),
-        remaining: z.string().describe("What is left to do"),
-      },
+      description: TOOL_DESCRIPTIONS.handoff,
+      inputSchema: TOOL_ARGUMENTS.handoff,
     },
     (args) =>
       run(async () => {
@@ -277,13 +189,8 @@ export function createMcpServer(
   server.registerTool(
     "timeline",
     {
-      description:
-        "How something changed over time: the events that name an entity (an ID or a name), or every event since a time.",
-      inputSchema: {
-        entity: z.string().optional().describe("An ID, or a name such as 'billing'"),
-        since: time.optional(),
-        limit,
-      },
+      description: TOOL_DESCRIPTIONS.timeline,
+      inputSchema: TOOL_ARGUMENTS.timeline,
       annotations: { readOnlyHint: true },
     },
     (args) =>

@@ -12,7 +12,7 @@ import { ApiError } from "../app/client";
 import type { Hello, Method, Notice, Params, Result } from "../shared/protocol";
 import { MAX_PROJECT_FILE_BYTES, MAX_QUESTION_LENGTH } from "../worker/limits";
 import type { CommonsService } from "../worker/service";
-import { RELAY_UNAVAILABLE } from "../worker/stubs";
+import { DEFAULT_RELAY_URL } from "../worker/sync/syncHub";
 
 /** A client that answers from `service`. */
 export function serviceClient(service: CommonsService): Client & { emit(notice: Notice): void } {
@@ -49,7 +49,7 @@ export const TEST_HELLO: Hello = {
   me: { id: "me", name: "You" },
   persistence: "persisted",
   model: { available: true, note: null },
-  sync: { state: "unavailable", reason: RELAY_UNAVAILABLE },
+  sync: { relayUrl: DEFAULT_RELAY_URL, defaultRelayUrl: DEFAULT_RELAY_URL, paused: false },
   limits: {
     text: MAX_TEXT_LENGTH,
     name: MAX_NAME_LENGTH,

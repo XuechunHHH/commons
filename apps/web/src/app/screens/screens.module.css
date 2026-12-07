@@ -214,6 +214,21 @@ a.card:hover {
   align-items: end;
 }
 
+.check {
+  display: inline-flex;
+  gap: var(--s-2);
+  align-items: center;
+  font-size: var(--t-sm);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.check input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+}
+
 .inlineField {
   display: flex;
   gap: var(--s-3);

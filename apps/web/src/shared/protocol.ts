@@ -15,7 +15,12 @@ export type Me = { id: string; name: string };
 export type Persistence = "persisted" | "refused" | "unsupported";
 
 /** A person, by member id, with the name the project knows them by. */
-export type Person = { id: string; name: string };
+export type Person = {
+  id: string;
+  name: string;
+  /** True for this device's own member, so the screens can say "you". */
+  me?: true;
+};
 
 /** A source a fact cites. */
 export type SourceView = { kind: string; ref: string };
@@ -166,6 +171,10 @@ export type ProjectHeader = {
   imported: boolean;
   /** The template the project started from, or null for a sample or imported project. */
   template: TemplateSummary | null;
+  /** The project's sync, or null for a project that lives only on this device. */
+  sync: ProjectSyncView | null;
+  /** Whether this device can create invite links: an admin of a synced project. */
+  canInvite: boolean;
   members: Person[];
   eventCount: number;
   lastChange: number | null;
@@ -237,16 +246,35 @@ export type Timeline = {
 /** What changed between two hours, one line per event. */
 export type DiffResult = { from: number; to: number; changes: ChangeItem[] };
 
-/** Sync's state. LLD-04 builds it; until then it is always "unavailable". */
-export type SyncStatus =
-  | { state: "unavailable"; reason: string }
-  | { state: "paused" }
-  | { state: "connecting" }
-  | { state: "synced"; lastSyncMs: number | null; at: number }
-  | { state: "offline"; pending: number };
+/**
+ * One project's sync (LLD-04), as the screens show it.
+ *
+ * - live: connected, and changes reach teammates as they are made.
+ * - connecting: opening the connection, or catching up.
+ * - offline: the relay can't be reached; changes wait in the outbox.
+ * - paused: the person paused sync; changes wait in the outbox.
+ * - joining: sending this device's request to join, signed by the invite.
+ * - waiting: joined, and waiting for an admin's device to let this one in.
+ */
+export type ProjectSyncView = {
+  /** `stopped`: sync couldn't start on this device, so the project takes no writes. */
+  state: "live" | "connecting" | "offline" | "paused" | "joining" | "waiting" | "stopped";
+  /** Changes written here that the relay hasn't acknowledged yet. */
+  outbox: number;
+  /** How long the relay took to acknowledge the last change, in ms. */
+  lastAckMs: number | null;
+  relayUrl: string;
+  /** The last problem the relay or a check reported. Never holds event content. */
+  lastError: string | null;
+};
 
-/** Why an action is not available in this build. */
-export type Unavailable = { available: false; reason: string };
+/** The device's sync settings. */
+export type SyncSettings = {
+  relayUrl: string;
+  defaultRelayUrl: string;
+  /** Whether the person paused sync for every project on this device. */
+  paused: boolean;
+};
 
 /** The optional assistant's settings. The key itself never leaves the worker. */
 export type AssistantSettings = {
@@ -264,7 +292,7 @@ export type Hello = {
   me: Me;
   persistence: Persistence;
   model: { available: boolean; note: string | null };
-  sync: SyncStatus;
+  sync: SyncSettings;
   limits: Limits;
   /** One slider step: core's HOUR_MS, so the page needs no copy of it. */
   hourMs: number;
@@ -366,9 +394,13 @@ export type Api = {
   exportProject: { params: { project: string }; result: ExportedFile };
   importProject: { params: { bytes: Uint8Array }; result: { id: string; events: number } };
   renameMe: { params: { name: string }; result: Me };
-  invite: { params: { project: string }; result: Unavailable };
-  join: { params: { link: string }; result: Unavailable };
-  setSyncPaused: { params: { paused: boolean }; result: SyncStatus };
+  /** A one-time invite link for the project. Only an admin's device can make one. */
+  invite: { params: { project: string; site: string }; result: { link: string } };
+  /** Joins the project an invite link names, and returns its id. */
+  join: { params: { link: string }; result: { id: string } };
+  setSyncPaused: { params: { paused: boolean }; result: SyncSettings };
+  /** Sets the relay every project syncs through. An empty URL goes back to the default. */
+  setRelayUrl: { params: { url: string }; result: SyncSettings };
   assistant: { params: Record<string, never>; result: AssistantSettings };
   /** Saves the provider, model, and key. An empty key keeps the saved key of the same provider. */
   saveAssistant: {
@@ -432,6 +464,7 @@ export const METHOD_KINDS = {
   invite: "write",
   join: "write",
   setSyncPaused: "write",
+  setRelayUrl: "write",
   assistant: "read",
   saveAssistant: "write",
   clearAssistant: "write",
@@ -479,7 +512,8 @@ export type Reply =
 /** Something the worker tells every tab without being asked. */
 export type Notice =
   | { kind: "changed"; project: string; at: number }
-  | { kind: "sync"; status: SyncStatus }
+  | { kind: "sync"; project: string; status: ProjectSyncView }
+  | { kind: "settings"; settings: SyncSettings }
   | { kind: "loading"; project: string; phase: "opening" | "building" | "ready" }
   /** One update of a built-in assistant session, in the agent view's shape. */
   | { kind: "assistant"; session: string; update: SessionUpdate };

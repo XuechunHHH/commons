@@ -1,5 +1,6 @@
 // Screenshots of every screen at desktop and phone widths, for the owner's
 // design review. Runs only with SCREENSHOTS=1 and writes apps/web/screenshots/.
+// The invite and join screens come from sync.spec.ts, which reaches them for real.
 
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -74,7 +75,6 @@ const SHOTS: Shot[] = [
       await expect(page.getByRole("dialog")).toBeVisible();
     },
   },
-  { name: "join", hash: "#join=example.not-a-secret" },
 ];
 
 test.skip(process.env.SCREENSHOTS !== "1", "set SCREENSHOTS=1 to write the screenshots");
@@ -89,10 +89,7 @@ for (const size of WIDTHS) {
       const page = await context.newPage();
       // Only the clock is fixed: timers still run, so the agent example plays.
       await page.clock.setFixedTime(JUDGING_DAY);
-      if (shot.hash.startsWith("#join")) {
-        await page.goto(`/${shot.hash}`);
-        await expect(page.getByText("Joining isn't available")).toBeVisible();
-      } else if (shot.hash.startsWith("/")) {
+      if (shot.hash.startsWith("/")) {
         await page.goto(shot.hash);
         await expect(page.locator("h1")).toBeVisible();
       } else {

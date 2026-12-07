@@ -1,12 +1,12 @@
 // The file sync store keeps everything across a reopen, removes a retracted
 // key record from disk, and keeps the invite ledger.
 
-import { readFile, stat } from "node:fs/promises";
+import { appendFile, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { Envelope, KeyRecord } from "@commons/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { temporaryHome } from "../test-support.js";
-import { FileSyncStore, type PersistentInviteLedger } from "./file-store.js";
+import { FileSyncStore } from "./file-store.js";
 
 // The store checks nothing in an envelope but its event ID.
 function envelope(id: string): Envelope {
@@ -48,7 +48,9 @@ describe("FileSyncStore", () => {
     expect(await reopened.held()).toEqual(["b"]);
     expect(await reopened.manifests()).toEqual([{ version: 1 }, { version: 2 }]);
     expect((await stat(dir)).mode & 0o777).toBe(0o700);
-    expect((await stat(join(dir, "envelopes.jsonl"))).mode & 0o777).toBe(0o600);
+    for (const file of ["envelopes.jsonl", "state.json", "manifests.json"]) {
+      expect((await stat(join(dir, file))).mode & 0o777).toBe(0o600);
+    }
   });
 
   it("removes a retracted key record from disk, and refuses it when it comes back", async () => {
@@ -69,12 +71,13 @@ describe("FileSyncStore", () => {
 
   it("keeps the invite ledger, so the lowest event ID still wins after a restart", async () => {
     const store = await FileSyncStore.open(dir);
-    const ledger = (await store.ledger()) as PersistentInviteLedger;
+    const ledger = await store.ledger();
     ledger.record("invite-key", "b-event", 2);
     ledger.record("invite-key", "a-event", 3);
     // Core's record() is synchronous, so its writes are not awaited; wait for them here.
     await ledger.flushed();
     const again = await (await FileSyncStore.open(dir)).ledger();
+    expect((await stat(join(dir, "invites.json"))).mode & 0o777).toBe(0o600);
     // The epoch of the first spend is kept too.
     expect(again.spentIn("invite-key")).toBe(2);
     expect(again.spend("invite-key")).toEqual({
@@ -82,5 +85,38 @@ describe("FileSyncStore", () => {
       winner: "a-event",
       losers: ["b-event"],
     });
+  });
+
+  it("opens after a crash tore the last line, and drops a key record a crash left behind", async () => {
+    const store = await FileSyncStore.open(dir);
+    await store.put({ envelope: envelope("a"), keyRecord: keyRecord("a") });
+    await store.put({ envelope: envelope("b"), keyRecord: keyRecord("b") });
+    // A retraction whose rewrite of the log never ran, then half an append.
+    await store.retract("b");
+    await appendFile(
+      join(dir, "envelopes.jsonl"),
+      `${JSON.stringify({ e: envelope("b"), k: keyRecord("b") })}\n{"e":{"eventId":"c`,
+    );
+    const reopened = await FileSyncStore.open(dir);
+    expect((await reopened.list()).map((item) => item.envelope.eventId).sort()).toEqual(["a", "b"]);
+    expect(await reopened.get("b")).toEqual({ envelope: envelope("b") });
+    const text = await readFile(join(dir, "envelopes.jsonl"), "utf8");
+    expect(text).not.toContain("secret-of-b");
+    expect(text).not.toContain('"c');
+    // A bad line before the end is damage, not a torn append.
+    await appendFile(
+      join(dir, "envelopes.jsonl"),
+      `not json\n${JSON.stringify({ e: envelope("d") })}\n`,
+    );
+    await expect(FileSyncStore.open(dir)).rejects.toThrow(SyntaxError);
+  });
+
+  it("keeps refused envelopes across a reopen, until they are forgotten", async () => {
+    const store = await FileSyncStore.open(dir);
+    await store.refuse({ eventId: "a", author: "ana", until: 1_000 });
+    await store.refuse({ eventId: "b", author: "bo", until: 2_000 });
+    await store.forgetRefusal("a");
+    const reopened = await FileSyncStore.open(dir);
+    expect(await reopened.refusals()).toEqual([{ eventId: "b", author: "bo", until: 2_000 }]);
   });
 });

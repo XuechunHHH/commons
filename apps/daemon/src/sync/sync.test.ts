@@ -3,17 +3,18 @@
 // Both write; one goes offline, both write more, it comes back, and the two
 // stores hold the same graph. Private facts never leave their device.
 
+import { createNextManifest, deviceIdOf, generateDeviceKeys } from "@commons/core";
 import { type RunningRelay, startRelay } from "@commons/relay";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CommonsHome } from "../home.js";
 import { readJsonFile } from "../home.js";
 import { StoreHost } from "../host.js";
-import { KeyFileIdentityStore } from "../identity.js";
+import { type DeviceIdentity, KeyFileIdentityStore } from "../identity.js";
 import { loadProjectSettings } from "../project.js";
 import { DEFAULT_TEMPLATE } from "../template.js";
 import { temporaryHome } from "../test-support.js";
 import { createSyncedProject, joinProject } from "./join.js";
-import type { SyncStatusFile } from "./service.js";
+import { type ProjectSync, RECONNECT_MAX_ENV, type SyncStatusFile } from "./service.js";
 
 const SITE = "http://127.0.0.1";
 const SOURCE = { kind: "file" as const, ref: "src/tax.ts" };
@@ -37,12 +38,19 @@ async function until(check: () => boolean | Promise<boolean>, what: string, ms =
   }
 }
 
+const savedReconnectMax = process.env[RECONNECT_MAX_ENV];
+
 beforeEach(async () => {
-  process.env.COMMONS_SYNC_RECONNECT_MAX_MS = "200";
+  process.env[RECONNECT_MAX_ENV] = "200";
   relay = await startRelay({ port: 0 });
 });
 
 afterEach(async () => {
+  if (savedReconnectMax === undefined) {
+    delete process.env[RECONNECT_MAX_ENV];
+  } else {
+    process.env[RECONNECT_MAX_ENV] = savedReconnectMax;
+  }
   await relay.close();
   for (const cleanup of cleanups.splice(0)) {
     await cleanup();
@@ -167,6 +175,121 @@ describe("two daemons through a local relay", () => {
     await anaHost.close();
   }, 60_000);
 
+  it("rotates the key, removes a member, and refuses what it cannot do", async () => {
+    const ana = await adminHost();
+    const bo = await joinedHost(ana.sync, "Bo");
+    const cy = await joinedHost(ana.sync, "Cy");
+    await ana.host.memory.decide(undefined, { choice: "Use Stripe invoices", reason: "fast" });
+
+    // A rotation reaches every device, and each writes in the new epoch.
+    expect(await ana.sync.rotate()).toEqual({ epoch: 1, devices: 3, droppedInvites: 0 });
+    await until(() => bo.sync.status().epoch === 1 && cy.sync.status().epoch === 1, "the rotation");
+    await bo.host.memory.decide(undefined, { choice: "Round per line", reason: "law" });
+    await until(async () => (await choices(ana.host)).includes("Round per line"), "bo's write");
+    expect(await bo.sync.store.get(await latestEventId(bo.host))).toMatchObject({
+      envelope: { epoch: 1 },
+    });
+
+    // Removing Cy rotates again without Cy's device: Cy's sync stops, and
+    // what Ana writes next reaches Bo and not Cy.
+    const removed = await ana.sync.remove("Cy");
+    expect(removed).toMatchObject({ name: "Cy", epoch: 2, devices: 2, removed: 1 });
+    await until(() => cy.sync.removed, "cy's sync to stop");
+    await ana.host.memory.decide(undefined, { choice: "Ship in January", reason: "plan" });
+    await until(async () => (await choices(bo.host)).includes("Ship in January"), "bo gets it");
+    expect(await choices(cy.host)).not.toContain("Ship in January");
+    expect(ana.sync.membership.chain.latest.devices).toHaveLength(2);
+    await expect(ana.sync.remove("Cy")).rejects.toThrow("has no device in the project");
+
+    // Refusals: a non-admin, this device's own member, a name two members
+    // share, a device whose MemberAdded never arrived, and no connection.
+    await expect(bo.sync.rotate()).rejects.toThrow("Only an admin");
+    await expect(ana.sync.remove("Ana")).rejects.toThrow("own member cannot be removed");
+    const otherBo = await joinedHost(ana.sync, "Bo");
+    await expect(ana.sync.remove("Bo")).rejects.toThrow("More than one member is named");
+    // Dee joins after two rotations: the bundle holds only the current
+    // epoch's key, so Dee reads what was written from epoch 2 on.
+    const dee = await joinedHost(ana.sync, "Dee");
+    await until(
+      async () => (await choices(dee.host)).includes("Ship in January"),
+      "dee to read epoch 2",
+    );
+    expect(await choices(dee.host)).not.toContain("Use Stripe invoices");
+    const latest = ana.sync.membership.chain.latest;
+    const stranger = await deviceIdOf((await generateDeviceKeys()).sign.publicKey);
+    await ana.sync.client.publishManifest(
+      await createNextManifest(
+        latest,
+        { admins: latest.admins, devices: [...latest.devices, stranger], invites: [] },
+        ana.identity.keys.sign,
+      ),
+    );
+    await expect(ana.sync.rotate()).rejects.toThrow("does not have the keys of every device");
+    ana.sync.client.pause();
+    await expect(ana.sync.rotate()).rejects.toThrow("Not connected to the relay");
+    for (const side of [dee, otherBo, cy, bo, ana]) {
+      await side.host.close();
+    }
+  }, 120_000);
+
+  it("never writes in an epoch a removed member holds, and tells a device removed offline", async () => {
+    const ana = await adminHost();
+    const bo = await joinedHost(ana.sync, "Bo");
+    const cy = await joinedHost(ana.sync, "Cy");
+    bo.sync.client.pause();
+    cy.sync.client.pause();
+    await ana.sync.remove("Cy");
+    // Bo gets the manifest that drops Cy before the KeyRotated with Bo's new
+    // key, as a device does when it reconnects: its write waits for the key.
+    await bo.sync.membership.chain.append(ana.sync.membership.chain.latest);
+    await bo.sync.membership.syncManifests();
+    let settled = false;
+    const pending = bo.host.memory
+      .decide(undefined, { choice: "Round per line", reason: "law" })
+      .finally(() => {
+        settled = true;
+      });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(settled).toBe(false);
+    await bo.sync.client.resume();
+    await pending;
+    expect(await bo.sync.store.get(await latestEventId(bo.host))).toMatchObject({
+      envelope: { epoch: 1 },
+    });
+    // Cy was offline. Its chain still lists it, so it learns from the relay
+    // refusing it, stops, and says so in its status file too.
+    await cy.sync.client.resume();
+    await until(() => cy.sync.removed, "cy to learn it was removed");
+    const status = (await readJsonFile(
+      cy.home.syncStatusFile(cy.host.memory.settings.id),
+    )) as SyncStatusFile;
+    expect(status.state).toBe("removed");
+    for (const side of [cy, bo, ana]) {
+      await side.host.close();
+    }
+  }, 60_000);
+
+  it("briefs an event that arrives late with an older clock", async () => {
+    const ana = await adminHost();
+    const bo = await joinedHost(ana.sync, "Bo");
+    await ana.host.memory.brief("claude");
+    // Bo writes while offline; Ana writes after, and her agent is briefed past it.
+    bo.sync.client.pause();
+    await bo.host.memory.decide(undefined, { choice: "Round per line", reason: "law" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await ana.host.memory.decide(undefined, { choice: "Ship in January", reason: "plan" });
+    const first = await ana.host.memory.brief("claude");
+    expect(first.changes.rows.map((row) => row.what).join(" ")).toContain("Ship in January");
+    // Bo's write arrives with a clock older than Ana's last brief, and still shows.
+    await bo.sync.client.resume();
+    await until(async () => (await choices(ana.host)).includes("Round per line"), "bo's write");
+    const next = await ana.host.memory.brief("claude");
+    expect(next.changes.rows.map((row) => row.what).join(" ")).toContain("Round per line");
+    expect(next.changes.rows.map((row) => row.what).join(" ")).not.toContain("Ship in January");
+    await bo.host.close();
+    await ana.host.close();
+  }, 60_000);
+
   it("lets in two members who join at the same time", async () => {
     const anaHome = await home();
     const ana = await new KeyFileIdentityStore(anaHome).loadOrCreate("Ana");
@@ -204,6 +327,68 @@ describe("two daemons through a local relay", () => {
     await anaHost.close();
   }, 60_000);
 });
+
+// A new admin's project, held and live.
+async function adminHost(): Promise<{
+  host: StoreHost;
+  sync: ProjectSync;
+  identity: DeviceIdentity;
+}> {
+  const anaHome = await home();
+  const ana = await new KeyFileIdentityStore(anaHome).loadOrCreate("Ana");
+  const { settings, opened } = await createSyncedProject({
+    home: anaHome,
+    identity: ana,
+    name: "Billing rewrite",
+    goal: "Stripe by January",
+    template: DEFAULT_TEMPLATE,
+    relay: relay.url,
+  });
+  const host = await StoreHost.start({ home: anaHome, settings, identity: ana, opened });
+  const sync = host.sync as ProjectSync;
+  await until(() => sync.client.status.state === "live", "ana live");
+  return { host, sync, identity: ana };
+}
+
+// A member invited by `admin`, joined, held, and live.
+async function joinedHost(
+  admin: ProjectSync,
+  name: string,
+): Promise<{ host: StoreHost; sync: ProjectSync; home: CommonsHome }> {
+  const { link } = await admin.invite(SITE);
+  const joinerHome = await home();
+  const identity = await new KeyFileIdentityStore(joinerHome).loadOrCreate(name);
+  const joined = await joinProject({
+    home: joinerHome,
+    identity,
+    link,
+    relay: relay.url,
+    waitMs: 15_000,
+  });
+  expect(joined.admitted).toBe(true);
+  const host = await StoreHost.start({
+    home: joinerHome,
+    settings: await loadProjectSettings(joinerHome, joined.settings.id),
+    identity,
+    opened: joined.opened,
+  });
+  const sync = host.sync as ProjectSync;
+  await until(() => sync.client.status.state === "live", `${name} live`);
+  return { host, sync, home: joinerHome };
+}
+
+// The decisions a host holds, sorted.
+async function choices(host: StoreHost): Promise<string[]> {
+  return (await host.project.projector.decisions()).map((decision) => decision.choice).sort();
+}
+
+// The ID of the newest event in a host's graph.
+async function latestEventId(host: StoreHost): Promise<string> {
+  const rows = await host.project.store.run(
+    "MATCH (e:Event) RETURN e.id AS id ORDER BY e.hlc DESC LIMIT 1",
+  );
+  return String(rows[0]?.id);
+}
 
 // Bo's graph without Bo's private fact, which Ana's device never gets.
 async function withoutPrivate(host: StoreHost): Promise<string> {
