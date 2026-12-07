@@ -119,6 +119,8 @@ export async function rotateProjectKey(input: RotateProjectKeyInput): Promise<Ro
   const sodium = await getSodium();
   const project = input.previous.project;
   const epoch = input.previous.epoch + 1;
+  // Every input check comes first, before any key exists.
+  checkSigningKeyLengths(input.signer);
   checkDerivedProjectId(project);
   checkEpoch(epoch);
   if (input.recipients.length > MAX_LIST_LENGTH) {
@@ -148,12 +150,13 @@ export async function rotateProjectKey(input: RotateProjectKeyInput): Promise<Ro
   const sealedKeys: SealedProjectKey[] = [];
   for (const recipient of recipients) {
     const payload = await sealedKeyPayload(project, epoch, keyId, recipient.device, projectKey);
-    checkLength(recipient.boxPublicKey, BOX_KEY_BYTES, "a recipient's box public key");
-    const sealed = sodium.crypto_box_seal(payload, recipient.boxPublicKey);
-    sodium.memzero(payload);
-    sealedKeys.push({ device: recipient.device, sealed: await toBase64Url(sealed) });
+    try {
+      const sealed = sodium.crypto_box_seal(payload, recipient.boxPublicKey);
+      sealedKeys.push({ device: recipient.device, sealed: await toBase64Url(sealed) });
+    } finally {
+      sodium.memzero(payload);
+    }
   }
-  checkSigningKeyLengths(input.signer);
   const signer = await deviceIdOf(input.signer.publicKey);
   const body = {
     v: KEY_ROTATION_VERSION,

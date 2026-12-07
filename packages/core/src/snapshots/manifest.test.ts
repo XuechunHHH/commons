@@ -309,17 +309,33 @@ describe("the chain check fails on any change", () => {
     const list = JSON.parse(
       new TextDecoder().decode((await history.storage.get(idsKey(root))) as Uint8Array),
     ) as Record<string, unknown>;
+    const source = (storage: ReturnType<typeof memoryStorage>) => ({
+      storage,
+      project: TEST_PROJECT,
+      projectKeyFor: history.keys.projectKeyFor,
+    });
+    const count = history.chain[0]?.count as number;
     for (const v of [1, ID_LIST_VERSION + 1]) {
-      const fresh = memoryStorage();
-      await fresh.put(idsKey(root), UTF8.encode(canonicalJson({ ...list, v } as never)));
-      await expect(
-        loadEventIds(
-          { storage: fresh, project: TEST_PROJECT, projectKeyFor: history.keys.projectKeyFor },
-          root,
-          history.chain[0]?.count as number,
-        ),
-        `ID list v${v}`,
-      ).rejects.toThrow(SnapshotVersionError);
+      // A list of another format: it does not open as this version.
+      const other = memoryStorage();
+      const sealedText = String(list.sealed);
+      const garbled = `${sealedText.startsWith("A") ? "B" : "A"}${sealedText.slice(1)}`;
+      await other.put(
+        idsKey(root),
+        UTF8.encode(canonicalJson({ ...list, v, sealed: garbled } as never)),
+      );
+      await expect(loadEventIds(source(other), root, count), `ID list v${v}`).rejects.toThrow(
+        SnapshotVersionError,
+      );
+      // This version's list with only its `v` changed opens, so it is tampering.
+      const edited = memoryStorage();
+      await edited.put(idsKey(root), UTF8.encode(canonicalJson({ ...list, v } as never)));
+      const error = await loadEventIds(source(edited), root, count).catch(
+        (caught: unknown) => caught,
+      );
+      expect(error).toBeInstanceOf(SnapshotIntegrityError);
+      expect(error).not.toBeInstanceOf(SnapshotVersionError);
+      expect((error as Error).message).toMatch(/stored version was changed/);
     }
   });
 
@@ -443,17 +459,26 @@ describe("per-purpose subkeys", () => {
       fields: [UTF8.encode(canonicalJson({ v, project, hash, root, prev, device, epoch, keyId }))],
     };
     const sealed = crypto.fromBase64Url(manifest.sealed);
-    const opened = crypto.open(sealed, context, await projectSubkey(projectKey, "snapshotFields"));
+    const opened = crypto.open(
+      sealed,
+      context,
+      await projectSubkey(projectKey, "snapshotFields"),
+      "snapshotFields",
+    );
     expect(JSON.parse(new TextDecoder().decode(opened))).toEqual({
       at: history.chain[0]?.at,
       count: history.chain[0]?.count,
     });
     // The raw project key is refused before anything opens.
-    expect(() => crypto.open(sealed, context, projectKey as ProjectSubkey)).toThrow(
+    expect(() =>
+      crypto.open(sealed, context, projectKey as ProjectSubkey<"snapshotFields">, "snapshotFields"),
+    ).toThrow(CryptoFormatError);
+    // Another purpose's subkey is refused too, and does not open under its own purpose.
+    const other = await projectSubkey(projectKey, "snapshotIdList");
+    expect(() => crypto.open(sealed, context, other as never, "snapshotFields")).toThrow(
       CryptoFormatError,
     );
-    const other = await projectSubkey(projectKey, "snapshotIdList");
-    expect(() => crypto.open(sealed, context, other)).toThrow(CryptoVerifyError);
+    expect(() => crypto.open(sealed, context, other, "snapshotIdList")).toThrow(CryptoVerifyError);
   });
 
   it("seal an ID list with the snapshotIdList subkey", async () => {
@@ -486,16 +511,24 @@ describe("per-purpose subkeys", () => {
     const sealed = crypto.fromBase64Url(wrapper.sealed);
     const ids = JSON.parse(
       new TextDecoder().decode(
-        crypto.open(sealed, context, await projectSubkey(projectKey, "snapshotIdList")),
+        crypto.open(
+          sealed,
+          context,
+          await projectSubkey(projectKey, "snapshotIdList"),
+          "snapshotIdList",
+        ),
       ),
     );
     expect(ids).toHaveLength(history.chain[0]?.count as number);
     // The raw project key is refused before anything opens.
-    expect(() => crypto.open(sealed, context, projectKey as ProjectSubkey)).toThrow(
+    expect(() =>
+      crypto.open(sealed, context, projectKey as ProjectSubkey<"snapshotIdList">, "snapshotIdList"),
+    ).toThrow(CryptoFormatError);
+    const other = await projectSubkey(projectKey, "snapshotFields");
+    expect(() => crypto.open(sealed, context, other as never, "snapshotIdList")).toThrow(
       CryptoFormatError,
     );
-    const other = await projectSubkey(projectKey, "snapshotFields");
-    expect(() => crypto.open(sealed, context, other)).toThrow(CryptoVerifyError);
+    expect(() => crypto.open(sealed, context, other, "snapshotFields")).toThrow(CryptoVerifyError);
   });
 });
 
