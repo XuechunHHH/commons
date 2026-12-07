@@ -5,7 +5,7 @@ import type { Persistence, ProjectSyncView, SyncSettings } from "../shared/proto
 import { useHello } from "./api";
 import styles from "./layout.module.css";
 import { links } from "./router";
-import { count, formatAgo, formatDuration } from "./ui/format";
+import { count, formatAgo } from "./ui/format";
 
 /** Where the built site lists every bundled component and its license. */
 export const LICENSES_PATH = "/licenses/index.html";
@@ -24,6 +24,7 @@ export function Mark() {
 export function syncText(
   sync: ProjectSyncView | null | undefined,
   settings: SyncSettings | undefined,
+  now: number,
 ): { on: boolean; text: string } {
   if (sync === undefined) {
     // Not on a project's screen: the device's setting.
@@ -42,9 +43,9 @@ export function syncText(
         text:
           sync.outbox > 0
             ? `Syncing, ${waiting} to send`
-            : sync.lastAckMs === null
+            : sync.syncedAt === null
               ? "Synced"
-              : `Synced. The last change reached the relay in ${formatDuration(sync.lastAckMs)}`,
+              : `Synced ${formatAgo(sync.syncedAt, now)}`,
       };
     case "connecting":
       return { on: false, text: "Connecting to the relay" };
@@ -66,7 +67,7 @@ export function syncText(
     case "joining":
       return { on: false, text: "Sending your request to join" };
     case "waiting":
-      return { on: false, text: "Waiting for the project's creator to let this device in" };
+      return { on: false, text: "Waiting for an admin to open the project and let this device in" };
   }
 }
 
@@ -92,7 +93,7 @@ export function StatusBar({
   sync?: ProjectSyncView | null | undefined;
 }) {
   const hello = useHello();
-  const sync = syncText(projectSync, hello?.sync);
+  const sync = syncText(projectSync, hello?.sync, now);
   return (
     <footer className={styles.statusbar}>
       <div className={styles.statusInner}>

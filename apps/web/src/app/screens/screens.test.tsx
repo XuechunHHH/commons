@@ -180,7 +180,7 @@ describe("Settings", () => {
   it("says the sample can't be shared, and offers pause, the relay, and export", async () => {
     renderWith(await sample(), <Settings project={SAMPLE_ID} />);
     expect(await screen.findByText("Ana Ruiz")).toBeTruthy();
-    expect(screen.getByText(/lives only on this device, so it can't be shared/)).toBeTruthy();
+    expect(screen.getByText(/This is the sample project. It stays in this browser/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Make an invite link" })).toBeNull();
     expect(screen.getByLabelText("Pause sync on this device")).toBeTruthy();
     expect(screen.getByLabelText("Relay")).toBeTruthy();

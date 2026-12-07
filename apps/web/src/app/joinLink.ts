@@ -1,9 +1,11 @@
 // The invite link a page was opened with. Its fragment holds the invite's
-// secret (`#join=<project>.<secret>`). `takeJoinLinkFromAddress` runs first
-// thing in main.tsx, before the worker or React start: it keeps the link in
+// secret (`#join=<project>.<secret>`). `takeJoinLinkFromAddress` runs from
+// scrubJoinLink.ts, main.tsx's first import, before any other module: it keeps the link in
 // memory and replaces the address with plain `#join`, so the secret is in no
 // later history entry, no screenshot of the address bar, and no error report.
 // Browsers never send a fragment to a server, and this code never stores it.
+// The browser's own history of visited pages may still list the first
+// address until it is cleared, so an invite works once and expires.
 
 /** The fragment an invite link's route has once its secret is taken out. */
 export const JOIN_HASH = "#join";
