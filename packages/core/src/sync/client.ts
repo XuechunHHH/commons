@@ -642,8 +642,18 @@ export class SyncClient {
 
   async #onIds(eventIds: readonly string[]): Promise<void> {
     const missing: string[] = [];
+    const store = this.#options.store;
     for (const id of eventIds) {
-      if (!this.#refused.has(id) && (await this.#options.store.get(id)) === undefined) {
+      if (this.#refused.has(id)) {
+        continue;
+      }
+      const stored = await store.get(id);
+      // Also an envelope kept without its key record and not retracted here:
+      // a key record that failed to arrive or to be taken in gets another try.
+      if (
+        stored === undefined ||
+        (stored.keyRecord === undefined && !(await store.isRetracted(id)))
+      ) {
         missing.push(id);
       }
     }

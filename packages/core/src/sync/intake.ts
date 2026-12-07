@@ -318,6 +318,9 @@ export class EventIntake {
       // A key record may arrive after its envelope. Store it only if it opens the held copy.
       if (existing.keyRecord === undefined && keyRecord !== undefined) {
         const outcome = await this.#open({ envelope: existing.envelope, keyRecord }, false);
+        if (outcome.status === "held") {
+          await store.hold(envelope.eventId);
+        }
         if (outcome.status === "applied" || outcome.status === "held") {
           await store.putKeyRecord(envelope.eventId, keyRecord);
         }

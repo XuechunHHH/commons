@@ -125,16 +125,19 @@ export class SnapshotSyncStore implements SyncStore {
     return readSealed(this.#storage, eventId);
   }
 
+  // The key record goes first and the envelope last: an envelope is what
+  // makes an event stored (`readSealed`), so a write that fails between the
+  // two leaves nothing stored, and sync asks for the event again. A stored
+  // envelope without its key record means retracted, never a half write.
   async put(item: StoredEnvelope): Promise<boolean> {
     const id = item.envelope.eventId;
-    const wrote = await putOnce(this.#storage, envelopeKey(id), bytesOf(item.envelope));
-    if (!wrote) {
+    if ((await this.#storage.get(envelopeKey(id))) !== undefined) {
       return false;
     }
     if (item.keyRecord !== undefined && !(await isTombstoned(this.#storage, id))) {
       await putOnce(this.#storage, keyRecordKey(id), bytesOf(item.keyRecord));
     }
-    return true;
+    return putOnce(this.#storage, envelopeKey(id), bytesOf(item.envelope));
   }
 
   async putKeyRecord(eventId: string, keyRecord: KeyRecord): Promise<boolean> {
@@ -211,6 +214,12 @@ export class SnapshotSyncStore implements SyncStore {
 
   async deferredRetractions(target: string): Promise<DeferredRetraction[]> {
     return [...(this.#state.deferred[target] ?? [])];
+  }
+
+  async deferredRetractionCount(author: string): Promise<number> {
+    return Object.values(this.#state.deferred)
+      .flat()
+      .filter((entry) => entry.author === author).length;
   }
 
   clearDeferredRetractions(target: string): Promise<void> {
