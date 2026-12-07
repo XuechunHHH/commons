@@ -227,6 +227,8 @@ export class ProjectSync {
   #helloRefusals = 0;
   /** Whether an admin removed this device: sync stops, and status says so even when no process runs. */
   #removed = false;
+  /** The status file writes, one after another. */
+  #statusWrites: Promise<void> = Promise.resolve();
   /** Where short lines for the person go: `onNotice`, or a later `listen`. */
   #notice: ((text: string) => void) | undefined;
   #ensuring: Promise<unknown> = Promise.resolve();
@@ -1025,9 +1027,22 @@ export class ProjectSync {
     return typeof json === "string" ? parseEvent(JSON.parse(json)) : undefined;
   }
 
+  /**
+   * Writes the status file. Writes run one at a time, and each builds the
+   * status when its turn comes, so the newest state is always the one left
+   * on disk. Two writes running at once could finish out of order: the older
+   * one's rename last, leaving a stale state such as "joining" after
+   * "removed".
+   */
+  #writeStatus(): Promise<void> {
+    const run = this.#statusWrites.then(() => this.#writeStatusNow());
+    this.#statusWrites = run.catch(() => undefined);
+    return run;
+  }
+
   // "In sync as of": the last time the client was live with nothing waiting,
   // while this device was listed.
-  async #writeStatus(): Promise<void> {
+  async #writeStatusNow(): Promise<void> {
     const { state, outbox } = this.client.status;
     if (state === "live") {
       this.#helloRefusals = 0;

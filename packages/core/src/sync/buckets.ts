@@ -15,6 +15,9 @@ import { EVENT_ID_PATTERN, MEMBER_ID_PATTERN } from "../ids.js";
 /** How many hex digits of the event ID name its bucket. 1 gives 16 buckets per author. */
 export const BUCKET_ID_DIGITS = 1;
 
+/** Buckets each author can fill: one per possible hex prefix. */
+export const BUCKETS_PER_AUTHOR = 16 ** BUCKET_ID_DIGITS;
+
 /** Separates the author from the event ID prefix. Member IDs never hold a dot. */
 const BUCKET_SEPARATOR = ".";
 

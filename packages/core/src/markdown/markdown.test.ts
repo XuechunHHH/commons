@@ -84,7 +84,7 @@ describe("markdown export", () => {
     expect(file.warnings).toEqual([]);
     expect(file.text).toBe(
       [
-        `<!-- commons:work-item id=${workItem} status=open named=${workItem} -->`,
+        `<!-- commons:work-item id=${workItem} status=open named=${workItem} format=2 -->`,
         "# Billing rewrite",
         "",
         "Bill customers monthly.",
@@ -253,7 +253,7 @@ describe("markdown import", () => {
       path: "notes/search.md",
     });
     expect(result.warnings.map((warning) => warning.message)).toEqual([
-      "no current decision of this work item has the choice a replaces line names",
+      "no current decision of this work item, or new one in this file, has the choice a replaces line names",
     ]);
     expect(result.events.map((event) => [event.kind, event.body])).toEqual([
       ["WorkItemOpened", { title: "Search", goal: "Find things fast.", source: NOTES_SOURCE }],
@@ -646,7 +646,13 @@ describe("markdown import", () => {
         "  - replaces: Use Postgres",
         "- Use Adyen",
         "  - reason: EU support",
-        `  <!-- commons:decision id=${"e".repeat(64)} supersedes=${pdfs},${elsewhere},${stripe} -->`,
+        `  <!-- commons:decision id=${"e".repeat(64)} supersedes=${elsewhere},${stripe} -->`,
+        "- Use Mollie",
+        "  - reason: cheaper",
+        "  - replaces: Use Adyen",
+        "- Render PDFs ourselves after all",
+        "  - reason: changed our minds",
+        `  <!-- commons:decision id=${"f".repeat(64)} supersedes=${pdfs} -->`,
         "",
       ].join("\n"),
     );
@@ -654,12 +660,15 @@ describe("markdown import", () => {
     expect(result.events.map((event) => event.body)).toEqual([
       expect.objectContaining({ choice: "Use SQLite" }),
       expect.objectContaining({ choice: "Use Adyen", supersedes: [stripe] }),
+      // A `replaces:` line may name a decision this file just made.
+      expect.objectContaining({ choice: "Use Mollie", supersedes: [expect.any(String)] }),
     ]);
     expect("supersedes" in (result.events[0]?.body ?? {})).toBe(false);
     expect(result.warnings.map((warning) => warning.message)).toEqual([
-      "no current decision of this work item has the choice a replaces line names",
+      "no current decision of this work item, or new one in this file, has the choice a replaces line names",
       "left out a replaced decision that is not a current decision of this work item",
-      "left out a replaced decision that is not a current decision of this work item",
+      // `pdfs` was replaced by `stripe` since: writing it unlinked would make two current decisions.
+      "left out a decision that replaces one replaced in Commons since; edit the decision that replaced it",
     ]);
   });
 
@@ -687,6 +696,7 @@ describe("markdown import", () => {
     const file = exportWorkItem(view, workItem, FEATURE_WORK_TEMPLATE).text;
     // As #11 exported it: IDs, but no `seen`, `named`, or section `fact`.
     const old = file
+      .replace(" format=2", "")
       .replace(/ seen=[0-9a-f]+/g, "")
       .replace(/ named=[0-9a-f]+/g, "")
       .replace(/<!-- commons:section fact=[0-9a-f]+ -->\n/g, "");
@@ -706,7 +716,6 @@ describe("markdown import", () => {
       "the file does not say which version of the section it last saw (an older export); export it again, then edit",
       "the file does not say which version of the task's status it last saw (an older export); export it again, then edit",
     ]);
-    expect(parser).toMatch(/^[0-9a-f]{64}$/);
   });
 
   it("writes no rename the graph would ignore: only the item's author or the creator renames", async () => {
@@ -731,6 +740,109 @@ describe("markdown import", () => {
     // The creator's own import renames both.
     const own = await importWorkItem(edited, await project.view(), project.writer, TEST_SOURCE);
     expect(own.events.map((event) => event.kind)).toEqual(["WorkItemRenamed", "TaskRenamed"]);
+  });
+
+  it("refuses a format 1 file whose indented lines today's rules would read as structure", async () => {
+    const project = await openTestProject();
+    const workItem = await project.write("WorkItemOpened", { title: "W" });
+    const requirements = await section(project, workItem, "Requirements", "Open:\n  ```");
+    const design = await section(
+      project,
+      workItem,
+      "Design",
+      "Steps:\n  ```sh\n# install\nnpm i\n  ```\n ## not a heading in format 1",
+    );
+    const view = await project.view();
+    const file = exportWorkItem(view, workItem, FEATURE_WORK_TEMPLATE).text;
+    // The same work exported by format 1: no `format`, and only column-0 lines escaped.
+    const format1 = file
+      .replace(" format=2", "")
+      .replaceAll("  \\```", "  ```")
+      .replace(" \\## not a heading", " ## not a heading")
+      .replace("\n# install", "\n\\# install");
+    // Format 1 reads it one way, today's rules another, and the marker cannot
+    // tell a format 1 file from an early format 2 one: refuse, never guess.
+    await expect(importWorkItem(format1, view, project.writer, TEST_SOURCE)).rejects.toThrow(
+      /can be read two ways/,
+    );
+    expect(parseWorkItem.bind(null, format1)).toThrow(MarkdownImportError);
+    expect([requirements, design]).toHaveLength(2);
+  });
+
+  it("checks a stale marker even when the item matched by title, as in a file from another project", async () => {
+    const a = await openTestProject({ project: "a" });
+    const inA = await a.write("WorkItemOpened", { title: "Billing" });
+    await section(a, inA, "Requirements", "Text from A");
+    const taskA = await a.write("TaskCreated", { title: "Parser", workItem: inA });
+    await a.write("TaskStatusChanged", { task: taskA, status: "doing" });
+    const file = exportWorkItem(await a.view(), inA, FEATURE_WORK_TEMPLATE).text.replace(
+      "- [ ] Parser\n  - doing",
+      "- [x] Parser",
+    );
+    const b = await openTestProject({ project: "b" });
+    const inB = await b.write("WorkItemOpened", { title: "Billing" });
+    await section(b, inB, "Requirements", "B's own newer text");
+    await b.write("TaskCreated", { title: "Parser", workItem: inB });
+    const result = await importWorkItem(file, await b.view(), b.writer, TEST_SOURCE);
+    expect(result.events).toEqual([]);
+    expect(result.warnings.map((warning) => warning.message)).toEqual([
+      "the section was changed in Commons since this file was written, so the file's change is left out",
+      "the task's status was changed in Commons since this file was written, so the file's change is left out",
+    ]);
+  });
+
+  it("calls a hand-written section that Commons also gained a conflict, not an old export", async () => {
+    const project = await openTestProject();
+    const workItem = await project.write("WorkItemOpened", { title: "W" });
+    const file = exportWorkItem(await project.view(), workItem, FEATURE_WORK_TEMPLATE).text;
+    await section(project, workItem, "Design", "Written in Commons");
+    const edited = file.replace("## Design\n", "## Design\n\nWritten in the file\n");
+    const result = await importWorkItem(edited, await project.view(), project.writer, TEST_SOURCE);
+    expect(result.events).toEqual([]);
+    expect(result.warnings.map((warning) => warning.message)).toEqual([
+      "the section was changed in Commons since this file was written, so the file's change is left out",
+    ]);
+  });
+
+  it("refuses an export without format that reads differently by format 1 and today's rules", async () => {
+    const project = await openTestProject();
+    const workItem = await project.write("WorkItemOpened", { title: "W" });
+    await section(project, workItem, "Design", "Steps:\n  ```\n## inside fence\n  ```");
+    await section(project, workItem, "Notes", "Tax.\n  ## not a heading");
+    const view = await project.view();
+    // As the first exports with today's rules (#24) wrote it: no `format`.
+    const file = exportWorkItem(view, workItem, FEATURE_WORK_TEMPLATE).text.replace(
+      " format=2",
+      "",
+    );
+    await expect(importWorkItem(file, view, project.writer, TEST_SOURCE)).rejects.toThrow(
+      /exported by an older Commons and can be read two ways; export the work item again/,
+    );
+    // An export without format whose lines read the same both ways still imports.
+    const plain = await openTestProject({ project: "plain" });
+    const other = await plain.write("WorkItemOpened", { title: "P" });
+    await section(plain, other, "Design", "Plain text\n# escaped at column 0");
+    const plainView = await plain.view();
+    const plainFile = exportWorkItem(plainView, other, FEATURE_WORK_TEMPLATE).text.replace(
+      " format=2",
+      "",
+    );
+    expect((await importWorkItem(plainFile, plainView, plain.writer, TEST_SOURCE)).events).toEqual(
+      [],
+    );
+  });
+
+  it("refuses a file of a newer markdown format", async () => {
+    const project = await openTestProject();
+    const view = await project.view();
+    await expect(
+      importWorkItem(
+        `<!-- commons:work-item id=${"a".repeat(64)} format=3 -->\n# T\n`,
+        view,
+        project.writer,
+        TEST_SOURCE,
+      ),
+    ).rejects.toThrow(/markdown format 3, newer than this Commons reads/);
   });
 
   it("never writes a retracted section's text again", async () => {

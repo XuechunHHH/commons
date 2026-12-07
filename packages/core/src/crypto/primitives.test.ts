@@ -14,7 +14,13 @@ import { AEAD_NONCE_BYTES } from "./envelope.js";
 import { generateProjectKey } from "./keys.js";
 import { CRYPTO_SIZES, cryptoPrimitives } from "./primitives.js";
 import { getSodium } from "./sodium.js";
-import { isProjectSubkey, PROJECT_SUBKEY, type ProjectSubkey, projectSubkey } from "./subkeys.js";
+import {
+  isProjectSubkey,
+  PROJECT_SUBKEY,
+  type ProjectSubkey,
+  projectSubkey,
+  wipeSubkey,
+} from "./subkeys.js";
 
 const CONTEXT = { tag: "commons/test/v1", fields: ["a", 1] } as const;
 
@@ -23,22 +29,33 @@ describe("cryptoPrimitives", () => {
     const crypto = await cryptoPrimitives();
     const projectKey = await generateProjectKey();
     const key = await projectSubkey(projectKey, "snapshotFields");
-    const sealed = crypto.seal(utf8("hello"), CONTEXT, key);
+    const sealed = crypto.seal(utf8("hello"), CONTEXT, key, "snapshotFields");
     expect(sealed.length).toBe(CRYPTO_SIZES.nonce + 5 + CRYPTO_SIZES.tag);
-    expect(crypto.open(sealed, CONTEXT, key)).toEqual(utf8("hello"));
+    expect(crypto.open(sealed, CONTEXT, key, "snapshotFields")).toEqual(utf8("hello"));
     // A fresh nonce every time.
-    expect(crypto.seal(utf8("hello"), CONTEXT, key)).not.toEqual(sealed);
+    expect(crypto.seal(utf8("hello"), CONTEXT, key, "snapshotFields")).not.toEqual(sealed);
     for (const context of [
       { ...CONTEXT, tag: "commons/test/v2" },
       { ...CONTEXT, fields: ["a", 2] },
       // A number and a string with the same text encode differently.
       { ...CONTEXT, fields: ["a", "1"] },
     ]) {
-      expect(() => crypto.open(sealed, context, key)).toThrow(CryptoVerifyError);
+      expect(() => crypto.open(sealed, context, key, "snapshotFields")).toThrow(CryptoVerifyError);
     }
+    // Another purpose's subkey is refused before anything opens.
     const other = await projectSubkey(projectKey, "snapshotIdList");
-    expect(() => crypto.open(sealed, CONTEXT, other)).toThrow(CryptoVerifyError);
-    expect(() => crypto.open(sealed.subarray(0, 20), CONTEXT, key)).toThrow("too short");
+    expect(() => crypto.open(sealed, CONTEXT, other as never, "snapshotFields")).toThrow(
+      CryptoFormatError,
+    );
+    expect(() => crypto.open(sealed, CONTEXT, other, "snapshotIdList")).toThrow(CryptoVerifyError);
+    expect(() => crypto.open(sealed.subarray(0, 20), CONTEXT, key, "snapshotFields")).toThrow(
+      "too short",
+    );
+    // A wiped subkey is forgotten, so it can never seal with all-zero bytes.
+    wipeSubkey(key);
+    expect(key.every((byte) => byte === 0)).toBe(true);
+    expect(isProjectSubkey(key)).toBe(false);
+    expect(() => crypto.seal(utf8("x"), CONTEXT, key, "snapshotFields")).toThrow(CryptoFormatError);
   });
 
   it("refuses to seal or open with a raw project key or any bytes not from projectSubkey", async () => {
@@ -48,12 +65,15 @@ describe("cryptoPrimitives", () => {
       utf8("x"),
       CONTEXT,
       await projectSubkey(projectKey, "snapshotFields"),
+      "snapshotFields",
     );
     for (const key of [projectKey, new Uint8Array(32), new Uint8Array(16)]) {
-      expect(() => crypto.seal(utf8("x"), CONTEXT, key as ProjectSubkey)).toThrow(
-        CryptoFormatError,
-      );
-      expect(() => crypto.open(sealed, CONTEXT, key as ProjectSubkey)).toThrow(CryptoFormatError);
+      expect(() =>
+        crypto.seal(utf8("x"), CONTEXT, key as ProjectSubkey<"snapshotFields">, "snapshotFields"),
+      ).toThrow(CryptoFormatError);
+      expect(() =>
+        crypto.open(sealed, CONTEXT, key as ProjectSubkey<"snapshotFields">, "snapshotFields"),
+      ).toThrow(CryptoFormatError);
     }
     expect(isProjectSubkey(projectKey)).toBe(false);
     expect(isProjectSubkey(await projectSubkey(projectKey, "eventKeyWrap"), "eventKeyWrap")).toBe(

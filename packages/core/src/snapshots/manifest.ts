@@ -14,7 +14,7 @@
 
 import { z } from "zod";
 import { canonicalJson } from "../canonical.js";
-import { cryptoPrimitives, projectKeyId, projectSubkey } from "../crypto/index.js";
+import { cryptoPrimitives, projectKeyId, projectSubkey, wipeSubkey } from "../crypto/index.js";
 import { MEMBER_ID_PATTERN, PROJECT_ID_PATTERN } from "../ids.js";
 import {
   headKey,
@@ -28,7 +28,9 @@ import {
   checkSnapshotVersion,
   SnapshotIntegrityError,
   SnapshotKeyError,
+  SnapshotVersionError,
   SnapshotWriteError,
+  storedVersion,
 } from "./errors.js";
 import { HASH_NAMES, type HashFunction, snapshotHash, toHex } from "./hash.js";
 import { merkleRoot, sortEventIds } from "./merkle.js";
@@ -242,11 +244,16 @@ export async function openSealedFields(
   );
   let plain: Uint8Array;
   try {
-    plain = crypto.open(crypto.fromBase64Url(manifest.sealed), sealingData(manifest), key);
+    plain = crypto.open(
+      crypto.fromBase64Url(manifest.sealed),
+      sealingData(manifest),
+      key,
+      "snapshotFields",
+    );
   } catch {
     throw new SnapshotIntegrityError("a manifest's sealed hour and count do not open");
   } finally {
-    key.fill(0);
+    wipeSubkey(key);
   }
   const parsed = sealedFieldsSchema.safeParse(decodeJson(plain, "a manifest's sealed field"));
   if (!parsed.success) {
@@ -356,9 +363,10 @@ export async function sealIdList(
       UTF8.encode(padded),
       idListSealingData(sealing.project, sealing.root, sealing.epoch, sealing.keyId),
       key,
+      "snapshotIdList",
     );
   } finally {
-    key.fill(0);
+    wipeSubkey(key);
   }
   return UTF8.encode(
     canonicalJson({
@@ -426,10 +434,19 @@ export async function loadEventIds(
     throw new SnapshotIntegrityError(`the ID list for root ${root} is missing`);
   }
   const stored = decodeJson(bytes, `the ID list for root ${root}`);
-  checkSnapshotVersion(stored, ID_LIST_VERSION, `the ID list for root ${root}`);
-  const wrapper = sealedIdListSchema.safeParse(stored);
+  const what = `the ID list for root ${root}`;
+  // The stored `v` is outside the sealed data, so it is checked only after
+  // trying to open the list as this version: a list that opens is authentic,
+  // and a different `v` on it is tampering, not an old format.
+  const otherVersion = storedVersion(stored, ID_LIST_VERSION);
+  const wrapper = sealedIdListSchema.safeParse(
+    otherVersion === undefined ? stored : { ...(stored as object), v: ID_LIST_VERSION },
+  );
   if (!wrapper.success) {
-    throw new SnapshotIntegrityError(`the ID list for root ${root} is not a sealed list`);
+    if (otherVersion !== undefined) {
+      throw new SnapshotVersionError(what, otherVersion, ID_LIST_VERSION);
+    }
+    throw new SnapshotIntegrityError(`${what} is not a sealed list`);
   }
   const { epoch, keyId, sealed } = wrapper.data;
   const key = await projectSubkey(keyFor(projectKeyFor, epoch, keyId), "snapshotIdList");
@@ -440,12 +457,21 @@ export async function loadEventIds(
         crypto.fromBase64Url(sealed),
         idListSealingData(project, root, epoch, keyId),
         key,
+        "snapshotIdList",
       ),
     );
   } catch {
-    throw new SnapshotIntegrityError(`the ID list for root ${root} does not open`);
+    if (otherVersion !== undefined) {
+      throw new SnapshotVersionError(what, otherVersion, ID_LIST_VERSION);
+    }
+    throw new SnapshotIntegrityError(`${what} does not open`);
   } finally {
-    key.fill(0);
+    wipeSubkey(key);
+  }
+  if (otherVersion !== undefined) {
+    throw new SnapshotIntegrityError(
+      `${what} opens as version ${ID_LIST_VERSION}, but its stored version was changed`,
+    );
   }
   let value: unknown;
   try {
@@ -675,10 +701,15 @@ export async function buildManifest(input: BuildInput): Promise<Manifest> {
   let sealed: string;
   try {
     sealed = crypto.toBase64Url(
-      crypto.seal(UTF8.encode(canonicalJson(input.fields)), sealingData(header), key),
+      crypto.seal(
+        UTF8.encode(canonicalJson(input.fields)),
+        sealingData(header),
+        key,
+        "snapshotFields",
+      ),
     );
   } finally {
-    key.fill(0);
+    wipeSubkey(key);
   }
   const unsigned: UnsignedManifest = { ...header, sealed };
   const manifest = { ...unsigned, sig: await input.signer.sign(manifestSigningBytes(unsigned)) };

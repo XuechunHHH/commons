@@ -26,7 +26,7 @@ import {
   SYMMETRIC_KEY_BYTES,
 } from "./keys.js";
 import { getSodium } from "./sodium.js";
-import { projectSubkey } from "./subkeys.js";
+import { projectSubkey, wipeSubkey } from "./subkeys.js";
 import {
   asRecord,
   checkBase64Url,
@@ -210,7 +210,7 @@ export async function sealEnvelopeWith(
       ),
     ]);
   } finally {
-    sodium.memzero(wrapKey);
+    wipeSubkey(wrapKey);
   }
   const recordSig = sodium.crypto_sign_detached(
     await keyRecordDigest(input.project, input.epoch, keyId, input.eventId, device, wrapped),
@@ -377,7 +377,7 @@ export async function openEnvelope(input: OpenEnvelopeInput): Promise<OpenedEnve
   } catch {
     throw new CryptoVerifyError("event key does not decrypt");
   } finally {
-    sodium.memzero(wrapKey);
+    wipeSubkey(wrapKey);
   }
   let eventBytes: Uint8Array;
   try {

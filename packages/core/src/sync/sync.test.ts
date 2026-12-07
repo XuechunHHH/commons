@@ -277,6 +277,29 @@ describe("intake", () => {
     expect(await projector.facts()).toHaveLength(1);
   });
 
+  it("deletes a key record only for a retraction that names the target's kind", async () => {
+    const { admin, project, store, intake } = await setup();
+    const event = (kind: string, body: unknown, counter: number) =>
+      parseEvent({
+        v: 1,
+        kind,
+        project: project.project,
+        author: admin.memberId,
+        hlc: formatHlc({ ms: NOW, counter, member: admin.memberId }),
+        body,
+      });
+    const task = event("TaskCreated", { title: "Parser" }, 0);
+    const sealedTask = await seal(project, admin, task);
+    await intake.receive([sealedTask]);
+    const id = sealedTask.envelope.eventId;
+    const retraction = (targetKind: string, counter: number) =>
+      event("Retracted", { target: id, targetKind, reason: "wrong" }, counter);
+    await intake.receive([await seal(project, admin, retraction("FactAdded", 1))]);
+    expect((await store.get(id))?.keyRecord).toBeDefined();
+    await intake.receive([await seal(project, admin, retraction("TaskCreated", 2))]);
+    expect((await store.get(id))?.keyRecord).toBeUndefined();
+  });
+
   it("keeps a retracted event's envelope for sync but never opens it", async () => {
     const { admin, project, projector, store, intake } = await setup();
     const sealed = await seal(

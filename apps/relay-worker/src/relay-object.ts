@@ -8,13 +8,7 @@
 // its next message, on the next wake, or when a newer connection needs its
 // place: silent connections have their own small limit, oldest out first.
 
-import {
-  CLOSE_CODES,
-  DEFAULT_LIMITS,
-  RelayProject,
-  type Session,
-  type SessionState,
-} from "@commons/relay-core";
+import { CLOSE_CODES, RelayProject, type Session, type SessionState } from "@commons/relay-core";
 import { WorkerBudget } from "./budget.js";
 import { projectLimits, type RelayWorkerConfig, readConfig } from "./config.js";
 import { askRegistry } from "./registry.js";
@@ -43,7 +37,7 @@ export class RelayProjectObject implements DurableObject {
     this.#env = env;
     this.#config = readConfig(env);
     this.#budget = new WorkerBudget(env.REGISTRY);
-    this.#storage = new DurableProjectStorage(ctx.storage, DEFAULT_LIMITS.idleExpiryMs);
+    this.#storage = new DurableProjectStorage(ctx.storage);
   }
 
   /** Opens the project once per wake, and restores the sessions of sockets kept while asleep. */
@@ -140,9 +134,14 @@ export class RelayProjectObject implements DurableObject {
     if (relay.isExpired(Date.now())) {
       await relay.expire();
       this.#relay = undefined;
-    } else {
+      return;
+    }
+    try {
+      // An invite expired, or the project went idle: delete closed bundles.
       await relay.cleanup();
-      await this.#ctx.storage.setAlarm(Date.now() + relay.limits.touchEveryMs);
+    } finally {
+      // Always set the next wake, even if the cleanup threw, so expiry is never lost.
+      await this.#ctx.storage.setAlarm(relay.nextWakeAt(Date.now()));
     }
   }
 }

@@ -22,6 +22,7 @@ import {
   isDecisionsHeading,
   isTasksHeading,
   itemLines,
+  MARKDOWN_FORMAT,
   SUB_ITEM_PREFIX,
   slugOf,
 } from "./format.js";
@@ -83,7 +84,12 @@ export function exportWorkItem(view: ProjectView, id: string, template: Template
     }
   }
   const lines = [
-    formatMarker("work-item", { id, status: workItem.status, named: workItem.titleEvent }),
+    formatMarker("work-item", {
+      id,
+      status: workItem.status,
+      named: workItem.titleEvent,
+      format: String(MARKDOWN_FORMAT),
+    }),
     `# ${oneLine(workItem.title)}`,
   ];
   if (workItem.goal !== null) {

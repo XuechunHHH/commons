@@ -90,6 +90,7 @@ export {
   verifyManifest,
 } from "./manifest.js";
 export {
+  claimsInviteSpend,
   isInviteMemberAdded,
   MembershipLog,
   type MembershipOutcome,
@@ -142,5 +143,6 @@ export {
   type ProjectSubkey,
   type ProjectSubkeyPurpose,
   projectSubkey,
+  wipeSubkey,
 } from "./subkeys.js";
 export { MAX_LIST_LENGTH as MAX_MANIFEST_LIST_LENGTH } from "./validate.js";

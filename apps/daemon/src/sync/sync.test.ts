@@ -290,10 +290,16 @@ describe("two daemons through a local relay", () => {
     // refusing it, stops, and says so in its status file too.
     await cy.sync.client.resume();
     await until(() => cy.sync.removed, "cy to learn it was removed");
-    const status = (await readJsonFile(
-      cy.home.syncStatusFile(cy.host.memory.settings.id),
-    )) as SyncStatusFile;
-    expect(status.state).toBe("removed");
+    // The status file is written in the background, and must end up saying so.
+    await until(
+      async () =>
+        (
+          (await readJsonFile(cy.home.syncStatusFile(cy.host.memory.settings.id))) as
+            | SyncStatusFile
+            | undefined
+        )?.state === "removed",
+      "cy's status file to say removed",
+    );
     for (const side of [cy, bo, ana]) {
       await side.host.close();
     }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { makeEvent, TEST_CREATOR, TEST_EPOCH_MS } from "../test-support.js";
+import { makeEvent, makeEventWithId, TEST_CREATOR, TEST_EPOCH_MS } from "../test-support.js";
 import { effectiveRetractionTargets } from "./retractions.js";
 
 const TARGET = "a".repeat(64);
@@ -25,6 +25,31 @@ describe("effectiveRetractionTargets", () => {
     // A target with no stored envelope has no known author.
     expect(
       await effectiveRetractionTargets([retraction("cy")], () => undefined, TEST_CREATOR),
+    ).toEqual(new Set());
+  });
+
+  it("counts a retraction only on a target of the kind it names", async () => {
+    const rename = await makeEventWithId("TaskRenamed", { task: TARGET, title: "x" });
+    const named = (targetKind: "TaskRenamed" | "WorkItemRenamed") =>
+      makeEvent(
+        "Retracted",
+        { target: rename.id, targetKind, reason: "Wrong" },
+        { ms: TEST_EPOCH_MS + 1 },
+      );
+    const authorOf = () => TEST_CREATOR;
+    expect(
+      await effectiveRetractionTargets(
+        [rename.event, named("TaskRenamed")],
+        authorOf,
+        TEST_CREATOR,
+      ),
+    ).toEqual(new Set([rename.id]));
+    expect(
+      await effectiveRetractionTargets(
+        [rename.event, named("WorkItemRenamed")],
+        authorOf,
+        TEST_CREATOR,
+      ),
     ).toEqual(new Set());
   });
 });
