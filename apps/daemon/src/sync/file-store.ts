@@ -62,6 +62,7 @@ export class FileSyncStore implements SyncStore {
   readonly #refusals = new Map<string, Refusal>();
   readonly #manifests: unknown[] = [];
   #queue: Promise<unknown> = Promise.resolve();
+  #tornLineDropped = false;
 
   private constructor(dir: string) {
     this.#dir = dir;
@@ -74,6 +75,11 @@ export class FileSyncStore implements SyncStore {
     const store = new FileSyncStore(dir);
     await store.#load();
     return store;
+  }
+
+  /** Whether opening dropped a torn last line of the envelope log. */
+  get tornLineDropped(): boolean {
+    return this.#tornLineDropped;
   }
 
   async list(): Promise<StoredEnvelope[]> {
@@ -240,10 +246,12 @@ export class FileSyncStore implements SyncStore {
         record = JSON.parse(line) as EnvelopeLine;
       } catch (error) {
         // A crash during an append leaves a torn last line. Dropping it loses
-        // only that envelope, which sync fetches again; a bad line anywhere
-        // else is real damage.
+        // that envelope: one from the relay comes back by sync, and one this
+        // device wrote is sealed again from the graph (see `tornLineDropped`).
+        // A bad line anywhere else is real damage.
         if (lines.slice(index + 1).every((rest) => rest.trim() === "")) {
           torn = true;
+          this.#tornLineDropped = true;
           continue;
         }
         throw error;

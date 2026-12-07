@@ -8,6 +8,7 @@ import { AdapterInstallError } from "./acp/launch.js";
 import {
   AgentStartError,
   connectCommand,
+  DEFAULT_SITE_ORIGIN,
   type Io,
   inviteCommand,
   mcpCommand,
@@ -42,18 +43,20 @@ export const COMMAND_USAGE = {
       --relay names the sync relay, else COMMONS_RELAY, else the hosted relay; the
       project keeps the one it was created or joined with.`,
   invite: `  commons invite [--project <id>] [--site <origin>] [--wait <minutes>]
-      Creates a one-time invite link (admins only), on the web app's site unless --site
-      or COMMONS_WEB_ORIGIN names another. If no Commons process holds the project,
+      Creates a one-time invite link (admins only), on ${DEFAULT_SITE_ORIGIN}
+      unless --site or COMMONS_WEB_ORIGIN names another site. If no Commons process holds the project,
       this one does, and waits up to --wait minutes (10 by default) to let the new
       member in.`,
   rotate: `  commons rotate [--project <id>]
       Rotates the project key (admins only): a new key, sealed to every device in the
       project. Open invite links stop working.`,
-  remove: `  commons remove <member name or ID> [--project <id>]
+  remove: `  commons remove <member name or ID> [--project <id>] [--yes]
       Removes a member (admins only): their devices leave the project and the key
-      rotates without them, so they cannot read what is written after.`,
+      rotates without them, so they cannot read what is written after. It asks you
+      to confirm; --yes confirms it ahead, and is needed outside a terminal.`,
   status: `  commons status [--project <id>]
-      Shows each project's sync state, the last time it was in sync, and what waits to send.`,
+      Shows each project's sync state (live, connecting, waiting for an admin, removed, or not
+      running), the last time it was in sync, what waits to send, and the key epoch.`,
   share: `  commons share [--project <id>]
       Shares with the project what agents wrote on this device and you kept.`,
   sync: `  commons sync [--project <id>]
@@ -218,7 +221,7 @@ export async function main(args: readonly string[], io: Io, cliPath: string): Pr
         const { values, positionals } = parseArgs({
           args: rest,
           allowPositionals: true,
-          options: { ...HELP_OPTION, project: { type: "string" } },
+          options: { ...HELP_OPTION, project: { type: "string" }, yes: { type: "boolean" } },
         });
         if (values.help === true) {
           return help(COMMAND_USAGE.remove);
@@ -230,6 +233,7 @@ export async function main(args: readonly string[], io: Io, cliPath: string): Pr
           home,
           {
             member: positionals[0] as string,
+            yes: values.yes === true,
             ...(values.project === undefined ? {} : { project: values.project }),
           },
           io,

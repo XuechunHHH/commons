@@ -111,6 +111,18 @@ describe("FileSyncStore", () => {
     await expect(FileSyncStore.open(dir)).rejects.toThrow(SyntaxError);
   });
 
+  it("drops a torn last line alone, and says it did", async () => {
+    const store = await FileSyncStore.open(dir);
+    await store.put({ envelope: envelope("a") });
+    expect(store.tornLineDropped).toBe(false);
+    await appendFile(join(dir, "envelopes.jsonl"), '{"e":{"eventId":"b');
+    const reopened = await FileSyncStore.open(dir);
+    expect(reopened.tornLineDropped).toBe(true);
+    expect((await reopened.list()).map((item) => item.envelope.eventId)).toEqual(["a"]);
+    // The log is rewritten without it, so the next open finds nothing torn.
+    expect((await FileSyncStore.open(dir)).tornLineDropped).toBe(false);
+  });
+
   it("keeps refused envelopes across a reopen, until they are forgotten", async () => {
     const store = await FileSyncStore.open(dir);
     await store.refuse({ eventId: "a", author: "ana", until: 1_000 });

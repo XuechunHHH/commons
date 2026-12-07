@@ -211,6 +211,23 @@ describe("commons CLI", () => {
     ]);
     expect(badSite.code).toBe(2);
     expect(badSite.stderr).toContain("--site must be an https:// origin");
+    // The same value from the environment is named as such.
+    const fromEnv = start(["invite", `--project=${project}`], {
+      COMMONS_WEB_ORIGIN: "http://commons.example",
+    });
+    const envSite = collect(fromEnv);
+    fromEnv.stdin.end();
+    expect((await envSite).stderr).toContain("COMMONS_WEB_ORIGIN must be an https:// origin");
+    // remove cannot be undone: outside a terminal it needs --yes.
+    const unconfirmed = await cli(["remove", "Bo", `--project=${project}`]);
+    expect(unconfirmed.code).toBe(2);
+    expect(unconfirmed.stderr).toBe("remove cannot be undone: pass --yes to confirm it.\n");
+    // connect - with nothing on stdin says so.
+    const noLink = await cli(["connect", "-"]);
+    expect(noLink.code).toBe(2);
+    expect(noLink.stderr).toBe(
+      "No invite link on stdin. Paste the link, or pass it as an argument.\n",
+    );
   }, 30_000);
 
   it("share works with no relay: the writes wait in the outbox", async () => {
