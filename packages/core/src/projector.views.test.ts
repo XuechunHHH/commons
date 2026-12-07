@@ -110,7 +110,8 @@ describe.each(STORE_BUILDS)("Projector views on the $name build", ({ open }) => 
     const byOutsider = await makeEventWithId(
       "WorkItemRenamed",
       { workItem: work.id, title: "Hijacked" },
-      { author: "mallory", ms: TEST_EPOCH_MS + 1 },
+      // The latest of all, so only the author rule keeps it from winning.
+      { author: "mallory", ms: TEST_EPOCH_MS + 9 },
     );
     const byAuthor = await makeEventWithId(
       "WorkItemRenamed",

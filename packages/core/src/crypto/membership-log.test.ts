@@ -625,12 +625,13 @@ describe("MembershipLog", () => {
     }
   });
 
-  it("refuses a rotation for any error it cannot verify past, and never throws", () => {
+  it("refuses a peer's bad rotation, and throws a bug in this code", () => {
     expect(rotationRefusal(new CryptoVerifyError("chain broke"))).toBe(
       "the rotation's manifest does not verify",
     );
     expect(rotationRefusal(new CryptoFormatError("bad"))).toBe("the rotation is malformed");
-    expect(rotationRefusal(new TypeError("boom"))).toBe("the rotation is malformed");
+    // A bug in this code is thrown, not taken for a peer's bad rotation.
+    expect(() => rotationRefusal(new TypeError("boom"))).toThrow(TypeError);
   });
 
   it("gives callers a frozen registry view with no way to change it", async () => {

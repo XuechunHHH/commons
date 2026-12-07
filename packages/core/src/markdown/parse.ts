@@ -10,6 +10,7 @@ import {
   CONTINUATION_INDENT,
   CURRENT_RULES,
   closesFenceBy,
+  FORMAT_1,
   FORMAT_1_RULES,
   ITEM_MARKER_INDENT,
   isDecisionsHeading,
@@ -154,9 +155,6 @@ function shapeOf(parsed: ParsedWorkItem): string {
   });
 }
 
-/** The format of a file whose work-item marker has no `format`. */
-const FORMAT_1 = 1;
-
 // Reads a file. `forced` replaces format 1's rules for a marker without
 // `format`, so `parseWorkItem` can read such a file both ways.
 function parseWith(markdown: string, forced: StructureRules | undefined): ParsedWorkItem {
@@ -192,8 +190,9 @@ function parseWith(markdown: string, forced: StructureRules | undefined): Parsed
     status = value === "open" || value === "closed" ? value : null;
     named = seenOf(marker, "named", first.number, errors);
     const format = marker.attributes.format;
-    fileFormat = format === undefined ? FORMAT_1 : MARKDOWN_FORMAT;
-    if (format === undefined) {
+    const legacy = format === undefined || format === String(FORMAT_1);
+    fileFormat = legacy ? FORMAT_1 : MARKDOWN_FORMAT;
+    if (legacy) {
       rules = forced ?? FORMAT_1_RULES;
     } else if (format !== String(MARKDOWN_FORMAT)) {
       throw new MarkdownImportError([

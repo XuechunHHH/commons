@@ -119,7 +119,7 @@ export async function rotateProjectKey(input: RotateProjectKeyInput): Promise<Ro
   const sodium = await getSodium();
   const project = input.previous.project;
   const epoch = input.previous.epoch + 1;
-  // Every input check comes first, before any key exists.
+  // The input checks that need no manifest come first, before any key exists.
   checkSigningKeyLengths(input.signer);
   checkDerivedProjectId(project);
   checkEpoch(epoch);
@@ -136,39 +136,45 @@ export async function rotateProjectKey(input: RotateProjectKeyInput): Promise<Ro
     }
   }
   const projectKey = sodium.randombytes_buf(SYMMETRIC_KEY_BYTES);
-  const keyId = await projectKeyId(project, epoch, projectKey);
-  const manifest = await createManifestAfter(
-    input.previous,
-    input.contents,
-    input.signer,
-    epoch,
-    keyId,
-  );
-  if (!sameDevices(manifest.devices, recipients)) {
-    throw new CryptoFormatError("recipients must be exactly the next manifest's devices");
-  }
-  const sealedKeys: SealedProjectKey[] = [];
-  for (const recipient of recipients) {
-    const payload = await sealedKeyPayload(project, epoch, keyId, recipient.device, projectKey);
-    try {
-      const sealed = sodium.crypto_box_seal(payload, recipient.boxPublicKey);
-      sealedKeys.push({ device: recipient.device, sealed: await toBase64Url(sealed) });
-    } finally {
-      sodium.memzero(payload);
+  // The new key leaves only in the result: on any throw it is wiped.
+  try {
+    const keyId = await projectKeyId(project, epoch, projectKey);
+    const manifest = await createManifestAfter(
+      input.previous,
+      input.contents,
+      input.signer,
+      epoch,
+      keyId,
+    );
+    if (!sameDevices(manifest.devices, recipients)) {
+      throw new CryptoFormatError("recipients must be exactly the next manifest's devices");
     }
+    const sealedKeys: SealedProjectKey[] = [];
+    for (const recipient of recipients) {
+      const payload = await sealedKeyPayload(project, epoch, keyId, recipient.device, projectKey);
+      try {
+        const sealed = sodium.crypto_box_seal(payload, recipient.boxPublicKey);
+        sealedKeys.push({ device: recipient.device, sealed: await toBase64Url(sealed) });
+      } finally {
+        sodium.memzero(payload);
+      }
+    }
+    const signer = await deviceIdOf(input.signer.publicKey);
+    const body = {
+      v: KEY_ROTATION_VERSION,
+      project,
+      epoch,
+      keyId,
+      manifest: await manifestHash(manifest),
+      sealedKeys,
+      signer,
+    } as const;
+    const sig = sodium.crypto_sign_detached(await rotationDigest(body), input.signer.secretKey);
+    return { manifest, rotation: { ...body, sig: await toBase64Url(sig) }, projectKey };
+  } catch (error) {
+    sodium.memzero(projectKey);
+    throw error;
   }
-  const signer = await deviceIdOf(input.signer.publicKey);
-  const body = {
-    v: KEY_ROTATION_VERSION,
-    project,
-    epoch,
-    keyId,
-    manifest: await manifestHash(manifest),
-    sealedKeys,
-    signer,
-  } as const;
-  const sig = sodium.crypto_sign_detached(await rotationDigest(body), input.signer.secretKey);
-  return { manifest, rotation: { ...body, sig: await toBase64Url(sig) }, projectKey };
 }
 
 function sameDevices(devices: readonly string[], recipients: readonly { device: string }[]) {

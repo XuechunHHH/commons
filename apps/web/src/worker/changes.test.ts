@@ -25,7 +25,7 @@ function event(kind: string, body: unknown, counter: number) {
   };
 }
 
-function graph(): ProjectGraph {
+function graph(titleEvents: [string, string][] = []): ProjectGraph {
   return {
     names: new Map([["ana", "Ana"]]),
     facts: new Map(),
@@ -41,6 +41,7 @@ function graph(): ProjectGraph {
       ],
     ]),
     continuedIn: new Map(),
+    titleEvents: new Map(titleEvents),
     claims: [],
     handoffs: [],
     contradictions: [],
@@ -55,7 +56,10 @@ describe("change lines", () => {
         event("TaskRenamed", { task: TASK, title: "Webhook retries" }, 2),
         event("TemplateChosen", { template: "research", version: 1 }, 3),
       ],
-      graph(),
+      graph([
+        [WORK, "1".repeat(64)],
+        [TASK, "2".repeat(64)],
+      ]),
       ME,
       { from: AT, to: AT + 1 },
       { includeTaskCreated: false },
@@ -76,5 +80,18 @@ describe("change lines", () => {
         author: { ...ME, me: true },
       },
     ]);
+  });
+
+  it("show no line for a rename the graph does not count", () => {
+    // The work item's title was set by another event: this rename was
+    // retracted, or made by someone who may not rename it.
+    const lines = changeLines(
+      [event("WorkItemRenamed", { workItem: WORK, title: "Hijacked" }, 1)],
+      graph([[WORK, "9".repeat(64)]]),
+      ME,
+      { from: AT, to: AT + 1 },
+      { includeTaskCreated: false },
+    );
+    expect(lines).toEqual([]);
   });
 });
