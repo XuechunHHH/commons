@@ -30,7 +30,7 @@ Commons gives a project one shared memory that every agent and every teammate re
   ```sh
   npm ci
   npm run assets -w apps/web   # downloads the embedding model once, checked by SHA-256
-  npm run dev -w apps/web      # serves the app on http://127.0.0.1:5173
+  npm run dev -w apps/web      # serves the site on http://127.0.0.1:5173, with the app at /app/
   ```
 
   Without the model, "ask the project" matches keywords instead and says so.
