@@ -11,12 +11,16 @@
 export const JOIN_HASH = "#join";
 
 let held: string | null = null;
+const listeners = new Set<(link: string) => void>();
 
 /** Moves an invite link's secret out of the address bar. Call once, before anything else. */
 export function takeJoinLinkFromAddress(location: Location, history: History): void {
   if (location.hash.startsWith(`${JOIN_HASH}=`)) {
     held = location.href;
     history.replaceState(null, "", `${location.pathname}${location.search}${JOIN_HASH}`);
+    for (const listener of listeners) {
+      listener(held);
+    }
   }
 }
 
@@ -28,4 +32,10 @@ export function heldJoinLink(): string | null {
 /** Forgets the link, once it was used or the person went elsewhere. */
 export function forgetJoinLink(): void {
   held = null;
+}
+
+/** Calls `listener` with each invite link taken from the address later. Returns an unsubscribe. */
+export function onJoinLink(listener: (link: string) => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
 }
