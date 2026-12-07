@@ -61,6 +61,35 @@ function recording(factory: SocketFactory): { factory: SocketFactory; seen: Rela
   };
 }
 
+/** Wraps a socket factory to record every message the client sends, with when. */
+function sending(factory: SocketFactory): {
+  factory: SocketFactory;
+  sent: { at: number; message: { type: string; envelopes?: { eventId?: string }[] } }[];
+} {
+  const sent: { at: number; message: { type: string; envelopes?: { eventId?: string }[] } }[] = [];
+  return {
+    sent,
+    factory: (url) => {
+      const socket = factory(url);
+      const send = socket.send.bind(socket);
+      socket.send = (data: string) => {
+        sent.push({ at: Date.now(), message: JSON.parse(data) });
+        send(data);
+      };
+      return socket;
+    },
+  };
+}
+
+/** The IDs of envelopes a recorded put carried. */
+function putIds(entry: {
+  message: { type: string; envelopes?: { eventId?: string }[] };
+}): string[] {
+  return entry.message.type === "put"
+    ? (entry.message.envelopes ?? []).map((e) => String(e.eventId))
+    : [];
+}
+
 async function setup(limits = {}) {
   const team = await newTeam();
   const storage = new MemoryProjectStorage();
@@ -270,6 +299,98 @@ describe("sync client follow-ups", () => {
     await fresh.client.start();
     await waitFor(() => fresh.arrivals.size === 1_500, 20_000, "every event");
     fresh.client.stop();
+  });
+
+  it("sends nothing from the outbox while the relay asked for a wait, even when acks arrive", async () => {
+    const team = await newTeam();
+    let busyOnce = true;
+    const relay = await RelayProject.open(team.project, new MemoryProjectStorage(), {
+      budget: {
+        takeMessage: () => true,
+        takeEnvelopes: () => {
+          if (busyOnce) {
+            busyOnce = false;
+            return 500;
+          }
+          return true;
+        },
+      },
+    });
+    const link = memoryLink(relay);
+    const out = sending(link.factory);
+    const ana = await syncDevice(team, team.devices[0], {
+      relayUrl: "ws://memory.invalid",
+      socket: out.factory,
+    });
+    await live(ana);
+    const first = await eventId(await ana.write("refused as busy"));
+    const refusedAt = Date.now();
+    // A second write is acknowledged at once, which used to flush the first early.
+    await ana.write("taken");
+    await waitFor(() => ana.client.status.outbox === 0, 5_000, "both acknowledged");
+    const resend = out.sent.filter((entry) => putIds(entry).includes(first))[1];
+    expect(resend).toBeDefined();
+    expect((resend?.at ?? 0) - refusedAt).toBeGreaterThanOrEqual(450);
+    ana.client.stop();
+  });
+
+  it("sends the next write when a permanent refusal frees the window", async () => {
+    const { team, device, link } = await setup({ maxEnvelopeLength: 3_000 });
+    // Leave only the outbox path: the relay's catch-up `want` is dropped, so
+    // nothing but the window sends these writes.
+    const noWants: SocketFactory = (url) => {
+      const socket = link.factory(url);
+      let handler: ((event: { data: unknown }) => void) | null = null;
+      Object.defineProperty(socket, "onmessage", {
+        get: () => handler,
+        set: (next) => {
+          handler =
+            next === null
+              ? null
+              : (event: { data: unknown }) => {
+                  if ((JSON.parse(String(event.data)) as { type: string }).type !== "want") {
+                    next(event);
+                  }
+                };
+        },
+      });
+      return socket;
+    };
+    const ana = await device(team.devices[0], { outboxWindow: 1, socket: noWants });
+    // Written offline: a change too large for this relay, then a small one.
+    await ana.write("x".repeat(4_000));
+    await ana.write("small");
+    expect(ana.client.status.outbox).toBe(2);
+    await live(ana);
+    await waitFor(() => ana.client.status.outbox === 0, 5_000, "the small write acknowledged");
+    expect(ana.client.status.ackTimes).toHaveLength(1);
+    ana.client.stop();
+  });
+
+  it("measures the ack time from the first send, across a resend", async () => {
+    const team = await newTeam();
+    let busyOnce = true;
+    const relay = await RelayProject.open(team.project, new MemoryProjectStorage(), {
+      budget: {
+        takeMessage: () => true,
+        takeEnvelopes: () => {
+          if (busyOnce) {
+            busyOnce = false;
+            return 400;
+          }
+          return true;
+        },
+      },
+    });
+    const ana = await syncDevice(team, team.devices[0], {
+      relayUrl: "ws://memory.invalid",
+      socket: memoryLink(relay).factory,
+    });
+    await live(ana);
+    await ana.write("waits once");
+    await waitFor(() => ana.client.status.outbox === 0, 5_000, "acknowledged");
+    expect(ana.client.status.ackTimes[0]).toBeGreaterThanOrEqual(350);
+    ana.client.stop();
   });
 
   it("tells a device removed while offline that it was removed, when it comes back", async () => {

@@ -113,6 +113,24 @@ describe("findDependencyMismatches", () => {
     ]);
   });
 
+  it("checks a workspace package outside the @commons scope, such as the CLI", () => {
+    const cli = pkg("apps/daemon", { name: "@commons-memory/cli" }, { "tsconfig.json": [] });
+    const listed = pkg(
+      "apps/web",
+      { name: "@commons/web", devDependencies: { "@commons-memory/cli": "*" } },
+      { "tsconfig.test.json": ["../daemon"] },
+    );
+    expect(findDependencyMismatches([core, cli, listed])).toEqual([]);
+    const unreferenced = pkg(
+      "apps/web",
+      { name: "@commons/web", devDependencies: { "@commons-memory/cli": "*" } },
+      { "tsconfig.test.json": [] },
+    );
+    expect(findDependencyMismatches([core, cli, unreferenced])).toEqual([
+      "apps/web/package.json depends on @commons-memory/cli, but no tsconfig in apps/web references it",
+    ]);
+  });
+
   it("reports a reference to a folder that is not a workspace package", () => {
     const web = pkg("apps/web", { name: "@commons/web" }, { "tsconfig.json": ["../../vendor/x"] });
     expect(findDependencyMismatches([core, web])).toEqual([

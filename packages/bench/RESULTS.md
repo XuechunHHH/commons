@@ -50,11 +50,11 @@ Each query runs once, then 20 more times. The table shows the median of those 20
 
 | Query | Node.js, 100,000 events | Browser, 100,000 events |
 |---|---|---|
-| `SUPERSEDES` chain, 50 hops, with each decision's facts | 0.83 ms (1.6 ms) | 1.3 ms (11 ms) |
-| Decisions current as of a time, `OPTIONAL MATCH` form | 17 ms (19 ms) | 42 ms (65 ms) |
-| The same, `NOT EXISTS` subquery form | 409 ms (400 ms) | 1,733 ms (1,761 ms) |
-| 20 newest facts about an entity as of a time | 0.17 ms (1.8 ms) | 0.3 ms (4.3 ms) |
-| Vector search, top 10 of about 60,000 facts, plus author and decisions | 10 ms (84 ms) | 63 ms (196 ms) |
+| `SUPERSEDES` chain, 50 hops, with each decision's facts | 0.83 ms (1.6 ms) | 1.5 ms (13 ms) |
+| Decisions current as of a time, `OPTIONAL MATCH` form | 17 ms (19 ms) | 49 ms (71 ms) |
+| The same, `NOT EXISTS` subquery form | 409 ms (400 ms) | 1,847 ms (1,868 ms) |
+| 20 newest facts about an entity as of a time | 0.17 ms (1.8 ms) | 0.3 ms (4.4 ms) |
+| Vector search, top 10 of about 60,000 facts, plus author and decisions | 10 ms (84 ms) | 64 ms (220 ms) |
 
 The all-projects page over 20 stores of 10,000 events each, in Node.js:
 
@@ -91,12 +91,12 @@ A second process can't open the store while another holds it, and the refusal ha
 |---|---|
 | Runs in a dedicated worker with OPFS | Yes |
 | OPFS on the page thread | Refused: "storage error: OPFS needs a dedicated worker" |
-| Write 100,000 events in the worker | 47.4 s, 2,110 events per second |
+| Write 100,000 events in the worker | 49.5 s, 2,021 events per second |
 | OPFS space used | 619 MB in 65 files (a catalog and 64 slot files) |
 | WebAssembly memory after writing 100,000 events | 2,566 MiB |
-| Reopen 100,000 events from OPFS in a fresh worker, after the writer's worker was terminated (as a crash or a closed tab leaves it) | 17.0 s |
-| Close the store cleanly (`free`) in its worker | 4.4 s |
-| Reopen after a clean close and a page reload | 17.7 s |
+| Reopen 100,000 events from OPFS in a fresh worker, after the writer's worker was terminated (as a crash or a closed tab leaves it) | 19.1 s |
+| Close the store cleanly (`free`) in its worker | 4.8 s |
+| Reopen after a clean close and a page reload | 22.4 s |
 | WebAssembly memory after reopening | 2,243 MiB (2,299 MiB after the clean reopen) |
 | `relate_bg.wasm` download | 7.3 MB |
 
@@ -119,8 +119,8 @@ An OPFS store is a catalog plus 64 slot files, and the WebAssembly build writes 
 | License | Apache-2.0 (the model card, and the `sentence-transformers/all-MiniLM-L6-v2` original) |
 | Download | 23.7 MB: the model 23.0 MB, `tokenizer.json` 0.7 MB. Plus 14.8 MB for the onnxruntime wasm binary, which the app serves itself. |
 | Download time on this network | 1.4 s |
-| Load (tokenizer and inference session) | 177 ms |
-| Embed one sentence, cold | 24 ms |
+| Load (tokenizer and inference session) | 180 ms |
+| Embed one sentence, cold | 26 ms |
 | Embed one sentence, warm | 10 ms median, 11 ms 95th percentile |
 | Cosine similarity, "Why did we switch to Stripe invoices?" against a related sentence, and against an unrelated one | 0.716 and 0.114 |
 | WebGPU in headless Chromium | No adapter, so these numbers are CPU only |
@@ -130,13 +130,13 @@ The bench runs the model with `onnxruntime-web` and `@huggingface/tokenizers` di
 ## What this means for the design
 
 - **1,000,000 events per project doesn't fit in the browser, and is slow in Node.js.** WebAssembly memory reaches about 2.2 GiB at 100,000 events, and wasm32 can't address more than 4 GiB. In Node.js, writing 950,000 events in 1,000-event transactions took 20 minutes, the last 50,000 at 429 events per second, with a 7.6 GB file and 4 GiB of memory. At 100,000 events the growing cost was in commits, not statements. Whether bigger transactions or single interactive writes slow down the same way was not measured. Plan for 100,000 events per project as the supported size, show the size in the app, and archive or split older history before a project gets there.
-- **Opening a large project in the browser is slow.** Reopening 100,000 events from OPFS took 17.0 s. A clean reopen after a page reload took about the same (17.7 s, one run each), so the cost is the reopen itself, not recovery from an unclean stop. A clean close takes 4.4 s, longer than a closing tab can wait, so the app need not wait for it. The app needs a loading state, and the sample project should stay small.
+- **Opening a large project in the browser is slow.** Reopening 100,000 events from OPFS took 19.1 s. A reopen after a clean close and a page reload was no faster (22.4 s, one run each), so the cost is the reopen itself, not recovery from an unclean stop. The app needs a loading state, and the sample project should stay small.
 - **The browser can't import `.rl` files.** Export, import, snapshots, and moving between the browser and the daemon need a format both builds read. The measured option is a logical export (the graph as JSON) recreated with Cypher. The event log is the better candidate, because the graph is built from it anyway. The committed `data/billing-rewrite.rl` can be opened by the Node.js build and any Relate install, not by the web app.
 - **The `.rl` file is about 9 KB per event and 2.3 times a directory store.** Exports and snapshots should not copy the `.rl` file as it is.
 - **Writers must share one process.** Relate's single-writer lease means the daemon must own the store and agents must write through it, which the HLD already plans. In the browser, the worker that holds the OPFS store must be the only writer, which matches the Web Locks plan.
 - **Don't read "internal error" on open as "someone else holds the store".** Relate 1.5.0 gives the same code and message for a missing folder. Open code needs its own way to tell a held store apart, such as a lock file next to it, and the missing error code is worth raising with Relate.
 - **Every write that updates an existing node needs a retry loop.** Task status, claims, and closing a work item change nodes another connection may change too. The second commit gets a retryable `Outdated` error and must re-read and retry, as the bench does.
-- **Write queries in the `OPTIONAL MATCH` form.** The time slider query with `NOT EXISTS` was 24 times slower at 100,000 events in Node.js and 41 times slower in the browser.
-- **Vector search plus traversal is fast enough.** 10 ms in Node.js and 63 ms in the browser at about 60,000 facts.
+- **Write queries in the `OPTIONAL MATCH` form.** The time slider query with `NOT EXISTS` was 24 times slower at 100,000 events in Node.js and 37 times slower in the browser.
+- **Vector search plus traversal is fast enough.** 10 ms in Node.js and 64 ms in the browser at about 60,000 facts.
 - **The all-projects page works by querying each store**, at 33 ms for 20 projects, but opening 20 stores costs 2.9 s and 1.3 GiB. The daemon should keep stores open, or cache each project's overview.
 - **The embedding model is small and fast on CPU.** 23.7 MB to download once and 10 ms per sentence. If the product uses `@huggingface/transformers`, the owner needs to approve its LGPL `sharp` dependency first. Otherwise, use `onnxruntime-web` and `@huggingface/tokenizers` directly, as this bench does.

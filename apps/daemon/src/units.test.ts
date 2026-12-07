@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
-import { deviceIdOf, formatHlc, memberIdOf } from "@commons/core";
+import { deviceIdOf, type Event, formatHlc, memberIdOf } from "@commons/core";
 import { findSecret, parseUntil } from "@commons/core/tools";
 import { decidePermission } from "@commons/core/work";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -24,6 +24,7 @@ import type { CommonsHome } from "./home.js";
 import { readJsonFile, writePrivateJson } from "./home.js";
 import { IdentityFileError, KeyFileIdentityStore, MemberNameError } from "./identity.js";
 import { openProject } from "./open-project.js";
+import { spendInTime } from "./sync/service.js";
 import {
   builtInTemplate,
   commandOf,
@@ -257,6 +258,21 @@ describe("remove's confirmation", () => {
     await expect(confirmRemoval(answering("yes\n", false), "Bo", "Billing")).rejects.toThrow(
       "pass --yes to confirm it",
     );
+  });
+});
+
+describe("an invite's spend", () => {
+  const expiresAt = Date.UTC(2026, 11, 11, 12);
+  const spendAt = (ms: number) =>
+    ({ hlc: formatHlc({ ms, counter: 0, member: TEST_IDENTITY.memberId }) }) as Event;
+
+  it("counts when its clock is before the invite's expiry, even if admission comes later", () => {
+    expect(spendInTime(spendAt(expiresAt - 1), { expiresAt })).toBe(true);
+  });
+
+  it("is refused at or after the expiry", () => {
+    expect(spendInTime(spendAt(expiresAt), { expiresAt })).toBe(false);
+    expect(spendInTime(spendAt(expiresAt + 60_000), { expiresAt })).toBe(false);
   });
 });
 

@@ -43,6 +43,7 @@ export interface SyncDeviceOptions {
   readonly reconnectInitialMs?: number;
   readonly reconnectMaxMs?: number;
   readonly heldRetryMs?: number;
+  readonly outboxWindow?: number;
   /** The clock the intake uses, ms since the Unix epoch. */
   readonly now?: () => number;
   readonly onReject?: (eventId: string | null, reason: RejectReason) => void;
@@ -109,6 +110,7 @@ export async function syncDevice(
     reconnectInitialMs: options.reconnectInitialMs ?? 50,
     reconnectMaxMs: options.reconnectMaxMs ?? 500,
     ...(options.heldRetryMs === undefined ? {} : { heldRetryMs: options.heldRetryMs }),
+    ...(options.outboxWindow === undefined ? {} : { outboxWindow: options.outboxWindow }),
     ...(options.onReject === undefined ? {} : { onReject: options.onReject }),
     ...(options.onRemoved === undefined ? {} : { onRemoved: options.onRemoved }),
     onReceive: (outcomes) => {

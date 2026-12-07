@@ -30,12 +30,7 @@ import {
   parseInviteLink,
   proveDeviceKeys,
 } from "@commons/core";
-import {
-  fetchInviteBundle,
-  ManifestChain,
-  projectPath,
-  type SocketFactory,
-} from "@commons/core/sync";
+import { fetchInviteBundle, ManifestChain, type SocketFactory } from "@commons/core/sync";
 import type { CommonsHome } from "../home.js";
 import { type DeviceIdentity, KeyFileIdentityStore } from "../identity.js";
 import { type OpenProject, openProject } from "../open-project.js";
@@ -44,7 +39,7 @@ import { type Template, templateFromSettings } from "../template.js";
 import { FileSyncStore } from "./file-store.js";
 import { InvitePayloadError, type InviteProject, readInviteProject } from "./invite-payload.js";
 import { DEFAULT_RELAY_URL, relayFromEnvironment, SyncError } from "./service.js";
-import { wsSocketFactory } from "./socket.js";
+import { relayManifestVersion, wsSocketFactory } from "./socket.js";
 
 /** How long `commons connect <link>` waits for an admin to let the device in, by default. */
 export const DEFAULT_JOIN_WAIT_MS = 2 * 60 * 1000;
@@ -57,9 +52,6 @@ const MAX_CATCH_UP_MS = 30_000;
 
 /** How long a join waits for the relay to send the manifest that lists its invite. */
 const INVITE_MANIFEST_WAIT_MS = 15_000;
-
-/** How long `relayAnswers` waits for the relay's first message. */
-const RELAY_PROBE_MS = 5_000;
 
 const POLL_MS = 100;
 
@@ -143,6 +135,8 @@ export async function joinProject(options: {
   link: string;
   relay?: string;
   waitMs?: number;
+  /** How long to wait for the relay to send the manifest that lists the invite, before saying it is slow. */
+  inviteManifestWaitMs?: number;
   socket?: SocketFactory;
   now?: () => number;
   onProgress?: (progress: JoinProgress) => void;
@@ -176,7 +170,7 @@ export async function joinProject(options: {
   );
   if (bundle === null) {
     throw new SyncError(
-      (await relayAnswers(relay, link.project, socket))
+      (await relayManifestVersion(relay, link.project, socket)) !== undefined
         ? `The relay at ${relay} has no open invite for this link. It was used already, has expired, or stopped working when an admin rotated the key or removed a member; ask for a new one. If the project uses its own relay, pass --relay.`
         : `Could not reach the relay at ${relay}. Check the network, or pass --relay.`,
     );
@@ -256,7 +250,7 @@ export async function joinProject(options: {
     const inviteKey = await deviceIdOf(contents.inviteKeys.publicKey);
     const listed = await pollUntil(
       () => sync.membership.chain.latest.invites.some((entry) => entry.key === inviteKey),
-      INVITE_MANIFEST_WAIT_MS,
+      options.inviteManifestWaitMs ?? INVITE_MANIFEST_WAIT_MS,
     );
     if (!listed) {
       options.onProgress?.({ step: "relay-slow" });
@@ -280,32 +274,6 @@ export async function joinProject(options: {
     opened.checkpoint();
   }
 }
-
-// Whether a relay answers for the project at all: its first message is a challenge.
-function relayAnswers(relay: string, project: string, socket: SocketFactory): Promise<boolean> {
-  return new Promise((resolve) => {
-    const connection = socket(`${relay}${projectPath(project)}`);
-    const finish = (answered: boolean) => {
-      clearTimeout(timer);
-      connection.onmessage = null;
-      connection.onclose = null;
-      connection.onerror = null;
-      try {
-        connection.close(CLOSE_NORMAL, "done");
-      } catch {
-        // Already closed.
-      }
-      resolve(answered);
-    };
-    const timer = setTimeout(() => finish(false), RELAY_PROBE_MS);
-    connection.onmessage = () => finish(true);
-    connection.onclose = () => finish(false);
-    connection.onerror = () => finish(false);
-  });
-}
-
-/** The WebSocket close code for a normal close. */
-const CLOSE_NORMAL = 1000;
 
 // Syncs until nothing new has arrived for a moment, so the new device starts
 // with the project's history.

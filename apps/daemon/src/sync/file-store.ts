@@ -7,6 +7,7 @@
 //   rewrites the file without the retracted key record, so the record is
 //   gone from disk, not only from memory.
 // - state.json: the outbox, held events, pending retracts, tombstones,
+//   retractions waiting for their target,
 //   agent writes not shared yet, and refused envelopes.
 // - manifests.json: the verified manifest chain, first to last.
 // - invites.json: every invite-signed MemberAdded seen, for the invite rule.
@@ -18,6 +19,7 @@ import { appendFile, chmod, mkdir, open, readFile, rename } from "node:fs/promis
 import { join } from "node:path";
 import type { Envelope, Event, KeyRecord } from "@commons/core";
 import {
+  type DeferredRetraction,
   InviteLedger,
   type InviteSpend,
   type Refusal,
@@ -44,6 +46,8 @@ type State = {
   held: string[];
   pendingRetracts: string[];
   tombstones: string[];
+  /** Retractions that wait for their target, by target event ID (core's intake decides them). */
+  deferredRetractions?: Record<string, DeferredRetraction[]>;
   /** Agent writes kept on this device until the person shares them, by event ID. */
   unshared?: { id: string; event: Event }[];
   /** Envelopes this device refused, and until when it does not ask for them again. */
@@ -65,6 +69,7 @@ export class FileSyncStore implements SyncStore {
   readonly #tombstones = new Set<string>();
   readonly #unshared = new Map<string, Event>();
   readonly #refusals = new Map<string, Refusal>();
+  readonly #deferred = new Map<string, DeferredRetraction[]>();
   readonly #manifests: unknown[] = [];
   #queue: Promise<unknown> = Promise.resolve();
   #resealPending: string | undefined;
@@ -171,6 +176,21 @@ export class FileSyncStore implements SyncStore {
 
   async removeUnshared(eventId: string): Promise<void> {
     if (this.#unshared.delete(eventId)) {
+      await this.#saveState();
+    }
+  }
+
+  async deferRetraction(target: string, entry: DeferredRetraction): Promise<void> {
+    this.#deferred.set(target, [...(this.#deferred.get(target) ?? []), entry]);
+    await this.#saveState();
+  }
+
+  async deferredRetractions(target: string): Promise<DeferredRetraction[]> {
+    return [...(this.#deferred.get(target) ?? [])];
+  }
+
+  async clearDeferredRetractions(target: string): Promise<void> {
+    if (this.#deferred.delete(target)) {
       await this.#saveState();
     }
   }
@@ -316,6 +336,9 @@ export class FileSyncStore implements SyncStore {
     for (const { id, event } of state.unshared ?? []) {
       this.#unshared.set(id, event);
     }
+    for (const [target, entries] of Object.entries(state.deferredRetractions ?? {})) {
+      this.#deferred.set(target, entries);
+    }
     for (const refusal of state.refusals ?? []) {
       this.#refusals.set(refusal.eventId, refusal);
     }
@@ -349,6 +372,7 @@ export class FileSyncStore implements SyncStore {
         held: [...this.#held],
         pendingRetracts: [...this.#pendingRetracts],
         tombstones: [...this.#tombstones],
+        deferredRetractions: Object.fromEntries(this.#deferred),
         unshared: [...this.#unshared].map(([id, event]) => ({ id, event })),
         refusals: [...this.#refusals.values()],
         ...(this.#resealPending === undefined ? {} : { resealPending: this.#resealPending }),

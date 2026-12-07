@@ -7,7 +7,7 @@
 import { canonicalJson, type JsonValue, type KeyRecord } from "@commons/core";
 import { isTombstoned, readSealed, retractKeyRecord } from "@commons/core/snapshots";
 import { envelopeKey, keyRecordKey, putOnce, type SnapshotStorage } from "@commons/core/storage";
-import type { StoredEnvelope, SyncStore } from "@commons/core/sync";
+import type { DeferredRetraction, StoredEnvelope, SyncStore } from "@commons/core/sync";
 
 /** Where the store's small state lives: one text file. */
 export type StateFile = {
@@ -21,6 +21,8 @@ type State = {
   held: string[];
   pendingRetracts: string[];
   manifests: unknown[];
+  /** Retractions waiting for their target, by target event ID. Absent in older files. */
+  deferred: Record<string, DeferredRetraction[]>;
 };
 
 const EMPTY_STATE = (): State => ({
@@ -29,6 +31,7 @@ const EMPTY_STATE = (): State => ({
   held: [],
   pendingRetracts: [],
   manifests: [],
+  deferred: {},
 });
 
 const UTF8 = new TextEncoder();
@@ -82,7 +85,14 @@ export class SnapshotSyncStore implements SyncStore {
     ) {
       throw new SyncStateError("the sync state file has an unknown shape");
     }
-    return new SnapshotSyncStore(storage, file, state as State);
+    const deferred = (state as { deferred?: unknown }).deferred ?? {};
+    if (typeof deferred !== "object" || deferred === null || Array.isArray(deferred)) {
+      throw new SyncStateError("the sync state file has an unknown shape");
+    }
+    return new SnapshotSyncStore(storage, file, {
+      ...(state as State),
+      deferred: deferred as Record<string, DeferredRetraction[]>,
+    });
   }
 
   /** The snapshot storage under the store, for a sealed export. */
@@ -189,11 +199,37 @@ export class SnapshotSyncStore implements SyncStore {
     return isTombstoned(this.#storage, eventId);
   }
 
+  // Deferred retractions sit in the state file next to the pending
+  // retractions, and a decided one becomes a tombstone in the snapshot
+  // storage, so both survive a reload together.
+  deferRetraction(target: string, entry: DeferredRetraction): Promise<void> {
+    return this.#save((state) => ({
+      ...state,
+      deferred: { ...state.deferred, [target]: [...(state.deferred[target] ?? []), entry] },
+    }));
+  }
+
+  async deferredRetractions(target: string): Promise<DeferredRetraction[]> {
+    return [...(this.#state.deferred[target] ?? [])];
+  }
+
+  clearDeferredRetractions(target: string): Promise<void> {
+    return this.#save((state) => {
+      const { [target]: _cleared, ...deferred } = state.deferred;
+      return { ...state, deferred };
+    });
+  }
+
   async manifests(): Promise<unknown[]> {
     return [...this.#state.manifests];
   }
 
   appendManifest(manifest: unknown): Promise<void> {
     return this.#save((state) => ({ ...state, manifests: [...state.manifests, manifest] }));
+  }
+
+  /** Appends several manifests in one write, so a failure leaves none of them. */
+  appendManifests(manifests: readonly unknown[]): Promise<void> {
+    return this.#save((state) => ({ ...state, manifests: [...state.manifests, ...manifests] }));
   }
 }

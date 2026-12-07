@@ -17,6 +17,9 @@
     },
     {
       "path": "../relay"
+    },
+    {
+      "path": "../daemon"
     }
   ],
   "exclude": ["src/worker/worker.ts"]

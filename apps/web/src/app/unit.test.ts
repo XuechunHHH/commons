@@ -3,6 +3,7 @@ import { keywords } from "../worker/ask";
 import { MAX_EMBED_TOKENS, truncateTokens } from "../worker/embedder";
 import { plainProjectFile, projectFileName } from "../worker/projectFile";
 import { answerPermission, EMPTY_SESSION, reduceSession } from "./agent/session";
+import { forgetJoinLink, heldJoinLink, onJoinLink, takeJoinLinkFromAddress } from "./joinLink";
 import { href, parseRoute } from "./router";
 import { isSafeLink } from "./ui/ui";
 
@@ -109,5 +110,30 @@ describe("the project file", () => {
       events: [event],
     });
     expect(() => plainProjectFile.decode(file)).toThrow("another project");
+  });
+});
+
+describe("join links", () => {
+  it("leave the address at once, and a later one reaches the screen that listens", () => {
+    const replaced: string[] = [];
+    const history = {
+      replaceState: (_data: unknown, _title: string, url: string) => replaced.push(url),
+    } as unknown as History;
+    const at = (hash: string) =>
+      ({ hash, href: `https://site.test/app/${hash}`, pathname: "/app/", search: "" }) as Location;
+    const seen: string[] = [];
+    const stop = onJoinLink((link) => seen.push(link));
+    takeJoinLinkFromAddress(at("#join=p1.s1"), history);
+    takeJoinLinkFromAddress(at("#join=p2.s2"), history);
+    stop();
+    takeJoinLinkFromAddress(at("#join=p3.s3"), history);
+    expect(replaced).toEqual(["/app/#join", "/app/#join", "/app/#join"]);
+    expect(seen).toEqual([
+      "https://site.test/app/#join=p1.s1",
+      "https://site.test/app/#join=p2.s2",
+    ]);
+    expect(heldJoinLink()).toBe("https://site.test/app/#join=p3.s3");
+    forgetJoinLink();
+    expect(heldJoinLink()).toBeNull();
   });
 });
