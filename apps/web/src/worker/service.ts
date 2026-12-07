@@ -575,15 +575,14 @@ export class CommonsService {
       const record = this.#record(project);
       await this.#project(project);
       try {
-        const link = await this.#hub.invite(project, site, {
+        return await this.#hub.invite(project, site, {
           creator: record.creator,
           name: record.name,
           goal: record.goal,
           template: record.template ?? DEFAULT_TEMPLATE,
         });
-        return { link };
       } catch (error) {
-        throw inviteFailure(error);
+        throw inviteFailure(error, "The invite couldn't be made. Try again in a moment.");
       }
     },
     join: async ({ link }) => this.#join(link),
@@ -597,19 +596,27 @@ export class CommonsService {
     },
     setRelayUrl: async ({ url }) => {
       const trimmed = url.trim();
-      if (trimmed !== "" && !isRelayUrl(trimmed)) {
+      if (trimmed !== "" && !isRelayUrl(trimmed, this.#defaultRelayUrl())) {
         throw new ServiceError(
           "invalid",
-          "A relay address starts with wss:// (or ws:// on this computer).",
+          `This site can reach only its own relay (${this.#defaultRelayUrl()}) and a relay on this computer at ws://127.0.0.1. A relay elsewhere needs a build of the site that names it.`,
         );
       }
       this.#registry = { ...this.#registry, relayUrl: trimmed === "" ? null : trimmed };
       await this.#saveRegistry();
-      // Each synced project reconnects to the new relay when it opens again.
+      // Every open synced project reconnects to the new relay now. The
+      // stores stay open, so a request running on one is not cut off.
       for (const project of this.#hub.closeAll()) {
+        const record = this.#registry.projects.find((item) => item.id === project);
         const opened = this.#open.get(project);
-        this.#open.delete(project);
-        void opened?.then((store) => store.close()).catch(() => undefined);
+        if (record !== undefined && opened !== undefined) {
+          try {
+            const store = await opened;
+            await this.#hub.open(record, store, await storeNameOf(project), this.#registry.myName);
+          } catch (error) {
+            this.#hub.failed(project, error);
+          }
+        }
       }
       const settings = this.#syncSettings();
       this.#deps.notify({ kind: "settings", settings });
@@ -984,7 +991,9 @@ export class CommonsService {
         // It never opened.
       }
       // Nothing of the failed project stays on disk, so recovery can't bring it back.
-      await this.#deps.deleteStore(await storeNameOf(record.id)).catch(() => undefined);
+      const storeName = await storeNameOf(record.id);
+      await this.#hub.forget(record.id, storeName).catch(() => undefined);
+      await this.#deps.deleteStore(storeName).catch(() => undefined);
       throw error;
     }
     await this.#saveRegistry();
@@ -1394,12 +1403,14 @@ export class CommonsService {
   async #join(link: string): Promise<{ id: string }> {
     let joined: Awaited<ReturnType<SyncHub["redeem"]>>;
     try {
-      joined = await this.#hub.redeem(link, storeNameOf);
+      joined = await this.#hub.redeem(link, storeNameOf, (project) =>
+        this.#registry.projects.some((record) => record.id === project),
+      );
     } catch (error) {
-      throw inviteFailure(error);
+      throw inviteFailure(error, "This device couldn't join. Try the link again in a moment.");
     }
     const { id, details } = joined;
-    if (this.#registry.projects.some((record) => record.id === id)) {
+    if (details === null) {
       return { id };
     }
     const template = BUILT_IN_TEMPLATES.some((item) => item.id === details.template)
@@ -1471,7 +1482,7 @@ export class CommonsService {
     if (this.#registry.projects.some((record) => record.id === project.id)) {
       throw new ServiceError(
         "conflict",
-        "This project is already on this device. Merging two copies needs signed events, which arrive with sync.",
+        "This project is already on this device. Only a project that syncs can merge a file, and this one was made before sync.",
       );
     }
     const now = this.#deps.now();
@@ -1601,26 +1612,36 @@ export async function recoverRegistry(deps: ServiceDeps): Promise<RegistryData> 
 }
 
 /** Whether a relay address is one sync can use: wss://, or ws:// to this computer. */
-export function isRelayUrl(url: string): boolean {
+/**
+ * Whether the worker's Content Security Policy lets it reach `url`: the
+ * build's own relay, or a relay on this computer at `ws://127.0.0.1`. Any
+ * other relay would be blocked by the browser, so it is refused here.
+ */
+export function isRelayUrl(url: string, buildRelay: string): boolean {
   try {
     const parsed = new URL(url);
+    if (parsed.username !== "" || parsed.password !== "" || parsed.hash !== "") {
+      return false;
+    }
     return (
-      parsed.protocol === "wss:" ||
-      (parsed.protocol === "ws:" &&
-        (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost"))
+      (parsed.protocol === "ws:" && parsed.hostname === "127.0.0.1") ||
+      parsed.href === new URL(buildRelay).href
     );
   } catch {
     return false;
   }
 }
 
-/** The error an invite problem becomes: the hub's own messages are for the person. */
-function inviteFailure(error: unknown): ServiceError {
+/**
+ * The error an invite problem becomes. The hub's own messages are for the
+ * person; anything else gets `fallback`, so no internal text reaches the page.
+ */
+function inviteFailure(error: unknown, fallback: string): ServiceError {
   if (error instanceof InviteError) {
     return new ServiceError("unavailable", error.message);
   }
   if (error instanceof ServiceError) {
     return error;
   }
-  return new ServiceError("internal", `The invite couldn't be made: ${String(error)}`);
+  return new ServiceError("internal", fallback);
 }

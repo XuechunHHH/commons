@@ -6,7 +6,7 @@ import { type FormEvent, useState } from "react";
 import { DEFAULT_SITE_URL } from "../../shared/relay";
 import { useApi, useClient, useHello } from "../api";
 import { AssistantSettings } from "../assistant/AssistantSettings";
-import { count } from "../ui/format";
+import { count, formatDateTime } from "../ui/format";
 import { Button, Field, inputClass, Note, Skeleton } from "../ui/ui";
 import { ImportButton } from "./ImportButton";
 import styles from "./screens.module.css";
@@ -69,26 +69,31 @@ function Invite({
   project,
   canInvite,
   synced,
+  sample,
 }: {
   project: string;
   canInvite: boolean;
   synced: boolean;
+  sample: boolean;
 }) {
   const client = useClient();
-  const [link, setLink] = useState<string | null>(null);
+  const [link, setLink] = useState<{ link: string; expiresAt: number } | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   if (!synced) {
     return (
       <p className={styles.muted}>
-        This project lives only on this device, so it can't be shared. Projects you create from now
-        on sync, and can be.
+        {sample
+          ? "This is the sample project. It stays in this browser. Create a project to invite teammates."
+          : "This project was made before sync, so it stays on this device. New projects sync and can be shared."}
       </p>
     );
   }
   if (!canInvite) {
     return (
-      <p className={styles.muted}>Only the project's creator can invite people in this version.</p>
+      <p className={styles.muted}>
+        Only the project's admins can invite people. In this version, that is its creator.
+      </p>
     );
   }
   const make = async () => {
@@ -96,7 +101,7 @@ function Invite({
     setMessage(null);
     try {
       const made = await client.call("invite", { project, site: INVITE_SITE });
-      setLink(made.link);
+      setLink(made);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : String(error));
     } finally {
@@ -114,15 +119,21 @@ function Invite({
       ) : (
         <Field
           label="Invite link"
-          hint="Works once, for 7 days. Anyone who has it can join, so send it privately."
+          hint={`Works once, until ${formatDateTime(link.expiresAt)}. Anyone who has it can join, so send it privately. Your teammate gets in the next time you open this project.`}
         >
           {(props) => (
             <span className={styles.inlineField}>
-              <input {...props} className={inputClass} value={link} readOnly spellCheck={false} />
+              <input
+                {...props}
+                className={inputClass}
+                value={link.link}
+                readOnly
+                spellCheck={false}
+              />
               <Button
                 onClick={async () => {
                   try {
-                    await navigator.clipboard.writeText(link);
+                    await navigator.clipboard.writeText(link.link);
                     setMessage("Copied.");
                   } catch {
                     setMessage("Select the link and copy it.");
@@ -203,7 +214,7 @@ function SyncSettingsSection() {
           label="Relay"
           hint={
             settings.relayUrl === settings.defaultRelayUrl
-              ? "The default relay. You can run your own and enter its address here."
+              ? "The default relay. Everyone on a project uses the same one. This site can also reach a relay on this computer, at ws://127.0.0.1."
               : `Your own relay. The default is ${settings.defaultRelayUrl}.`
           }
         >
@@ -274,7 +285,12 @@ export function Settings({ project }: { project: string }) {
           </ul>
         )}
         {header.state === "ready" ? (
-          <Invite project={project} canInvite={header.data.canInvite} synced={synced} />
+          <Invite
+            project={project}
+            canInvite={header.data.canInvite}
+            synced={synced}
+            sample={header.data.sample}
+          />
         ) : null}
       </section>
 

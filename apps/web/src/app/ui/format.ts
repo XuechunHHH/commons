@@ -76,11 +76,6 @@ export function formatAgo(ms: number, now: number): string {
   return formatDay(ms);
 }
 
-/** "40 ms" under a second, "1.2 s" from there. */
-export function formatDuration(ms: number): string {
-  return ms < 1_000 ? `${Math.max(1, Math.round(ms))} ms` : `${(ms / 1_000).toFixed(1)} s`;
-}
-
 /** "1 thing" or "3 things". */
 export function count(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;

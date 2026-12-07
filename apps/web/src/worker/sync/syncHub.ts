@@ -12,6 +12,7 @@ import {
   openInviteBundle,
   parseInviteLink,
   projectKeyId,
+  projectKeySecretName,
   proveDeviceKeys,
   type SecretStore,
   type SigningKeyPair,
@@ -19,20 +20,18 @@ import {
 } from "@commons/core";
 import { exportEventLog, importEventLog } from "@commons/core/snapshots";
 import type { SnapshotStorage } from "@commons/core/storage";
-import { fetchInviteBundle, type SocketFactory } from "@commons/core/sync";
+import { fetchInviteBundle, ManifestChain, type SocketFactory } from "@commons/core/sync";
 import type { Notice, ProjectSyncView } from "../../shared/protocol";
 import type { ProjectStore } from "../project";
 import type { ProjectRecord } from "../registry";
-import { type InviteDetails, ProjectSync, readInvitePayload } from "./projectSync";
+import { type InviteDetails, InviteError, ProjectSync, readInvitePayload } from "./projectSync";
 import { SnapshotSyncStore, type StateFile } from "./syncStore";
 
 export { DEFAULT_RELAY_URL } from "../../shared/relay";
+export { InviteError } from "./projectSync";
 
 /** The key epoch every project starts in. Removing a member (key rotation) is not in the web app yet. */
 export const FIRST_EPOCH = 0;
-
-/** The most epochs whose keys the hub looks for when it opens a project. */
-const MAX_EPOCHS = 64;
 
 /** The secret a joining device keeps its invite key under, until an admin lets it in. */
 export const inviteKeySecret = (project: string) => `invite-key/${project}`;
@@ -55,16 +54,11 @@ export type SyncHubDeps = {
   reconnectMaxMs?: number;
 };
 
-/** Thrown when an invite can't be used. The message is for the person. */
-export class InviteError extends Error {
-  override readonly name = "InviteError";
-}
-
 /** A brand-new synced project: its derived id and the store it needs filled. */
 export type NewSyncedProject = { id: string };
 
-/** What a redeemed invite gives the joining device. */
-export type Joined = { id: string; details: InviteDetails };
+/** What a redeemed invite gives the joining device; no details when it is already a member. */
+export type Joined = { id: string; details: InviteDetails | null };
 
 /** The hub. */
 export class SyncHub {
@@ -90,16 +84,21 @@ export class SyncHub {
     return store;
   }
 
-  /** Every project key this device holds for `project`, by epoch. */
-  async #projectKeys(project: string): Promise<Map<number, Uint8Array>> {
+  /** Every project key this device holds for `project`, by epoch, for the epochs its chain names. */
+  async #projectKeys(project: string, chain: readonly unknown[]): Promise<Map<number, Uint8Array>> {
     const keys = new Map<number, Uint8Array>();
-    for (let epoch = FIRST_EPOCH; epoch < MAX_EPOCHS; epoch++) {
-      const name = epochKeySecret(project, epoch);
-      const key = await this.#deps.secrets.get(name);
-      if (key === undefined) {
-        break;
+    const epochs = new Set([FIRST_EPOCH]);
+    for (const manifest of chain) {
+      const epoch = (manifest as { epoch?: unknown }).epoch;
+      if (typeof epoch === "number") {
+        epochs.add(epoch);
       }
-      keys.set(epoch, key);
+    }
+    for (const epoch of epochs) {
+      const key = await this.#deps.secrets.get(epochKeySecret(project, epoch));
+      if (key !== undefined) {
+        keys.set(epoch, key);
+      }
     }
     return keys;
   }
@@ -139,12 +138,20 @@ export class SyncHub {
    * and the one-time invite key. The service then opens the project, and its
    * first write, this device's MemberAdded, is signed by the invite key.
    */
-  async redeem(link: string, storeNameOf: (project: string) => Promise<string>): Promise<Joined> {
+  async redeem(
+    link: string,
+    storeNameOf: (project: string) => Promise<string>,
+    known: (project: string) => boolean,
+  ): Promise<Joined> {
     let parsed: { project: string; secret: Uint8Array };
     try {
       parsed = await parseInviteLink(link);
     } catch {
       throw new InviteError("That isn't a Commons invite link.");
+    }
+    if (known(parsed.project)) {
+      // Already a member here: nothing is fetched or stored, and the invite stays unspent.
+      return { id: parsed.project, details: null };
     }
     const bundle = await fetchInviteBundle(
       this.#deps.relayUrl(),
@@ -167,6 +174,12 @@ export class SyncHub {
     if (payload === null) {
       throw new InviteError("This invite is from another version of Commons.");
     }
+    try {
+      await ManifestChain.fromChain(parsed.project, payload.manifests);
+    } catch {
+      throw new InviteError("This invite can't be opened. Ask for a new link.");
+    }
+    // Everything is checked; only now does anything get stored.
     await this.#saveKey(parsed.project, contents.epoch, contents.projectKey);
     await this.#deps.secrets.put(
       inviteKeySecret(parsed.project),
@@ -179,6 +192,23 @@ export class SyncHub {
       }
     }
     return { id: parsed.project, details: payload.details };
+  }
+
+  /**
+   * Forgets a project that failed to be added: its keys and its cached sync
+   * store. The service deletes the store's files.
+   */
+  async forget(project: string, storeName: string): Promise<void> {
+    this.close(project);
+    const chain = (await this.#stores.get(storeName)?.manifests()) ?? [];
+    this.#stores.delete(storeName);
+    for (const [epoch, key] of await this.#projectKeys(project, chain)) {
+      await this.#deps.secrets.delete(
+        await projectKeySecretName(project, epoch, await projectKeyId(project, epoch, key)),
+      );
+      await this.#deps.secrets.delete(epochKeySecret(project, epoch));
+    }
+    await this.#deps.secrets.delete(inviteKeySecret(project));
   }
 
   async #inviteKeys(project: string): Promise<SigningKeyPair | undefined> {
@@ -208,7 +238,7 @@ export class SyncHub {
       store: syncStore,
       sink: store.projector,
       graph: store.store,
-      projectKeys: await this.#projectKeys(record.id),
+      projectKeys: await this.#projectKeys(record.id, await syncStore.manifests()),
       relayUrl: this.#deps.relayUrl(),
       ...(this.#deps.socket === undefined ? {} : { socket: this.#deps.socket }),
       ...(inviteKeys === undefined ? {} : { inviteKeys }),
@@ -228,7 +258,12 @@ export class SyncHub {
           this.#syncs.get(record.id) === sync
         ) {
           this.#joinWritten.delete(record.id);
-          void this.#finishJoin(record.id, sync);
+          void this.#finishJoin(record.id, sync).catch((error: unknown) => {
+            // The invite key is kept, so the next open tries again.
+            this.#joinWritten.add(record.id);
+            this.#deps.notify({ kind: "sync", project: record.id, status: sync.view() });
+            void error;
+          });
         }
       },
     });
@@ -302,7 +337,7 @@ export class SyncHub {
       return {
         state: "stopped",
         outbox: 0,
-        lastAckMs: null,
+        syncedAt: null,
         relayUrl: this.#deps.relayUrl(),
         lastError: failure,
       };
@@ -320,7 +355,7 @@ export class SyncHub {
       throw new InviteError("Only synced projects can be shared. This one lives on this device.");
     }
     if (!sync.isAdmin) {
-      throw new InviteError("Only the project's creator can invite people in this version.");
+      throw new InviteError("Only the project's admins can invite people.");
     }
     return sync.invite(site, details);
   }

@@ -57,36 +57,29 @@ const LICENSE_FALLBACKS: Record<string, () => string> = {
  * - Relate's WebAssembly build is made from Rust crates; Relate publishes
  *   their licenses and copyright notices as THIRDPARTY-NOTICES.md, copied
  *   here unchanged from its v1.5.0 release (apps/web/notices/).
- * - onnxruntime-web's npm package ships no notices file. Its WebAssembly
- *   binary includes Eigen (MPL-2.0) and other components, whose notices are
- *   onnxruntime's ThirdPartyNotices.txt at the same version, linked here.
+ * - onnxruntime-web's npm package ships no notices file. Its notices file
+ *   here lists the components its WebAssembly binary was built with (read
+ *   from the binary's build paths), with each license's full text: BSD-3-Clause
+ *   for Protocol Buffers and RE2, Apache-2.0 for Abseil and ONNX, and MPL-2.0
+ *   for Eigen.
  */
 const THIRD_PARTY_NOTICES: Record<string, (version: string) => string> = {
-  "@relate/relate-wasm": (version) => {
-    const file = join(APP_DIR, "notices", `relate-${version}-THIRDPARTY-NOTICES.md`);
-    if (!existsSync(file)) {
-      throw new Error(
-        `apps/web/notices has no third-party notices for Relate ${version}; copy THIRDPARTY-NOTICES.md from that release`,
-      );
-    }
-    return readFileSync(file, "utf8");
-  },
-  "onnxruntime-web": (version) => `Third-party notices for onnxruntime-web ${version}
-
-The WebAssembly binary of onnxruntime-web includes third-party components,
-used unmodified under their own licenses. Among them:
-
-- Eigen, MPL-2.0. Source: https://gitlab.com/libeigen/eigen
-- RE2, BSD-3-Clause. Source: https://github.com/google/re2
-- Abseil, Apache-2.0. Source: https://github.com/abseil/abseil-cpp
-- Protocol Buffers, BSD-3-Clause. Source: https://github.com/protocolbuffers/protobuf
-
-The npm package carries no notices file. The complete notices, with every
-license text, are onnxruntime's own ThirdPartyNotices.txt for this version:
-
-https://github.com/microsoft/onnxruntime/blob/v${version}/ThirdPartyNotices.txt
-`,
+  "@relate/relate-wasm": (version) => vendoredNotices("relate", version, "Relate's release"),
+  "onnxruntime-web": (version) =>
+    vendoredNotices("onnxruntime-web", version, "the binary's components and their licenses"),
 };
+
+// A notices file kept in apps/web/notices for one version. A version with no
+// file fails the build, so an upgrade can't ship without its notices.
+function vendoredNotices(name: string, version: string, from: string): string {
+  const file = join(APP_DIR, "notices", `${name}-${version}-THIRDPARTY-NOTICES.md`);
+  if (!existsSync(file)) {
+    throw new Error(
+      `apps/web/notices has no third-party notices for ${name} ${version}; add them from ${from}`,
+    );
+  }
+  return readFileSync(file, "utf8");
+}
 
 /** Components the site serves that are not npm packages. */
 const EXTRA_COMPONENTS = [

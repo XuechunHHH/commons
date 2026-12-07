@@ -3,11 +3,12 @@
 // project, invite, join, admit, sync both ways, pause and resume, survive a
 // reload while a joiner waits, and merge a sealed `.commons` file.
 
-import type { InMemorySecretStore } from "@commons/core";
+import { type InMemorySecretStore, MAX_NAME_LENGTH, MAX_TEXT_LENGTH } from "@commons/core";
 import { type RunningRelay, startRelay } from "@commons/relay";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { CommonsService } from "./service";
 import { readInvitePayload } from "./sync/projectSync";
+import { inviteKeySecret } from "./sync/syncHub";
 import { startTestService, type TestService } from "./test-support";
 
 let relay: RunningRelay;
@@ -130,8 +131,8 @@ describe("sync between two people's browsers", () => {
       "the offline write to arrive",
     );
     await waitFor(
-      async () => (await ana.service.handle("header", { project })).sync?.lastAckMs !== null,
-      "an acknowledgement time for the status bar",
+      async () => (await ana.service.handle("header", { project })).sync?.syncedAt !== null,
+      "a sync time for the status bar",
     );
   }, 60_000);
 
@@ -183,6 +184,21 @@ describe("sync between two people's browsers", () => {
     );
   }, 60_000);
 
+  it("stores nothing when a member opens an invite to a project it already has", async () => {
+    const ana = await device();
+    const { id: project } = await ana.service.handle("createProject", {
+      name: "Mine",
+      goal: "",
+      template: "",
+    });
+    const { link } = await ana.service.handle("invite", { project, site: SITE });
+    expect(await ana.service.handle("join", { link })).toEqual({ id: project });
+    expect(await ana.deps.secrets.get(inviteKeySecret(project))).toBeUndefined();
+    // The invite wasn't spent, so a teammate can still use it.
+    const bo = await device();
+    expect(await bo.service.handle("join", { link })).toEqual({ id: project });
+  }, 60_000);
+
   it("lets in a joiner who arrived while the admin's device was closed", async () => {
     const ana = await device();
     const { id: project } = await ana.service.handle("createProject", {
@@ -228,6 +244,20 @@ describe("invite payloads", () => {
       details: { creator: "m-ana", name: "From the CLI", goal: null, template: "research" },
       manifests: [{ v: 1 }],
     });
+  });
+
+  it("refuse what no event could hold: a long name, a bad creator, no manifests", () => {
+    const good = { name: "n", goal: "", creator: "m-ana", template: null, manifests: [{}] };
+    expect(readInvitePayload(good)).not.toBeNull();
+    for (const bad of [
+      { ...good, name: "x".repeat(MAX_NAME_LENGTH + 1) },
+      { ...good, name: " " },
+      { ...good, goal: "x".repeat(MAX_TEXT_LENGTH + 1) },
+      { ...good, creator: "not a member id" },
+      { ...good, manifests: [] },
+    ]) {
+      expect(readInvitePayload(bad)).toBeNull();
+    }
   });
 
   it("refuse the web app's older shape", () => {

@@ -252,14 +252,25 @@ describe("a new project", () => {
     expect(settings).toMatchObject({ paused: true, relayUrl: UNREACHABLE_RELAY });
   });
 
-  it("refuses a relay address that isn't wss://, or ws:// on this computer", async () => {
+  it("takes only relays the worker's policy allows: the build's own, or one on 127.0.0.1", async () => {
     const { service } = await startTestService();
-    await expect(service.handle("setRelayUrl", { url: "http://evil.example" })).rejects.toThrow(
-      "wss://",
-    );
-    await expect(service.handle("setRelayUrl", { url: "ws://evil.example" })).rejects.toThrow();
-    expect((await service.handle("setRelayUrl", { url: "wss://relay.example" })).relayUrl).toBe(
+    for (const url of [
+      "http://evil.example",
+      "ws://evil.example",
       "wss://relay.example",
+      "ws://localhost:8791",
+      "ws://user:pw@127.0.0.1:8791",
+      "ws://127.0.0.1:8791/#x",
+    ]) {
+      await expect(service.handle("setRelayUrl", { url })).rejects.toThrow(
+        "needs a build of the site",
+      );
+    }
+    expect((await service.handle("setRelayUrl", { url: "ws://127.0.0.1:8791" })).relayUrl).toBe(
+      "ws://127.0.0.1:8791",
+    );
+    expect((await service.handle("setRelayUrl", { url: UNREACHABLE_RELAY })).relayUrl).toBe(
+      UNREACHABLE_RELAY,
     );
     expect((await service.handle("setRelayUrl", { url: "" })).relayUrl).toBe(UNREACHABLE_RELAY);
   });
