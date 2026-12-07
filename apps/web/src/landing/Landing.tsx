@@ -5,6 +5,7 @@
 import { NEW_PROJECT_HASH } from "../app/router";
 import {
   APP_PATH,
+  HEADLINE,
   LICENSES_URL,
   PITCH,
   README_URL,
@@ -147,10 +148,10 @@ export function Landing() {
 
       <main>
         <section className={styles.hero} aria-labelledby="pitch">
-          <p className={styles.eyebrow}>A shared memory for people and their agents</p>
-          <h1 id="pitch" className={styles.pitch}>
-            {PITCH}
+          <h1 id="pitch" className={styles.headline}>
+            {HEADLINE}
           </h1>
+          <p className={styles.pitch}>{PITCH}</p>
           <p className={styles.lede}>
             It runs in your browser. Nothing to install, no sign-up, and a sample project with two
             weeks of a team's history to explore and change.

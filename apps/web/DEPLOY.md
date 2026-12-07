@@ -5,24 +5,31 @@ The website is static: the landing page at `/`, the app at `/app/`, and a 404 pa
 ## What you need
 
 - A personal Cloudflare account on the free plan, the same one as the hosted relay.
-- Node 22 on your `PATH` (`nvm use 22`, or any `^22.12.0`), and a clean checkout of `main` at the commit you deploy.
+- Node 22.12 or later on your `PATH` (`nvm use 22`), and a clean checkout of `main` at the commit you deploy.
 - A Cloudflare API token with the account permission **Cloudflare Pages: Edit**, limited under "Account Resources" to that one account, with a short expiry. Prefer it to `wrangler login`, which grants Wrangler broad OAuth access to the whole account.
 
-Keep the token in the macOS Keychain, never in a file, an environment variable, or the shell history. `security` prompts for it, so it isn't typed on the command line:
+Keep the token in the macOS Keychain, not in a file or the shell history. `security` prompts for it, so it isn't typed on the command line. `-T ""` makes every read ask you to allow it, and `-U` replaces the token when you rotate it:
 
 ```sh
-security add-generic-password -s commons-cloudflare -a "$USER" -w
+security add-generic-password -U -s commons-cloudflare -a "$USER" -T "" -w
 ```
 
-The steps below read it inline, for each Wrangler command that needs it, and never export it. The build and the tests run without it. Revoke the token when you no longer deploy. `wrangler.toml` has no account ID on purpose: pass it on the same command line.
+Every Wrangler command that needs the token goes through `deploy/wrangler.sh`. It reads the token from the Keychain for that one command, never exports or prints it, and stops if the token can't be read, so Wrangler never falls back to an earlier `wrangler login`. It also passes `--env-file /dev/null`, so a stray `.env` file can't change where the token goes. The token is in the Wrangler process's environment only while that command runs. The build and the tests run without it. Revoke the token when you no longer deploy. `wrangler.toml` has no account ID on purpose: set `CLOUDFLARE_ACCOUNT_ID` once in the deploy shell. It isn't a secret.
 
 ## Steps
 
-From the repo root, in a shell with no Cloudflare variables set:
+From the repo root, in a new shell with no Cloudflare variables and no `.env` files. The first block runs in a subshell with `set -e`, so any failed check stops it without closing your terminal. If it doesn't print "ready to deploy", don't deploy:
 
 ```sh
-node --version                         # v22.x
-git status --porcelain                 # prints nothing: deploy only committed code
+(
+set -eu
+node -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major === 22 && minor >= 12 ? 0 : 1)'   # Node 22.12 or later on 22
+test -z "$(git status --porcelain)"                       # deploy only committed code
+git fetch origin main
+test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"   # and only what main has
+test -z "$(env | grep -E '^(CLOUDFLARE|WRANGLER)_' || true)"
+test -z "$(ls -a .env* apps/web/.env* 2>/dev/null || true)"
+
 npm ci
 npm run check
 npm run assets -w apps/web             # the embedding model, checked by SHA-256, into apps/web/public/models
@@ -32,26 +39,39 @@ npm run assets -w apps/web             # the embedding model, checked by SHA-256
 unset VITE_COMMONS_RELAY_URL VITE_COMMONS_SITE_URL
 npm run build -w apps/web              # writes apps/web/dist, with dist/_headers and dist/404.html
 
-# Every file must be under Cloudflare Pages' 25 MiB limit. This prints nothing when they are.
-find apps/web/dist -type f -size +25M
+# The built code has no local relay or site in it. This prints nothing.
+grep -l '127.0.0.1:8791' apps/web/dist/assets/*.js apps/web/dist/*.html || true
+test -z "$(grep -l '127.0.0.1:8791' apps/web/dist/assets/*.js apps/web/dist/*.html || true)"
 
-# Wrangler 4.171.0, pinned with its own lockfile in deploy/, from the public registry, without install scripts.
+# Exactly one worker script, the one file `_headers` gives the worker's policy.
+set -- apps/web/dist/assets/worker-*.js
+test "$#" -eq 1
+test -f "$1"
+
+# Every file must be under Cloudflare Pages' 25 MiB limit.
+test -z "$(find apps/web/dist -type f -size +25M)"
+
+# Wrangler 4.171.0, pinned with its own lockfile in deploy/. deploy/.npmrc keeps install
+# scripts off and the registry public, and the flags repeat it.
 npm ci --prefix deploy --ignore-scripts --registry=https://registry.npmjs.org/
-WRANGLER="$PWD/deploy/node_modules/.bin/wrangler"
+echo "ready to deploy"
+)
 
-# Once: create the Pages project. It must print the project's URL as exactly
-# https://commons-memory.pages.dev. If Cloudflare gives another name (the name is taken),
-# stop: the app's invite links and the README point at that address.
-CLOUDFLARE_API_TOKEN="$(security find-generic-password -s commons-cloudflare -w)" \
-CLOUDFLARE_ACCOUNT_ID=<the account ID> WRANGLER_SEND_METRICS=false \
-  "$WRANGLER" pages project create commons-memory --production-branch main
+export CLOUDFLARE_ACCOUNT_ID='<the account ID>'   # paste yours between the quotes
+WORKER=$(basename apps/web/dist/assets/worker-*.js)
+```
 
-# Deploy what the build wrote, tagged with the commit. apps/web/wrangler.toml names the project
-# and the folder. Deploy only to `main`: any other branch makes a public preview address.
+Once, create the Pages project. It must print the project's address as exactly `https://commons-memory.pages.dev`. If Cloudflare gives another name (the name is taken), stop: the app's invite links and the README point at that address.
+
+```sh
+deploy/wrangler.sh pages project create commons-memory --production-branch main
+```
+
+Deploy what the build wrote, tagged with the commit. `apps/web/wrangler.toml` names the project and the folder. Deploy only to `main`: any other branch makes a public preview address.
+
+```sh
 cd apps/web
-CLOUDFLARE_API_TOKEN="$(security find-generic-password -s commons-cloudflare -w)" \
-CLOUDFLARE_ACCOUNT_ID=<the account ID> WRANGLER_SEND_METRICS=false \
-  "$WRANGLER" pages deploy --branch main --commit-hash "$(git rev-parse HEAD)"
+../../deploy/wrangler.sh pages deploy --branch main --commit-hash "$(git rev-parse HEAD)"
 cd -
 ```
 
@@ -59,38 +79,46 @@ The deploy also prints a per-deployment address, `https://<hash>.commons-memory.
 
 ## Check it
 
-Each path must have exactly one policy, its own. Cloudflare joins duplicate headers into one line with a comma, so these count policies (`default-src`), not lines:
+In the same shell, so `$WORKER` and `CLOUDFLARE_ACCOUNT_ID` are set. Each path must have exactly one policy, its own. Cloudflare joins duplicate headers into one line with a comma, so these count policies (`default-src`), not lines:
 
 ```sh
 SITE=https://commons-memory.pages.dev
-WORKER=$(ls apps/web/dist/assets/ | grep -E '^worker-[A-Za-z0-9_-]+\.js$')
-test "$(echo "$WORKER" | wc -l)" -eq 1 && echo "one worker script: $WORKER"
 
 for page in / /app/ "/assets/$WORKER"; do
-  echo "$page: $(curl -sI "$SITE$page" | grep -i '^content-security-policy' | grep -o 'default-src' | wc -l) policy"   # 1 policy
+  echo "$page: $(curl -sI "$SITE$page" | grep -i '^content-security-policy' | grep -o 'default-src' | wc -l | tr -d ' ') policy"
 done
+#   /: 1 policy
+#   /app/: 1 policy
+#   /assets/worker-<hash>.js: 1 policy
 
 # The landing page frames only the video's origin ('none' until there is a video), and starts no worker.
 curl -sI "$SITE/" | grep -i '^content-security-policy' | grep -o "frame-src [^;]*\|worker-src [^;]*"
+#   worker-src 'none'
+#   frame-src 'none'
 
 # The app's page reaches only this computer's daemon, never the relay or a provider.
 curl -sI "$SITE/app/" | grep -i '^content-security-policy' | grep -o "connect-src [^;]*"
+#   connect-src 'self' ws://127.0.0.1:*
 
 # The worker's script names the hosted relay and the two assistant providers, and no local relay.
 curl -sI "$SITE/assets/$WORKER" | grep -i '^content-security-policy' | grep -o "connect-src [^;]*"
 #   connect-src 'self' wss://commons-relay.commons-memory.workers.dev ws://127.0.0.1:* https://api.anthropic.com https://api.openai.com
 curl -sI "$SITE/assets/$WORKER" | grep -c '127.0.0.1:8791'   # 0
 
+# The other two headers, on every response.
+curl -sI "$SITE/" | grep -i '^x-content-type-options\|^referrer-policy'
+#   x-content-type-options: nosniff
+#   referrer-policy: no-referrer
+
 # An unknown path gets the 404 page.
 curl -s -o /dev/null -w '%{http_code}\n' "$SITE/no-such-page"   # 404
 
-# The project's production address is exactly commons-memory.pages.dev.
-CLOUDFLARE_API_TOKEN="$(security find-generic-password -s commons-cloudflare -w)" \
-CLOUDFLARE_ACCOUNT_ID=<the account ID> WRANGLER_SEND_METRICS=false \
-  "$WRANGLER" pages project list | grep commons-memory
+# The project's production address is exactly commons-memory.pages.dev. This fails if Cloudflare
+# named it anything else, such as commons-memory-1a2.pages.dev.
+deploy/wrangler.sh pages project list | grep -qE '(^|[^A-Za-z0-9-])commons-memory\.pages\.dev' && echo "address: commons-memory.pages.dev"
 ```
 
-Each response also has `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`. If a path shows two policies, the host did not apply the `! Content-Security-Policy` detach in `_headers`. The browser then enforces both: on the landing page the video frame is blocked, and in the app the assistant and sync can't reach their servers. The rest keeps working. Fix the rules before announcing the site.
+If a path shows two policies, the host did not apply the `! Content-Security-Policy` detach in `_headers`. The browser then enforces both: on the landing page the video frame is blocked, and in the app the assistant and sync can't reach their servers. The rest keeps working. Fix the rules before announcing the site.
 
 Then open the site in a browser: the landing page loads, "Try the sample" opens the sample project, "Start alone" opens a new project, and an old address such as `$SITE/#/p/sample-billing-rewrite` goes on to `/app/`.
 

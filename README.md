@@ -62,7 +62,7 @@ Once it is published, the same commands are `npx @commons-memory/cli connect …
 - The first `run` of an agent installs its adapter into `~/.commons/adapters` with `npm ci`, from a lockfile in this repo, from the public npm registry, with install scripts off. The Claude adapter includes Anthropic's Claude Agent SDK, which comes under Anthropic's own terms.
 - During a turn, Ctrl-C stops the turn. Press it again, or type `/exit` at the prompt, to end the session.
 
-The core product needs no API key. The optional built-in assistant uses your own key, and this section will name the provider, the model, and where you enter the key.
+The core product needs no API key. The optional built-in assistant in the web app uses your own key from Anthropic or OpenAI. With Anthropic it calls the Messages API with `claude-sonnet-5-5` (Claude Sonnet 5.5); with OpenAI, the Responses API with `gpt-6.2-astra` (GPT-6.2 Astra). Enter the key in the app under Settings → Assistant, where you can also pick another model. One key works for every project in that browser. It is stored there encrypted and sent only to the provider you pick, along with your request and the project data the assistant reads.
 
 ## Limits
 

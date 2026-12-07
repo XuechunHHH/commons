@@ -11,7 +11,10 @@ export const APP_PATH = "/app/";
 /** The app's folder without its trailing slash, which the host redirects to APP_PATH. */
 export const APP_FOLDER = APP_PATH.slice(0, -1);
 
-/** The one-line pitch, as the README and Devpost say it. */
+/** The landing page's display headline (owner decision, #39). */
+export const HEADLINE = "One memory for every agent on your team.";
+
+/** The one-line pitch, as the README and Devpost say it: the lede under the headline, and the meta description. */
 export const PITCH =
   "Open a URL, and your agents and your teammates' agents share one memory, live, even offline, with no account and no server reading your data.";
 

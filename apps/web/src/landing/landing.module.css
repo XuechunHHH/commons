@@ -47,22 +47,25 @@
   max-width: 860px;
 }
 
-.eyebrow {
-  margin: 0 0 var(--s-4);
-  font-size: var(--t-sm);
-  color: var(--accent-strong);
-  letter-spacing: 0.02em;
+.headline {
+  font-size: clamp(2.5rem, 6vw, 4.5rem);
+  line-height: 1.05;
+  letter-spacing: -0.025em;
+  font-weight: 450;
+  max-width: 14ch;
 }
 
+/* The pitch, under the headline: the full sentence, in the reading face. */
 .pitch {
-  font-size: clamp(2.25rem, 4.6vw, 3.75rem);
-  line-height: 1.12;
-  letter-spacing: -0.02em;
-  font-weight: 450;
+  margin: var(--s-5) 0 0;
+  max-width: 34rem;
+  font-size: var(--t-xl);
+  line-height: 1.45;
+  color: var(--ink);
 }
 
 .lede {
-  margin: var(--s-5) 0 0;
+  margin: var(--s-4) 0 0;
   max-width: 620px;
   font-size: var(--t-lg);
   color: var(--ink-2);

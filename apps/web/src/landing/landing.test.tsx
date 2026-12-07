@@ -6,15 +6,16 @@ import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { parseRoute } from "../app/router";
 import { SAMPLE_ID } from "../shared/sample";
-import { APP_PATH, PITCH, README_URL, sampleUrl, TRY_URL } from "./config";
+import { APP_PATH, HEADLINE, PITCH, README_URL, sampleUrl, TRY_URL } from "./config";
 import { Landing, START_URL, VIDEO_SCENES } from "./Landing";
 import { landingPolicy, videoOrigin } from "./policy";
 import { appAddress, isAppRoute } from "./redirect";
 
 describe("the landing page", () => {
-  it("leads with the pitch, one filled button to the sample, and Start alone", () => {
+  it("leads with the headline and the pitch, one filled button to the sample, and Start alone", () => {
     render(<Landing />);
-    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(PITCH);
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(HEADLINE);
+    expect(screen.getByText(PITCH).tagName).toBe("P");
     const main = screen.getByRole("main");
     expect(within(main).getByRole("link", { name: "Try the sample" }).getAttribute("href")).toBe(
       TRY_URL,

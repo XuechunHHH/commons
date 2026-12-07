@@ -7,40 +7,49 @@ Once deployed, the relay is reachable from the whole internet. It holds only cip
 ## What you need
 
 - A personal Cloudflare account on the Workers Free plan. No payment card is needed.
-- Node 22 on your `PATH` (`nvm use 22`, or any `^22.12.0`), and a clean checkout of `main` at the commit you deploy.
+- Node 22.12 or later on your `PATH` (`nvm use 22`), and a clean checkout of `main` at the commit you deploy.
 - A Cloudflare API token, scoped as below. Prefer it to `wrangler login`, which grants Wrangler broad OAuth access to the whole account.
 
 ### The API token
 
-In the Cloudflare dashboard, create an API token from the "Edit Cloudflare Workers" template. Limit "Account Resources" to the one account you deploy to, and give it a short expiry. Keep it in the macOS Keychain, never in a file, an environment variable, or the shell history. `security` prompts for the token, so it isn't typed on the command line:
+In the Cloudflare dashboard, create an API token from the "Edit Cloudflare Workers" template. Limit "Account Resources" to the one account you deploy to, and give it a short expiry. Keep it in the macOS Keychain, not in a file or the shell history. `security` prompts for the token, so it isn't typed on the command line. `-T ""` makes every read ask you to allow it, and `-U` replaces it when you rotate it:
 
 ```sh
-security add-generic-password -s commons-cloudflare -a "$USER" -w
+security add-generic-password -U -s commons-cloudflare -a "$USER" -T "" -w
 ```
 
-The steps below read it inline, for the one Wrangler command that needs it, and never export it. Revoke the token when you no longer deploy. `wrangler.toml` has no account ID on purpose: pass it on the same command line.
+The deploy goes through `deploy/wrangler.sh`. It reads the token from the Keychain for that one command, never exports or prints it, and stops if the token can't be read, so Wrangler never falls back to an earlier `wrangler login`. It also passes `--env-file /dev/null`, so a stray `.env` file can't change where the token goes. Revoke the token when you no longer deploy. `wrangler.toml` has no account ID on purpose: set `CLOUDFLARE_ACCOUNT_ID` once in the deploy shell. It isn't a secret.
 
 ## Steps
 
-From the repo root, in a shell with no Cloudflare variables set:
+From the repo root, in a new shell with no Cloudflare variables and no `.env` files. The first block runs in a subshell with `set -e`, so any failed check stops it without closing your terminal. If it doesn't print "ready to deploy", don't deploy:
 
 ```sh
-node --version                                 # v22.x
-git status --porcelain                         # prints nothing: deploy only committed code
+(
+set -eu
+node -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major === 22 && minor >= 12 ? 0 : 1)'   # Node 22.12 or later on 22
+test -z "$(git status --porcelain)"                              # deploy only committed code
+git fetch origin main
+test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"    # and only what main has
+test -z "$(env | grep -E '^(CLOUDFLARE|WRANGLER)_' || true)"
+test -z "$(ls -a .env* apps/relay-worker/.env* 2>/dev/null || true)"
+
 npm ci
 npm run check                                  # includes the local workerd tests of the limits
 npm run build -w @commons/relay-worker         # writes apps/relay-worker/dist/worker.js and libsodium.wasm
 
-# Wrangler 4.171.0, pinned with its own lockfile in deploy/, from the public registry, without install scripts.
+# Wrangler 4.171.0, pinned with its own lockfile in deploy/. deploy/.npmrc keeps install
+# scripts off and the registry public, and the flags repeat it.
 npm ci --prefix deploy --ignore-scripts --registry=https://registry.npmjs.org/
 
 # Check the upload without deploying: no token needed.
-deploy/node_modules/.bin/wrangler deploy --dry-run --outdir /tmp/commons-relay-dry --config apps/relay-worker/wrangler.toml
+deploy/node_modules/.bin/wrangler deploy --dry-run --outdir /tmp/commons-relay-dry --config apps/relay-worker/wrangler.toml --env-file /dev/null
+echo "ready to deploy"
+)
 
 # Deploy. The token is read from the Keychain for this one command only.
-CLOUDFLARE_API_TOKEN="$(security find-generic-password -s commons-cloudflare -w)" \
-CLOUDFLARE_ACCOUNT_ID=<the account ID> WRANGLER_SEND_METRICS=false \
-  deploy/node_modules/.bin/wrangler deploy --config apps/relay-worker/wrangler.toml
+export CLOUDFLARE_ACCOUNT_ID='<the account ID>'   # paste yours between the quotes
+deploy/wrangler.sh deploy --config apps/relay-worker/wrangler.toml
 ```
 
 The dry run lists the upload (about 1.3 MB, 283 KB gzipped), the two Durable Object bindings `RELAY` and `REGISTRY`, and the limit variables. The deploy prints the URL, `https://commons-relay.<your-subdomain>.workers.dev`. That is the relay's base URL; devices connect to `wss://commons-relay.<your-subdomain>.workers.dev/v1/projects/<project ID>`.

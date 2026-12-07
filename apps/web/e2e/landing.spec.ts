@@ -12,6 +12,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
 import {
   APP_PATH,
+  HEADLINE,
   LICENSES_URL,
   PITCH,
   REPO_URL,
@@ -39,7 +40,8 @@ async function openLanding(page: Page) {
   page.on("pageerror", (error) => problems.push(`page: ${error.message}`));
   page.on("requestfailed", (request) => problems.push(`request: ${request.url()}`));
   const response = await page.goto("/");
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText(PITCH);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(HEADLINE);
+  await expect(page.getByText(PITCH)).toBeVisible();
   return { problems, response };
 }
 
@@ -55,6 +57,8 @@ test("the landing page loads with no errors, and shows the pitch, the video slot
   expect(policy).toContain("worker-src 'none'");
   expect(policy).toContain(`frame-src ${videoOrigin(VIDEO_EMBED_URL) ?? "'none'"};`);
   expect(page.workers()).toHaveLength(0);
+  // The meta description is the pitch, word for word.
+  await expect(page.locator('meta[name="description"]')).toHaveAttribute("content", PITCH);
   const video = page.getByRole("region", { name: "Commons in two minutes" });
   if (VIDEO_EMBED_URL === null) {
     await expect(video.getByText(/The video is coming soon\./)).toBeVisible();
