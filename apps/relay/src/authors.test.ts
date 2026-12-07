@@ -187,6 +187,76 @@ describe("authors bound to devices", () => {
     }
   });
 
+  it("lets no device claim a new second device's ID before that device writes", async () => {
+    const team = await newTeam();
+    const relay = await RelayProject.open(team.project, new MemoryProjectStorage());
+    const admin = await rawClient(relay);
+    await admin.send({ type: "manifest", signed: { ...team.genesis } });
+    await admin.hello(team.devices[0]);
+    // bo writes as bo, so bo is a real member. cy's device has never written.
+    const boFirst = await sealFor(team, team.devices[1], factEvent(team, team.devices[1], "bo"));
+    const bo = await rawClient(relay);
+    await bo.hello(team.devices[1]);
+    await bo.send({
+      type: "put",
+      envelopes: [{ ...boFirst.envelope }],
+      keyRecords: [{ ...boFirst.keyRecord }],
+    });
+    const second = await newDevice("bo2");
+    await admin.send({
+      type: "manifest",
+      signed: {
+        ...(await createNextManifest(
+          team.genesis,
+          {
+            admins: [team.devices[0].device],
+            devices: [...team.genesis.devices, second.device],
+            invites: [],
+          },
+          team.devices[0].keys.sign,
+        )),
+      },
+    });
+    // cy, unbound, tries to take the ID that bo2's key hashes to.
+    const squat = factEvent(team, team.devices[2], "squat");
+    const squatted = await sealEnvelope({
+      eventBytes: UTF8.encode(eventIdText(squat)),
+      eventId: await eventId(squat),
+      project: team.project,
+      epoch: 0,
+      author: await memberIdOf(second.keys.sign.publicKey),
+      signer: team.devices[2].keys.sign,
+      projectKey: team.projectKey,
+    });
+    const cy = await rawClient(relay);
+    await cy.hello(team.devices[2]);
+    await cy.send({
+      type: "put",
+      envelopes: [{ ...squatted.envelope }],
+      keyRecords: [{ ...squatted.keyRecord }],
+    });
+    expect(cy.of("reject").map((r) => r.reason)).toEqual(["signer is not in the manifest"]);
+    // bo2's honest first envelope, as bo, is still taken.
+    const honest = factEvent(team, team.devices[1], "from bo's laptop");
+    const sealed = await sealEnvelope({
+      eventBytes: UTF8.encode(eventIdText(honest)),
+      eventId: await eventId(honest),
+      project: team.project,
+      epoch: 0,
+      author: team.devices[1].member,
+      signer: second.keys.sign,
+      projectKey: team.projectKey,
+    });
+    const laptop = await rawClient(relay);
+    await laptop.hello(second);
+    await laptop.send({
+      type: "put",
+      envelopes: [{ ...sealed.envelope }],
+      keyRecords: [{ ...sealed.keyRecord }],
+    });
+    expect(laptop.of("ack")).toHaveLength(1);
+  });
+
   it("refuses at the device a registered second device's first envelope as another member", async () => {
     const { team, relay, cy, bo, ana } = await membersOnRelay();
     const second = await newDevice("bo2");

@@ -115,7 +115,7 @@ export const REJECT_MESSAGES: Readonly<Record<RejectReason, string>> = {
 
 /** What the app shows when sync stops because this device was removed from the project. */
 export const REMOVED_MESSAGE =
-  "This device was removed from the project. It keeps what it already has, but it will no longer send or receive changes. To rejoin, ask an admin for a new invite.";
+  "This device was removed from the project. It keeps what it already has, but it no longer sends or receives changes.";
 
 export function rejectMessage(reason: RejectReason): string {
   return REJECT_MESSAGES[reason];

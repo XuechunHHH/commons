@@ -155,6 +155,12 @@ export class RelayProject {
   readonly #authors = new Set<string>();
   /** The author each device writes as, fixed by its first accepted envelope. */
   readonly #deviceAuthors = new Map<string, string>();
+  /**
+   * Member IDs some device wrote as its own: real members. Only a device
+   * writing as its own ID adds one, so no other device can make an ID look
+   * taken, or make one up.
+   */
+  readonly #realMembers = new Set<string>();
   /** Text that connections without a hello have waiting in the queue. */
   #unjoinedQueuedLength = 0;
   #usage = 0;
@@ -213,6 +219,11 @@ export class RelayProject {
       }
       relay.#index.add(author, eventId);
       relay.#authors.add(author);
+      // A stored author a manifest vouches for was written by a member's own
+      // device; projects stored before bindings existed keep their members.
+      if (relay.#members.has(author)) {
+        relay.#realMembers.add(author);
+      }
     }
     for (const [device, author] of (await storage.deviceAuthors?.()) ?? []) {
       relay.#deviceAuthors.set(device, author);
@@ -781,9 +792,11 @@ export class RelayProject {
   /**
    * Whether `device` may write as `author`, from what the relay can see:
    * - the author is the member ID of a device some verified manifest listed;
-   * - a device that wrote as its own member ID, a member's first device,
-   *   writes only as that member;
-   * - any other device, such as a member's second device, writes only as the
+   * - a device may always write as its own member ID;
+   * - a device that wrote as its own ID, a member's first device, writes
+   *   only as that member;
+   * - another device, such as a member's second device, may write as a real
+   *   member (one whose own device wrote as itself), and then only as the
    *   author of its first accepted envelope.
    * The relay cannot read DeviceAdded, so a device's very first envelope is
    * trusted; every peer's intake checks it against the membership log.
@@ -797,7 +810,12 @@ export class RelayProject {
       return bound === author;
     }
     const own = await memberIdOfDevice(device);
-    return own === author || !this.#authors.has(own);
+    if (own === author) {
+      return true;
+    }
+    // Writing as someone else, such as a second device for its member: only
+    // as a real member, and never from a device that wrote as itself.
+    return this.#realMembers.has(author) && !this.#realMembers.has(own);
   }
 
   /** Adds the member IDs of a verified manifest's devices to the authors devices may write as. */
@@ -986,6 +1004,13 @@ export class RelayProject {
     ) {
       return "project storage full";
     }
+    // An invite-signed envelope is its new member's own MemberAdded, so its
+    // author is new: never the member ID of a device a manifest listed. That
+    // keeps an invite holder from taking a listed device's ID. Checked before
+    // the gate, so no invite is spent.
+    if (!gate.manifest.devices.includes(envelope.device) && this.#members.has(envelope.author)) {
+      return "invite key may not do this";
+    }
     // A device signing for an author it may not write as is refused before
     // the gate: neither check spends an invite.
     if (
@@ -1029,6 +1054,9 @@ export class RelayProject {
     }
     this.#index.add(envelope.author, envelope.eventId);
     this.#authors.add(envelope.author);
+    if (result.via === "device" && envelope.author === (await memberIdOfDevice(envelope.device))) {
+      this.#realMembers.add(envelope.author);
+    }
     if (result.via === "device" && !this.#deviceAuthors.has(envelope.device)) {
       this.#deviceAuthors.set(envelope.device, envelope.author);
       await this.#storage.bindDevice?.(envelope.device, envelope.author);

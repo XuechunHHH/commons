@@ -3,7 +3,17 @@
 // do, strikes on the project rate limit, the cost of want, and deleting
 // expired invites' bundles.
 
-import { createInvite, createNextManifest, type RelayManifest } from "@commons/core";
+import {
+  createInvite,
+  createNextManifest,
+  envelopeHash,
+  eventId,
+  eventIdText,
+  openInviteBundle,
+  parseInviteLink,
+  type RelayManifest,
+  sealEnvelope,
+} from "@commons/core";
 import { CLOSE_CODES, REJECT_MESSAGES, REJECT_REASONS } from "@commons/core/sync";
 import { beforeEach, describe, expect, it } from "vitest";
 import { RelayProject } from "./project.js";
@@ -276,6 +286,133 @@ describe("relay follow-ups", () => {
     void results;
     const refused = floods.flatMap((client) => rejects(client)).filter((r) => r === "not joined");
     expect(refused.length).toBeGreaterThan(0);
+  });
+
+  it("refuses an invite envelope that claims a listed device's ID, without spending the invite", async () => {
+    const relay = await RelayProject.open(team.project, storage);
+    const ana = await joined(relay);
+    const now = Date.now();
+    const invite = await createInvite({
+      site: "https://commons.example",
+      project: team.project,
+      epoch: 0,
+      projectKey: team.projectKey,
+      members: [],
+      now,
+    });
+    await ana.send({
+      type: "manifest",
+      signed: { ...(await next(team.genesis, [invite.manifestEntry])) },
+    });
+    const contents = await openInviteBundle({
+      bundle: invite.bundle,
+      ...(await parseInviteLink(invite.link)),
+      now,
+    });
+    const holder = {
+      ...team.devices[0],
+      keys: { ...team.devices[0].keys, sign: contents.inviteKeys },
+    };
+    const joiner = await rawClient(relay);
+    await joiner.hello({ ...holder, device: invite.manifestEntry.key });
+    // The holder names cy's member ID as the new member's.
+    const claim = factEvent(team, team.devices[2], "i am cy");
+    const sealed = await sealEnvelope({
+      eventBytes: new TextEncoder().encode(eventIdText(claim)),
+      eventId: await eventId(claim),
+      project: team.project,
+      epoch: 0,
+      author: team.devices[2].member,
+      signer: contents.inviteKeys,
+      projectKey: team.projectKey,
+    });
+    await joiner.send({
+      type: "put",
+      envelopes: [{ ...sealed.envelope }],
+      keyRecords: [{ ...sealed.keyRecord }],
+    });
+    expect(rejects(joiner)).toEqual(["invite key may not do this"]);
+    expect((await storage.load()).spentInvites).toEqual([]);
+  });
+
+  it("sends a removed key manifests only up to the one that dropped it", async () => {
+    const relay = await RelayProject.open(team.project, storage);
+    const ana = await joined(relay);
+    const dropCy = await createNextManifest(
+      team.genesis,
+      {
+        admins: [team.devices[0].device],
+        devices: [team.devices[0].device, team.devices[1].device],
+        invites: [],
+      },
+      team.devices[0].keys.sign,
+    );
+    await ana.send({ type: "manifest", signed: { ...dropCy } });
+    const later = await createNextManifest(
+      dropCy,
+      {
+        admins: [team.devices[0].device],
+        devices: [team.devices[0].device, team.devices[1].device, (await newDevice("dee")).device],
+        invites: [],
+      },
+      team.devices[0].keys.sign,
+    );
+    await ana.send({ type: "manifest", signed: { ...later } });
+    expect(relay.manifestVersion).toBe(3);
+    const cy = await rawClient(relay);
+    await cy.hello(team.devices[2], {}, 1);
+    expect(cy.of("manifest").map((m) => m.signed)).toEqual([dropCy]);
+    expect(rejects(cy)).toEqual(["hello refused"]);
+    expect(cy.closed?.code).toBe(CLOSE_CODES.removed);
+    // Claiming an older version gets no more than up to the drop either.
+    const again = await rawClient(relay);
+    await again.hello(team.devices[2], {}, 0);
+    expect(again.of("manifest").map((m) => m.signed)).toEqual([team.genesis, dropCy]);
+  });
+
+  it("does not offer stored envelopes under unvouched authors on open, except a spent invite's", async () => {
+    const relay = await RelayProject.open(team.project, storage);
+    const ana = await joined(relay);
+    const honest = await sealFor(team, team.devices[0], factEvent(team, team.devices[0], "real"));
+    await ana.send({
+      type: "put",
+      envelopes: [{ ...honest.envelope }],
+      keyRecords: [{ ...honest.keyRecord }],
+    });
+    // Envelopes stored before authors were checked: one under a made-up
+    // author, and one that a spent invite let in.
+    const madeUp = await sealEnvelope({
+      eventBytes: new TextEncoder().encode("{}"),
+      eventId: "a".repeat(64),
+      project: team.project,
+      epoch: 0,
+      author: "made-up-author",
+      signer: team.devices[1].keys.sign,
+      projectKey: team.projectKey,
+    });
+    const joiner = await sealEnvelope({
+      eventBytes: new TextEncoder().encode("{}"),
+      eventId: "b".repeat(64),
+      project: team.project,
+      epoch: 0,
+      author: "new-member",
+      signer: team.devices[1].keys.sign,
+      projectKey: team.projectKey,
+    });
+    await storage.putEnvelope(
+      { envelope: madeUp.envelope, hash: await envelopeHash(madeUp.envelope) },
+      1,
+    );
+    const joinerHash = await envelopeHash(joiner.envelope);
+    await storage.putEnvelope({ envelope: joiner.envelope, hash: joinerHash }, 1);
+    await storage.writeSpentInvites([
+      { key: team.devices[1].device, expiresAt: Date.now() + 60_000, envelope: joinerHash },
+    ]);
+    const reopened = await RelayProject.open(team.project, storage);
+    expect(reopened.eventCount).toBe(2);
+    const hashes = await reopened.bucketHashes();
+    expect(Object.keys(hashes).some((bucket) => bucket.startsWith("made-up-author."))).toBe(false);
+    expect(Object.keys(hashes).some((bucket) => bucket.startsWith("new-member."))).toBe(true);
   });
 
   it("has a message the app can show for every reject reason", () => {

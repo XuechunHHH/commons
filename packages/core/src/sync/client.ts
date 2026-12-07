@@ -93,6 +93,8 @@ export interface SyncClientOptions {
   readonly reconnectMaxMs?: number;
   /** How often held events are tried again while connected. HELD_RETRY_MS by default. */
   readonly heldRetryMs?: number;
+  /** Writes kept unacknowledged at once on a connection. OUTBOX_WINDOW by default. */
+  readonly outboxWindow?: number;
   /** Called after envelopes from the relay were taken in. */
   readonly onReceive?: (outcomes: readonly IntakeOutcome[]) => void;
   /** Called when the relay refused a local write for good. */
@@ -836,7 +838,7 @@ export class SyncClient {
     }
     const items = [];
     for (const id of await this.#options.store.outbox()) {
-      if (inFlight + items.length >= OUTBOX_WINDOW) {
+      if (inFlight + items.length >= (this.#options.outboxWindow ?? OUTBOX_WINDOW)) {
         break;
       }
       if (this.#sentAt.has(id)) {
