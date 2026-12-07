@@ -1,5 +1,4 @@
-// The sample project's id, shared by the worker, the screens, and the tests.
-// Its events come from `data/sample-events.json`.
+// The sample project's id lives in shared/sample.ts, so the landing page can
+// link to the sample without importing the worker.
 
-/** The sample project's id, as in `data/sample-events.json`. */
-export const SAMPLE_ID = "sample-billing-rewrite";
+export { SAMPLE_ID } from "../shared/sample";

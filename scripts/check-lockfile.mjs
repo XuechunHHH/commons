@@ -1,7 +1,7 @@
 // Fails if a lockfile breaks a rule in scripts/lib/lockfile.mjs. With no
-// arguments it checks package-lock.json and every pinned agent adapter
-// lockfile under apps/*/adapters. Pass paths to check other lockfiles. CI runs
-// this before `npm ci`.
+// arguments it checks package-lock.json, the deploy tools' lockfile in
+// deploy/, and every pinned agent adapter lockfile under apps/*/adapters.
+// Pass paths to check other lockfiles. CI runs this before `npm ci`.
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -10,9 +10,13 @@ import { findLockfileViolations } from "./lib/lockfile.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
-/** The lockfiles checked by default: the repo's, then each adapter's. */
+/** The lockfiles checked by default: the repo's, the deploy tools' (deploy/), then each adapter's. */
 function defaultLockfiles() {
   const paths = [join(ROOT, "package-lock.json")];
+  const deploy = join(ROOT, "deploy", "package-lock.json");
+  if (existsSync(deploy)) {
+    paths.push(deploy);
+  }
   for (const app of readdirSync(join(ROOT, "apps"))) {
     const adapters = join(ROOT, "apps", app, "adapters");
     if (!existsSync(adapters)) {

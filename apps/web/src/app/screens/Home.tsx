@@ -5,7 +5,7 @@
 import { type FormEvent, useState } from "react";
 import type { Overview } from "../../shared/protocol";
 import { useApi, useClient, useHello, useNow } from "../api";
-import { links, navigate } from "../router";
+import { links, NEW_PROJECT_HASH, navigate } from "../router";
 import { Shell } from "../Shell";
 import { agentName, byline, count, formatDay, STATUS_LABELS } from "../ui/format";
 import {
@@ -330,11 +330,14 @@ export function HomeView({ overview, onNew }: { overview: Overview; onNew: () =>
   );
 }
 
-/** The home screen. */
-export function Home() {
+/**
+ * The home screen. `startCreating` opens the new-project dialog at once, for
+ * the landing page's "Start alone" link (`#/new`).
+ */
+export function Home({ startCreating = false }: { startCreating?: boolean }) {
   const now = useNow();
   const overview = useApi("overview", { now });
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState(startCreating);
   const lastChange =
     overview.state === "ready"
       ? Math.max(0, ...overview.data.projects.map((project) => project.lastChange ?? 0)) || null
@@ -350,7 +353,16 @@ export function Home() {
       ) : (
         <HomeView overview={overview.data} onNew={() => setCreating(true)} />
       )}
-      <NewProject open={creating} onClose={() => setCreating(false)} />
+      <NewProject
+        open={creating}
+        onClose={() => {
+          setCreating(false);
+          // Closing it leaves `#/new`, so a reload doesn't open it again.
+          if (window.location.hash === NEW_PROJECT_HASH) {
+            window.history.replaceState(null, "", links.home());
+          }
+        }}
+      />
     </Shell>
   );
 }

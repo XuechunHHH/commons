@@ -7,40 +7,40 @@ Once deployed, the relay is reachable from the whole internet. It holds only cip
 ## What you need
 
 - A personal Cloudflare account on the Workers Free plan. No payment card is needed.
-- Node `^22.12.0 || >=24`, and this repo with `npm ci` done.
+- Node 22 on your `PATH` (`nvm use 22`, or any `^22.12.0`), and a clean checkout of `main` at the commit you deploy.
 - A Cloudflare API token, scoped as below. Prefer it to `wrangler login`, which grants Wrangler broad OAuth access to the whole account.
 
 ### The API token
 
-In the Cloudflare dashboard, create an API token from the "Edit Cloudflare Workers" template, and limit "Account Resources" to the one account you deploy to. Then, in the shell you deploy from only:
+In the Cloudflare dashboard, create an API token from the "Edit Cloudflare Workers" template. Limit "Account Resources" to the one account you deploy to, and give it a short expiry. Keep it in the macOS Keychain, never in a file, an environment variable, or the shell history. `security` prompts for the token, so it isn't typed on the command line:
 
 ```sh
-export CLOUDFLARE_API_TOKEN=<the token>
-export CLOUDFLARE_ACCOUNT_ID=<the account ID>
-export WRANGLER_SEND_METRICS=false
+security add-generic-password -s commons-cloudflare -a "$USER" -w
 ```
 
-Never commit either value. `wrangler.toml` has no account ID on purpose.
+The steps below read it inline, for the one Wrangler command that needs it, and never export it. Revoke the token when you no longer deploy. `wrangler.toml` has no account ID on purpose: pass it on the same command line.
 
 ## Steps
 
-From the repo root:
+From the repo root, in a shell with no Cloudflare variables set:
 
 ```sh
+node --version                                 # v22.x
+git status --porcelain                         # prints nothing: deploy only committed code
 npm ci
 npm run check                                  # includes the local workerd tests of the limits
 npm run build -w @commons/relay-worker         # writes apps/relay-worker/dist/worker.js and libsodium.wasm
 
-# Install Wrangler outside the repo, from the registry, without install scripts.
-mkdir -p ~/.commons-deploy && cd ~/.commons-deploy
-npm init -y >/dev/null && npm install --ignore-scripts wrangler@4.171.0
-cd -
+# Wrangler 4.171.0, pinned with its own lockfile in deploy/, from the public registry, without install scripts.
+npm ci --prefix deploy --ignore-scripts --registry=https://registry.npmjs.org/
 
-# Check the upload without deploying: no login or token needed.
-~/.commons-deploy/node_modules/.bin/wrangler deploy --dry-run --outdir /tmp/commons-relay-dry --config apps/relay-worker/wrangler.toml
+# Check the upload without deploying: no token needed.
+deploy/node_modules/.bin/wrangler deploy --dry-run --outdir /tmp/commons-relay-dry --config apps/relay-worker/wrangler.toml
 
-# Deploy.
-~/.commons-deploy/node_modules/.bin/wrangler deploy --config apps/relay-worker/wrangler.toml
+# Deploy. The token is read from the Keychain for this one command only.
+CLOUDFLARE_API_TOKEN="$(security find-generic-password -s commons-cloudflare -w)" \
+CLOUDFLARE_ACCOUNT_ID=<the account ID> WRANGLER_SEND_METRICS=false \
+  deploy/node_modules/.bin/wrangler deploy --config apps/relay-worker/wrangler.toml
 ```
 
 The dry run lists the upload (about 1.3 MB, 283 KB gzipped), the two Durable Object bindings `RELAY` and `REGISTRY`, and the limit variables. The deploy prints the URL, `https://commons-relay.<your-subdomain>.workers.dev`. That is the relay's base URL; devices connect to `wss://commons-relay.<your-subdomain>.workers.dev/v1/projects/<project ID>`.
@@ -52,7 +52,7 @@ curl https://commons-relay.<your-subdomain>.workers.dev/                  # prin
 curl -i https://commons-relay.<your-subdomain>.workers.dev/v1/projects    # 404: nothing is listed
 ```
 
-Wrangler's own dependencies include sharp, whose prebuilt libvips is LGPL-3.0. It runs only on the deploying machine and ships nothing into the Worker.
+Wrangler is a deploy tool only, outside the workspace, and ships nothing into the Worker. Its pinned dependencies (`deploy/package-lock.json`) include sharp, whose prebuilt libvips is LGPL-3.0, and esbuild, workerd, and fsevents, whose install scripts never run because of `--ignore-scripts`.
 
 ## Abuse limits
 

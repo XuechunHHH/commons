@@ -2,28 +2,28 @@
 // video, "Try Commons", how it works, and where each judging criterion is
 // shown. It is a plain page: it starts no worker and opens no store.
 
+import { NEW_PROJECT_HASH } from "../app/router";
 import {
   APP_PATH,
   LICENSES_URL,
+  PITCH,
+  README_URL,
   REPO_URL,
-  SAMPLE_PROJECT,
+  sampleUrl,
   TRY_URL,
   VIDEO_EMBED_URL,
 } from "./config";
 import styles from "./landing.module.css";
 
-/** The one-line pitch, as the README and Devpost say it. */
-export const PITCH =
-  "Open a URL, and your agents and your teammates' agents share one memory, live, even offline, with no account and no server reading your data.";
-
-const sample = (tab = "") => `${APP_PATH}#/p/${SAMPLE_PROJECT}${tab === "" ? "" : `/${tab}`}`;
+/** "Start alone": the app, with the new-project dialog open. */
+export const START_URL = `${APP_PATH}${NEW_PROJECT_HASH}`;
 
 /** The scenes of the video, from HLD section 20 "Video", shown until it is recorded. */
 export const VIDEO_SCENES = [
-  "Two agents on one laptop redo each other's work, until they share one memory.",
-  "A project, and an invite link for a teammate.",
+  "Claude Code and Codex on one laptop redo each other's work, until they share one memory.",
+  "A new project, and an invite link for a teammate.",
   "A decision on Dec 3, replaced on Dec 4 with the reason.",
-  "A teammate works offline, and everything merges on reconnect.",
+  "A teammate works offline, and everything merges on reconnect, with an offline conflict flagged for a person.",
   "A new teammate asks why, and rewinds to what the team knew on Dec 3.",
 ];
 
@@ -42,7 +42,7 @@ const HOW = [
   },
   {
     title: "Any agent, one memory",
-    text: "Claude Code, Codex, and any other MCP agent connect through the commons command. The built-in assistant uses your own Anthropic or OpenAI key. Every agent's plan and memory actions show in one live view.",
+    text: "On your machine, Claude Code, Codex, and any other MCP agent connect through the commons command, run from a clone until its npm package ships. In the browser, the built-in assistant uses your own Anthropic or OpenAI key, and its plan and memory actions show live.",
   },
 ];
 
@@ -56,36 +56,36 @@ const CRITERIA: {
     name: "Relate and connected context",
     points: 30,
     where:
-      'On the sample\'s brief, ask "Why did we switch to Stripe invoices?" Vector search finds the decision, and a traversal follows SUPERSEDES and BASED_ON back to the facts and their sources, in your browser. Then drag the time slider to Dec 3.',
-    link: { href: sample(), label: "Ask the sample project" },
+      'On the sample\'s brief, ask "Why did we switch to Stripe invoices?" Vector search finds the decision, and a traversal follows SUPERSEDES and BASED_ON back to the facts and their sources, in your browser. Then open the Time tab and drag the slider to Dec 3.',
+    link: { href: TRY_URL, label: "Ask the sample project" },
   },
   {
     name: "Functionality and completeness",
     points: 25,
     where:
-      "Create a project, make an invite link in Settings, and open it in a private window. Pause sync, change both sides, and resume. Export the project and import it elsewhere.",
-    link: { href: APP_PATH, label: "Open your projects" },
+      "Start a project of your own, make an invite link in its Settings, and open it in a private window. Pause sync, change both sides, and resume. Export the project and import it elsewhere. The sample stays in this browser, so try sync on your own project.",
+    link: { href: START_URL, label: "Start a project" },
   },
   {
     name: "Usefulness",
     points: 20,
     where:
       "Two weeks of a team and its agents in one memory: work items, claims, handoffs, and a decision that replaced another, with why.",
-    link: { href: sample("work"), label: "See the sample's work" },
+    link: { href: sampleUrl("work"), label: "See the sample's work" },
   },
   {
     name: "Documentation and reproducibility",
     points: 15,
     where:
-      "The README covers setup and limits, and the repo commits the sample as a single-file Relate store, data/billing-rewrite.rl, that opens in any Relate install.",
-    link: { href: REPO_URL, label: "Read the README" },
+      "The README covers setup from the browser or a clone, and its limits. The repo commits the sample as a single-file Relate store, data/billing-rewrite.rl, which Relate's Node.js build opens.",
+    link: { href: README_URL, label: "Read the README" },
   },
   {
     name: "Creativity",
     points: 10,
     where:
-      "One memory for people and agents from any vendor, that works offline, rewinds to any hour, and runs entirely in the page. Watch an agent work in the live view.",
-    link: { href: sample("agent"), label: "Open the live view" },
+      "One memory for people and agents from any vendor, that works offline, rewinds to any hour, and keeps the database and search in the page. On the Agent tab, play the recorded example, or start the built-in assistant with your own key.",
+    link: { href: sampleUrl("agent"), label: "Open the Agent tab" },
   },
 ];
 
@@ -93,11 +93,16 @@ function Video() {
   if (VIDEO_EMBED_URL !== null) {
     return (
       <div className={styles.frame}>
+        {/* The video host needs to know which site embeds it, so this one frame
+            sends the site's origin (never a path), where the rest of the site
+            sends no referrer. The sandbox keeps the frame from navigating
+            this page. */}
         <iframe
           className={styles.player}
           src={VIDEO_EMBED_URL}
           title="Commons in two minutes"
           allow="encrypted-media; picture-in-picture; fullscreen"
+          sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"
           referrerPolicy="strict-origin-when-cross-origin"
           loading="lazy"
         />
@@ -107,14 +112,15 @@ function Video() {
   return (
     <div className={`${styles.frame} ${styles.placeholder}`}>
       <div className={styles.placeholderInner}>
-        <p className={styles.placeholderTitle}>The two-minute film is on its way.</p>
+        <p className={styles.placeholderTitle}>The video is coming soon. Here is what it shows:</p>
         <ol className={styles.scenes}>
           {VIDEO_SCENES.map((scene) => (
             <li key={scene}>{scene}</li>
           ))}
         </ol>
         <p className={styles.placeholderNote}>
-          Until then, the sample project shows each of these for real.
+          Until then, the sample project shows the decision chain and the time slider. Start a
+          project of your own to try invites and offline merging.
         </p>
       </div>
     </div>
@@ -133,7 +139,7 @@ export function Landing() {
           <a className={styles.navLink} href={REPO_URL}>
             GitHub
           </a>
-          <a className={`${styles.button} ${styles.small}`} href={TRY_URL}>
+          <a className={styles.outline} href={TRY_URL}>
             Try Commons
           </a>
         </nav>
@@ -146,17 +152,26 @@ export function Landing() {
             {PITCH}
           </h1>
           <p className={styles.lede}>
-            It runs in your browser. Nothing to install, no sign-up, and the sample project is two
-            weeks of a real team's history to explore and change.
+            It runs in your browser. Nothing to install, no sign-up, and a sample project with two
+            weeks of a team's history to explore and change.
           </p>
           <div className={styles.actions}>
             <a className={styles.button} href={TRY_URL}>
-              Try Commons
+              Try the sample
             </a>
-            <a className={styles.quiet} href="#video">
-              Watch the video
+            <a className={styles.quiet} href={START_URL}>
+              Start alone
             </a>
+            {VIDEO_EMBED_URL === null ? null : (
+              <a className={styles.quiet} href="#video">
+                Watch the video
+              </a>
+            )}
           </div>
+          <p className={styles.actionsNote}>
+            Start alone opens a new, empty project: invite a teammate, or connect your own agents to
+            it.
+          </p>
         </section>
 
         <section id="video" className={styles.section} aria-labelledby="video-title">

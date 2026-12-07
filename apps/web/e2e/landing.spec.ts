@@ -1,19 +1,25 @@
 // L3: the landing page (LLD-09 section 3) in Chromium against the production
 // build. It loads with no errors, shows the pitch and the video slot, "Try
-// Commons" opens the sample project, old app addresses go on to /app/, and
-// axe finds no serious or critical violation at desktop or phone width.
+// the sample" opens the sample project, "Start alone" opens a new project,
+// old app addresses go on to /app/, unknown paths get the 404 page, and axe
+// finds no serious or critical violation at desktop or phone width.
 // With SCREENSHOTS=1 it writes landing-desktop.png and landing-phone.png.
 
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
-import { APP_PATH, LICENSES_URL, REPO_URL, TRY_URL, VIDEO_EMBED_URL } from "../src/landing/config";
+import {
+  APP_PATH,
+  LICENSES_URL,
+  PITCH,
+  REPO_URL,
+  TRY_URL,
+  VIDEO_EMBED_URL,
+} from "../src/landing/config";
+import { videoOrigin } from "../src/landing/policy";
 import { SAMPLE } from "./support";
-
-const PITCH =
-  "Open a URL, and your agents and your teammates' agents share one memory, live, even offline, with no account and no server reading your data.";
 
 const WIDTHS = [
   { name: "desktop", width: 1280, height: 860 },
@@ -45,11 +51,13 @@ test("the landing page loads with no errors, and shows the pitch, the video slot
   expect(problems).toEqual([]);
   const policy = response?.headers()["content-security-policy"] ?? "";
   expect(policy).toContain("connect-src 'self';");
-  expect(policy).toContain(VIDEO_EMBED_URL === null ? "frame-src 'none'" : "frame-src https://");
+  expect(policy).toContain("script-src 'self';");
+  expect(policy).toContain("worker-src 'none'");
+  expect(policy).toContain(`frame-src ${videoOrigin(VIDEO_EMBED_URL) ?? "'none'"};`);
   expect(page.workers()).toHaveLength(0);
   const video = page.getByRole("region", { name: "Commons in two minutes" });
   if (VIDEO_EMBED_URL === null) {
-    await expect(video.getByText("The two-minute film is on its way.")).toBeVisible();
+    await expect(video.getByText(/The video is coming soon\./)).toBeVisible();
   } else {
     await expect(video.locator("iframe")).toHaveAttribute("src", VIDEO_EMBED_URL);
   }
@@ -67,12 +75,24 @@ test("the landing page loads with no errors, and shows the pitch, the video slot
   expect(licenses.status()).toBe(200);
 });
 
-test("Try Commons opens the sample project", async ({ page }) => {
+test("Try the sample opens the sample project", async ({ page }) => {
   await openLanding(page);
-  await page.getByRole("main").getByRole("link", { name: "Try Commons" }).click();
+  await page.getByRole("main").getByRole("link", { name: "Try the sample" }).click();
   await expect(page).toHaveURL(new RegExp(`${APP_PATH}#/p/${SAMPLE}$`));
   await expect(page.getByRole("heading", { name: "Billing rewrite", level: 1 })).toBeVisible();
   expect(TRY_URL).toBe(`${APP_PATH}#/p/${SAMPLE}`);
+});
+
+test("Start alone opens the app with a new project's dialog, and closing it leaves the home screen", async ({
+  page,
+}) => {
+  await openLanding(page);
+  await page.getByRole("main").getByRole("link", { name: "Start alone" }).click();
+  const dialog = page.getByRole("dialog", { name: "New project" });
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(page).toHaveURL(new RegExp(`${APP_PATH}#/$`));
 });
 
 test("each 'for judges' link opens its screen", async ({ page }) => {
@@ -81,12 +101,30 @@ test("each 'for judges' link opens its screen", async ({ page }) => {
   const hrefs = await links.evaluateAll((nodes) =>
     nodes.map((node) => node.getAttribute("href") ?? ""),
   );
-  for (const href of hrefs.filter((value) => value.startsWith(APP_PATH))) {
+  const app = hrefs.filter((value) => value.startsWith(APP_PATH));
+  expect(app).toHaveLength(4);
+  for (const href of app) {
+    // A fresh load each time, so the screen checked is this link's, not the last one's.
+    await page.goto("about:blank");
     await page.goto(href);
     await expect(page.getByRole("link", { name: "Commons" })).toBeVisible();
     await expect(page.locator("[data-loading]")).toHaveCount(0);
     await expect(page.getByText("That link doesn't match a screen.")).toHaveCount(0);
+    if (href.includes("#/p/")) {
+      await expect(page.getByRole("heading", { name: "Billing rewrite", level: 1 })).toBeVisible();
+    } else {
+      await expect(page.getByRole("dialog", { name: "New project" })).toBeVisible();
+    }
   }
+});
+
+test("an unknown path gets the 404 page, under the site-wide policy", async ({ page }) => {
+  const response = await page.goto("/no-such-page");
+  expect(response?.status()).toBe(404);
+  await expect(page.getByRole("heading", { name: "Nothing is at this address." })).toBeVisible();
+  expect(response?.headers()["content-security-policy"]).toContain("connect-src 'self' ws://");
+  await page.getByRole("link", { name: "Open the app" }).click();
+  await expect(page).toHaveURL(new RegExp(`${APP_PATH}$`));
 });
 
 test("old app addresses at / go on to the same screen under /app/", async ({ page }) => {
@@ -163,6 +201,15 @@ test("the built _headers gives the landing page and the worker their own policie
   }
   expect(block("/")[2]).toContain("frame-src");
   expect(block("/*")[1]).toMatch(/^Content-Security-Policy: /);
+  // Exactly one built file is the worker's script, the one the worker rule names.
+  const dist = join(dirname(fileURLToPath(import.meta.url)), "../dist");
+  const workers = readdirSync(join(dist, "assets")).filter((name) =>
+    /^worker-[\w-]+\.js$/.test(name),
+  );
+  expect(workers).toHaveLength(1);
+  expect(readdirSync(join(dist, "assets")).some((name) => /^react-[\w-]+\.js$/.test(name))).toBe(
+    true,
+  );
   // The preview server sends what the rules say.
   const landing = await page.request.get("/");
   expect(landing.headers()["content-security-policy"]).toBe(

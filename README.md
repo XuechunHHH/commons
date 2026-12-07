@@ -64,6 +64,15 @@ Once it is published, the same commands are `npx @commons-memory/cli connect …
 
 The core product needs no API key. The optional built-in assistant uses your own key, and this section will name the provider, the model, and where you enter the key.
 
+## Limits
+
+- **Beta.** Commons hasn't had an external security audit yet.
+- **One browser holds a project's recent history.** The web app keeps up to 100,000 events per project in this browser, in OPFS. A browser that refuses persistent storage may clear it under storage pressure, and the status bar says so; export keeps a copy.
+- **The sample doesn't sync.** It, and projects made before sync, stay in the browser they were made in. Invites, sync, and offline merging work on a project you create.
+- **The browser can't open a `.rl` file.** Relate's WebAssembly build keeps its own layout in OPFS, so the browser moves projects as `.commons` files. `data/billing-rewrite.rl` opens with Relate's Node.js build.
+- **Terminal agents need a clone for now.** `@commons-memory/cli` isn't on npm yet, and the web app's Agent tab shows a recorded example or the built-in assistant, which needs your own Anthropic or OpenAI key.
+- **Sync needs a relay.** The hosted relay holds only ciphertext, keeps idle projects for 30 days, and has the abuse limits in `apps/relay-worker/DEPLOY.md`.
+
 ## Where the data lives
 
 The sample project "Billing rewrite" is two weeks of a team's history in [data/sample-events.json](data/sample-events.json). [data/billing-rewrite.rl](data/billing-rewrite.rl) is the same project as a single-file Relate store, built from those events with Relate's Node.js build (`npm run sample -w apps/web`). The web app creates the sample from the same events file on first visit, and keeps every project in this browser's OPFS.

@@ -3,7 +3,7 @@
 // in it never leaves the browser, because browsers don't send fragments.
 
 import { useEffect, useState } from "react";
-import { takeJoinLinkFromAddress } from "./joinLink";
+import { isJoinHash, takeJoinLinkFromAddress } from "./joinLink";
 
 /** A project screen's tab. */
 export const PROJECT_TABS = ["brief", "work", "decisions", "time", "agent", "settings"] as const;
@@ -13,20 +13,26 @@ export type ProjectTab = (typeof PROJECT_TABS)[number];
 
 /** Every screen. */
 export type Route =
-  | { name: "home" }
+  | { name: "home"; create?: boolean }
   | { name: "project"; project: string; tab: ProjectTab }
   | { name: "decision"; project: string; id: string }
   | { name: "join" }
   | { name: "missing" };
 
+/** The address that opens the home screen with the new-project dialog open. */
+export const NEW_PROJECT_HASH = "#/new";
+
 /** Reads a route from a location hash. */
 export function parseRoute(hash: string): Route {
-  if (hash === "#join" || hash.startsWith("#join=")) {
+  if (isJoinHash(hash)) {
     return { name: "join" };
   }
   const path = hash.replace(/^#\/?/, "");
   if (path === "") {
     return { name: "home" };
+  }
+  if (`#/${path}` === NEW_PROJECT_HASH) {
+    return { name: "home", create: true };
   }
   const parts = path.split("/").map((part) => {
     try {
@@ -55,7 +61,7 @@ export function parseRoute(hash: string): Route {
 export function href(route: Route): string {
   switch (route.name) {
     case "home":
-      return "#/";
+      return route.create === true ? NEW_PROJECT_HASH : "#/";
     case "project":
       return route.tab === "brief"
         ? `#/p/${encodeURIComponent(route.project)}`

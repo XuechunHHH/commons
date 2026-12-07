@@ -1,7 +1,9 @@
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import { defaultClientConditions, defineConfig, type Plugin } from "vite";
-import { videoOrigin } from "./src/landing/config";
+import { APP_FOLDER, VIDEO_EMBED_URL } from "./src/landing/config";
+import { landingPolicy } from "./src/landing/policy";
 import { ASSISTANT_API_ORIGINS } from "./src/shared/assistant";
 import { DEFAULT_RELAY_URL } from "./src/shared/relay";
 import { licenses } from "./vite-licenses";
@@ -62,11 +64,14 @@ export const WORKER_CONTENT_SECURITY_POLICY = policy(
 );
 
 /**
- * The landing page's policy (LLD-09): the site's, plus `frame-src` for the
- * video's origin only, or none while there is no video. The landing page
- * starts no worker and connects to nothing, so `connect-src` is `'self'`.
+ * The landing page's policy (LLD-09, src/landing/policy.ts): tighter than
+ * the app's, with `frame-src` for the video's origin only, or none while
+ * there is no video.
  */
-export const LANDING_CONTENT_SECURITY_POLICY = `${policy("'self'")}; frame-src ${videoOrigin() ?? "'none'"}`;
+export const LANDING_CONTENT_SECURITY_POLICY = landingPolicy(VIDEO_EMBED_URL);
+
+/** The landing page's policy as a header, which also keeps other sites from framing it. */
+export const LANDING_HEADER_POLICY = `${LANDING_CONTENT_SECURITY_POLICY}; frame-ancestors 'none'`;
 
 /** The landing page's paths: `/` and the file behind it. */
 export const LANDING_PATHS: readonly string[] = ["/", "/index.html"];
@@ -89,7 +94,7 @@ export function headersFor(path: string): Record<string, string> {
   if (LANDING_PATHS.includes(path)) {
     return {
       ...SECURITY_HEADERS,
-      "Content-Security-Policy": `${LANDING_CONTENT_SECURITY_POLICY}; frame-ancestors 'none'`,
+      "Content-Security-Policy": LANDING_HEADER_POLICY,
     };
   }
   return SECURITY_HEADERS;
@@ -124,13 +129,18 @@ function contentSecurityPolicy(): Plugin {
         "/*",
         ...lines,
         ...own("/assets/worker-*", WORKER_CONTENT_SECURITY_POLICY),
-        ...LANDING_PATHS.flatMap((path) =>
-          own(path, `${LANDING_CONTENT_SECURITY_POLICY}; frame-ancestors 'none'`),
-        ),
+        ...LANDING_PATHS.flatMap((path) => own(path, LANDING_HEADER_POLICY)),
       ];
       this.emitFile({ type: "asset", fileName: "_headers", source: `${rules.join("\n")}\n` });
     },
   };
+}
+
+/** The built file behind a path: a folder's path means its index.html. */
+function builtFile(path: string): string {
+  const relative = decodeURIComponent(path).replace(/^\/+/, "");
+  const file = relative === "" || relative.endsWith("/") ? `${relative}index.html` : relative;
+  return fileURLToPath(new URL(`./dist/${file}`, import.meta.url));
 }
 
 /** The preview server sends each path's headers, as the static host does. */
@@ -150,14 +160,19 @@ function previewHeaders(): Plugin {
         for (const [name, value] of Object.entries(headersFor(path))) {
           response.setHeader(name, value);
         }
+        // Like Cloudflare Pages, a path the site doesn't have gets 404.html
+        // with status 404, under the site-wide headers.
+        if (!existsSync(builtFile(path))) {
+          response.statusCode = 404;
+          response.setHeader("Content-Type", "text/html; charset=utf-8");
+          response.end(readFileSync(builtFile("/404.html")));
+          return;
+        }
         next();
       });
     },
   };
 }
-
-/** The app's folder in the built site, without its trailing slash. */
-const APP_FOLDER = "/app";
 
 const license = licenses();
 
@@ -169,9 +184,15 @@ export default defineConfig({
   resolve: { conditions: ["@commons/source", ...defaultClientConditions] },
   server: { host: "127.0.0.1", port: 5173, fs: { allow: ["../.."] } },
   preview: { host: "127.0.0.1", port: 4173 },
-  worker: { format: "es", plugins: () => [license.collect()] },
+  // The worker's script is `assets/worker-<hash>.js`, the one file `_headers`
+  // gives the worker's policy (WORKER_SCRIPT_PATH). No page chunk is named so.
+  worker: {
+    format: "es",
+    plugins: () => [license.collect()],
+    rollupOptions: { output: { entryFileNames: "assets/worker-[hash].js" } },
+  },
   optimizeDeps: { exclude: ["@relate/relate-wasm", "onnxruntime-web"] },
-  // Two pages: the landing page at `/` and the app at `/app/` (LLD-09).
+  // Three pages: the landing page at `/`, the app at `/app/` (LLD-09), and the 404 page.
   appType: "mpa",
   build: {
     target: "es2022",
@@ -180,6 +201,13 @@ export default defineConfig({
       input: {
         landing: fileURLToPath(new URL("./index.html", import.meta.url)),
         app: fileURLToPath(new URL("./app/index.html", import.meta.url)),
+        notFound: fileURLToPath(new URL("./404.html", import.meta.url)),
+      },
+      output: {
+        // Stable, readable names: React gets its own chunk, shared by every page.
+        manualChunks: (id) =>
+          /node_modules\/(react|react-dom|scheduler)\//.test(id) ? "react" : undefined,
+        chunkFileNames: "assets/[name]-[hash].js",
       },
     },
   },

@@ -16,6 +16,9 @@
     "src/shared/relay.ts",
     "src/shared/assistant.ts",
     "src/landing/config.ts",
+    "src/landing/policy.ts",
+    "src/shared/sample.ts",
+    "src/shared/site.ts",
     "src/worker/assistant/test-support.ts"
   ],
   "references": [

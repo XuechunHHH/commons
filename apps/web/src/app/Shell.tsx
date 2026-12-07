@@ -2,13 +2,14 @@
 
 import type { ReactNode } from "react";
 import type { Persistence, ProjectSyncView, SyncSettings } from "../shared/protocol";
+import { LICENSES_PATH } from "../shared/site";
 import { useHello } from "./api";
 import styles from "./layout.module.css";
 import { links } from "./router";
 import { count, formatAgo } from "./ui/format";
 
 /** Where the built site lists every bundled component and its license. */
-export const LICENSES_PATH = "/licenses/index.html";
+export { LICENSES_PATH } from "../shared/site";
 
 /** The Commons mark: two overlapping circles, two minds on one memory. */
 export function Mark() {

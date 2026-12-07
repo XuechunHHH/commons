@@ -93,10 +93,29 @@
   background: var(--accent-strong);
 }
 
-.small {
+/* The header's "Try Commons": outlined, so the hero's button is the one filled accent above the fold. */
+.outline {
+  display: inline-flex;
+  align-items: center;
   min-height: 40px;
   padding: 0 var(--s-4);
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  color: var(--ink);
   font-size: var(--t-sm);
+  font-weight: 600;
+  text-decoration: none;
+  transition: border-color var(--fast) var(--ease);
+}
+
+.outline:hover {
+  border-color: var(--ink-3);
+}
+
+.actionsNote {
+  margin: var(--s-4) 0 0;
+  font-size: var(--t-sm);
+  color: var(--ink-3);
 }
 
 .quiet {
@@ -144,10 +163,10 @@
   border: 0;
 }
 
+/* Until there is a video, the slot is only as tall as its text. */
 .placeholder {
   display: flex;
-  align-items: center;
-  justify-content: center;
+  aspect-ratio: auto;
   background: linear-gradient(160deg, var(--surface), var(--sunk));
 }
 
@@ -298,11 +317,6 @@
 
   .placeholderInner {
     padding: var(--s-4);
-  }
-
-  .placeholder {
-    aspect-ratio: auto;
-    min-height: 0;
   }
 
   .navLink {
