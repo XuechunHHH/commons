@@ -1,6 +1,6 @@
 // The built CLI, two COMMONS_HOME folders, and a local relay: `connect --new`,
 // `commons sync` holding the project, `commons invite` through it,
-// `connect <link>` joining later (no admin online at first), `commons status`,
+// `connect -` joining later (no admin online at first), `commons status`,
 // writes from MCP agents on both sides shared with `commons share`, a restart
 // of one side, the relay going down while both write, coming back on the same
 // port with its data, and the two stores matching once both are stopped.
@@ -20,6 +20,7 @@ import { KeyFileIdentityStore } from "../identity.js";
 import { openProject } from "../open-project.js";
 import { loadProjectSettings } from "../project.js";
 import { temporaryHome } from "../test-support.js";
+import { RECONNECT_MAX_ENV, RELAY_ENV } from "./service.js";
 
 const APP_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CLI = join(APP_DIR, "dist", "cli.js");
@@ -39,14 +40,13 @@ afterEach(async () => {
 type Result = { code: number | null; stdout: string; stderr: string };
 
 function env(home: CommonsHome): Record<string, string> {
-  return {
-    ...(process.env as Record<string, string>),
-    COMMONS_HOME: home.root,
-    COMMONS_SYNC_RECONNECT_MAX_MS: "300",
-  };
+  const inherited = { ...(process.env as Record<string, string>) };
+  // A relay named in the developer's shell must never reach this test.
+  delete inherited[RELAY_ENV];
+  return { ...inherited, COMMONS_HOME: home.root, [RECONNECT_MAX_ENV]: "300" };
 }
 
-function cli(home: CommonsHome, args: string[]): Promise<Result> {
+function cli(home: CommonsHome, args: string[], input = ""): Promise<Result> {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [CLI, ...args], { cwd: APP_DIR, env: env(home) });
     const result: Result = { code: null, stdout: "", stderr: "" };
@@ -56,7 +56,7 @@ function cli(home: CommonsHome, args: string[]): Promise<Result> {
     child.stderr.on("data", (chunk) => {
       result.stderr += chunk;
     });
-    child.stdin.end();
+    child.stdin.end(input);
     child.on("close", (code) => {
       result.code = code;
       resolve(result);
@@ -154,19 +154,20 @@ describe("commons sync between two homes", () => {
     // The invite goes through the running `commons sync`, which lets Bo in.
     const invite = await cli(ana, ["invite", `--project=${project}`]);
     expect(invite.code, invite.stderr).toBe(0);
-    const link = /(http:\/\/127\.0\.0\.1\/#join=\S+)/.exec(invite.stdout)?.[1] as string;
+    const link = /(https:\/\/commons-memory\.pages\.dev\/#join=\S+)/.exec(
+      invite.stdout,
+    )?.[1] as string;
     expect(link).toBeDefined();
     // Ana's process stops before Bo joins, so `connect` gives up waiting at once,
     // and the join finishes later, once both run again.
     await stop(anaSync);
-    const joined = await cli(bo, [
-      "connect",
-      link,
-      "--as",
-      "Bo",
-      `--relay=${relay.url}`,
-      "--wait=0",
-    ]);
+    // The invite says how to join: the link on stdin, and this project's relay.
+    expect(invite.stdout).toContain(`commons connect - --relay=${relay.url}`);
+    const joined = await cli(
+      bo,
+      ["connect", "-", "--as", "Bo", `--relay=${relay.url}`, "--wait=0"],
+      `${link}\n`,
+    );
     expect(joined.code, joined.stdout).toBe(1);
     expect(await new KeyFileIdentityStore(bo).loadInviteKey(project)).toBeDefined();
 
@@ -200,6 +201,15 @@ describe("commons sync between two homes", () => {
       expect(shared.stdout).toContain("Shared 1 item.");
     }
 
+    // Ana rotates the key through her running `commons sync`; Bo gets the new key.
+    const rotated = await cli(ana, ["rotate", `--project=${project}`]);
+    expect(rotated.code, rotated.stderr).toBe(0);
+    expect(rotated.stdout).toContain("to epoch 1, sealed to 2 devices");
+    await until(
+      async () => (await cli(bo, ["status"])).stdout.includes("Key epoch: 1"),
+      "bo to get the new key",
+    );
+
     // Bo's process restarts. It rebuilds who may sign from its stored
     // envelopes, so Ana's device still takes Bo's next write.
     await boAgent.close();
@@ -226,8 +236,19 @@ describe("commons sync between two homes", () => {
           result.stdout.includes("Sync: live") && result.stdout.includes("Waiting to send: 0"),
       );
     }, "both to send everything");
-    // Give the last puts a moment to arrive on the other side.
-    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    // Wait until each side holds the other's last write.
+    for (const [client, choice] of [
+      [anaAgent, "Keep PDFs for a month"],
+      [boAgent, "Ship in January"],
+    ] as const) {
+      await until(async () => {
+        const result = (await client.callTool({
+          name: "recall",
+          arguments: { query: choice },
+        })) as { content: { text: string }[] };
+        return result.content[0]?.text.includes(choice) ?? false;
+      }, `"${choice}" on the other side`);
+    }
     await anaAgent.close();
     await boAgent.close();
     await stop(anaSync);

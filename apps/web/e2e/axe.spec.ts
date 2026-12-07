@@ -83,7 +83,7 @@ for (const width of [1280, 390]) {
 
 test("axe: the invite screen", async ({ page }) => {
   await page.goto("/#join=example.not-a-secret");
-  await expect(page.getByText("Joining isn't available in this build")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "You were invited to a project" })).toBeVisible();
   const result = await new AxeBuilder({ page }).withTags(AXE_TAGS).analyze();
   expect(result.violations.filter((v) => FAILING_IMPACTS.has(v.impact ?? ""))).toEqual([]);
 });

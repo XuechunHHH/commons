@@ -7,7 +7,7 @@ import type { Overview } from "../../shared/protocol";
 import { useApi, useClient, useHello, useNow } from "../api";
 import { links, navigate } from "../router";
 import { Shell } from "../Shell";
-import { agentName, byline, count, formatDay } from "../ui/format";
+import { agentName, byline, count, formatDay, STATUS_LABELS } from "../ui/format";
 import {
   Button,
   Dialog,
@@ -184,7 +184,7 @@ function AgentsTogether({ overview }: { overview: Overview }) {
       </ul>
       <p className={styles.muted}>
         {many
-          ? `${group.member.name}'s ${names.slice(0, -1).join(", ")} and ${names.at(-1)} read and write the same ${group.projectName} memory, so neither redoes what the other learned.`
+          ? `${group.member.name}'s ${names.slice(0, -1).join(", ")} and ${names.at(-1)} read and write the same ${group.projectName} memory, so ${names.length === 2 ? "neither redoes what the other" : "no agent redoes what another"} learned.`
           : `${group.member.name}'s ${names[0]} keeps what it learns in ${group.projectName}, where the next agent starts from it.`}
       </p>
     </section>
@@ -279,11 +279,11 @@ export function HomeView({ overview, onNew }: { overview: Overview; onNew: () =>
                         <a href={links.tab(project, "work")}>{task.title}</a>
                       </span>
                       <span className={styles.lineDetail}>
-                        Still {task.status} in {workItemTitle}, which is closed. Move it to open
-                        work.
+                        Still {STATUS_LABELS[task.status].toLowerCase()} in {workItemTitle}, which
+                        is closed. <a href={links.tab(project, "work")}>Move it to open work</a>.
                       </span>
                     </span>
-                    <span className={styles.lineMeta}>Closed work</span>
+                    <span className={styles.lineMeta}>{workItemTitle}</span>
                   </li>
                 ))}
                 {overview.staleSummaries.map((stale) => (

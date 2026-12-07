@@ -2,13 +2,14 @@
 // ProjectMemory over it. Relate 1.5.0 lets only one process open a file, and
 // has no close: the store stays open until the process ends.
 
+import { appendFile, readFile } from "node:fs/promises";
 import { type GraphStore, Projector, relateNodeStore, type SigningKeyPair } from "@commons/core";
 import type { SocketFactory } from "@commons/core/sync";
 import { Database } from "@relate/relate";
 import { EventWriter } from "./event-writer.js";
-import { type CommonsHome, readJsonFile, writePrivateJson } from "./home.js";
+import { type CommonsHome, PRIVATE_FILE_MODE, readJsonFile, writePrivateJson } from "./home.js";
 import type { DeviceIdentity } from "./identity.js";
-import { type BriefCursors, ProjectMemory } from "./memory.js";
+import { type BriefCursor, type BriefCursors, ProjectMemory } from "./memory.js";
 import { isRunning } from "./processes.js";
 import type { ProjectSettings } from "./project.js";
 import { ProjectSync } from "./sync/service.js";
@@ -111,10 +112,9 @@ export async function openProject(options: {
     ...(sync === undefined ? {} : { publish: (event) => sync.write(event) }),
     ...(options.now === undefined ? {} : { wallClock: options.now }),
   });
+  sync?.attachWriter(writer);
   const cursors =
-    file === ":memory:"
-      ? memoryCursors()
-      : await fileCursors(options.home.stateFile(options.settings.id));
+    file === ":memory:" ? memoryCursors() : await fileCursors(options.home, options.settings.id);
   const memory = new ProjectMemory({
     store,
     projector,
@@ -126,27 +126,61 @@ export async function openProject(options: {
   return { memory, store, projector, sync, checkpoint };
 }
 
-/** Brief cursors kept in memory only. */
+/** Brief cursors and arrivals kept in memory only. */
 export function memoryCursors(): BriefCursors {
-  const cursors = new Map<string, string>();
+  const cursors = new Map<string, BriefCursor | string>();
+  const arrivals: string[] = [];
   return {
     get: (agent) => cursors.get(agent),
-    set: async (agent, hlc) => {
-      cursors.set(agent, hlc);
+    set: async (agent, cursor) => {
+      cursors.set(agent, cursor);
+    },
+    arrivals: () => arrivals,
+    addArrivals: async (ids) => {
+      arrivals.push(...ids);
     },
   };
 }
 
-// Brief cursors in the project's state file. Only the process holding the
-// store writes it, so there is one writer.
-async function fileCursors(path: string): Promise<BriefCursors> {
-  const value = (await readJsonFile(path)) as { briefCursors?: Record<string, string> } | undefined;
-  const cursors = new Map(Object.entries(value?.briefCursors ?? {}));
+// Brief cursors in the project's state file, and the arrival log next to
+// it, one event ID per line. Only the process holding the store writes
+// them, so there is one writer.
+async function fileCursors(home: CommonsHome, project: string): Promise<BriefCursors> {
+  const path = home.stateFile(project);
+  // Older versions kept clock cursors under briefCursors. The new cursors go
+  // under briefPositions, so an older version that reads this file still
+  // finds only cursors it understands.
+  const value = (await readJsonFile(path)) as
+    | { briefCursors?: Record<string, string>; briefPositions?: Record<string, BriefCursor> }
+    | undefined;
+  const legacy = value?.briefCursors ?? {};
+  const cursors = new Map(Object.entries(value?.briefPositions ?? {}));
+  const arrivalsPath = home.arrivalsFile(project);
+  let text = "";
+  try {
+    text = await readFile(arrivalsPath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw error;
+    }
+  }
+  // A line torn by a crash names no event; the event is added again in full.
+  const arrivals = text.split("\n").filter((line) => line !== "");
   return {
-    get: (agent) => cursors.get(agent),
-    set: async (agent, hlc) => {
-      cursors.set(agent, hlc);
-      await writePrivateJson(path, { briefCursors: Object.fromEntries(cursors) });
+    get: (agent) => cursors.get(agent) ?? legacy[agent],
+    set: async (agent, cursor) => {
+      cursors.set(agent, cursor);
+      await writePrivateJson(path, {
+        briefCursors: legacy,
+        briefPositions: Object.fromEntries(cursors),
+      });
+    },
+    arrivals: () => arrivals,
+    addArrivals: async (ids) => {
+      // The leading newline ends a line a crash may have torn, so it never
+      // joins the next ID; the empty line it leaves is skipped on load.
+      await appendFile(arrivalsPath, `\n${ids.join("\n")}\n`, { mode: PRIVATE_FILE_MODE });
+      arrivals.push(...ids);
     },
   };
 }

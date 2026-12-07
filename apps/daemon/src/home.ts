@@ -3,7 +3,7 @@
 // Everything here is private to the user: folders are 0700 and files 0600.
 
 import { createHash, randomBytes } from "node:crypto";
-import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { chmod, mkdir, open, readFile, rename } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -92,6 +92,11 @@ export class CommonsHome {
     return join(this.syncDir(project), "status.json");
   }
 
+  /** The event IDs of a project in the order this device first saw them, for `brief`. */
+  arrivalsFile(project: string): string {
+    return join(this.projectsDir, `${project}.arrivals`);
+  }
+
   /** This device's own bookkeeping for a project, such as each agent's brief cursor. */
   stateFile(project: string): string {
     return join(this.projectsDir, `${project}.state.json`);
@@ -144,10 +149,15 @@ function shortHash(text: string): string {
 export async function writePrivateJson(path: string, value: unknown): Promise<void> {
   // A random part, so two writes of one file in one process never share a temporary file.
   const temporary = `${path}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
-  await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, {
-    mode: PRIVATE_FILE_MODE,
-  });
-  await chmod(temporary, PRIVATE_FILE_MODE);
+  const handle = await open(temporary, "w", PRIVATE_FILE_MODE);
+  try {
+    await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`);
+    await handle.chmod(PRIVATE_FILE_MODE);
+    // On disk before the rename, so a power cut leaves the old file or the new one, never an empty one.
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
   await rename(temporary, path);
 }
 

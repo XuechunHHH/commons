@@ -6,7 +6,7 @@ import { type FormEvent, useState } from "react";
 import type { TaskCard, WorkItemDetail } from "../../shared/protocol";
 import { useApi, useClient, useHello, useNow } from "../api";
 import { links } from "../router";
-import { byline, count, formatDay, formatTime } from "../ui/format";
+import { byline, count, formatDay, formatTime, STATUS_LABELS } from "../ui/format";
 import {
   Button,
   Dialog,
@@ -23,16 +23,6 @@ import work from "./work.module.css";
 
 /** How many hours the Claim button claims a task for. */
 export const CLAIM_HOURS = 2;
-
-// Typed against core's TaskStatus, so a new status fails the build until it
-// has a label. The page imports only types from core, which keeps zod and
-// libsodium out of the page bundle; the worker validates every write.
-const STATUS_LABELS = {
-  todo: "To do",
-  doing: "Doing",
-  blocked: "Blocked",
-  done: "Done",
-} as const satisfies Record<TaskStatus, string>;
 
 const STATUSES = Object.keys(STATUS_LABELS) as TaskStatus[];
 
@@ -55,7 +45,20 @@ function useAction() {
   return { error, busy, run };
 }
 
-function TaskRow({ project, task }: { project: string; task: TaskCard }) {
+/**
+ * One task. In a closed work item, an open task gets a "Move to" select
+ * instead of Claim: the move is recorded as another close of that work item,
+ * which core accepts, so the task goes on in open work.
+ */
+function TaskRow({
+  project,
+  task,
+  closedIn,
+}: {
+  project: string;
+  task: TaskCard;
+  closedIn?: { workItem: string; targets: { id: string; title: string }[] } | undefined;
+}) {
   const client = useClient();
   const hello = useHello();
   const { error, busy, run } = useAction();
@@ -111,7 +114,40 @@ function TaskRow({ project, task }: { project: string; task: TaskCard }) {
             </option>
           ))}
         </select>
-        {task.status !== "done" ? (
+        {task.status !== "done" && closedIn !== undefined ? (
+          closedIn.targets.length > 0 ? (
+            <>
+              <label className="visually-hidden" htmlFor={`move-${task.id}`}>
+                Move {task.title} to
+              </label>
+              <select
+                id={`move-${task.id}`}
+                className={`${inputClass} ${work.select}`}
+                value=""
+                disabled={busy}
+                onChange={(event) => {
+                  const to = event.target.value;
+                  if (to !== "") {
+                    void run(() =>
+                      client.call("closeWorkItem", {
+                        project,
+                        workItem: closedIn.workItem,
+                        moves: [{ task: task.id, to }],
+                      }),
+                    );
+                  }
+                }}
+              >
+                <option value="">Move to…</option>
+                {closedIn.targets.map((target) => (
+                  <option key={target.id} value={target.id}>
+                    {target.title}
+                  </option>
+                ))}
+              </select>
+            </>
+          ) : null
+        ) : task.status !== "done" ? (
           mine ? (
             <Button
               size="small"
@@ -348,7 +384,19 @@ function WorkItemPanel({
         {item.tasks.length === 0 ? <p className={styles.muted}>No tasks yet.</p> : null}
         <ul className={work.tasks}>
           {item.tasks.map((task) => (
-            <TaskRow key={task.id} project={project} task={task} />
+            <TaskRow
+              key={task.id}
+              project={project}
+              task={task}
+              closedIn={
+                item.status === "closed"
+                  ? {
+                      workItem: item.id,
+                      targets: openItems.map((open) => ({ id: open.id, title: open.title })),
+                    }
+                  : undefined
+              }
+            />
           ))}
         </ul>
         {item.status === "open" ? <AddTask project={project} workItem={item.id} /> : null}

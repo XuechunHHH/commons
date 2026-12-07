@@ -15,6 +15,12 @@ export type ProjectRecord = {
   template?: string;
   /** True for a project created from an imported file, whose events nobody signed. */
   imported?: boolean;
+  /**
+   * True for a project with keys and a manifest chain, which syncs through
+   * the relay (LLD-04). Projects from before sync, the sample, and plain
+   * imports live only on this device.
+   */
+  synced?: boolean;
   createdAt: number;
   /** When this device last opened the brief, so the next brief shows what changed since. */
   lastVisit: number | null;
@@ -27,6 +33,10 @@ export type RegistryData = {
   /** True once the sample project was created, so deleting it later won't bring it back. */
   sampleCreated: boolean;
   assistantProvider: AssistantProvider | null;
+  /** The relay every project syncs through; null for the default. */
+  relayUrl?: string | null;
+  /** Whether the person paused sync for every project on this device. */
+  syncPaused?: boolean;
   /** The assistant's model, or null (or absent, in older registries) for the provider's default. */
   assistantModel?: string | null;
   projects: ProjectRecord[];

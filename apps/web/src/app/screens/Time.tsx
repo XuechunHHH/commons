@@ -7,7 +7,7 @@ import type { ProjectAt, Timeline } from "../../shared/protocol";
 import { localHourEnd, localHourStart } from "../../shared/time";
 import { useApi } from "../api";
 import { links } from "../router";
-import { byline, count, formatDay, formatTime, formatWeekday } from "../ui/format";
+import { byline, count, formatDay, formatTime, formatWeekday, STATUS_LABELS } from "../ui/format";
 import { Empty, Note, Skeleton, Tag } from "../ui/ui";
 import { ChangeLines } from "./ChangeLines";
 import styles from "./screens.module.css";
@@ -20,7 +20,7 @@ export function endOfHour(ms: number, hour: number): number {
 
 // "Thu, Dec 3, 3 PM": the hour shown is the one that just ended.
 function hourLabel(ms: number, hour: number): string {
-  return `${formatWeekday(ms)}, ${formatTime(localHourStart(ms) + hour)}`;
+  return `${formatWeekday(ms)}, ${formatTime(localHourStart(ms, hour) + hour)}`;
 }
 
 function useDebounced<T>(value: T, ms: number): T {
@@ -126,7 +126,9 @@ function AtView({ project, at }: { project: string; at: ProjectAt }) {
             {open.map((task) => (
               <li key={task.id} className={styles.row}>
                 <span>{task.title}</span>
-                <Tag tone={task.status === "blocked" ? "accent" : "neutral"}>{task.status}</Tag>
+                <Tag tone={task.status === "blocked" ? "accent" : "neutral"}>
+                  {STATUS_LABELS[task.status]}
+                </Tag>
               </li>
             ))}
           </ul>

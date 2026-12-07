@@ -3,6 +3,7 @@
 // in it never leaves the browser, because browsers don't send fragments.
 
 import { useEffect, useState } from "react";
+import { takeJoinLinkFromAddress } from "./joinLink";
 
 /** A project screen's tab. */
 export const PROJECT_TABS = ["brief", "work", "decisions", "time", "agent", "settings"] as const;
@@ -79,6 +80,9 @@ export function useRoute(): Route {
   const [route, setRoute] = useState(() => parseRoute(window.location.hash));
   useEffect(() => {
     const onChange = () => {
+      // An invite link opened in a tab that already runs Commons is only a
+      // hash change: take its secret out of the address bar here too.
+      takeJoinLinkFromAddress(window.location, window.history);
       setRoute(parseRoute(window.location.hash));
     };
     window.addEventListener("hashchange", onChange);

@@ -8,7 +8,10 @@
 // member id was random, so nothing it wrote can be signed for (the same
 // choice LLD-05 made for older formats, since no real data existed).
 
+import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
+import { open, readFile, rename, rm, stat } from "node:fs/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 import {
   CRYPTO_SIZES,
   type DeviceKeys,
@@ -25,7 +28,8 @@ import {
   saveDeviceKeys,
   saveProjectKey,
 } from "@commons/core";
-import { type CommonsHome, readJsonFile, writePrivateJson } from "./home.js";
+import { type CommonsHome, PRIVATE_FILE_MODE, readJsonFile, writePrivateJson } from "./home.js";
+import { isRunning } from "./processes.js";
 
 /** Who this device writes as. */
 export type DeviceIdentity = {
@@ -78,9 +82,19 @@ const KEY_FILE_VERSION = 1;
 
 type KeyFile = { v: number; name: string; secrets: Record<string, string> };
 
+/** How long a writer waits for another process's lock on keys.json. */
+const KEY_LOCK_WAIT_MS = 10_000;
+
+/** A lock with no readable owner and older than this was left by a process that died. */
+const KEY_LOCK_STALE_MS = 30_000;
+
+const KEY_LOCK_POLL_MS = 20;
+
 /**
  * A `SecretStore` in keys.json: each secret as base64url, written with mode
- * 0600 through a temporary file and a rename.
+ * 0600 through a temporary file, an fsync, and a rename. Every process and
+ * every project shares the file, so each change reads, edits, and writes it
+ * under a lock file (keys.json.lock), and no change is lost to another.
  */
 export class KeyFileSecretStore implements SecretStore {
   readonly #home: CommonsHome;
@@ -95,17 +109,21 @@ export class KeyFileSecretStore implements SecretStore {
   }
 
   async put(name: string, value: Uint8Array): Promise<void> {
-    const file = (await this.#read()) ?? { v: KEY_FILE_VERSION, name: "", secrets: {} };
-    file.secrets[name] = Buffer.from(value).toString("base64url");
-    await this.#write(file);
+    await this.#change((file) => {
+      const next = file ?? { v: KEY_FILE_VERSION, name: "", secrets: {} };
+      next.secrets[name] = Buffer.from(value).toString("base64url");
+      return next;
+    });
   }
 
   async delete(name: string): Promise<void> {
-    const file = await this.#read();
-    if (file !== undefined && name in file.secrets) {
+    await this.#change((file) => {
+      if (file === undefined || !(name in file.secrets)) {
+        return undefined;
+      }
       delete file.secrets[name];
-      await this.#write(file);
-    }
+      return file;
+    });
   }
 
   /** The name in keys.json, or undefined if there is no file. */
@@ -114,13 +132,79 @@ export class KeyFileSecretStore implements SecretStore {
   }
 
   async setName(name: string): Promise<void> {
-    const file = (await this.#read()) ?? { v: KEY_FILE_VERSION, name, secrets: {} };
-    file.name = name;
-    await this.#write(file);
+    await this.#change((file) => {
+      const next = file ?? { v: KEY_FILE_VERSION, name, secrets: {} };
+      next.name = name;
+      return next;
+    });
+  }
+
+  // Reads, edits, and writes keys.json under the lock. `edit` returns undefined to write nothing.
+  async #change(edit: (file: KeyFile | undefined) => KeyFile | undefined): Promise<void> {
+    await this.#home.ensure();
+    const lock = `${this.#home.keysFile}.lock`;
+    const deadline = Date.now() + KEY_LOCK_WAIT_MS;
+    for (;;) {
+      try {
+        const handle = await open(lock, "wx", PRIVATE_FILE_MODE);
+        await handle.writeFile(String(process.pid));
+        await handle.close();
+        break;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+          throw error;
+        }
+        // A lock whose process is gone is taken over by a rename, which only
+        // one waiter wins, so two never both think they hold it.
+        const owner = Number(await readFile(lock, "utf8").catch(() => ""));
+        const age = await stat(lock).then(
+          (info) => Date.now() - info.mtimeMs,
+          () => 0,
+        );
+        const dead =
+          Number.isSafeInteger(owner) && owner > 0 ? !isRunning(owner) : age > KEY_LOCK_STALE_MS;
+        if (dead) {
+          const stale = `${lock}.${process.pid}.${randomBytes(6).toString("hex")}.stale`;
+          if (
+            await rename(lock, stale).then(
+              () => true,
+              () => false,
+            )
+          ) {
+            await rm(stale, { force: true });
+          }
+          continue;
+        }
+        if (Date.now() > deadline) {
+          throw new IdentityFileError(
+            `Another Commons process holds ${lock}. If none is running, delete that file.`,
+          );
+        }
+        await sleep(KEY_LOCK_POLL_MS);
+      }
+    }
+    try {
+      const next = edit(await this.#read());
+      if (next !== undefined) {
+        await writePrivateJson(this.#home.keysFile, next);
+      }
+    } finally {
+      await rm(lock, { force: true });
+    }
   }
 
   async #read(): Promise<KeyFile | undefined> {
-    const value = (await readJsonFile(this.#home.keysFile)) as Partial<KeyFile> | undefined;
+    let value: Partial<KeyFile> | undefined;
+    try {
+      value = (await readJsonFile(this.#home.keysFile)) as Partial<KeyFile> | undefined;
+    } catch (error) {
+      if (error instanceof SyntaxError) {
+        throw new IdentityFileError(
+          `${this.#home.keysFile} is damaged. Move it away and run "commons connect" again.`,
+        );
+      }
+      throw error;
+    }
     if (value === undefined) {
       return undefined;
     }
@@ -135,11 +219,6 @@ export class KeyFileSecretStore implements SecretStore {
       );
     }
     return { v: value.v, name: value.name, secrets: { ...value.secrets } };
-  }
-
-  async #write(file: KeyFile): Promise<void> {
-    await this.#home.ensure();
-    await writePrivateJson(this.#home.keysFile, file);
   }
 }
 
@@ -156,7 +235,8 @@ export class KeyFileIdentityStore implements DeviceIdentityStore {
   async load(): Promise<DeviceIdentity | undefined> {
     this.#refuseLegacy();
     const name = await this.secrets.name();
-    if (name === undefined) {
+    // No name yet: keys.json was never finished, so a device is made afresh.
+    if (name === undefined || name === "") {
       return undefined;
     }
     let keys: DeviceKeys | undefined;
@@ -180,8 +260,10 @@ export class KeyFileIdentityStore implements DeviceIdentityStore {
     }
     const checked = checkMemberName(name);
     const keys = await generateDeviceKeys();
-    await this.secrets.setName(checked);
+    // Keys first: a file with a name and no keys is refused, while keys with
+    // no name yet are simply made again.
     await saveDeviceKeys(this.secrets, keys);
+    await this.secrets.setName(checked);
     return identityOf(checked, keys);
   }
 

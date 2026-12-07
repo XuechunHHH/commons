@@ -7,7 +7,7 @@ import { navigate } from "../router";
 import { count } from "../ui/format";
 import { Button } from "../ui/ui";
 
-/** A button that picks a project file (`.commons.json`) and imports it as a new project. */
+/** A button that picks a project file: a sealed `.commons` to merge, or a plain `.commons.json`. */
 export function ImportButton({ label = "Import" }: { label?: string }) {
   const client = useClient();
   const hello = useHello();
@@ -45,7 +45,7 @@ export function ImportButton({ label = "Import" }: { label?: string }) {
         ref={input}
         id={id}
         type="file"
-        accept=".json,application/json"
+        accept=".commons,.json,application/json"
         className="visually-hidden"
         tabIndex={-1}
         aria-label="Project file to import"
