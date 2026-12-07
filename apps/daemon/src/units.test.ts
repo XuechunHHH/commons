@@ -19,7 +19,7 @@ import {
 import { bestTaskMatch, draftHandoff, titleSimilarity } from "./acp/plan.js";
 import { type Answerer, QuestionBroker, YES_NO } from "./acp/questions.js";
 import { terminalSafe } from "./acp/render.js";
-import { confirmRemoval, LiveAnswerer } from "./commands.js";
+import { confirmRemoval, LiveAnswerer, statusLines } from "./commands.js";
 import type { CommonsHome } from "./home.js";
 import { readJsonFile, writePrivateJson } from "./home.js";
 import { IdentityFileError, KeyFileIdentityStore, MemberNameError } from "./identity.js";
@@ -273,6 +273,37 @@ describe("an invite's spend", () => {
   it("is refused at or after the expiry", () => {
     expect(spendInTime(spendAt(expiresAt), { expiresAt })).toBe(false);
     expect(spendInTime(spendAt(expiresAt + 60_000), { expiresAt })).toBe(false);
+  });
+});
+
+describe("commons status", () => {
+  it("shows a manifest the relay has not confirmed yet", () => {
+    const settings = { ...TEST_SETTINGS, sync: { relay: "ws://127.0.0.1:9", keys: [] } };
+    const status = {
+      pid: 1,
+      relay: "ws://127.0.0.1:9",
+      state: "live" as const,
+      waitingForAdmin: false,
+      outbox: 0,
+      lastSyncAt: null,
+      manifestVersion: 4,
+      epoch: 1,
+      devices: 2,
+      admin: true,
+      unshared: 0,
+      pendingManifest: 4,
+      updatedAt: 0,
+    };
+    const lines = statusLines(settings, { status, running: true }, 0);
+    expect(lines.join("\n")).toContain(
+      "Not confirmed by the relay yet: manifest version 4, a change this device made.",
+    );
+    const confirmed = statusLines(
+      settings,
+      { status: { ...status, pendingManifest: null }, running: true },
+      0,
+    );
+    expect(confirmed.join("\n")).not.toContain("Not confirmed");
   });
 });
 

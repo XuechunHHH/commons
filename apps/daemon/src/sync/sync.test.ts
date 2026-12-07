@@ -246,15 +246,25 @@ describe("two daemons through a local relay", () => {
     ana.sync.attachWriter(real);
     expect(ana.sync.membership.chain.latest.epoch).toBe(before.epoch + 1);
     expect(ana.sync.membership.chain.latest.devices).not.toContain(otherBo.identity.deviceId);
-    // Only an admin may finish it; finishing writes the record and rotates nothing.
+    // Only an admin may finish it; finishing writes the record and rotates
+    // nothing. Another rotation came in between, and the record still names
+    // the epoch the device left, not the latest.
     await expect(bo.sync.remove(otherBo.identity.memberId)).rejects.toThrow("Only an admin");
+    await ana.sync.rotate();
     expect(await ana.sync.remove(otherBo.identity.memberId)).toMatchObject({
-      epoch: before.epoch + 1,
+      epoch: before.epoch + 2,
       removed: 1,
       rotated: false,
     });
+    await until(async () => {
+      const rows = await ana.host.project.store.run(
+        "MATCH (r:DeviceRemoval {device: $device}) RETURN r.fromEpoch AS fromEpoch",
+        { device: otherBo.identity.deviceId },
+      );
+      return rows[0]?.fromEpoch === before.epoch + 1;
+    }, "the record to name the epoch the device left");
     await expect(ana.sync.remove(otherBo.identity.memberId)).rejects.toThrow("was already removed");
-    // Dee joins after three rotations: the bundle holds only the current
+    // Dee joins after four rotations: the bundle holds only the current
     // epoch's key, so Dee reads what is written from then on, not before.
     const dee = await joinedHost(ana.sync, "Dee");
     await ana.host.memory.decide(undefined, { choice: "Keep PDFs", reason: "law" });
@@ -455,7 +465,8 @@ describe("two daemons through a local relay", () => {
     });
     await sync.start();
     await until(() => sync.client.status.state === "live", "ana live again");
-    await expect(sync.invite(SITE)).rejects.toThrow("has not confirmed the new manifest");
+    await expect(sync.invite(SITE)).rejects.toThrow("It is already recorded on this device");
+    expect(sync.status().pendingManifest).toBe(sync.membership.chain.version);
     await sync.stop();
     await ana.host.close();
   }, 60_000);
@@ -523,7 +534,12 @@ describe("two daemons through a local relay", () => {
         ana.identity.keys.sign,
       ),
     );
-    await expect(sync.invite(SITE)).rejects.toThrow("The relay refused the new manifest");
+    const before = sync.membership.chain.version;
+    await expect(sync.invite(SITE)).rejects.toThrow("has now dropped it again, so nothing changed");
+    // The losing manifest is gone from this device, in memory and on disk.
+    expect(sync.membership.chain.version).toBe(before);
+    expect(await sync.store.manifests()).toHaveLength(before);
+    expect(sync.status().pendingManifest).toBeNull();
     await sync.stop();
     await ana.host.close();
   }, 60_000);
@@ -601,6 +617,51 @@ describe("two daemons through a local relay", () => {
       [bo.identity.deviceId, secondId].sort(),
     );
     await bo.host.close();
+    await ana.host.close();
+  }, 60_000);
+
+  it("says a member joined only once the relay holds the manifest that lets them in", async () => {
+    const ana = await adminHost();
+    await ana.sync.stop();
+    let losing = false;
+    const sync = await ProjectSync.open({
+      home: ana.home,
+      settings: ana.host.memory.settings,
+      identity: ana.identity,
+      projector: ana.host.project.projector,
+      store: ana.host.project.store,
+      // Ana's manifests stop reaching the relay after the invite.
+      socket: filteredSocket({ send: (message) => !(losing && message.type === "manifest") }),
+      pendingRecheckMs: 200,
+    });
+    await sync.start();
+    await until(() => sync.client.status.state === "live", "ana live again");
+    const { link } = await sync.invite(SITE);
+    losing = true;
+    const boHome = await home();
+    const bo = await new KeyFileIdentityStore(boHome).loadOrCreate("Bo");
+    const joined = await joinProject({
+      home: boHome,
+      identity: bo,
+      link,
+      relay: relay.url,
+      waitMs: 1_000,
+    });
+    await until(
+      () => sync.membership.chain.latest.devices.includes(bo.deviceId),
+      "ana to let bo in on this device",
+    );
+    // This device lists Bo, but the relay does not: not joined yet, and status says so.
+    expect(sync.confirmedDevices).toBe(1);
+    await until(() => sync.status().pendingManifest === sync.membership.chain.version, "pending");
+    // Once the manifest gets through, the next check confirms it.
+    losing = false;
+    sync.client.pause();
+    await sync.client.resume();
+    await until(() => sync.confirmedDevices === 2, "the relay to hold the admission");
+    expect(sync.status().pendingManifest).toBeNull();
+    expect(joined.admitted).toBe(false);
+    await sync.stop();
     await ana.host.close();
   }, 60_000);
 

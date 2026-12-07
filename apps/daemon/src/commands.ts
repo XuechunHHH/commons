@@ -912,14 +912,9 @@ export async function inviteCommand(
     const onInterrupt = () => stop.abort();
     process.once("SIGINT", onInterrupt);
     try {
-      const joined = await pollUntil(
-        () => sync.membership.chain.latest.devices.length > devices,
-        waitMs,
-        stop.signal,
-      );
+      // Joined means the relay holds the manifest that lets them in, not only this device.
+      const joined = await pollUntil(() => sync.confirmedDevices > devices, waitMs, stop.signal);
       if (joined) {
-        // Give the new manifest a moment to reach the relay.
-        await pollUntil(() => sync.client.status.outbox === 0, RELAY_CONNECT_WAIT_MS);
         out("The new member joined.");
       } else {
         out(
@@ -1218,6 +1213,11 @@ export function statusLines(
     );
     if (status.epoch !== undefined && status.epoch > 0) {
       lines.push(`  Key epoch: ${status.epoch}`);
+    }
+    if (typeof status.pendingManifest === "number") {
+      lines.push(
+        `  Not confirmed by the relay yet: manifest version ${status.pendingManifest}, a change this device made. It goes when this device reaches the relay; do not make it again.`,
+      );
     }
   }
   return lines;
