@@ -314,6 +314,24 @@ export class FolderProjectStorage implements ProjectStorage {
     await writeAtomically(this.#path("active.json"), JSON.stringify({ at: now }));
   }
 
+  async deviceAuthors(): Promise<ReadonlyMap<string, string>> {
+    const value = await readJsonStrict(this.#path("devices.json"), "device author list");
+    if (value === undefined) {
+      return new Map();
+    }
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+      throw new Error(`devices.json in ${this.#dir} is corrupt; restore it from a backup`);
+    }
+    return new Map(Object.entries(value as Record<string, string>));
+  }
+
+  async bindDevice(device: string, author: string): Promise<void> {
+    const current = Object.fromEntries(await this.deviceAuthors());
+    current[device] = author;
+    await mkdir(this.#dir, { recursive: true, mode: 0o700 });
+    await writeDurably(this.#path("devices.json"), JSON.stringify(current));
+  }
+
   /**
    * The project's last activity time, read from its one small file, so the
    * expiry sweep does not open projects that are still active.

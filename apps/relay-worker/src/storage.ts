@@ -16,6 +16,7 @@ const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS tombstones (event_id TEXT PRIMARY KEY)",
   "CREATE TABLE IF NOT EXISTS bundles (id TEXT PRIMARY KEY, body TEXT NOT NULL, length INTEGER NOT NULL)",
   "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+  "CREATE TABLE IF NOT EXISTS device_authors (device TEXT PRIMARY KEY, author TEXT NOT NULL)",
 ];
 
 const META_PROJECT = "project";
@@ -46,15 +47,32 @@ export class DurableProjectStorage implements ProjectStorage {
     return this.#schemaReady;
   }
 
-  /** Creates the tables before the first write. */
+  /** Whether this object ran the schema since it woke. */
+  #schemaEnsured = false;
+
+  /**
+   * Creates any missing table before the first write of each wake, so a
+   * project stored by an older version gains the tables added since.
+   * `CREATE TABLE IF NOT EXISTS` changes nothing for a table that exists.
+   */
   #write(): SqlStorage {
-    if (!this.#hasSchema()) {
+    if (!this.#schemaEnsured) {
       for (const statement of SCHEMA) {
         this.#sql.exec(statement);
       }
       this.#schemaReady = true;
+      this.#schemaEnsured = true;
     }
     return this.#sql;
+  }
+
+  /** Whether a table exists, for tables newer than a project's first write. */
+  #hasTable(name: string): boolean {
+    return (
+      this.#sql
+        .exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", name)
+        .toArray().length > 0
+    );
   }
 
   #rows(query: string, ...params: SqlStorageValue[]): Row[] {
@@ -182,6 +200,26 @@ export class DurableProjectStorage implements ProjectStorage {
   }
 
   /** Records the activity time and moves the expiry alarm to 30 days after it. */
+  async deviceAuthors(): Promise<ReadonlyMap<string, string>> {
+    if (!this.#hasSchema() || !this.#hasTable("device_authors")) {
+      return new Map();
+    }
+    return new Map(
+      this.#rows("SELECT device, author FROM device_authors").map((row) => [
+        String(row.device),
+        String(row.author),
+      ]),
+    );
+  }
+
+  async bindDevice(device: string, author: string): Promise<void> {
+    this.#write().exec(
+      "INSERT OR IGNORE INTO device_authors (device, author) VALUES (?, ?)",
+      device,
+      author,
+    );
+  }
+
   async touch(now: number): Promise<void> {
     this.#setMeta(META_ACTIVE, String(now));
   }
@@ -198,5 +236,6 @@ export class DurableProjectStorage implements ProjectStorage {
     await this.#storage.deleteAlarm();
     await this.#storage.deleteAll();
     this.#schemaReady = false;
+    this.#schemaEnsured = false;
   }
 }

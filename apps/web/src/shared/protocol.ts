@@ -258,10 +258,19 @@ export type DiffResult = { from: number; to: number; changes: ChangeItem[] };
  */
 export type ProjectSyncView = {
   /** `stopped`: sync couldn't start on this device, so the project takes no writes. */
-  state: "live" | "connecting" | "offline" | "paused" | "joining" | "waiting" | "stopped";
+  /** `relay-blocked`: the saved relay isn't one this build's policy allows, so sync doesn't start. */
+  state:
+    | "live"
+    | "connecting"
+    | "offline"
+    | "paused"
+    | "joining"
+    | "waiting"
+    | "stopped"
+    | "relay-blocked";
   /** Changes written here that the relay hasn't acknowledged yet. */
   outbox: number;
-  /** When the relay last acknowledged everything this device wrote, in ms since the epoch. */
+  /** When this device was last live with nothing waiting to send, in ms since the epoch. */
   syncedAt: number | null;
   relayUrl: string;
   /** The last problem the relay or a check reported. Never holds event content. */
@@ -483,7 +492,7 @@ export const METHOD_KINDS = {
  * page asks the person to reload their other windows. Bump it on any change
  * to Api, Reply, or Notice that an older tab could misread.
  */
-export const PROTOCOL_VERSION = 5;
+export const PROTOCOL_VERSION = 6;
 
 /** The params of a method. */
 export type Params<M extends Method> = Api[M]["params"];

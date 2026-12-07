@@ -274,6 +274,7 @@ export class CommonsService {
       secrets: deps.secrets,
       syncPlace: deps.syncPlace,
       relayUrl: () => this.#relayUrl(),
+      relayAllowed: () => this.#relayAllowed(),
       paused: () => this.#registry.syncPaused === true,
       notify: deps.notify,
       ...(deps.socket === undefined ? {} : { socket: deps.socket }),
@@ -291,6 +292,13 @@ export class CommonsService {
 
   #relayUrl(): string {
     return this.#registry.relayUrl ?? this.#defaultRelayUrl();
+  }
+
+  // A relay an older build saved may be one this build's policy blocks.
+  // Sync then stops with a message; it never switches relays by itself.
+  #relayAllowed(): boolean {
+    const saved = this.#registry.relayUrl;
+    return saved === null || saved === undefined || isRelayUrl(saved, this.#defaultRelayUrl());
   }
 
   #defaultRelayUrl(): string {
@@ -599,22 +607,37 @@ export class CommonsService {
       if (trimmed !== "" && !isRelayUrl(trimmed, this.#defaultRelayUrl())) {
         throw new ServiceError(
           "invalid",
-          `This site can reach only its own relay (${this.#defaultRelayUrl()}) and a relay on this computer at ws://127.0.0.1. A relay elsewhere needs a build of the site that names it.`,
+          `This site can connect only to its own relay (${this.#defaultRelayUrl()}) or to one on this computer at ws://127.0.0.1:<port>.`,
         );
       }
-      this.#registry = { ...this.#registry, relayUrl: trimmed === "" ? null : trimmed };
+      // Stored as the URL parser writes it; the build's own relay is stored as "default".
+      const next =
+        trimmed === "" || new URL(trimmed).href === new URL(this.#defaultRelayUrl()).href
+          ? null
+          : new URL(trimmed).href;
+      const changed = next !== (this.#registry.relayUrl ?? null);
+      this.#registry = { ...this.#registry, relayUrl: next };
       await this.#saveRegistry();
-      // Every open synced project reconnects to the new relay now. The
-      // stores stay open, so a request running on one is not cut off.
-      for (const project of this.#hub.closeAll()) {
-        const record = this.#registry.projects.find((item) => item.id === project);
-        const opened = this.#open.get(project);
-        if (record !== undefined && opened !== undefined) {
-          try {
-            const store = await opened;
-            await this.#hub.open(record, store, await storeNameOf(project), this.#registry.myName);
-          } catch (error) {
-            this.#hub.failed(project, error);
+      if (changed) {
+        // Every open synced project reconnects to the new relay now, one at a
+        // time, so each is without sync only while it reopens. The stores stay
+        // open, so a request running on one is not cut off.
+        for (const project of this.#hub.openProjects()) {
+          const record = this.#registry.projects.find((item) => item.id === project);
+          const opened = this.#open.get(project);
+          this.#hub.close(project);
+          if (record !== undefined && opened !== undefined) {
+            try {
+              const store = await opened;
+              await this.#hub.open(
+                record,
+                store,
+                await storeNameOf(project),
+                this.#registry.myName,
+              );
+            } catch (error) {
+              this.#hub.failed(project, error);
+            }
           }
         }
       }
@@ -1403,14 +1426,35 @@ export class CommonsService {
   async #join(link: string): Promise<{ id: string }> {
     let joined: Awaited<ReturnType<SyncHub["redeem"]>>;
     try {
-      joined = await this.#hub.redeem(link, storeNameOf, (project) =>
-        this.#registry.projects.some((record) => record.id === project),
-      );
+      joined = await this.#hub.redeem(link, storeNameOf, async (project) => {
+        const record = this.#registry.projects.find((item) => item.id === project);
+        if (record === undefined) {
+          return "new";
+        }
+        // A device that was never let in may use a fresh link from an admin.
+        return record.synced === true &&
+          !(await this.#hub.listed(project, await storeNameOf(project)))
+          ? "waiting"
+          : "member";
+      });
     } catch (error) {
       throw inviteFailure(error, "This device couldn't join. Try the link again in a moment.");
     }
     const { id, details } = joined;
     if (details === null) {
+      return { id };
+    }
+    const existing = this.#registry.projects.find((record) => record.id === id);
+    if (existing !== undefined) {
+      // A waiting device redeemed a new invite: open sync again with its key,
+      // which writes a MemberAdded naming the new invite.
+      this.#hub.close(id);
+      const opened = this.#open.get(id);
+      if (opened !== undefined) {
+        const store = await opened;
+        await this.#hub.open(existing, store, await storeNameOf(id), this.#registry.myName);
+      }
+      this.#changed(id);
       return { id };
     }
     const template = BUILT_IN_TEMPLATES.some((item) => item.id === details.template)
@@ -1482,7 +1526,7 @@ export class CommonsService {
     if (this.#registry.projects.some((record) => record.id === project.id)) {
       throw new ServiceError(
         "conflict",
-        "This project is already on this device. Only a project that syncs can merge a file, and this one was made before sync.",
+        "This project is already in this browser. A file can add to a project only if the project syncs.",
       );
     }
     const now = this.#deps.now();
@@ -1620,7 +1664,8 @@ export async function recoverRegistry(deps: ServiceDeps): Promise<RegistryData> 
 export function isRelayUrl(url: string, buildRelay: string): boolean {
   try {
     const parsed = new URL(url);
-    if (parsed.username !== "" || parsed.password !== "" || parsed.hash !== "") {
+    // A WebSocket URL can't have a fragment, even an empty one ("#").
+    if (parsed.username !== "" || parsed.password !== "" || url.includes("#")) {
       return false;
     }
     return (

@@ -1,8 +1,11 @@
 // The invite a Commons device makes, and what its bundle carries besides the
 // project key: what a new device needs to open the project. The web app
 // reads the same payload (apps/web, `readInvitePayload`), so a link from
-// `commons invite` opens in the browser; its test imports this module. It
-// imports only core, so the browser's test build can compile it.
+// `commons invite` opens in the browser; the web app's tests import this
+// module. Its own imports are core only, which keeps those tests simple;
+// nothing checks that, and the web app's build never includes it.
+// ponytail: two copies of one payload; move the type, writer, and reader
+// into core once the owner settles its shape.
 
 import { type CreatedInvite, createInvite, type JsonValue } from "@commons/core";
 

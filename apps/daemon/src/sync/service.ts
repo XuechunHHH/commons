@@ -33,6 +33,7 @@ import {
   type GraphStore,
   type Projector,
   parseEvent,
+  parseHlc,
   proveDeviceKeys,
   type RelayManifest,
   type RotationRecipient,
@@ -43,6 +44,8 @@ import {
   EventIntake,
   isSyncable,
   MemorySyncStore,
+  REMOVED_MESSAGE,
+  rejectMessage,
   type SocketFactory,
   SyncClient,
   SyncMembership,
@@ -58,7 +61,7 @@ import { KeyFileIdentityStore } from "../identity.js";
 import type { ProjectSettings } from "../project.js";
 import { FileSyncStore, type PersistentInviteLedger } from "./file-store.js";
 import { createProjectInvite } from "./invite-payload.js";
-import { wsSocketFactory } from "./socket.js";
+import { relayHoldsManifest, wsSocketFactory } from "./socket.js";
 
 /** The hosted relay, used unless `--relay`, the project's settings, or COMMONS_RELAY names another. */
 export const DEFAULT_RELAY_URL = "wss://commons-relay.commons-memory.workers.dev";
@@ -68,6 +71,28 @@ export const RELAY_ENV = "COMMONS_RELAY";
 
 /** The environment variable that caps the reconnect wait, in ms. Tests set it low. */
 export const RECONNECT_MAX_ENV = "COMMONS_SYNC_RECONNECT_MAX_MS";
+
+/** The longest wait to catch up before sealing a torn envelope's event again. */
+const CATCH_UP_MAX_MS = 15_000;
+
+/** How long nothing new arrives before a catch-up counts as done. */
+const CATCH_UP_QUIET_MS = 1_000;
+
+/** How long after its envelope left the outbox the reseal waits for a reject to be reported. */
+const REJECT_SETTLE_MS = 200;
+
+/** How long the reseal waits for the relay to take the envelope before it stops waiting. */
+const RESEAL_ACK_WAIT_MS = 15_000;
+
+/** The waits between asks while `#publishConfirmed` checks the relay took a manifest. */
+const MANIFEST_CONFIRM_WAITS_MS = [100, 400, 1_000, 2_000, 4_000];
+
+/** Relay refusals that mean it did not take a manifest this device published. */
+// A "manifest gap" is not here: the client sends the missing ones on its own.
+const MANIFEST_REFUSALS: ReadonlySet<string> = new Set([
+  "manifest refused",
+  "project storage full",
+]);
 
 /** How long a write waits for the key of a rotation whose manifest arrived first. */
 const KEY_WAIT_MS = 10_000;
@@ -136,6 +161,19 @@ export function relayUrlOf(
     return stored;
   }
   return relayFromEnvironment(env) ?? DEFAULT_RELAY_URL;
+}
+
+/**
+ * Whether an invite's spend counts: its clock (hlc) is before the invite's
+ * `expiresAt`. An expired invite still lets in a spend made before it
+ * expired, so an admin offline at the moment of expiry does not strand a
+ * member who joined in time; a later spend is refused. The web app uses the
+ * same rule. The joiner sets that clock, so this sorts honest late joiners
+ * from timely ones and is not a security check: the relay takes an
+ * invite-signed spend only while the invite is open.
+ */
+export function spendInTime(spend: Event, invite: { expiresAt: number }): boolean {
+  return parseHlc(spend.hlc).ms < invite.expiresAt;
 }
 
 /** Thrown when a write or an invite needs something sync does not have. */
@@ -224,6 +262,11 @@ export class ProjectSync {
   /** The client state at the last status write, to say when it changes. */
   #lastState: SyncState | undefined;
   #saidWaiting = false;
+  /** A refusal of a manifest this device published, for `#publishConfirmed`. */
+  #manifestRefusal: string | undefined;
+  /** The event the reseal is sending again, and whether the relay held it already. */
+  #resealing: string | undefined;
+  #resealAlreadyStored = false;
   #helloRefusals = 0;
   /** Whether an admin removed this device: sync stops, and status says so even when no process runs. */
   #removed = false;
@@ -305,6 +348,16 @@ export class ProjectSync {
       },
       onRemoved: () => this.#markRemoved(),
       onReject: (id, reason) => {
+        if (id === null && MANIFEST_REFUSALS.has(reason)) {
+          this.#manifestRefusal = reason;
+        }
+        // A resealed envelope the relay holds already (the first one, with
+        // another nonce): nothing was lost. Anywhere else this reject means a
+        // different change took the ID, which the person should hear about.
+        if (id !== null && id === this.#resealing && reason === "event already stored") {
+          this.#resealAlreadyStored = true;
+          return;
+        }
         // The relay closes an invite's connections once the invite leaves the
         // manifest, which is how an admin lets this device in. The device then
         // asks with its own key: if it is listed now, the relay sends it the
@@ -332,7 +385,7 @@ export class ProjectSync {
           return;
         }
         this.#notice?.(
-          `The relay refused ${id === null ? "the connection" : "a write"}: ${terminalSafe(reason)}.`,
+          `The relay refused ${id === null ? "the connection" : "a write"}: ${terminalSafe(rejectMessage(reason))}`,
         );
       },
     });
@@ -484,9 +537,7 @@ export class ProjectSync {
     }
     this.#removed = true;
     this.#client.stop();
-    this.#notice?.(
-      "The relay no longer accepts this device: an admin removed it from the project, so sync stopped. What it holds stays here.",
-    );
+    this.#notice?.(REMOVED_MESSAGE);
     this.#background(this.#writeStatus());
   }
 
@@ -503,20 +554,68 @@ export class ProjectSync {
     if (id === undefined) {
       return;
     }
+    // Catch up first: the relay may hold the envelope already, and send it
+    // back, which needs no new one.
+    await this.#caughtUp();
     if ((await this.store.get(id)) === undefined) {
       // A kind from a newer version of Commons: this device did not write it.
       const event = await this.#storedEvent(id).catch(() => undefined);
       if (event?.author === this.#options.identity.memberId && isSyncable(event)) {
+        this.#resealing = id;
+        this.#resealAlreadyStored = false;
         await this.#publish(event);
-        this.#notice?.("Sent again 1 change a crash had cut from the sync log.");
+        // Say so once the relay took it, not when it was only queued; a relay
+        // that already held it ("event already stored") needed nothing. The
+        // client leaves the outbox before it reports a reject, so this waits a
+        // moment more for that report.
+        const sent = await this.#waitFor(
+          async () => !(await this.store.outbox()).includes(id),
+          RESEAL_ACK_WAIT_MS,
+        );
+        await sleep(REJECT_SETTLE_MS);
+        this.#resealing = undefined;
+        if (sent && !this.#resealAlreadyStored) {
+          this.#notice?.("Sent again 1 change a crash had cut from the sync log.");
+        }
       }
     }
     await this.store.resealed();
   }
 
-  /** Gives sync the writer for this device's events. `openProject` calls it once. */
-  attachWriter(writer: EventWriter): void {
+  // Waits until the client is live and nothing new has arrived for a moment.
+  async #caughtUp(): Promise<void> {
+    if (!(await this.#waitFor(() => this.client.status.state === "live", CATCH_UP_MAX_MS))) {
+      return;
+    }
+    const deadline = this.#now() + CATCH_UP_MAX_MS;
+    let count = (await this.store.list()).length;
+    let quietSince = this.#now();
+    while (this.#now() < deadline && this.#now() - quietSince < CATCH_UP_QUIET_MS) {
+      await sleep(KEY_POLL_MS);
+      const next = (await this.store.list()).length;
+      if (next !== count) {
+        count = next;
+        quietSince = this.#now();
+      }
+    }
+  }
+
+  async #waitFor(check: () => boolean | Promise<boolean>, timeoutMs: number): Promise<boolean> {
+    const deadline = this.#now() + timeoutMs;
+    while (!(await check())) {
+      if (this.#now() > deadline || !this.#started) {
+        return false;
+      }
+      await sleep(KEY_POLL_MS);
+    }
+    return true;
+  }
+
+  /** Gives sync the writer for this device's events, and returns the one it had. `openProject` calls it once. */
+  attachWriter(writer: EventWriter): EventWriter | undefined {
+    const previous = this.#writer;
     this.#writer = writer;
+    return previous;
   }
 
   #requireWriter(): EventWriter {
@@ -719,13 +818,13 @@ export class ProjectSync {
       projectKey,
       now: this.#now(),
     });
-    await this.client.publishManifest(
+    await this.#publishConfirmed(
       await createNextManifest(
         latest,
         {
           admins: latest.admins,
           devices: latest.devices,
-          invites: [...this.#openInvites(latest), invite.manifestEntry],
+          invites: [...latest.invites, invite.manifestEntry],
         },
         this.#options.identity.keys.sign,
       ),
@@ -813,12 +912,25 @@ export class ProjectSync {
           rotated: false,
         };
       }
+      // Devices of theirs an earlier, unfinished removal already dropped get
+      // their record now too, so a member with one device left still ends
+      // with every removal recorded.
+      const recorded = await this.#removedDevices();
+      const dropped = theirs.filter(
+        (device) => !chain.latest.devices.includes(device) && !recorded.has(device),
+      );
       const rotated = await this.#rotate(devices);
       const writer = this.#requireWriter();
-      for (const device of devices) {
+      for (const device of [...devices, ...dropped]) {
         await writer.write("DeviceRemoved", { member: id, device, fromEpoch: rotated.epoch });
       }
-      return { member: id, name, removed: devices.length, rotated: true, ...rotated };
+      return {
+        member: id,
+        name,
+        removed: devices.length + dropped.length,
+        rotated: true,
+        ...rotated,
+      };
     });
   }
 
@@ -897,16 +1009,52 @@ export class ProjectSync {
       rotation: JSON.parse(JSON.stringify(rotated.rotation)) as Record<string, unknown>,
       manifest: JSON.parse(JSON.stringify(rotated.manifest)) as Record<string, unknown>,
     });
-    // ponytail: publishManifest appends to the local chain before the relay
-    // answers, and this does not wait for it. With one admin device the
-    // relay takes the next version; with two admins rotating at once, one
-    // loses and the relay refuses its manifest. Wait for the relay's echo
-    // here once projects have more than one admin device.
-    await this.#client.publishManifest(rotated.manifest);
+    // The rotation counts once the relay holds its manifest, so this waits
+    // for that: with two admins rotating at once, one manifest loses.
+    await this.#publishConfirmed(rotated.manifest);
     if (this.#keyFor(epoch) === undefined) {
       throw new SyncError("The key rotated, but this device could not open the new key.");
     }
     return { epoch, devices: devices.length, droppedInvites: this.#openInvites(latest).length };
+  }
+
+  /**
+   * Publishes a manifest and waits until the relay holds this very manifest.
+   * The relay sends nothing back to its publisher when it takes one, so this
+   * joins on a short second connection and compares the relay's manifest at
+   * that version by hash, a few times with a growing wait. It stops at a
+   * refusal the client reports, or at another admin's manifest there.
+   * Worst case: the waits (7.5 s) plus up to 5 s per unanswered ask.
+   */
+  async #publishConfirmed(manifest: RelayManifest): Promise<void> {
+    this.#manifestRefusal = undefined;
+    await this.#client.publishManifest(manifest);
+    const refused = (reason: string) =>
+      new SyncError(
+        `The relay refused the new manifest (${reason}). Another admin's change may have come first; run commons status before trying again.`,
+      );
+    for (const wait of MANIFEST_CONFIRM_WAITS_MS) {
+      await sleep(wait);
+      if (this.#manifestRefusal !== undefined) {
+        throw refused(this.#manifestRefusal);
+      }
+      const held = await relayHoldsManifest(
+        this.relay,
+        this.#options.settings.id,
+        this.#options.socket ?? wsSocketFactory,
+        this.#signer,
+        manifest,
+      );
+      if (held === "same") {
+        return;
+      }
+      if (held === "other") {
+        throw refused("another manifest holds that version");
+      }
+    }
+    throw new SyncError(
+      `The relay at ${this.relay} has not confirmed the new manifest yet. It is sent again when this device reconnects; check commons status before trying again.`,
+    );
   }
 
   /** The sync state for `commons status`. */
@@ -946,7 +1094,12 @@ export class ProjectSync {
     });
   }
 
-  // The invites of a manifest that have not expired, for the next manifest.
+  // The invites of a manifest that have not expired. New manifests keep the
+  // expired ones too, until they are spent or a rotation drops them: dropping
+  // one could strand a member whose spend, made in time, reaches this device
+  // late. The web app does the same.
+  // ponytail: expired, never-spent invites pile up toward the manifest's
+  // 1,024-entry cap until a rotation; prune ones expired long ago if that bites.
   #openInvites(manifest: RelayManifest): RelayManifest["invites"] {
     const now = this.#now();
     return manifest.invites.filter((entry) => now < entry.expiresAt);
@@ -983,7 +1136,7 @@ export class ProjectSync {
           {
             admins: latest.admins,
             devices: [...latest.devices, admission.device],
-            invites: this.#openInvites(latest).filter((entry) => entry.key !== admission.invite),
+            invites: latest.invites.filter((entry) => entry.key !== admission.invite),
           },
           this.#options.identity.keys.sign,
         ),
@@ -995,13 +1148,17 @@ export class ProjectSync {
   async #nextAdmission(
     latest: RelayManifest,
   ): Promise<{ device: string; invite: string; name: string } | undefined> {
-    for (const invite of this.#openInvites(latest)) {
+    for (const invite of latest.invites) {
       const winner = this.#ledger.spend(invite.key)?.winner;
       if (winner === undefined) {
         continue;
       }
+
       const event = await this.#storedEvent(winner);
       if (event?.kind !== "MemberAdded" || event.body.device === undefined) {
+        continue;
+      }
+      if (!spendInTime(event, invite)) {
         continue;
       }
       const device = event.body.device.sign;

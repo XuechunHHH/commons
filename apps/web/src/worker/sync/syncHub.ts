@@ -4,11 +4,13 @@
 // or redeem an invite, and to export or import a sealed `.commons` file.
 
 import {
+  canonicalJson,
   createProject,
   type DeviceKeys,
   deviceIdOf,
   generateProjectKey,
   inviteBundleId,
+  type JsonValue,
   openInviteBundle,
   parseInviteLink,
   projectKeyId,
@@ -22,7 +24,8 @@ import { exportEventLog, importEventLog } from "@commons/core/snapshots";
 import type { SnapshotStorage } from "@commons/core/storage";
 import { fetchInviteBundle, ManifestChain, type SocketFactory } from "@commons/core/sync";
 import type { Notice, ProjectSyncView } from "../../shared/protocol";
-import type { ProjectStore } from "../project";
+import { RELAY_BLOCKED_MESSAGE } from "../../shared/relay";
+import { type ProjectStore, WriteError } from "../project";
 import type { ProjectRecord } from "../registry";
 import { type InviteDetails, InviteError, ProjectSync, readInvitePayload } from "./projectSync";
 import { SnapshotSyncStore, type StateFile } from "./syncStore";
@@ -45,6 +48,8 @@ export type SyncHubDeps = {
   /** The sync store's place for a project's store name. */
   syncPlace(storeName: string): Promise<SyncPlace>;
   relayUrl(): string;
+  /** Whether this build's policy lets the worker reach `relayUrl()`. */
+  relayAllowed(): boolean;
   paused(): boolean;
   notify(notice: Notice): void;
   socket?: SocketFactory;
@@ -67,6 +72,8 @@ export class SyncHub {
   readonly #stores = new Map<string, SnapshotSyncStore>();
   // Projects whose sync couldn't open, with the reason.
   readonly #failed = new Map<string, string>();
+  // Projects whose sync didn't start because the saved relay isn't allowed.
+  readonly #blocked = new Set<string>();
   // Joining projects whose invite-signed MemberAdded is written, waiting to reach the relay.
   readonly #joinWritten = new Set<string>();
 
@@ -141,15 +148,20 @@ export class SyncHub {
   async redeem(
     link: string,
     storeNameOf: (project: string) => Promise<string>,
-    known: (project: string) => boolean,
+    /** `member`: on this device and let in; `waiting`: here but not let in yet; `new`: not here. */
+    standing: (project: string) => Promise<"member" | "waiting" | "new">,
   ): Promise<Joined> {
+    if (!this.#deps.relayAllowed()) {
+      throw new InviteError(RELAY_BLOCKED_MESSAGE);
+    }
     let parsed: { project: string; secret: Uint8Array };
     try {
       parsed = await parseInviteLink(link);
     } catch {
       throw new InviteError("That isn't a Commons invite link.");
     }
-    if (known(parsed.project)) {
+    const before = await standing(parsed.project);
+    if (before === "member") {
       // Already a member here: nothing is fetched or stored, and the invite stays unspent.
       return { id: parsed.project, details: null };
     }
@@ -179,17 +191,50 @@ export class SyncHub {
     } catch {
       throw new InviteError("This invite can't be opened. Ask for a new link.");
     }
-    // Everything is checked; only now does anything get stored.
-    await this.#saveKey(parsed.project, contents.epoch, contents.projectKey);
-    await this.#deps.secrets.put(
-      inviteKeySecret(parsed.project),
-      new Uint8Array([...contents.inviteKeys.publicKey, ...contents.inviteKeys.secretKey]),
-    );
-    const store = await this.#store(await storeNameOf(parsed.project));
-    if ((await store.manifests()).length === 0) {
-      for (const manifest of payload.manifests) {
-        await store.appendManifest(manifest);
+    const storeName = await storeNameOf(parsed.project);
+    if (before === "waiting") {
+      // A device already here keeps its keys and chain unless the invite
+      // matches them, so a forged bundle can't swap in another project key.
+      const mismatch = rejoinMismatch({
+        held: await this.#deps.secrets.get(epochKeySecret(parsed.project, contents.epoch)),
+        projectKey: contents.projectKey,
+        epoch: contents.epoch,
+        keyId: contents.keyId,
+        stored: await (await this.#store(storeName)).manifests(),
+        offered: payload.manifests,
+      });
+      if (mismatch) {
+        throw new InviteError("This invite doesn't match the project in this browser.");
       }
+    }
+    // Everything is checked; only now does anything get stored. A storage
+    // failure partway leaves nothing behind for a project new to this device.
+    try {
+      await this.#saveKey(parsed.project, contents.epoch, contents.projectKey);
+      await this.#deps.secrets.put(
+        inviteKeySecret(parsed.project),
+        new Uint8Array([...contents.inviteKeys.publicKey, ...contents.inviteKeys.secretKey]),
+      );
+      const store = await this.#store(storeName);
+      if ((await store.manifests()).length === 0) {
+        // One write, so a failure can't leave part of the chain behind.
+        await store.appendManifests(payload.manifests);
+      }
+    } catch (error) {
+      if (before === "new") {
+        // Exactly what this redeem wrote, whatever epoch the invite is for.
+        await Promise.all([
+          projectKeyId(parsed.project, contents.epoch, contents.projectKey).then(async (keyId) =>
+            this.#deps.secrets.delete(
+              await projectKeySecretName(parsed.project, contents.epoch, keyId),
+            ),
+          ),
+          this.#deps.secrets.delete(epochKeySecret(parsed.project, contents.epoch)),
+          this.#deps.secrets.delete(inviteKeySecret(parsed.project)),
+        ]).catch(() => undefined);
+        this.#stores.delete(storeName);
+      }
+      throw error;
     }
     return { id: parsed.project, details: payload.details };
   }
@@ -228,6 +273,20 @@ export class SyncHub {
    * MemberAdded with the invite key first.
    */
   async open(record: ProjectRecord, store: ProjectStore, storeName: string, myName: string) {
+    if (!this.#deps.relayAllowed()) {
+      // Fail closed: never switch to another relay on the person's behalf.
+      this.#blocked.add(record.id);
+      store.publisher = async () => {
+        throw new WriteError(RELAY_BLOCKED_MESSAGE);
+      };
+      this.#deps.notify({
+        kind: "sync",
+        project: record.id,
+        status: this.view(record.id) as ProjectSyncView,
+      });
+      return undefined;
+    }
+    this.#blocked.delete(record.id);
     const syncStore = await this.#store(storeName);
     const inviteKeys = await this.#inviteKeys(record.id);
     const sync = await ProjectSync.open({
@@ -258,12 +317,7 @@ export class SyncHub {
           this.#syncs.get(record.id) === sync
         ) {
           this.#joinWritten.delete(record.id);
-          void this.#finishJoin(record.id, sync).catch((error: unknown) => {
-            // The invite key is kept, so the next open tries again.
-            this.#joinWritten.add(record.id);
-            this.#deps.notify({ kind: "sync", project: record.id, status: sync.view() });
-            void error;
-          });
+          void this.#finishJoin(record.id, sync);
         }
       },
     });
@@ -279,15 +333,14 @@ export class SyncHub {
     if (inviteKeys !== undefined) {
       // A joining device's first write is its own MemberAdded, signed by the
       // invite. After a reload it may already be written, and only waiting.
-      const rows = await store.store.run(
-        "MATCH (m:Member {key: $me}) WHERE m.name IS NOT NULL RETURN count(m) AS n",
-        { me: this.#deps.member },
-      );
-      if (Number(rows[0]?.n ?? 0) === 0) {
+      // It is written once per invite: a device that waited and got a new
+      // link writes a new one, naming the new invite.
+      const invite = await deviceIdOf(inviteKeys.publicKey);
+      if (!(await this.#wroteMemberAdded(store, invite))) {
         // Core counts an invite spend only when the event names the invite key that signed it.
         await store.write("MemberAdded", {
           ...(await this.ownMemberAdded(record.id, myName)),
-          invite: await deviceIdOf(inviteKeys.publicKey),
+          invite,
         });
       }
       this.#joinWritten.add(record.id);
@@ -295,11 +348,56 @@ export class SyncHub {
     return sync;
   }
 
+  // Whether this device's MemberAdded naming `invite` is in the graph.
+  async #wroteMemberAdded(store: ProjectStore, invite: string): Promise<boolean> {
+    const rows = await store.store.run(
+      "MATCH (e:Event {kind: 'MemberAdded'}) RETURN e.json AS json",
+      {},
+    );
+    return rows.some((row) => {
+      const body = (
+        JSON.parse(String(row.json)) as { body?: { member?: unknown; invite?: unknown } }
+      ).body;
+      return body?.member === this.#deps.member && body.invite === invite;
+    });
+  }
+
+  /**
+   * Whether this device is listed in the project's latest manifest: a full
+   * member, not one still joining or waiting to be let in.
+   */
+  async listed(project: string, storeName: string): Promise<boolean> {
+    const sync = this.#syncs.get(project);
+    if (sync !== undefined) {
+      return !sync.joiningOrWaiting;
+    }
+    const chain = await (await this.#store(storeName)).manifests();
+    const latest = chain[chain.length - 1] as { devices?: unknown } | undefined;
+    const devices = Array.isArray(latest?.devices) ? latest.devices : [];
+    return devices.includes(await deviceIdOf(this.#deps.device.sign.publicKey));
+  }
+
   // Once the invite-signed MemberAdded reached the relay: forget the invite
   // key, and connect with this device's own key.
   async #finishJoin(project: string, sync: ProjectSync): Promise<void> {
-    await this.#deps.secrets.delete(inviteKeySecret(project));
-    await sync.finishJoin();
+    try {
+      await sync.finishJoin();
+    } catch {
+      // The invite key is kept, so the next open tries the switch again.
+      sync.noteError(
+        "This browser couldn't finish joining the project. Reload the page to try again.",
+      );
+      return;
+    }
+    try {
+      await this.#deps.secrets.delete(inviteKeySecret(project));
+    } catch {
+      // The switch worked; only the spent invite key is left. The next open
+      // sees this device listed and forgets it then.
+      sync.noteError(
+        "This browser joined, but couldn't clear its used invite. Reload the page to finish.",
+      );
+    }
   }
 
   /** The announcement a new synced project's creator writes first. */
@@ -320,11 +418,17 @@ export class SyncHub {
   /** Stops a project's sync, when its store closes. */
   close(project: string): void {
     this.#failed.delete(project);
+    this.#blocked.delete(project);
     this.#syncs.get(project)?.stop();
     this.#syncs.delete(project);
   }
 
-  /** Stops every project's sync, so each reconnects to a new relay when it opens again. */
+  /** The projects whose sync is open. */
+  openProjects(): string[] {
+    return [...this.#syncs.keys()];
+  }
+
+  /** Stops every project's sync, when the service stops. */
   closeAll(): string[] {
     const projects = [...this.#syncs.keys()];
     for (const project of projects) {
@@ -334,6 +438,15 @@ export class SyncHub {
   }
 
   view(project: string): ProjectSyncView | null {
+    if (this.#blocked.has(project)) {
+      return {
+        state: "relay-blocked",
+        outbox: 0,
+        syncedAt: null,
+        relayUrl: this.#deps.relayUrl(),
+        lastError: null,
+      };
+    }
     const failure = this.#failed.get(project);
     if (failure !== undefined) {
       return {
@@ -352,6 +465,9 @@ export class SyncHub {
   }
 
   async invite(project: string, site: string, details: InviteDetails) {
+    if (this.#blocked.has(project)) {
+      throw new InviteError(RELAY_BLOCKED_MESSAGE);
+    }
     const sync = this.#syncs.get(project);
     if (sync === undefined) {
       throw new InviteError("Only synced projects can be shared. This one lives on this device.");
@@ -407,6 +523,40 @@ export class SyncHub {
     store.invalidate();
     return result.outcomes.filter((outcome) => outcome.status === "applied").length;
   }
+}
+
+/**
+ * Whether a new invite for a project this device already holds disagrees
+ * with what it holds: the offered chain must start with the stored one, and
+ * the invite's project key must equal the key held for its epoch, or, for an
+ * epoch with no key here yet, carry the key ID that epoch's manifest names.
+ */
+export function rejoinMismatch(input: {
+  held: Uint8Array | undefined;
+  projectKey: Uint8Array;
+  epoch: number;
+  keyId: string;
+  stored: readonly unknown[];
+  offered: readonly unknown[];
+}): boolean {
+  const same = (a: unknown, b: unknown) =>
+    canonicalJson(a as JsonValue) === canonicalJson(b as JsonValue);
+  if (
+    input.offered.length < input.stored.length ||
+    !input.stored.every((manifest, index) => same(manifest, input.offered[index]))
+  ) {
+    return true;
+  }
+  if (input.held !== undefined) {
+    return (
+      input.held.length !== input.projectKey.length ||
+      !input.held.every((byte, index) => byte === input.projectKey[index])
+    );
+  }
+  return !input.offered.some((manifest) => {
+    const m = manifest as { epoch?: unknown; keyId?: unknown };
+    return m.epoch === input.epoch && m.keyId === input.keyId;
+  });
 }
 
 /** The length of an Ed25519 public key, which the stored invite key starts with. */

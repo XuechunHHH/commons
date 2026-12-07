@@ -20,6 +20,8 @@ export interface RelayWorkerConfig {
   readonly dailyMessages: number;
   /** Envelopes the whole relay stores per UTC day. Each costs a few row writes. */
   readonly dailyEnvelopes: number;
+  /** A project idle this long is deleted, in ms. */
+  readonly idleExpiryMs: number;
 }
 
 export const DEFAULT_CONFIG: RelayWorkerConfig = {
@@ -30,6 +32,7 @@ export const DEFAULT_CONFIG: RelayWorkerConfig = {
   dailyConnections: 10_000,
   dailyMessages: 600_000,
   dailyEnvelopes: 15_000,
+  idleExpiryMs: DEFAULT_LIMITS.idleExpiryMs,
 };
 
 /** The wrangler.toml variable for each setting. */
@@ -41,6 +44,7 @@ export const CONFIG_VARS: Readonly<Record<keyof RelayWorkerConfig, string>> = {
   dailyConnections: "DAILY_CONNECTIONS",
   dailyMessages: "DAILY_MESSAGES",
   dailyEnvelopes: "DAILY_ENVELOPES",
+  idleExpiryMs: "IDLE_EXPIRY_MS",
 };
 
 /** Reads the settings from the Worker's environment. */
@@ -59,6 +63,7 @@ export function readConfig(env: Readonly<Record<string, unknown>>): RelayWorkerC
 export function projectLimits(config: RelayWorkerConfig): Partial<RelayLimits> {
   return {
     maxProjectBytes: config.maxProjectBytes,
+    idleExpiryMs: config.idleExpiryMs,
     connectionPerSecond: config.messagesPerMinutePerConnection / 60,
     connectionBurst: Math.min(
       DEFAULT_LIMITS.connectionBurst,
