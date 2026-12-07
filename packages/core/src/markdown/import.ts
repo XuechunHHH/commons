@@ -438,6 +438,30 @@ async function importDecisions(
   // A decision this file names by an ID the project does not have follows
   // the decision it became; later decisions that name the old ID follow it.
   const renamed = new Map<string, string>();
+  // The decisions that replaced each decision, in Commons or in this file.
+  const replacedBy = new Map<string, string[]>();
+  const link = (old: string, by: string) =>
+    replacedBy.set(old, [...(replacedBy.get(old) ?? []), by]);
+  for (const decision of view.decisions) {
+    for (const old of decision.supersedes) {
+      link(old, decision.id);
+    }
+  }
+  // What a decision this file made replaced is no longer current, here as in Commons.
+  const made = (id: string, choice: string, supersedes: readonly string[]) => {
+    madeHere.set(choice, [...(madeHere.get(choice) ?? []), id]);
+    for (const old of supersedes) {
+      link(old, id);
+      replaceable.delete(old);
+      replacedHere.add(old);
+      for (const [key, ids] of madeHere) {
+        madeHere.set(
+          key,
+          ids.filter((other) => other !== old),
+        );
+      }
+    }
+  };
   for (const decision of parsed.decisions) {
     const existing = decision.id === null ? undefined : visible.get(decision.id);
     if (existing === undefined && decision.id !== null && view.retracted.has(decision.id)) {
@@ -472,7 +496,7 @@ async function importDecisions(
       ) {
         continue;
       }
-      if (!existing.current) {
+      if (!existing.current || replacedHere.has(existing.id)) {
         warnings.push({
           line: decision.line,
           message:
@@ -485,13 +509,16 @@ async function importDecisions(
         continue;
       }
       // Decisions never change: the new text is a new decision that replaces the old one.
-      await draft(decision.line, "DecisionMade", {
+      const edited = await draft(decision.line, "DecisionMade", {
         choice: decision.choice,
         reason: decision.reason,
         supersedes: [existing.id],
         workItem,
         source: context.source,
       });
+      if (edited !== undefined) {
+        made(edited.id, oneLine(decision.choice), [existing.id]);
+      }
       continue;
     }
     // A decision without a marker, or with an ID this project never had,
@@ -513,7 +540,24 @@ async function importDecisions(
       decision.line,
       warnings,
     );
-    if (stale && supersedes.length === 0) {
+    // Each stale target must be replaced, directly or through later
+    // decisions, by one this decision keeps; otherwise the target's line
+    // would fork into two current decisions.
+    const covered = stale.every((old) => {
+      const seen = new Set<string>();
+      const next = [...(replacedBy.get(old) ?? [])];
+      for (let id = next.pop(); id !== undefined; id = next.pop()) {
+        if (supersedes.includes(id)) {
+          return true;
+        }
+        if (!seen.has(id)) {
+          seen.add(id);
+          next.push(...(replacedBy.get(id) ?? []));
+        }
+      }
+      return false;
+    });
+    if (!covered) {
       // Writing it without the link would leave two current decisions that
       // do not point at each other.
       warnings.push({
@@ -523,38 +567,26 @@ async function importDecisions(
       });
       continue;
     }
-    if (stale) {
-      // It also replaces a current decision, so the history stays linked through that one.
+    if (stale.length > 0) {
+      // It also replaces what replaced the stale one, so the history stays linked.
       warnings.push({
         line: decision.line,
         message:
           "left out the link to a decision replaced since; the decision keeps its other links",
       });
     }
-    const made = await draft(decision.line, "DecisionMade", {
+    const drafted = await draft(decision.line, "DecisionMade", {
       choice: decision.choice,
       reason: decision.reason,
       ...(supersedes.length === 0 ? {} : { supersedes }),
       workItem,
       source: context.source,
     });
-    if (made !== undefined) {
+    if (drafted !== undefined) {
       if (decision.id !== null) {
-        renamed.set(decision.id, made.id);
+        renamed.set(decision.id, drafted.id);
       }
-      const choice = oneLine(decision.choice);
-      madeHere.set(choice, [...(madeHere.get(choice) ?? []), made.id]);
-      // What it replaced is no longer current, here as in Commons.
-      for (const old of supersedes) {
-        replaceable.delete(old);
-        replacedHere.add(old);
-        for (const [key, ids] of madeHere) {
-          madeHere.set(
-            key,
-            ids.filter((id) => id !== old),
-          );
-        }
-      }
+      made(drafted.id, oneLine(decision.choice), supersedes);
     }
   }
 }
@@ -578,7 +610,7 @@ function only<T>(items: T[]): T | undefined {
 // name. Only current decisions: of this work item (`replaceable`), or made
 // by this file and not replaced in it since. So a file never replaces
 // another work item's decision, nor one that was already replaced. `stale`
-// says a target was replaced since, in Commons or earlier in this file.
+// lists the targets replaced since, in Commons or earlier in this file.
 function supersededBy(
   decision: ParsedWorkItem["decisions"][number],
   known: {
@@ -590,10 +622,10 @@ function supersededBy(
   },
   line: number,
   warnings: MarkdownIssue[],
-): { supersedes: string[]; stale: boolean } {
+): { supersedes: string[]; stale: string[] } {
   const { replaceable, ofWorkItem, renamed, madeHere, replacedHere } = known;
   const found = new Set<string>();
-  let stale = false;
+  const stale: string[] = [];
   const isStale = (id: string) => replacedHere.has(id) || ofWorkItem.get(id)?.current === false;
   if (decision.supersedes.length > 0) {
     for (const id of decision.supersedes) {
@@ -603,7 +635,7 @@ function supersededBy(
           ? mapped
           : undefined;
       if (target === undefined && isStale(mapped)) {
-        stale = true;
+        stale.push(mapped);
       } else if (target === undefined) {
         warnings.push({
           line,
@@ -631,7 +663,11 @@ function supersededBy(
           (other) => isStale(other.id) && oneLine(other.choice) === choice,
         )
       ) {
-        stale = true;
+        stale.push(
+          ...[...ofWorkItem.values()]
+            .filter((other) => isStale(other.id) && oneLine(other.choice) === choice)
+            .map((other) => other.id),
+        );
       } else {
         warnings.push({
           line,

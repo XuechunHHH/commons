@@ -86,13 +86,14 @@ beforeAll(async () => {
   ];
 });
 
-async function peer() {
+async function peer(store: MemorySyncStore = new MemorySyncStore(), reuse?: Projector) {
   const chain = await ManifestChain.fromChain(project.project, [project.genesis]);
-  const projector = await Projector.open(nodeMemoryStore(), {
-    project: project.project,
-    creator: admin.memberId,
-  });
-  const store = new MemorySyncStore();
+  const projector =
+    reuse ??
+    (await Projector.open(nodeMemoryStore(), {
+      project: project.project,
+      creator: admin.memberId,
+    }));
   const intake = new EventIntake({
     project: project.project,
     creator: admin.memberId,
@@ -149,4 +150,38 @@ describe("sync convergence", () => {
       { numRuns: 60 },
     );
   }, 120_000);
+
+  // sealed[0] is the creator's task; sealed[7] the creator's right-kind retraction of it.
+  it("holds a target sent without its key record as retracted when its retraction came first", async () => {
+    const target = sealed[0] as SealedEnvelope;
+    const retraction = sealed[7] as SealedEnvelope;
+    const first = await peer();
+    await first.intake.receive([target]);
+    await first.intake.receive([retraction]);
+    const late = await peer();
+    await late.intake.receive([retraction]);
+    const [outcome] = await late.intake.receive([{ envelope: target.envelope }]);
+    expect(outcome).toMatchObject({ status: "stored", reason: "retracted" });
+    const id = target.envelope.eventId;
+    expect((await late.store.get(id))?.keyRecord).toBeUndefined();
+    expect((await first.store.get(id))?.keyRecord).toBeUndefined();
+  });
+
+  it("tombstones at once on a store that cannot keep a deferral, so a restart keeps nothing", async () => {
+    const store = new MemorySyncStore();
+    Object.assign(store, {
+      deferRetraction: undefined,
+      deferredRetractions: undefined,
+      clearDeferredRetractions: undefined,
+    });
+    const before = await peer(store);
+    await before.intake.receive([sealed[7] as SealedEnvelope]);
+    // A restart: a new intake on the same store and graph.
+    const after = await peer(store, before.projector);
+    await after.intake.receive([sealed[0] as SealedEnvelope]);
+    const id = (sealed[0] as SealedEnvelope).envelope.eventId;
+    expect(await store.isRetracted(id)).toBe(true);
+    expect((await store.get(id))?.keyRecord).toBeUndefined();
+    expect(await after.projector.tasks()).toEqual([]);
+  });
 });

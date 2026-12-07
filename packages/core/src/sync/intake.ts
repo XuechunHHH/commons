@@ -32,7 +32,9 @@ import {
 import { sha256Hex } from "../hash.js";
 import type { ApplyResult } from "../projector.js";
 import { InviteLedger, MEMBERSHIP_EVENT_KINDS, type SyncMembership } from "./membership.js";
-import type { DeferredRetraction, StoredEnvelope, SyncStore } from "./store.js";
+import type { StoredEnvelope, SyncStore } from "./store.js";
+
+type DeferralMethod = "deferRetraction" | "deferredRetractions" | "clearDeferredRetractions";
 
 /** The part of `Projector` the intake needs. */
 export interface EventSink {
@@ -145,8 +147,6 @@ export class EventIntake {
   ) => SignerKind | false | Promise<SignerKind | false>;
   /** Whether membership or keys changed since held events were last tried. */
   #changed = false;
-  /** Deferred retractions, when the store does not keep them (see SyncStore). */
-  readonly #deferred = new Map<string, DeferredRetraction[]>();
 
   constructor(options: IntakeOptions) {
     this.#options = options;
@@ -280,6 +280,18 @@ export class EventIntake {
       return { eventId: envelope.eventId, status: "stored", reason: "retracted" };
     }
     if (keyRecord === undefined) {
+      // The target of a retraction waiting here, sent without its key record
+      // because its author already retracted it: hold it as retracted, as a
+      // peer that had it first does. The retraction keeps waiting, for a key
+      // record that may still arrive.
+      const deferral = this.#deferral();
+      if (
+        deferral !== undefined &&
+        (await deferral.deferredRetractions(envelope.eventId)).length > 0
+      ) {
+        await store.put({ envelope });
+        return { eventId: envelope.eventId, status: "stored", reason: "retracted" };
+      }
       return { eventId: envelope.eventId, status: "refused", reason: "no key record" };
     }
     const outcome = await this.#open({ envelope, keyRecord }, false);
@@ -431,7 +443,20 @@ export class EventIntake {
     }
     const kind = target === undefined ? undefined : await this.#kindOf(target);
     if (target === undefined || kind === undefined) {
-      await this.#defer(id, { kind: targetKind, author: event.author });
+      const deferral = this.#deferral();
+      if (deferral !== undefined) {
+        await deferral.deferRetraction(id, { kind: targetKind, author: event.author });
+      } else if (
+        event.author === this.#options.creator ||
+        target?.envelope.author === event.author
+      ) {
+        // ponytail: a store that cannot keep a deferral across restarts
+        // tombstones an allowed retraction at once, as before: it may
+        // delete a target a wrong-kind retraction names, but never keeps
+        // one a right one names. Such stores do not converge on wrong-kind
+        // retractions until they implement the three methods.
+        await this.#options.store.retract(id);
+      }
       return;
     }
     if (kind === targetKind && this.#mayRetract(event.author, target.envelope.author)) {
@@ -448,30 +473,33 @@ export class EventIntake {
   // retract it. Called before the event's own envelope is stored, so the
   // store keeps the envelope only.
   async #settleDeferred(id: string, kind: string, author: string): Promise<void> {
-    const store = this.#options.store;
-    const waiting = store.deferredRetractions
-      ? await store.deferredRetractions(id)
-      : (this.#deferred.get(id) ?? []);
+    const deferral = this.#deferral();
+    if (deferral === undefined) {
+      return;
+    }
+    const waiting = await deferral.deferredRetractions(id);
     if (waiting.length === 0) {
       return;
     }
-    if (store.clearDeferredRetractions) {
-      await store.clearDeferredRetractions(id);
-    } else {
-      this.#deferred.delete(id);
-    }
+    await deferral.clearDeferredRetractions(id);
     if (waiting.some((entry) => entry.kind === kind && this.#mayRetract(entry.author, author))) {
-      await store.retract(id);
+      await this.#options.store.retract(id);
     }
   }
 
-  async #defer(id: string, entry: DeferredRetraction): Promise<void> {
-    const store = this.#options.store;
-    if (store.deferRetraction) {
-      await store.deferRetraction(id, entry);
-      return;
+  // The store's deferral methods, only when it has all three, so deferrals
+  // outlive a restart. Otherwise retractions do not wait (`#retractTarget`).
+  #deferral(): Required<Pick<SyncStore, DeferralMethod>> | undefined {
+    const { store } = this.#options;
+    const { deferRetraction, deferredRetractions, clearDeferredRetractions } = store;
+    if (!deferRetraction || !deferredRetractions || !clearDeferredRetractions) {
+      return undefined;
     }
-    this.#deferred.set(id, [...(this.#deferred.get(id) ?? []), entry]);
+    return {
+      deferRetraction: deferRetraction.bind(store),
+      deferredRetractions: deferredRetractions.bind(store),
+      clearDeferredRetractions: clearDeferredRetractions.bind(store),
+    };
   }
 
   // A stored target's kind, or undefined when this device cannot open it

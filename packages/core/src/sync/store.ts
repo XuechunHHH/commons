@@ -64,10 +64,10 @@ export interface SyncStore {
   /**
    * Retractions that wait for their target: it was not here yet, or could
    * not be opened yet, so its kind and author were unknown. The intake
-   * decides them when the target is applied. Optional: a store without them
-   * keeps them in memory for one run; after a restart the graph still hides
-   * the target, but its key record is kept. A persistent store should
-   * implement all three.
+   * decides them when the target is applied. Optional, all three or none:
+   * without them the intake does not wait, and tombstones a creator's
+   * retraction at once, as before, so such a store may delete a target a
+   * wrong-kind retraction names and does not converge on those.
    */
   deferRetraction?(target: string, entry: DeferredRetraction): Promise<void>;
   deferredRetractions?(target: string): Promise<DeferredRetraction[]>;

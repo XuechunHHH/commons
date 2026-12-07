@@ -737,6 +737,72 @@ describe("markdown import", () => {
     ]);
   });
 
+  it("never forks a decision that a file both edits and replaces, in either order", async () => {
+    const { project, workItem, stripe } = await billingProject();
+    const view = await project.view();
+    const file = exportWorkItem(view, workItem, FEATURE_WORK_TEMPLATE).text;
+    const edited = file.replace("and Stripe has it", "and Stripe has it today");
+    expect(edited).not.toBe(file);
+    const hand = ["- X", "  - reason: rx", "  - replaces: Use Stripe invoices"];
+    const run = async (text: string) => {
+      const result = await importWorkItem(text, view, project.writer, TEST_SOURCE);
+      return {
+        made: result.events.map((event) => {
+          const body = event.body as { choice: string; supersedes?: string[] };
+          return [body.choice, body.supersedes];
+        }),
+        warnings: result.warnings.map((warning) => warning.message),
+      };
+    };
+    // The new decision first: the edit of the decision it replaced is left out.
+    const handFirst = await run(
+      edited.replace("## Decisions\n", ["## Decisions", "", ...hand, ""].join("\n")),
+    );
+    expect(handFirst.made).toEqual([["X", [stripe]]]);
+    expect(handFirst.warnings).toEqual([
+      "left out an edit to a decision that was replaced; edit the decision that replaced it",
+    ]);
+    // The edit first: the new decision replaces the edited one, so the line stays single.
+    const lines = edited.split("\n");
+    const marker = lines.findIndex((line) => line.includes(`id=${stripe}`));
+    lines.splice(marker + 1, 0, ...hand);
+    const editFirst = await run(lines.join("\n"));
+    expect(editFirst.made).toEqual([
+      ["Use Stripe invoices", [stripe]],
+      ["X", [expect.any(String)]],
+    ]);
+    expect(editFirst.made[1]?.[1]).not.toEqual([stripe]);
+    expect(editFirst.warnings).toEqual([]);
+  });
+
+  it("leaves out a decision whose stale link is not replaced by one it keeps", async () => {
+    const { project, workItem, pdfs } = await billingProject();
+    const postgres = await project.write("DecisionMade", {
+      choice: "Use Postgres",
+      reason: "known",
+      workItem,
+    });
+    const view = await project.view();
+    const file = exportWorkItem(view, workItem, FEATURE_WORK_TEMPLATE).text;
+    const text = file.replace(
+      "## Decisions\n",
+      [
+        "## Decisions",
+        "",
+        "- Use Adyen",
+        "  - reason: EU support",
+        `  <!-- commons:decision id=${"e".repeat(64)} supersedes=${pdfs},${postgres} -->`,
+        "",
+      ].join("\n"),
+    );
+    const result = await importWorkItem(text, view, project.writer, TEST_SOURCE);
+    // Keeping it linked to Postgres only would leave it and Stripe both current, replacing pdfs.
+    expect(result.events).toEqual([]);
+    expect(result.warnings.map((warning) => warning.message)).toEqual([
+      "left out a decision that replaces one replaced since; edit the decision that replaced it",
+    ]);
+  });
+
   it("counts only the first line that names an ID, and leaves the repeats out", async () => {
     const { project, workItem, parser } = await billingProject();
     const view = await project.view();
