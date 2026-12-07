@@ -98,6 +98,7 @@ const RETRACTABLE_NODE_LABELS = {
 const PURGED_PROPERTIES: Partial<Record<string, readonly string[]>> = {
   [L.fact]: ["text"],
   [L.decision]: ["choice", "reason"],
+  [L.titleClaim]: ["title"],
 };
 
 // The properties that identify a node of each label in a dump. A label not
@@ -1324,7 +1325,7 @@ async function renamed(run: GraphRun, label: string, node: string, title: string
       `WHERE EXISTS { MATCH (r:${L.retraction}) WHERE r.target = c.id ` +
       "AND r.targetKind = c.kind AND (r.author = c.author OR r.author = $creator) } " +
       // A retraction purges the text, as it does for facts and decisions.
-      "SET c.retracted = true REMOVE c.title",
+      `SET c.retracted = true${purgeClause("c", L.titleClaim)}`,
     { id: base.id, creator: base.creator },
   );
   await placeTitle(run, label, node, base.creator);
@@ -1648,7 +1649,7 @@ async function retracted(run: GraphRun, event: EventOf<"Retracted">, base: Base)
     const rows = await run(
       `MATCH (c:${L.titleClaim} {id: $target}) WHERE c.rename = true AND c.kind = $kind ` +
         "AND (c.author = $author OR $author = $creator) " +
-        "SET c.retracted = true REMOVE c.title RETURN c.node AS node",
+        `SET c.retracted = true${purgeClause("c", L.titleClaim)} RETURN c.node AS node`,
       { ...params, kind: targetKind },
     );
     const node = rows[0]?.node;

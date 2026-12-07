@@ -32,7 +32,7 @@ import {
 import { sha256Hex } from "../hash.js";
 import type { ApplyResult } from "../projector.js";
 import { InviteLedger, MEMBERSHIP_EVENT_KINDS, type SyncMembership } from "./membership.js";
-import type { StoredEnvelope, SyncStore } from "./store.js";
+import type { DeferredRetraction, StoredEnvelope, SyncStore } from "./store.js";
 
 /** The part of `Projector` the intake needs. */
 export interface EventSink {
@@ -145,6 +145,8 @@ export class EventIntake {
   ) => SignerKind | false | Promise<SignerKind | false>;
   /** Whether membership or keys changed since held events were last tried. */
   #changed = false;
+  /** Deferred retractions, when the store does not keep them (see SyncStore). */
+  readonly #deferred = new Map<string, DeferredRetraction[]>();
 
   constructor(options: IntakeOptions) {
     this.#options = options;
@@ -292,7 +294,7 @@ export class EventIntake {
       return { eventId: id, status: "held", reason: "no project key for this epoch" };
     }
     let event: Event | undefined;
-    let other: { author: string; project: string; hlc: string } | undefined;
+    let other: { kind: string; author: string; project: string; hlc: string } | undefined;
     let via: SignerKind;
     let unknownSigner = false;
     try {
@@ -302,14 +304,7 @@ export class EventIntake {
         project: options.project,
         projectKeyFor: this.#projectKeyFor,
         isAuthorDevice: async (author, device, epoch) => {
-          let kind = await this.#authorize(author, device, epoch);
-          // A spent invite no longer authorizes, but another spend of it, in
-          // the same epoch, may be the lowest event ID: take it in as an
-          // invite spend, so the graph can pick the winner. `isMemberAdded`
-          // still requires a MemberAdded that names this invite.
-          if (kind === false && this.#ledger.spentIn(device) === epoch) {
-            kind = "invite";
-          }
+          const kind = await this.#signerKind(author, device, epoch);
           unknownSigner = kind === false;
           return kind;
         },
@@ -350,7 +345,11 @@ export class EventIntake {
     }
     if (event === undefined) {
       // A newer version or kind: apply it anyway, so every peer keeps the same events.
-      return this.#apply(id, other);
+      const outcome = await this.#apply(id, other);
+      if (outcome.status === "applied" && other !== undefined) {
+        await this.#settleDeferred(id, other.kind, envelope.author);
+      }
+      return outcome;
     }
     if (claimsInviteSpend(event) && via !== "invite") {
       // Only an invite's own signature may name it, so no one can outrank a spend.
@@ -366,6 +365,9 @@ export class EventIntake {
       if (outcome.status === "refused") {
         return outcome;
       }
+      if (outcome.status === "applied") {
+        await this.#settleDeferred(id, event.kind, envelope.author);
+      }
       if (spend.winner !== id) {
         return { eventId: id, status: "stored", reason: "another MemberAdded spent this invite" };
       }
@@ -373,6 +375,9 @@ export class EventIntake {
       return outcome;
     }
     const outcome = await this.#apply(id, event);
+    if (outcome.status === "applied") {
+      await this.#settleDeferred(id, event.kind, envelope.author);
+    }
     if (outcome.status === "applied" && event.kind === "Retracted") {
       await this.#retractTarget(event);
     }
@@ -396,25 +401,72 @@ export class EventIntake {
    * the target's key record here too (LLD-05), so this device never serves
    * or opens it again. The projector purges the text itself.
    */
+  /**
+   * A `Retracted` from the target's author or the project's creator deletes
+   * the target's key record here too (LLD-05), so this device never serves
+   * or opens it again, but only once the target is known to be of the kind
+   * the retraction names: the projector applies a retraction only then, and
+   * every peer must hold the same records whatever order events arrive in.
+   * A target that is not here yet, or cannot be opened yet, is decided when
+   * it is applied (`#settleDeferred`); until then nothing is deleted.
+   */
   async #retractTarget(event: Extract<Event, { kind: "Retracted" }>): Promise<void> {
-    const target = await this.#options.store.get(event.body.target);
-    const allowed =
-      event.author === this.#options.creator ||
-      (target !== undefined && target.envelope.author === event.author);
-    // The projector applies a retraction only to a target of the kind it
-    // names, so the key record goes only then too; otherwise a peer that
-    // later restores from its store would build another graph.
-    if (allowed && (await this.#kindMatches(target, event.body.targetKind))) {
-      await this.#options.store.retract(event.body.target);
+    const { target: id, targetKind } = event.body;
+    const target = await this.#options.store.get(id);
+    if (target !== undefined && target.keyRecord === undefined) {
+      return;
+    }
+    const kind = target === undefined ? undefined : await this.#kindOf(target);
+    if (target === undefined || kind === undefined) {
+      await this.#defer(id, { kind: targetKind, author: event.author });
+      return;
+    }
+    if (kind === targetKind && this.#mayRetract(event.author, target.envelope.author)) {
+      await this.#options.store.retract(id);
     }
   }
 
-  // Whether a stored target is of `kind`. A target this device cannot open
-  // (not stored yet, already retracted, or no key for it) is taken as
-  // matching, as before: the retraction then waits as a tombstone.
-  async #kindMatches(target: StoredEnvelope | undefined, kind: string): Promise<boolean> {
-    if (target === undefined || target.keyRecord === undefined) {
-      return true;
+  #mayRetract(retractor: string, targetAuthor: string): boolean {
+    return retractor === this.#options.creator || retractor === targetAuthor;
+  }
+
+  // Decides the retractions that waited for event `id`, now that it is
+  // applied: its key record goes if one of them names its kind and may
+  // retract it. Called before the event's own envelope is stored, so the
+  // store keeps the envelope only.
+  async #settleDeferred(id: string, kind: string, author: string): Promise<void> {
+    const store = this.#options.store;
+    const waiting = store.deferredRetractions
+      ? await store.deferredRetractions(id)
+      : (this.#deferred.get(id) ?? []);
+    if (waiting.length === 0) {
+      return;
+    }
+    if (store.clearDeferredRetractions) {
+      await store.clearDeferredRetractions(id);
+    } else {
+      this.#deferred.delete(id);
+    }
+    if (waiting.some((entry) => entry.kind === kind && this.#mayRetract(entry.author, author))) {
+      await store.retract(id);
+    }
+  }
+
+  async #defer(id: string, entry: DeferredRetraction): Promise<void> {
+    const store = this.#options.store;
+    if (store.deferRetraction) {
+      await store.deferRetraction(id, entry);
+      return;
+    }
+    this.#deferred.set(id, [...(this.#deferred.get(id) ?? []), entry]);
+  }
+
+  // A stored target's kind, or undefined when this device cannot open it
+  // yet (a signer or key it does not know). It fails closed: nothing is
+  // deleted on a guess.
+  async #kindOf(target: StoredEnvelope): Promise<string | undefined> {
+    if (target.keyRecord === undefined) {
+      return undefined;
     }
     try {
       const opened = await openEnvelope({
@@ -422,17 +474,27 @@ export class EventIntake {
         keyRecord: target.keyRecord,
         project: this.#options.project,
         projectKeyFor: this.#projectKeyFor,
-        isAuthorDevice: async (author, device, epoch) =>
-          (await this.#authorize(author, device, epoch)) ||
-          (this.#ledger.spentIn(device) === epoch ? "invite" : false),
+        isAuthorDevice: (author, device, epoch) => this.#signerKind(author, device, epoch),
         isMemberAdded: isInviteMemberAdded,
         eventIdOf: (bytes) => sha256Hex(fromUtf8(bytes)),
         isRetracted: () => false,
       });
       const value = JSON.parse(fromUtf8(opened.eventBytes)) as { kind?: unknown };
-      return value.kind === kind;
+      return typeof value.kind === "string" ? value.kind : undefined;
     } catch {
-      return true;
+      return undefined;
     }
+  }
+
+  // Who may sign: membership's answer, or "invite" for another spend of an
+  // invite this device saw spent in the same epoch, so the graph can pick
+  // the lowest event ID. `isMemberAdded` still requires a MemberAdded that
+  // names this invite.
+  async #signerKind(author: string, device: string, epoch: number): Promise<SignerKind | false> {
+    const kind = await this.#authorize(author, device, epoch);
+    if (kind === false && this.#ledger.spentIn(device) === epoch) {
+      return "invite";
+    }
+    return kind;
   }
 }

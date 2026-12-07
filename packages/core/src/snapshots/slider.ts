@@ -2,8 +2,13 @@
 // between two snapshots. Both take only VerifiedSnapshot values, which come
 // from `verifyChain` or `writeSnapshot`.
 
-import { type OpenEnvelopeInput, openEnvelope, parseDecryptedJson } from "../crypto/index.js";
-import { claimsInviteSpend, isInviteMemberAdded } from "../crypto/membership-log.js";
+import {
+  claimsInviteSpend,
+  isInviteMemberAdded,
+  type OpenEnvelopeInput,
+  openEnvelope,
+  parseDecryptedJson,
+} from "../crypto/index.js";
 import { type Event, type EventKind, eventId, readEvent, type UnknownEvent } from "../events.js";
 import { Projector } from "../projector.js";
 import type { SnapshotStorage } from "../storage/storage.js";
@@ -117,10 +122,12 @@ export function sealedEventLoader(options: SealedEventLoaderOptions): EventLoade
         `the envelope of ${id} does not open: ${error instanceof Error ? error.message : "error"}`,
       );
     }
-    if (opened.via !== "invite" && claimsInviteSpend(parseEventBytes(opened.eventBytes))) {
+    // Parsed once here, for the check and the result.
+    const value = parseDecryptedJson(opened.eventBytes, "event");
+    if (opened.via !== "invite" && claimsInviteSpend(readEvent(value).event)) {
       throw new SnapshotIntegrityError(`event ${id} names an invite that did not sign it`);
     }
-    return parseDecryptedJson(opened.eventBytes, "event");
+    return value;
   };
 }
 

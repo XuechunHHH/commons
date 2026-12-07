@@ -4,7 +4,7 @@
 //
 // A work item file looks like this:
 //
-//   <!-- commons:work-item id=<id> status=open named=<event> -->
+//   <!-- commons:work-item id=<id> status=open named=<event> format=2 -->
 //   # Title
 //
 //   The goal.
@@ -29,12 +29,14 @@
 //     - replaces: an earlier choice
 //     <!-- commons:decision id=<id> supersedes=<id>,<id> -->
 //
-// Only `# ` and `## ` lines at the start of a line, code fence lines, and
-// `<!-- commons:` marker lines give the file its structure. A text line that
-// would look like one of them is written with a backslash in front, which
-// import removes. Inside a code fence that closes, lines are kept exactly as
-// they are, so code never shows a backslash. Text inside a list item
-// continues on lines indented by four spaces.
+// In format 2, `# ` and `## ` lines indented by at most three spaces, code
+// fence lines, and `<!-- commons:` marker lines give the file its
+// structure; a file without `format` was written by format 1, which read
+// only column-0 structure (see MARKDOWN_FORMAT). A text line that would look
+// like structure is written with a backslash after its indent, which import
+// removes. Inside a code fence that closes, lines are kept exactly as they
+// are, so code never shows a backslash. Text inside a list item continues on
+// lines indented by four spaces.
 //
 // The markers carry what the file last saw: `named` is the event that set
 // the title, `seen` the one that set a task's status, and `fact` a section's
@@ -106,6 +108,9 @@ export function headingText(line: string): string {
  */
 export const MARKDOWN_FORMAT = 2;
 
+/** The format of a file whose work-item marker has no `format`, or `format=1`. */
+export const FORMAT_1 = 1;
+
 /** How a format reads structure: what is a heading or a fence, and how text was escaped. */
 export interface StructureRules {
   isTitleLine(line: string): boolean;
@@ -132,12 +137,12 @@ export const FORMAT_1_RULES: StructureRules = {
 
 /** The rules of `MARKDOWN_FORMAT`, which export writes. */
 export const CURRENT_RULES: StructureRules = {
-  isTitleLine: (line) => isTitleLine(line),
-  isSectionLine: (line) => isSectionLine(line),
-  headingText: (line) => headingText(line),
-  unescapeLine: (line) => unescapeLine(line),
-  fenceOpener: (line) => fenceOpener(line),
-  closingRun: (line) => closingRun(line),
+  isTitleLine,
+  isSectionLine,
+  headingText,
+  unescapeLine,
+  fenceOpener,
+  closingRun,
 };
 
 /** Whether a line closes the fence `opener` opened, under `rules`. */

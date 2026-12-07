@@ -285,14 +285,21 @@ async function importSections(
     }
     // A section the work item already has, in an exported file, carries the
     // fact it last saw; one the work item does not have yet is new.
-    let check =
+    const check =
       fact === undefined
         ? "current"
         : seenCheck(section.fact, fact.id, section.fact !== null || context.exported);
-    // A file of today's format writes every section's marker, so a section
-    // without one was written by hand while Commons gained the same section.
+    // Today's format writes a marker for every section that had text when
+    // it was exported. So in such a file, a section without one either was
+    // empty then (and Commons gained it since) or lost its marker by hand:
+    // either way the file cannot say it saw Commons' text.
     if (check === "unknown" && parsed.format === MARKDOWN_FORMAT) {
-      check = "conflict";
+      warnings.push({
+        line: section.line,
+        message:
+          "this section has no marker, and Commons has text under this heading; edit it in Commons, or export again and edit that",
+      });
+      continue;
     }
     if (check !== "current") {
       warnings.push({ line: section.line, message: seenWarning(check, "the section") });
@@ -422,8 +429,12 @@ async function importDecisions(
     decisionsOf(view, workItem).map((decision) => [decision.id, decision]),
   );
   const replaceable = new Map([...ofWorkItem].filter(([, decision]) => decision.current));
-  // Decisions this import made, by choice, so a later `replaces:` line can name one.
-  const madeHere = new Map<string, string>();
+  // Decisions this import made, by choice, so a later `replaces:` line can
+  // name one. A list, so two new decisions with one choice are ambiguous.
+  const madeHere = new Map<string, string[]>();
+  // Decisions this import replaced: like ones replaced in Commons, no later
+  // decision of the file may replace them again.
+  const replacedHere = new Set<string>();
   // A decision this file names by an ID the project does not have follows
   // the decision it became; later decisions that name the old ID follow it.
   const renamed = new Map<string, string>();
@@ -496,21 +507,29 @@ async function importDecisions(
       warnings.push({ line: decision.line, message: CLOSED });
       continue;
     }
-    const { supersedes, replacedSince } = supersededBy(
+    const { supersedes, stale } = supersededBy(
       decision,
-      { replaceable, ofWorkItem, renamed, madeHere },
+      { replaceable, ofWorkItem, renamed, madeHere, replacedHere },
       decision.line,
       warnings,
     );
-    if (replacedSince) {
+    if (stale && supersedes.length === 0) {
       // Writing it without the link would leave two current decisions that
       // do not point at each other.
       warnings.push({
         line: decision.line,
         message:
-          "left out a decision that replaces one replaced in Commons since; edit the decision that replaced it",
+          "left out a decision that replaces one replaced since; edit the decision that replaced it",
       });
       continue;
+    }
+    if (stale) {
+      // It also replaces a current decision, so the history stays linked through that one.
+      warnings.push({
+        line: decision.line,
+        message:
+          "left out the link to a decision replaced since; the decision keeps its other links",
+      });
     }
     const made = await draft(decision.line, "DecisionMade", {
       choice: decision.choice,
@@ -523,7 +542,19 @@ async function importDecisions(
       if (decision.id !== null) {
         renamed.set(decision.id, made.id);
       }
-      madeHere.set(oneLine(decision.choice), made.id);
+      const choice = oneLine(decision.choice);
+      madeHere.set(choice, [...(madeHere.get(choice) ?? []), made.id]);
+      // What it replaced is no longer current, here as in Commons.
+      for (const old of supersedes) {
+        replaceable.delete(old);
+        replacedHere.add(old);
+        for (const [key, ids] of madeHere) {
+          madeHere.set(
+            key,
+            ids.filter((id) => id !== old),
+          );
+        }
+      }
     }
   }
 }
@@ -544,28 +575,35 @@ function only<T>(items: T[]): T | undefined {
 
 // The decisions a new decision replaces: the marker's IDs, or for a
 // hand-written decision, the decisions whose choice its `replaces:` lines
-// name. Only decisions this file made, or current decisions of this work
-// item (`replaceable`), so a file never replaces another work item's
-// decision, nor one that was already replaced.
+// name. Only current decisions: of this work item (`replaceable`), or made
+// by this file and not replaced in it since. So a file never replaces
+// another work item's decision, nor one that was already replaced. `stale`
+// says a target was replaced since, in Commons or earlier in this file.
 function supersededBy(
   decision: ParsedWorkItem["decisions"][number],
   known: {
     replaceable: ReadonlyMap<string, DecisionView>;
     ofWorkItem: ReadonlyMap<string, DecisionView>;
     renamed: ReadonlyMap<string, string>;
-    madeHere: ReadonlyMap<string, string>;
+    madeHere: ReadonlyMap<string, readonly string[]>;
+    replacedHere: ReadonlySet<string>;
   },
   line: number,
   warnings: MarkdownIssue[],
-): { supersedes: string[]; replacedSince: boolean } {
-  const { replaceable, ofWorkItem, renamed, madeHere } = known;
+): { supersedes: string[]; stale: boolean } {
+  const { replaceable, ofWorkItem, renamed, madeHere, replacedHere } = known;
   const found = new Set<string>();
-  let replacedSince = false;
+  let stale = false;
+  const isStale = (id: string) => replacedHere.has(id) || ofWorkItem.get(id)?.current === false;
   if (decision.supersedes.length > 0) {
     for (const id of decision.supersedes) {
-      const target = renamed.get(id) ?? (replaceable.has(id) ? id : undefined);
-      if (target === undefined && ofWorkItem.get(id)?.current === false) {
-        replacedSince = true;
+      const mapped = renamed.get(id) ?? id;
+      const target =
+        replaceable.has(mapped) || (renamed.has(id) && !replacedHere.has(mapped))
+          ? mapped
+          : undefined;
+      if (target === undefined && isStale(mapped)) {
+        stale = true;
       } else if (target === undefined) {
         warnings.push({
           line,
@@ -583,20 +621,27 @@ function supersededBy(
         ...[...replaceable.values()]
           .filter((other) => oneLine(other.choice) === choice)
           .map((other) => other.id),
-        ...(madeHere.has(choice) ? [madeHere.get(choice) as string] : []),
+        ...(madeHere.get(choice) ?? []),
       ];
       if (matches.length === 1) {
         found.add(matches[0] as string);
+      } else if (
+        matches.length === 0 &&
+        [...ofWorkItem.values()].some(
+          (other) => isStale(other.id) && oneLine(other.choice) === choice,
+        )
+      ) {
+        stale = true;
       } else {
         warnings.push({
           line,
           message:
             matches.length === 0
               ? "no current decision of this work item, or new one in this file, has the choice a replaces line names"
-              : "more than one current decision of this work item has the choice a replaces line names",
+              : "more than one current decision of this work item, or new one in this file, has the choice a replaces line names",
         });
       }
     }
   }
-  return { supersedes: [...found].sort(compareCodeUnits), replacedSince };
+  return { supersedes: [...found].sort(compareCodeUnits), stale };
 }

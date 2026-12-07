@@ -51,6 +51,11 @@ describe("cryptoPrimitives", () => {
     expect(() => crypto.open(sealed.subarray(0, 20), CONTEXT, key, "snapshotFields")).toThrow(
       "too short",
     );
+    // The purpose comes from the key's type, so a mismatch does not compile.
+    expect(() =>
+      // @ts-expect-error a snapshotFields subkey is not a snapshotIdList subkey
+      crypto.seal(utf8("x"), CONTEXT, key, "snapshotIdList"),
+    ).toThrow(CryptoFormatError);
     // A wiped subkey is forgotten, so it can never seal with all-zero bytes.
     wipeSubkey(key);
     expect(key.every((byte) => byte === 0)).toBe(true);

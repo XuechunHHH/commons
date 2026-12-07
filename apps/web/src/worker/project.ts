@@ -91,6 +91,8 @@ export type ProjectGraph = {
     }
   >;
   continuedIn: Map<string, string[]>;
+  /** Work item or task ID -> the event that set its current title. */
+  titleEvents: Map<string, string>;
   claims: ClaimRow[];
   handoffs: HandoffView[];
   contradictions: { fact: string; contradicts: string }[];
@@ -377,7 +379,9 @@ export async function readGraph(
   const learned = new Map(learnedRows.map((row) => [text(row.task), Number(row.n)]));
 
   const tasks = new Map<string, TaskCard>();
+  const titleEvents = new Map<string, string>();
   for (const task of await projector.tasks()) {
+    titleEvents.set(task.id, task.titleEvent);
     tasks.set(task.id, {
       id: task.id,
       title: task.title,
@@ -393,6 +397,7 @@ export async function readGraph(
   const continuedIn = new Map<string, string[]>();
   for (const workItem of await projector.workItems()) {
     workItems.set(workItem.id, workItem);
+    titleEvents.set(workItem.id, workItem.titleEvent);
     if (workItem.continuedIn.length > 0) {
       continuedIn.set(workItem.id, workItem.continuedIn);
     }
@@ -428,6 +433,7 @@ export async function readGraph(
     tasks,
     workItems,
     continuedIn,
+    titleEvents,
     claims,
     handoffs,
     contradictions,

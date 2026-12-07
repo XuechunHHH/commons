@@ -79,4 +79,10 @@ export {
   signHello,
   verifyHello,
 } from "./protocol.js";
-export { MemorySyncStore, type Refusal, type StoredEnvelope, type SyncStore } from "./store.js";
+export {
+  type DeferredRetraction,
+  MemorySyncStore,
+  type Refusal,
+  type StoredEnvelope,
+  type SyncStore,
+} from "./store.js";

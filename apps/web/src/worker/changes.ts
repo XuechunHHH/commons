@@ -113,7 +113,9 @@ export function changeLines(
           known.kind === "WorkItemRenamed"
             ? graph.workItems.get(known.body.workItem)
             : graph.tasks.get(known.body.task);
-        if (item !== undefined) {
+        // Only the rename that set the title shown: one the graph does not
+        // count (by someone who may not rename, or retracted) makes no line.
+        if (item !== undefined && graph.titleEvents.get(item.id) === id) {
           lines.push({
             kind: "renamed",
             at,

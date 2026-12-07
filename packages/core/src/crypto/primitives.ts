@@ -52,14 +52,15 @@ export interface CryptoPrimitives {
     message: Uint8Array,
     context: SealContext,
     key: ProjectSubkey<P>,
-    purpose: P,
+    // NoInfer: P comes from the key alone, so a mismatched purpose fails to compile.
+    purpose: NoInfer<P>,
   ): Uint8Array;
   /** Opens what `seal` returned. Throws `CryptoVerifyError` on any mismatch. */
   open<P extends ProjectSubkeyPurpose>(
     sealed: Uint8Array,
     context: SealContext,
     key: ProjectSubkey<P>,
-    purpose: P,
+    purpose: NoInfer<P>,
   ): Uint8Array;
   /**
    * Ed25519 over the BLAKE2b-256 digest of `encodeFields(tag, fields)`, so a

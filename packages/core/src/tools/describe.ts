@@ -49,6 +49,18 @@ export function describeEvent(
       return `Handed off: done ${event.body.done}`;
     case "Retracted":
       return `${nameOf(names, event.author)} retracted an item`;
+    case "WorkItemRenamed":
+      return `Renamed a work item to: ${event.body.title}`;
+    case "TaskRenamed":
+      return `Renamed a task to: ${event.body.title}`;
+    case "TemplateChosen":
+      return `Chose the template ${event.body.template} (version ${event.body.version})`;
+    case "DeviceAdded":
+      return `${nameOf(names, event.body.member)} added a device`;
+    case "DeviceRemoved":
+      return `Removed a device of ${nameOf(names, event.body.member)} from epoch ${event.body.fromEpoch}`;
+    case "KeyRotated":
+      return `Rotated the project key to epoch ${event.body.epoch}`;
     default:
       // A kind from a newer version of Commons, stored but not projected.
       return `Recorded a ${(event as { kind: string }).kind} event`;

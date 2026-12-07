@@ -668,7 +668,72 @@ describe("markdown import", () => {
       "no current decision of this work item, or new one in this file, has the choice a replaces line names",
       "left out a replaced decision that is not a current decision of this work item",
       // `pdfs` was replaced by `stripe` since: writing it unlinked would make two current decisions.
-      "left out a decision that replaces one replaced in Commons since; edit the decision that replaced it",
+      "left out a decision that replaces one replaced since; edit the decision that replaced it",
+    ]);
+  });
+
+  it("never leaves two current decisions: stale replaces lines, forks in one file, and ambiguous choices", async () => {
+    const { project, workItem, pdfs, stripe } = await billingProject();
+    const view = await project.view();
+    const file = exportWorkItem(view, workItem, FEATURE_WORK_TEMPLATE).text;
+    const withDecisions = (lines: string[]) =>
+      file.replace("## Decisions\n", ["## Decisions", "", ...lines, ""].join("\n"));
+    const run = async (lines: string[]) => {
+      const result = await importWorkItem(withDecisions(lines), view, project.writer, TEST_SOURCE);
+      return {
+        made: result.events.map((event) => event.body as { choice: string; supersedes?: string[] }),
+        warnings: result.warnings.map((warning) => warning.message),
+      };
+    };
+    const staleWarning =
+      "left out a decision that replaces one replaced since; edit the decision that replaced it";
+    // A `replaces:` line naming a decision replaced in Commons since: left out, as for `supersedes=`.
+    expect(
+      await run(["- Use Mollie", "  - reason: cheaper", "  - replaces: Render PDFs ourselves"]),
+    ).toEqual({
+      made: [],
+      warnings: [staleWarning],
+    });
+    // `supersedes=` naming both the replaced decision and its replacement: kept, linked to the current one.
+    const both = await run([
+      "- Use Adyen",
+      "  - reason: EU support",
+      `  <!-- commons:decision id=${"e".repeat(64)} supersedes=${pdfs},${stripe} -->`,
+    ]);
+    expect(both.made).toEqual([
+      expect.objectContaining({ choice: "Use Adyen", supersedes: [stripe] }),
+    ]);
+    expect(both.warnings).toEqual([
+      "left out the link to a decision replaced since; the decision keeps its other links",
+    ]);
+    // Two new decisions that both replace the same one: the second is left out.
+    const fork = await run([
+      "- B",
+      "  - reason: r",
+      "  - replaces: Use Stripe invoices",
+      "- C",
+      "  - reason: r",
+      "  - replaces: Use Stripe invoices",
+    ]);
+    expect(fork.made.map((body) => [body.choice, body.supersedes])).toEqual([["B", [stripe]]]);
+    expect(fork.warnings).toEqual([staleWarning]);
+    // Two new decisions with one choice: a later `replaces:` line naming it is ambiguous.
+    const ambiguous = await run([
+      "- D",
+      "  - reason: one",
+      "- D",
+      "  - reason: two",
+      "- E",
+      "  - reason: r",
+      "  - replaces: D",
+    ]);
+    expect(ambiguous.made.map((body) => [body.choice, body.supersedes])).toEqual([
+      ["D", undefined],
+      ["D", undefined],
+      ["E", undefined],
+    ]);
+    expect(ambiguous.warnings).toEqual([
+      "more than one current decision of this work item, or new one in this file, has the choice a replaces line names",
     ]);
   });
 
@@ -691,7 +756,7 @@ describe("markdown import", () => {
   });
 
   it("does not let a file exported before markers carried what they saw change an item", async () => {
-    const { project, workItem, parser } = await billingProject();
+    const { project, workItem } = await billingProject();
     const view = await project.view();
     const file = exportWorkItem(view, workItem, FEATURE_WORK_TEMPLATE).text;
     // As #11 exported it: IDs, but no `seen`, `named`, or section `fact`.
@@ -745,8 +810,8 @@ describe("markdown import", () => {
   it("refuses a format 1 file whose indented lines today's rules would read as structure", async () => {
     const project = await openTestProject();
     const workItem = await project.write("WorkItemOpened", { title: "W" });
-    const requirements = await section(project, workItem, "Requirements", "Open:\n  ```");
-    const design = await section(
+    await section(project, workItem, "Requirements", "Open:\n  ```");
+    await section(
       project,
       workItem,
       "Design",
@@ -766,7 +831,6 @@ describe("markdown import", () => {
       /can be read two ways/,
     );
     expect(parseWorkItem.bind(null, format1)).toThrow(MarkdownImportError);
-    expect([requirements, design]).toHaveLength(2);
   });
 
   it("checks a stale marker even when the item matched by title, as in a file from another project", async () => {
@@ -791,7 +855,7 @@ describe("markdown import", () => {
     ]);
   });
 
-  it("calls a hand-written section that Commons also gained a conflict, not an old export", async () => {
+  it("warns about a section without a marker under a heading Commons has, not as an old export", async () => {
     const project = await openTestProject();
     const workItem = await project.write("WorkItemOpened", { title: "W" });
     const file = exportWorkItem(await project.view(), workItem, FEATURE_WORK_TEMPLATE).text;
@@ -800,7 +864,7 @@ describe("markdown import", () => {
     const result = await importWorkItem(edited, await project.view(), project.writer, TEST_SOURCE);
     expect(result.events).toEqual([]);
     expect(result.warnings.map((warning) => warning.message)).toEqual([
-      "the section was changed in Commons since this file was written, so the file's change is left out",
+      "this section has no marker, and Commons has text under this heading; edit it in Commons, or export again and edit that",
     ]);
   });
 
@@ -843,6 +907,10 @@ describe("markdown import", () => {
         TEST_SOURCE,
       ),
     ).rejects.toThrow(/markdown format 3, newer than this Commons reads/);
+    // An explicit format=1 is read as format 1.
+    expect(
+      parseWorkItem(`<!-- commons:work-item id=${"a".repeat(64)} format=1 -->\n# T\n`).format,
+    ).toBe(1);
   });
 
   it("never writes a retracted section's text again", async () => {

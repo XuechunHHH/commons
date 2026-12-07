@@ -8,6 +8,12 @@
 
 import type { Envelope, KeyRecord } from "../crypto/envelope.js";
 
+/** A retraction waiting for its target: the kind it names, and who wrote it. */
+export interface DeferredRetraction {
+  readonly kind: string;
+  readonly author: string;
+}
+
 /** One envelope a device holds, and its key record unless the event was retracted. */
 export interface StoredEnvelope {
   readonly envelope: Envelope;
@@ -56,6 +62,18 @@ export interface SyncStore {
   isRetracted(eventId: string): Promise<boolean>;
 
   /**
+   * Retractions that wait for their target: it was not here yet, or could
+   * not be opened yet, so its kind and author were unknown. The intake
+   * decides them when the target is applied. Optional: a store without them
+   * keeps them in memory for one run; after a restart the graph still hides
+   * the target, but its key record is kept. A persistent store should
+   * implement all three.
+   */
+  deferRetraction?(target: string, entry: DeferredRetraction): Promise<void>;
+  deferredRetractions?(target: string): Promise<DeferredRetraction[]>;
+  clearDeferredRetractions?(target: string): Promise<void>;
+
+  /**
    * Envelopes this device refused, with their author, until `until` (ms
    * since the Unix epoch). The client counts them in its bucket hashes, so
    * buckets match the relay's, and asks for them again after `until` or
@@ -77,6 +95,7 @@ export class MemorySyncStore implements SyncStore {
   readonly #outbox = new Set<string>();
   readonly #held = new Set<string>();
   readonly #tombstones = new Set<string>();
+  readonly #deferredRetractions = new Map<string, DeferredRetraction[]>();
   readonly #pendingRetracts = new Set<string>();
   readonly #refusals = new Map<string, Refusal>();
   readonly #manifests: unknown[] = [];
@@ -151,6 +170,21 @@ export class MemorySyncStore implements SyncStore {
 
   async isRetracted(eventId: string): Promise<boolean> {
     return this.#tombstones.has(eventId);
+  }
+
+  async deferRetraction(target: string, entry: DeferredRetraction): Promise<void> {
+    this.#deferredRetractions.set(target, [
+      ...(this.#deferredRetractions.get(target) ?? []),
+      entry,
+    ]);
+  }
+
+  async deferredRetractions(target: string): Promise<DeferredRetraction[]> {
+    return [...(this.#deferredRetractions.get(target) ?? [])];
+  }
+
+  async clearDeferredRetractions(target: string): Promise<void> {
+    this.#deferredRetractions.delete(target);
   }
 
   async refusals(): Promise<Refusal[]> {

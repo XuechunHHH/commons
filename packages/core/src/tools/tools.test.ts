@@ -3,8 +3,10 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { MAX_CLAIM_MS } from "../events.js";
+import { makeEvent } from "../test-support.js";
 import {
   argumentName,
+  describeEvent,
   findSecret,
   parseTime,
   parseUntil,
@@ -52,5 +54,28 @@ describe("agent tool helpers", () => {
     expect(argumentName("body.sources.0.ref")).toBe("source.0.ref");
     expect(argumentName("")).toBe("(event)");
     expect(argumentName("hlc")).toBe("hlc");
+  });
+});
+
+describe("describeEvent", () => {
+  it("describes renames, template choices, and membership events in words", () => {
+    const names = new Map([["bob", "Bob"]]);
+    const say = (event: Parameters<typeof describeEvent>[0]) =>
+      describeEvent(event, names, new Map());
+    const id = "a".repeat(64);
+    expect(say(makeEvent("WorkItemRenamed", { workItem: id, title: "Billing v2" }))).toBe(
+      "Renamed a work item to: Billing v2",
+    );
+    expect(say(makeEvent("TaskRenamed", { task: id, title: "Retries" }))).toBe(
+      "Renamed a task to: Retries",
+    );
+    expect(say(makeEvent("TemplateChosen", { template: "research", version: 2 }))).toBe(
+      "Chose the template research (version 2)",
+    );
+    expect(
+      say(
+        makeEvent("DeviceRemoved", { member: "bob", device: `${"A".repeat(42)}E`, fromEpoch: 3 }),
+      ),
+    ).toBe("Removed a device of Bob from epoch 3");
   });
 });

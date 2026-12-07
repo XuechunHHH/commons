@@ -93,20 +93,26 @@ const ROTATION_REFUSALS: Record<KeyRotationRefusal, MembershipRefusal> = {
 };
 
 /**
- * The fixed reason for an error `verifyKeyRotation` threw. A bad rotation is
- * always refused, never thrown: an error of any other class is "malformed".
- * Exported for tests.
+ * The fixed reason for an error `verifyKeyRotation` threw. A bad rotation
+ * from a peer is refused: a check that failed (`KeyRotationError`), a
+ * malformed input (`CryptoFormatError`), or a manifest that does not verify
+ * (`CryptoVerifyError`). Any other error is a bug in this code, such as a
+ * `TypeError`, and is thrown, so it is seen rather than taken for a peer's
+ * bad rotation. Exported for tests.
  */
 export function rotationRefusal(error: unknown): MembershipRefusal {
   if (error instanceof KeyRotationError) {
     return ROTATION_REFUSALS[error.reason];
+  }
+  if (error instanceof CryptoFormatError) {
+    return "the rotation is malformed";
   }
   if (error instanceof CryptoVerifyError) {
     // The log checks each manifest when it is appended, so this means the
     // stored chain itself no longer verifies.
     return "the rotation's manifest does not verify";
   }
-  return "the rotation is malformed";
+  throw error;
 }
 
 export type MembershipOutcome =
@@ -123,13 +129,6 @@ export interface ReadonlyDeviceRegistry {
 const MEMBERSHIP_KINDS = new Set(["MemberAdded", "DeviceAdded", "DeviceRemoved", "KeyRotated"]);
 
 /**
- * Whether decrypted event bytes are a `MemberAdded` that adds its own
- * signing author, with the new device's keys, and a member ID that is the
- * hash of the device's signing key, and that names the invite key that
- * signed it as `invite`. Pass it to `openEnvelope` as
- * `isMemberAdded`: it is the only event an invite key may sign.
- */
-/**
  * Whether an event claims an invite spend: a `MemberAdded` that names an
  * invite key. Only that invite's own signature may make the claim, so every
  * reader that opens envelopes (sync's intake, the snapshot loader) refuses
@@ -145,6 +144,13 @@ export function claimsInviteSpend(event: { kind: string; body: unknown }): boole
   );
 }
 
+/**
+ * Whether decrypted event bytes are a `MemberAdded` that adds its own
+ * signing author, with the new device's keys, and a member ID that is the
+ * hash of the device's signing key, and that names the invite key that
+ * signed it as `invite`. Pass it to `openEnvelope` as
+ * `isMemberAdded`: it is the only event an invite key may sign.
+ */
 export async function isInviteMemberAdded(
   eventBytes: Uint8Array,
   signer: { readonly author: string; readonly device: string },
