@@ -24,7 +24,8 @@ import { exportEventLog, importEventLog } from "@commons/core/snapshots";
 import type { SnapshotStorage } from "@commons/core/storage";
 import { fetchInviteBundle, ManifestChain, type SocketFactory } from "@commons/core/sync";
 import type { Notice, ProjectSyncView } from "../../shared/protocol";
-import type { ProjectStore } from "../project";
+import { RELAY_BLOCKED_MESSAGE } from "../../shared/relay";
+import { type ProjectStore, WriteError } from "../project";
 import type { ProjectRecord } from "../registry";
 import { type InviteDetails, InviteError, ProjectSync, readInvitePayload } from "./projectSync";
 import { SnapshotSyncStore, type StateFile } from "./syncStore";
@@ -47,6 +48,8 @@ export type SyncHubDeps = {
   /** The sync store's place for a project's store name. */
   syncPlace(storeName: string): Promise<SyncPlace>;
   relayUrl(): string;
+  /** Whether this build's policy lets the worker reach `relayUrl()`. */
+  relayAllowed(): boolean;
   paused(): boolean;
   notify(notice: Notice): void;
   socket?: SocketFactory;
@@ -69,6 +72,8 @@ export class SyncHub {
   readonly #stores = new Map<string, SnapshotSyncStore>();
   // Projects whose sync couldn't open, with the reason.
   readonly #failed = new Map<string, string>();
+  // Projects whose sync didn't start because the saved relay isn't allowed.
+  readonly #blocked = new Set<string>();
   // Joining projects whose invite-signed MemberAdded is written, waiting to reach the relay.
   readonly #joinWritten = new Set<string>();
 
@@ -146,6 +151,9 @@ export class SyncHub {
     /** `member`: on this device and let in; `waiting`: here but not let in yet; `new`: not here. */
     standing: (project: string) => Promise<"member" | "waiting" | "new">,
   ): Promise<Joined> {
+    if (!this.#deps.relayAllowed()) {
+      throw new InviteError(RELAY_BLOCKED_MESSAGE);
+    }
     let parsed: { project: string; secret: Uint8Array };
     try {
       parsed = await parseInviteLink(link);
@@ -265,6 +273,20 @@ export class SyncHub {
    * MemberAdded with the invite key first.
    */
   async open(record: ProjectRecord, store: ProjectStore, storeName: string, myName: string) {
+    if (!this.#deps.relayAllowed()) {
+      // Fail closed: never switch to another relay on the person's behalf.
+      this.#blocked.add(record.id);
+      store.publisher = async () => {
+        throw new WriteError(RELAY_BLOCKED_MESSAGE);
+      };
+      this.#deps.notify({
+        kind: "sync",
+        project: record.id,
+        status: this.view(record.id) as ProjectSyncView,
+      });
+      return undefined;
+    }
+    this.#blocked.delete(record.id);
     const syncStore = await this.#store(storeName);
     const inviteKeys = await this.#inviteKeys(record.id);
     const sync = await ProjectSync.open({
@@ -396,6 +418,7 @@ export class SyncHub {
   /** Stops a project's sync, when its store closes. */
   close(project: string): void {
     this.#failed.delete(project);
+    this.#blocked.delete(project);
     this.#syncs.get(project)?.stop();
     this.#syncs.delete(project);
   }
@@ -415,6 +438,15 @@ export class SyncHub {
   }
 
   view(project: string): ProjectSyncView | null {
+    if (this.#blocked.has(project)) {
+      return {
+        state: "relay-blocked",
+        outbox: 0,
+        syncedAt: null,
+        relayUrl: this.#deps.relayUrl(),
+        lastError: null,
+      };
+    }
     const failure = this.#failed.get(project);
     if (failure !== undefined) {
       return {
@@ -433,6 +465,9 @@ export class SyncHub {
   }
 
   async invite(project: string, site: string, details: InviteDetails) {
+    if (this.#blocked.has(project)) {
+      throw new InviteError(RELAY_BLOCKED_MESSAGE);
+    }
     const sync = this.#syncs.get(project);
     if (sync === undefined) {
       throw new InviteError("Only synced projects can be shared. This one lives on this device.");

@@ -2,6 +2,7 @@
 
 import type { ReactNode } from "react";
 import type { Persistence, ProjectSyncView, SyncSettings } from "../shared/protocol";
+import { RELAY_BLOCKED_MESSAGE } from "../shared/relay";
 import { useHello } from "./api";
 import styles from "./layout.module.css";
 import { links } from "./router";
@@ -49,6 +50,8 @@ export function syncText(
       };
     case "connecting":
       return { on: false, text: "Connecting to the relay" };
+    case "relay-blocked":
+      return { on: false, text: RELAY_BLOCKED_MESSAGE };
     case "stopped":
       return {
         on: false,

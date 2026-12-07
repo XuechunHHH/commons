@@ -274,6 +274,7 @@ export class CommonsService {
       secrets: deps.secrets,
       syncPlace: deps.syncPlace,
       relayUrl: () => this.#relayUrl(),
+      relayAllowed: () => this.#relayAllowed(),
       paused: () => this.#registry.syncPaused === true,
       notify: deps.notify,
       ...(deps.socket === undefined ? {} : { socket: deps.socket }),
@@ -290,12 +291,14 @@ export class CommonsService {
   }
 
   #relayUrl(): string {
+    return this.#registry.relayUrl ?? this.#defaultRelayUrl();
+  }
+
+  // A relay an older build saved may be one this build's policy blocks.
+  // Sync then stops with a message; it never switches relays by itself.
+  #relayAllowed(): boolean {
     const saved = this.#registry.relayUrl;
-    // A relay an older build saved, which this build's policy blocks, would
-    // never connect, so the build's own relay stands in for it.
-    return saved !== null && saved !== undefined && isRelayUrl(saved, this.#defaultRelayUrl())
-      ? saved
-      : this.#defaultRelayUrl();
+    return saved === null || saved === undefined || isRelayUrl(saved, this.#defaultRelayUrl());
   }
 
   #defaultRelayUrl(): string {

@@ -278,12 +278,40 @@ describe("a new project", () => {
     expect((await service.handle("setRelayUrl", { url: "" })).relayUrl).toBe(UNREACHABLE_RELAY);
   });
 
-  it("uses the build's relay instead of a saved one its policy blocks", async () => {
+  it("stops sync, and never switches relays, when the saved relay is one the policy blocks", async () => {
     const first = await startTestService();
+    const { id: project } = await first.service.handle("createProject", {
+      name: "Self-hosted",
+      goal: "",
+      template: "",
+    });
+    first.service.stop();
     const saved = await first.registry.load();
     await first.registry.save({ ...(saved as RegistryData), relayUrl: "wss://relay.example" });
-    const { service } = await startTestService({ registry: first.registry });
-    expect((await service.handle("hello", {})).sync.relayUrl).toBe(UNREACHABLE_RELAY);
+    const { service } = await startTestService({
+      stores: first.stores,
+      registry: first.registry,
+      secrets: first.deps.secrets as InMemorySecretStore,
+      syncPlaces: first.syncPlaces,
+    });
+    // Settings still shows the saved relay, and nothing connects anywhere else.
+    expect((await service.handle("hello", {})).sync.relayUrl).toBe("wss://relay.example");
+    const header = await service.handle("header", { project });
+    expect(header.sync?.state).toBe("relay-blocked");
+    await expect(
+      service.handle("recordDecision", {
+        project,
+        choice: "Kept local",
+        reason: "The relay is blocked.",
+        supersedes: [],
+        basedOn: [],
+        workItem: null,
+      }),
+    ).rejects.toThrow("Choose a relay in Settings");
+    await expect(service.handle("invite", { project, site: "http://127.0.0.1" })).rejects.toThrow(
+      "Choose a relay in Settings",
+    );
+    service.stop();
   });
 });
 

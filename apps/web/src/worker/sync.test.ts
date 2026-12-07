@@ -444,7 +444,13 @@ describe("invite payloads", () => {
 });
 
 describe("admissions", () => {
-  const joined = (device: string, member: string, invite: string) => ({ device, member, invite });
+  const joined = (device: string, member: string, invite: string, at = 100) => ({
+    device,
+    member,
+    invite,
+    at,
+  });
+  const expiresAt = new Map(["inv-a", "inv-b", "inv-c", "inv-d"].map((key) => [key, 1_000]));
   it("let in only a winner that names its invite and that membership accepted", () => {
     const result = chooseAdmissions({
       winners: new Map([
@@ -459,12 +465,29 @@ describe("admissions", () => {
         ["e3", joined("dev-3", "m3", "inv-c")],
         ["e4", joined("dev-4", "m4", "inv-d")],
       ]),
+      expiresAt,
       listed: ["dev-4"],
       // The log gave dev-3 to another member.
       memberOf: (device) => ({ "dev-1": "m1", "dev-3": "m9", "dev-4": "m4" })[device],
     });
     expect(result.admitted).toEqual(["dev-1"]);
     expect([...result.spent].sort()).toEqual(["inv-a", "inv-d"]);
+  });
+
+  it("admit a spend on an expired invite only if it was written before the expiry", () => {
+    const choose = (at: number) =>
+      chooseAdmissions({
+        winners: new Map([["inv-a", "e1"]]),
+        joined: new Map([["e1", joined("dev-1", "m1", "inv-a", at)]]),
+        expiresAt,
+        listed: [],
+        memberOf: () => "m1",
+      });
+    // Written before the expiry: admitted, even if it arrives after.
+    expect(choose(999).admitted).toEqual(["dev-1"]);
+    // Written at or after the expiry: refused, and the invite isn't spent.
+    expect(choose(1_000)).toEqual({ admitted: [], spent: new Set() });
+    expect(choose(5_000).admitted).toEqual([]);
   });
 });
 

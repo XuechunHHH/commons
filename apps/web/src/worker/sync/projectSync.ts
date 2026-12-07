@@ -21,6 +21,7 @@ import {
   MAX_NAME_LENGTH,
   MAX_TEXT_LENGTH,
   MEMBER_ID_PATTERN,
+  parseHlc,
   type RelayManifest,
   type SigningKeyPair,
 } from "@commons/core";
@@ -502,6 +503,7 @@ export class ProjectSync {
     const { admitted, spent } = chooseAdmissions({
       winners,
       joined,
+      expiresAt: new Map(latest.invites.map((entry) => [entry.key, entry.expiresAt])),
       listed: latest.devices,
       memberOf: (device) => this.membership.log.registry.memberOf(device),
     });
@@ -532,32 +534,46 @@ export class ProjectSync {
     }
     const event = JSON.parse(json) as {
       kind?: unknown;
+      hlc?: unknown;
       body?: { member?: unknown; invite?: unknown; device?: { sign?: unknown } };
     };
     const sign = event.body?.device?.sign;
     const member = event.body?.member;
     const invite = event.body?.invite;
-    return event.kind === "MemberAdded" &&
-      typeof sign === "string" &&
-      typeof member === "string" &&
-      typeof invite === "string"
-      ? { device: sign, member, invite }
-      : null;
+    if (
+      event.kind !== "MemberAdded" ||
+      typeof sign !== "string" ||
+      typeof member !== "string" ||
+      typeof invite !== "string" ||
+      typeof event.hlc !== "string"
+    ) {
+      return null;
+    }
+    return { device: sign, member, invite, at: parseHlc(event.hlc).ms };
   }
 }
 
 /** What a joiner's MemberAdded says: its device, its member, and the invite that signed it. */
-export type JoinedMember = { device: string; member: string; invite: string };
+export type JoinedMember = {
+  device: string;
+  member: string;
+  invite: string;
+  /** The MemberAdded's clock time, in ms since the epoch. */
+  at: number;
+};
 
 /**
  * Which devices an admin lets in, and which invites that spends. For each
  * open invite's winning MemberAdded: it must name that invite, and this
- * device's membership log must have accepted its member for the device, as
- * on the daemon, so every admin lets in the same devices.
+ * device's membership log must have accepted its member for the device, and
+ * its clock must be before the invite's expiry. The daemon uses the same
+ * rules, so every admin lets in the same devices.
  */
 export function chooseAdmissions(input: {
   winners: ReadonlyMap<string, string>;
   joined: ReadonlyMap<string, JoinedMember | null>;
+  /** Each listed invite's expiry, in ms since the epoch. */
+  expiresAt: ReadonlyMap<string, number>;
   listed: readonly string[];
   memberOf: (device: string) => string | undefined;
 }): { admitted: string[]; spent: Set<string> } {
@@ -566,6 +582,11 @@ export function chooseAdmissions(input: {
   for (const [invite, eventId] of input.winners) {
     const joined = input.joined.get(eventId) ?? null;
     if (joined === null || joined.invite !== invite) {
+      continue;
+    }
+    // A spend counts only if it was written before the invite expired.
+    const expiresAt = input.expiresAt.get(invite);
+    if (expiresAt === undefined || !(joined.at < expiresAt)) {
       continue;
     }
     if (input.memberOf(joined.device) !== joined.member) {
