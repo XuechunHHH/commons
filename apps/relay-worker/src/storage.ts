@@ -27,12 +27,10 @@ type Row = Record<string, SqlStorageValue>;
 export class DurableProjectStorage implements ProjectStorage {
   readonly #storage: DurableObjectStorage;
   readonly #sql: SqlStorage;
-  readonly #idleExpiryMs: number;
 
-  constructor(storage: DurableObjectStorage, idleExpiryMs: number) {
+  constructor(storage: DurableObjectStorage) {
     this.#storage = storage;
     this.#sql = storage.sql;
-    this.#idleExpiryMs = idleExpiryMs;
   }
 
   #schemaReady = false;
@@ -186,7 +184,14 @@ export class DurableProjectStorage implements ProjectStorage {
   /** Records the activity time and moves the expiry alarm to 30 days after it. */
   async touch(now: number): Promise<void> {
     this.#setMeta(META_ACTIVE, String(now));
-    await this.#storage.setAlarm(now + this.#idleExpiryMs);
+  }
+
+  /** Moves the alarm to `at`, the project's next wake: an invite's expiry, or the idle expiry. */
+  async scheduleWake(at: number): Promise<void> {
+    const current = await this.#storage.getAlarm();
+    if (current !== at) {
+      await this.#storage.setAlarm(at);
+    }
   }
 
   async destroy(): Promise<void> {

@@ -1,6 +1,6 @@
 // The relay's limits, and the token bucket that enforces its rates.
 
-import { MAX_ENVELOPE_LENGTH } from "@commons/core/sync";
+import { BUCKETS_PER_AUTHOR, MAX_BUCKETS, MAX_ENVELOPE_LENGTH } from "@commons/core/sync";
 
 export interface RelayLimits {
   /** The largest envelope, as JSON text. */
@@ -18,6 +18,8 @@ export interface RelayLimits {
   readonly projectPerSecond: number;
   /** Refused messages a connection may send before the relay closes it. */
   readonly maxStrikes: number;
+  /** Distinct authors one project may store envelopes for, so a `need` never exceeds MAX_BUCKETS. */
+  readonly maxAuthorsPerProject: number;
   /** Joined connections per project. */
   readonly maxConnectionsPerProject: number;
   /** Connections per project that have not sent a valid hello yet. The oldest is closed first. */
@@ -48,6 +50,7 @@ export const DEFAULT_LIMITS: RelayLimits = {
   projectBurst: 2_000,
   projectPerSecond: 200,
   maxStrikes: 50,
+  maxAuthorsPerProject: MAX_BUCKETS / BUCKETS_PER_AUTHOR,
   maxConnectionsPerProject: 64,
   maxUnjoinedPerProject: 16,
   maxQueuedPerSession: 1_024,
@@ -93,5 +96,11 @@ export class TokenBucket {
     }
     this.#tokens -= cost;
     return true;
+  }
+
+  /** How long until `cost` tokens are there, in ms, as of the last `take`. */
+  waitFor(cost: number): number {
+    const missing = Math.max(0, Math.min(cost, this.burst) - this.#tokens);
+    return this.perSecond > 0 ? Math.ceil((missing / this.perSecond) * 1000) : 60_000;
   }
 }

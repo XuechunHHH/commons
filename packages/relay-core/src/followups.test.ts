@@ -118,12 +118,12 @@ describe("relay follow-ups", () => {
     ]);
   });
 
-  it("closes a connection that keeps hitting the project's rate limit", async () => {
+  it("answers a shared project rate limit with relay busy, and never closes the connection for it", async () => {
     const relay = await RelayProject.open(team.project, storage, {
       limits: { projectBurst: 1, projectPerSecond: 0.001, maxStrikes: 3 },
     });
     const ana = await joined(relay);
-    for (let i = 0; i < 5 && ana.closed === undefined; i += 1) {
+    for (let i = 0; i < 6; i += 1) {
       const sealed = await sealFor(
         team,
         team.devices[0],
@@ -135,7 +135,10 @@ describe("relay follow-ups", () => {
         keyRecords: [{ ...sealed.keyRecord }],
       });
     }
-    expect(ana.closed?.code).toBe(CLOSE_CODES.policy);
+    expect(ana.closed).toBeUndefined();
+    const busy = ana.of("reject").filter((r) => r.reason === "relay busy");
+    expect(busy).toHaveLength(5);
+    expect(busy.every((r) => (r.retryAfterMs ?? 0) > 0)).toBe(true);
   });
 
   it("charges want per envelope, beyond what the device's catch-up was granted", async () => {
@@ -190,6 +193,34 @@ describe("relay follow-ups", () => {
     now += relay.limits.touchEveryMs;
     await ana.send({ type: "want", eventIds: [] });
     expect(await storage.getBundle(invite.bundle.id)).toBeUndefined();
+  });
+
+  it("asks to wake when the next open invite expires, and otherwise at the idle expiry", async () => {
+    const now = Date.now();
+    const wakes: number[] = [];
+    const store = Object.assign(storage, {
+      scheduleWake: async (at: number) => {
+        wakes.push(at);
+      },
+    });
+    const relay = await RelayProject.open(team.project, store, { now: () => now });
+    const ana = await joined(relay);
+    expect(relay.nextWakeAt(now)).toBe(now + relay.limits.idleExpiryMs);
+    const invite = await createInvite({
+      site: "https://commons.example",
+      project: team.project,
+      epoch: 0,
+      projectKey: team.projectKey,
+      members: [],
+      now,
+      ttlMs: 60_000,
+    });
+    await ana.send({
+      type: "manifest",
+      signed: { ...(await next(team.genesis, [invite.manifestEntry])) },
+    });
+    expect(relay.nextWakeAt(now)).toBe(invite.manifestEntry.expiresAt);
+    expect(wakes.at(-1)).toBe(invite.manifestEntry.expiresAt);
   });
 
   it("has a message the app can show for every reject reason", () => {

@@ -54,6 +54,12 @@ export interface ProjectStorage {
 
   /** Records the time of the latest activity, for expiry. */
   touch(now: number): Promise<void>;
+  /**
+   * Asks to be woken at `at` (ms since the Unix epoch), for expiry and for
+   * deleting an invite's bundle when it expires. Optional: an adapter with a
+   * sweep of its own, such as the Node relay, need not implement it.
+   */
+  scheduleWake?(at: number): Promise<void>;
   /** Deletes everything stored for the project. */
   destroy(): Promise<void>;
 }
