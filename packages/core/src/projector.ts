@@ -824,6 +824,30 @@ export class Projector {
     return rows.map((row) => String(row.target)).sort(compareCodeUnits);
   }
 
+  /**
+   * The renames that count, by event ID: not retracted, by the item's author
+   * or the project's creator (the rule `placeTitle` applies), of an item
+   * that is visible. "current" marks the one that set the item's title.
+   * Any other rename is absent. Only `ids`, when given.
+   */
+  async renames(ids?: readonly string[]): Promise<Map<string, "current" | "counted">> {
+    const found = new Map<string, "current" | "counted">();
+    for (const label of [L.workItem, L.task]) {
+      const rows = await this.#store.run(
+        `MATCH (c:${L.titleClaim}) WHERE c.rename = true AND c.label = $label ` +
+          "AND c.retracted IS NULL AND ($ids IS NULL OR c.id IN $ids) " +
+          `MATCH (n:${label}) WHERE n.id = c.node AND ${visibleNode("n")} ` +
+          "AND (c.author = n.author OR c.author = $creator) " +
+          "RETURN c.id AS id, n.titleEvent = c.id AS current",
+        { label, ids: ids === undefined ? null : [...ids], creator: this.#creator },
+      );
+      for (const row of rows) {
+        found.set(String(row.id), row.current === true ? "current" : "counted");
+      }
+    }
+    return found;
+  }
+
   async #prepare(input: unknown): Promise<Prepared | { id: string | null; reason: string }> {
     let read: ReadEvent;
     try {

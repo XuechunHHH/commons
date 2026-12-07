@@ -435,6 +435,9 @@ async function importDecisions(
   // Decisions this import replaced: like ones replaced in Commons, no later
   // decision of the file may replace them again.
   const replacedHere = new Set<string>();
+  // Every decision this import made, by choice, replaced since or not, so a
+  // `replaces:` line naming one replaced since is stale, not unknown.
+  const madeAll = new Map<string, string[]>();
   // A decision this file names by an ID the project does not have follows
   // the decision it became; later decisions that name the old ID follow it.
   const renamed = new Map<string, string>();
@@ -450,6 +453,7 @@ async function importDecisions(
   // What a decision this file made replaced is no longer current, here as in Commons.
   const made = (id: string, choice: string, supersedes: readonly string[]) => {
     madeHere.set(choice, [...(madeHere.get(choice) ?? []), id]);
+    madeAll.set(choice, [...(madeAll.get(choice) ?? []), id]);
     for (const old of supersedes) {
       link(old, id);
       replaceable.delete(old);
@@ -536,7 +540,7 @@ async function importDecisions(
     }
     const { supersedes, stale } = supersededBy(
       decision,
-      { replaceable, ofWorkItem, renamed, madeHere, replacedHere },
+      { replaceable, ofWorkItem, renamed, madeHere, madeAll, replacedHere },
       decision.line,
       warnings,
     );
@@ -618,12 +622,13 @@ function supersededBy(
     ofWorkItem: ReadonlyMap<string, DecisionView>;
     renamed: ReadonlyMap<string, string>;
     madeHere: ReadonlyMap<string, readonly string[]>;
+    madeAll: ReadonlyMap<string, readonly string[]>;
     replacedHere: ReadonlySet<string>;
   },
   line: number,
   warnings: MarkdownIssue[],
 ): { supersedes: string[]; stale: string[] } {
-  const { replaceable, ofWorkItem, renamed, madeHere, replacedHere } = known;
+  const { replaceable, ofWorkItem, renamed, madeHere, madeAll, replacedHere } = known;
   const found = new Set<string>();
   const stale: string[] = [];
   const isStale = (id: string) => replacedHere.has(id) || ofWorkItem.get(id)?.current === false;
@@ -655,19 +660,17 @@ function supersededBy(
           .map((other) => other.id),
         ...(madeHere.get(choice) ?? []),
       ];
+      // Decisions with that choice replaced since, in Commons or in this file.
+      const replaced = [
+        ...[...ofWorkItem.values()]
+          .filter((other) => isStale(other.id) && oneLine(other.choice) === choice)
+          .map((other) => other.id),
+        ...(madeAll.get(choice) ?? []).filter((id) => replacedHere.has(id)),
+      ];
       if (matches.length === 1) {
         found.add(matches[0] as string);
-      } else if (
-        matches.length === 0 &&
-        [...ofWorkItem.values()].some(
-          (other) => isStale(other.id) && oneLine(other.choice) === choice,
-        )
-      ) {
-        stale.push(
-          ...[...ofWorkItem.values()]
-            .filter((other) => isStale(other.id) && oneLine(other.choice) === choice)
-            .map((other) => other.id),
-        );
+      } else if (matches.length === 0 && replaced.length > 0) {
+        stale.push(...replaced);
       } else {
         warnings.push({
           line,

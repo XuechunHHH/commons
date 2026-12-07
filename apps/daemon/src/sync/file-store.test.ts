@@ -136,4 +136,14 @@ describe("FileSyncStore", () => {
     const reopened = await FileSyncStore.open(dir);
     expect(await reopened.refusals()).toEqual([{ eventId: "b", author: "bo", until: 2_000 }]);
   });
+
+  it("counts each author's deferred retractions across a reopen", async () => {
+    const store = await FileSyncStore.open(dir);
+    await store.deferRetraction("t1", { kind: "FactAdded", author: "ana" });
+    await store.deferRetraction("t2", { kind: "TaskCreated", author: "ana" });
+    await store.deferRetraction("t2", { kind: "TaskCreated", author: "bo" });
+    const reopened = await FileSyncStore.open(dir);
+    expect(await reopened.deferredRetractionCount("ana")).toBe(2);
+    expect(await reopened.deferredRetractionCount("bo")).toBe(1);
+  });
 });

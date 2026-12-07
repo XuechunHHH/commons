@@ -12,6 +12,6 @@ export {
   TOOL_NAMES,
   type ToolName,
 } from "./arguments.js";
-export { describeEvent, nameOf } from "./describe.js";
+export { describeEvent, isRename, nameOf } from "./describe.js";
 export { findSecret } from "./secrets.js";
 export { parseTime, parseUntil, showDate, showTime, TimeArgumentError } from "./time.js";

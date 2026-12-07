@@ -717,6 +717,23 @@ describe("markdown import", () => {
     ]);
     expect(fork.made.map((body) => [body.choice, body.supersedes])).toEqual([["B", [stripe]]]);
     expect(fork.warnings).toEqual([staleWarning]);
+    // A replaces line naming a decision this file made and then replaced: left out too.
+    const chain = await run([
+      "- B",
+      "  - reason: r",
+      "  - replaces: Use Stripe invoices",
+      "- C",
+      "  - reason: r",
+      "  - replaces: B",
+      "- D",
+      "  - reason: r",
+      "  - replaces: B",
+    ]);
+    expect(chain.made.map((body) => [body.choice, body.supersedes?.length])).toEqual([
+      ["B", 1],
+      ["C", 1],
+    ]);
+    expect(chain.warnings).toEqual([staleWarning]);
     // Two new decisions with one choice: a later `replaces:` line naming it is ambiguous.
     const ambiguous = await run([
       "- D",
@@ -897,6 +914,11 @@ describe("markdown import", () => {
       /can be read two ways/,
     );
     expect(parseWorkItem.bind(null, format1)).toThrow(MarkdownImportError);
+    // The same file saying `format=1` cannot be an early format 2 export: read by format 1 only.
+    const explicit = format1.replace(/(<!-- commons:work-item [^>]*?) -->/, "$1 format=1 -->");
+    expect(explicit).not.toBe(format1);
+    const result = await importWorkItem(explicit, view, project.writer, TEST_SOURCE);
+    expect(result.events).toEqual([]);
   });
 
   it("checks a stale marker even when the item matched by title, as in a file from another project", async () => {

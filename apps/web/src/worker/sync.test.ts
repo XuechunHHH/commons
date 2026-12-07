@@ -109,7 +109,7 @@ describe("sync between two people's browsers", () => {
     await decide(ana.service, project, "Ship on Fridays");
 
     const { link } = await ana.service.handle("invite", { project, site: SITE });
-    expect(link.startsWith(`${SITE}/#join=${project}.`)).toBe(true);
+    expect(link.startsWith(`${SITE}/app/#join=${project}.`)).toBe(true);
 
     const bo = await device();
     const joined = await bo.service.handle("join", { link });

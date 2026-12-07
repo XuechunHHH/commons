@@ -105,7 +105,7 @@ describe("two daemons through a local relay", () => {
     await until(() => anaSync.client.status.state === "live", "ana live");
     expect(anaSync.isAdmin).toBe(true);
     const { link } = await anaSync.invite(SITE);
-    expect(link).toMatch(new RegExp(`^${SITE}/#join=${created.id}\\.`));
+    expect(link).toMatch(new RegExp(`^${SITE}/app/#join=${created.id}\\.`));
 
     // Bo's device joins with the link, and Ana's device lets it in.
     const boHome = await home();

@@ -57,7 +57,7 @@ describe("an invite from the daemon", () => {
       projectKey,
       now: NOW,
     });
-    expect(created.link.startsWith(DEFAULT_SITE_URL)).toBe(true);
+    expect(created.link.startsWith(`${DEFAULT_SITE_URL}/app/#join=`)).toBe(true);
     const contents = await open(created);
     expect(readInvitePayload(contents.members)).toEqual({
       details: { creator, name: "Billing rewrite", goal: null, template: FEATURE_WORK_TEMPLATE.id },

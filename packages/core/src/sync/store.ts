@@ -64,7 +64,8 @@ export interface SyncStore {
   /**
    * Retractions that wait for their target: it was not here yet, or could
    * not be opened yet, so its kind and author were unknown. The intake
-   * decides them when the target is applied. Optional, all three or none:
+   * decides them when the target is applied (or found already applied),
+   * and drops them when the target is refused. Optional, all four or none:
    * without them the intake does not wait, and tombstones a creator's
    * retraction at once, as before, so such a store may delete a target a
    * wrong-kind retraction names and does not converge on those.
@@ -72,6 +73,8 @@ export interface SyncStore {
   deferRetraction?(target: string, entry: DeferredRetraction): Promise<void>;
   deferredRetractions?(target: string): Promise<DeferredRetraction[]>;
   clearDeferredRetractions?(target: string): Promise<void>;
+  /** How many deferred retractions `author` has, over every target. */
+  deferredRetractionCount?(author: string): Promise<number>;
 
   /**
    * Envelopes this device refused, with their author, until `until` (ms
@@ -185,6 +188,14 @@ export class MemorySyncStore implements SyncStore {
 
   async clearDeferredRetractions(target: string): Promise<void> {
     this.#deferredRetractions.delete(target);
+  }
+
+  async deferredRetractionCount(author: string): Promise<number> {
+    let count = 0;
+    for (const entries of this.#deferredRetractions.values()) {
+      count += entries.filter((entry) => entry.author === author).length;
+    }
+    return count;
   }
 
   async refusals(): Promise<Refusal[]> {

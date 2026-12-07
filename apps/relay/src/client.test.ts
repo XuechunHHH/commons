@@ -511,6 +511,30 @@ describe("sync client follow-ups", () => {
     bo.client.stop();
   });
 
+  it("asks again for an envelope Commons failed on, instead of refusing it for a day", async () => {
+    const { team, device } = await setup();
+    const failed: (string | null)[] = [];
+    const ana = await device(team.devices[0], {
+      sinkFailures: 1,
+      onError: (_error, id) => failed.push(id),
+    });
+    const bo = await device(team.devices[1]);
+    await live(ana);
+    await live(bo);
+    const id = await eventId(await bo.write("taken in on the second try"));
+    await waitFor(() => failed.length === 1, 5_000, "failed once");
+    expect(failed).toEqual([id]);
+    expect(await ana.store.refusals()).toEqual([]);
+    expect(await ana.store.get(id)).toBeUndefined();
+    // The next exchange finds the bucket differs and asks for it again.
+    ana.client.pause();
+    await ana.client.resume();
+    await waitFor(async () => (await ana.projector.facts()).length === 1, 5_000, "applied");
+    expect(await ana.store.refusals()).toEqual([]);
+    ana.client.stop();
+    bo.client.stop();
+  });
+
   it("refuses to publish a private fact or an envelope sealed for another event", async () => {
     const { team, device } = await setup();
     const ana = await device(team.devices[0]);

@@ -117,10 +117,11 @@ export class FileSyncStore implements SyncStore {
       return false;
     }
     const kept = this.#tombstones.has(id) ? { envelope: item.envelope } : item;
-    this.#items.set(id, kept);
+    // On disk first, so a failed write leaves nothing stored here either.
     await this.#append(
       kept.keyRecord === undefined ? { e: kept.envelope } : { e: kept.envelope, k: kept.keyRecord },
     );
+    this.#items.set(id, kept);
     return true;
   }
 
@@ -187,6 +188,14 @@ export class FileSyncStore implements SyncStore {
 
   async deferredRetractions(target: string): Promise<DeferredRetraction[]> {
     return [...(this.#deferred.get(target) ?? [])];
+  }
+
+  async deferredRetractionCount(author: string): Promise<number> {
+    let count = 0;
+    for (const entries of this.#deferred.values()) {
+      count += entries.filter((entry) => entry.author === author).length;
+    }
+    return count;
   }
 
   async clearDeferredRetractions(target: string): Promise<void> {

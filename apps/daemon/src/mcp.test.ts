@@ -1,12 +1,13 @@
 // Every MCP tool and resource through the SDK's in-memory transport, against
 // a fresh in-memory store, including the error messages.
 
+import { eventId, formatHlc, parseEvent } from "@commons/core";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createMcpServer, RESOURCE_URIS, TOOL_NAMES } from "./mcp.js";
 import type { ProjectMemory } from "./memory.js";
-import { openTestProject, TEST_NOW } from "./test-support.js";
+import { openTestProject, TEST_IDENTITY, TEST_NOW, TEST_SETTINGS } from "./test-support.js";
 
 type ToolResult = { isError?: boolean; text: string; json: unknown };
 
@@ -341,6 +342,80 @@ describe("tools", () => {
       "FactAdded",
       "MemberAdded",
     ]);
+  });
+
+  it("timeline never shows or searches retracted text, or a rename that does not count", async () => {
+    const opened = await openTestProject({ now: () => clock++ });
+    memory = opened.memory;
+    client = await connect("claude");
+    const apply = async (author: string, kind: string, value: unknown, counter: number) => {
+      const event = parseEvent({
+        v: 1,
+        kind,
+        project: TEST_SETTINGS.id,
+        author,
+        hlc: formatHlc({ ms: TEST_NOW + 1000, counter, member: author }),
+        body: value,
+      });
+      await opened.projector.apply(event);
+      return eventId(event);
+    };
+    const ana = TEST_IDENTITY.memberId;
+    const work = await apply(ana, "WorkItemOpened", { title: "Billing" }, 0);
+    // Bo may not rename Ana's work item, so the title stays.
+    await apply("bo-device", "WorkItemRenamed", { workItem: work, title: "Hijacked" }, 1);
+    const fact = await apply(
+      ana,
+      "FactAdded",
+      { text: "Zebra token", sources: [SOURCE], scope: "project" },
+      2,
+    );
+    await apply(ana, "Retracted", { target: fact, targetKind: "FactAdded", reason: "oops" }, 3);
+    const rows = body(await call("timeline", { since: TEST_NOW })).rows as {
+      what: string;
+      retracted: boolean;
+    }[];
+    const text = rows.map((row) => row.what).join("\n");
+    expect(text).toContain("Renamed a work item");
+    expect(text).toContain("Recorded a fact");
+    expect(text).not.toMatch(/Hijacked|Zebra/);
+    expect(body(await call("timeline", { entity: "hijacked" })).rows).toEqual([]);
+    expect(body(await call("timeline", { entity: "zebra" })).rows).toEqual([]);
+    expect(body(await call("brief")).counts).not.toHaveProperty("WorkItemRenamed");
+  });
+
+  it("timeline keeps a replaced rename's title, and hides a retracted work item's renames", async () => {
+    const opened = await openTestProject({ now: () => clock++ });
+    memory = opened.memory;
+    client = await connect("claude");
+    const apply = async (kind: string, value: unknown, counter: number) => {
+      const event = parseEvent({
+        v: 1,
+        kind,
+        project: TEST_SETTINGS.id,
+        author: TEST_IDENTITY.memberId,
+        hlc: formatHlc({ ms: TEST_NOW + 1000, counter, member: TEST_IDENTITY.memberId }),
+        body: value,
+      });
+      await opened.projector.apply(event);
+      return eventId(event);
+    };
+    const work = await apply("WorkItemOpened", { title: "Billing" }, 0);
+    await apply("WorkItemRenamed", { workItem: work, title: "Payments" }, 1);
+    await apply("WorkItemRenamed", { workItem: work, title: "Invoicing" }, 2);
+    const whats = async (args: Record<string, unknown>) =>
+      (body(await call("timeline", args)).rows as { what: string }[]).map((row) => row.what);
+    expect(await whats({ entity: "payments" })).toEqual(["Renamed a work item to: Payments"]);
+    // The brief shows only the rename that set the current title.
+    const brief = body(await call("brief")).changes.rows as { what: string }[];
+    expect(brief.map((row) => row.what).filter((what) => what.startsWith("Renamed"))).toEqual([
+      "Renamed a work item to: Invoicing",
+    ]);
+    const gone = await apply("WorkItemOpened", { title: "Secret plan" }, 3);
+    await apply("WorkItemRenamed", { workItem: gone, title: "Secretname" }, 4);
+    await apply("Retracted", { target: gone, targetKind: "WorkItemOpened", reason: "oops" }, 5);
+    expect(await whats({ entity: "secretname" })).toEqual([]);
+    expect((await whats({ since: TEST_NOW })).join("\n")).not.toContain("Secretname");
   });
 
   it("timeline lists events about an entity, or since a time", async () => {

@@ -362,7 +362,7 @@ describe("invites", () => {
     const { p, invite } = await setUp();
     const url = new URL(invite.link);
     expect(url.origin).toBe(SITE);
-    expect(url.pathname).toBe("/");
+    expect(url.pathname).toBe("/app/");
     expect(url.search).toBe("");
     expect(url.hash.startsWith(`#join=${p.project}.`)).toBe(true);
     const { secret } = await parseInviteLink(invite.link);
@@ -564,7 +564,7 @@ describe("invites", () => {
     );
     expect(new URL((await make("http://[::1]:8080")).link).origin).toBe("http://[::1]:8080");
     const withPath = await make("https://commons.example/some/path?x=1");
-    expect(withPath.link.startsWith("https://commons.example/#join=")).toBe(true);
+    expect(withPath.link.startsWith("https://commons.example/app/#join=")).toBe(true);
   });
 });
 

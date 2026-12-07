@@ -111,7 +111,8 @@ export function parseWorkItem(markdown: string): ParsedWorkItem {
   }
   // A marker without `format` was written either by format 1, or by the
   // first exports with today's indentation rules (#24), which wrote no
-  // `format` either. Read it both ways: if they agree, the file means one
+  // `format` either. Read it both ways (an explicit `format=1` reads the
+  // same both ways): if they agree, the file means one
   // thing; if not, importing it could change its structure, so refuse.
   let today: ParsedWorkItem | undefined;
   try {
@@ -193,7 +194,8 @@ function parseWith(markdown: string, forced: StructureRules | undefined): Parsed
     const legacy = format === undefined || format === String(FORMAT_1);
     fileFormat = legacy ? FORMAT_1 : MARKDOWN_FORMAT;
     if (legacy) {
-      rules = forced ?? FORMAT_1_RULES;
+      // Only a marker without `format` may be a #24 export, so only it is read both ways.
+      rules = format === undefined ? (forced ?? FORMAT_1_RULES) : FORMAT_1_RULES;
     } else if (format !== String(MARKDOWN_FORMAT)) {
       throw new MarkdownImportError([
         {

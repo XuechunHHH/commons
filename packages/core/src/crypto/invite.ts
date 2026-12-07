@@ -42,6 +42,8 @@ export const INVITE_SECRET_BYTES = 32;
 export const INVITE_BUNDLE_VERSION = 1;
 /** The URL fragment key, as in `#join=<projectId>.<inviteSecret>`. */
 export const JOIN_FRAGMENT_KEY = "join";
+/** The web app's path on the site. Invite links point here, so they skip the landing page. */
+export const INVITE_PATH = "/app/";
 
 /** `crypto_kdf` context: exactly 8 characters. */
 const INVITE_KDF_CONTEXT = "cmInvite";
@@ -72,7 +74,10 @@ export interface InviteContents {
 }
 
 export interface CreateInviteInput {
-  /** The web app's origin, such as `https://commons.example`. Only the origin is used. */
+  /**
+   * The site's origin, such as `https://commons.example`. Only the origin is
+   * used; the link adds `INVITE_PATH`.
+   */
   readonly site: string;
   readonly project: string;
   readonly epoch: number;
@@ -160,7 +165,7 @@ export async function createInviteWith(
     );
     const secretText = await toBase64Url(randomness.secret);
     return {
-      link: `${origin}/#${JOIN_FRAGMENT_KEY}=${input.project}.${secretText}`,
+      link: `${origin}${INVITE_PATH}#${JOIN_FRAGMENT_KEY}=${input.project}.${secretText}`,
       bundle: {
         v: INVITE_BUNDLE_VERSION,
         id,

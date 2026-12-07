@@ -148,7 +148,7 @@ export async function joinProject(options: {
     link = await parseInviteLink(options.link);
   } catch {
     throw new SyncError(
-      "That is not a Commons invite link. It looks like https://<site>/#join=<project>.<secret>.",
+      "That is not a Commons invite link. It looks like https://<site>/app/#join=<project>.<secret>.",
     );
   }
   const identities = new KeyFileIdentityStore(home);
