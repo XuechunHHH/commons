@@ -35,7 +35,7 @@ Commons gives a project one shared memory that every agent and every teammate re
 
   Without the model, "ask the project" matches keywords instead and says so.
 
-  In the browser, Export downloads the project's events as a plain JSON file (`.commons.json`) that this web app imports as a new project. It is not encrypted or signed: the encrypted `.commons` event log needs the project key on the other device, which arrives with invites and sync.
+  In the browser, a new project syncs through the hosted relay, and Settings > Members and invites makes a one-time invite link that opens https://commons-memory.pages.dev. Export downloads a `.commons` file sealed with the project's key, which any member's device can import to merge. The sample and projects made before sync stay in the browser, and export a plain `.commons.json` that imports as a new project.
 
 ### Terminal agents
 

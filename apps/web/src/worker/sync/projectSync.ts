@@ -1,0 +1,476 @@
+// Sync for one project (LLD-04 on LLD-05's keys): the relay connection, the
+// intake that checks and applies what arrives, membership rebuilt from the
+// event log, and the two jobs only the web app does:
+//
+// - An admin admits joiners. A joiner's MemberAdded arrives signed by its
+//   one-time invite key; the admin's device then signs the next manifest,
+//   which lists the new device and drops the spent invite. Only then can the
+//   joiner's own device key connect.
+// - A joiner connects first with the invite key, publishes its MemberAdded,
+//   and once the relay accepts it, switches to its own device key, which the
+//   relay lets in as soon as an admin has admitted it.
+
+import {
+  createInvite,
+  createNextManifest,
+  type DeviceKeys,
+  deviceIdOf,
+  type Event,
+  type GraphStore,
+  type JsonValue,
+  type RelayManifest,
+  type SigningKeyPair,
+} from "@commons/core";
+import {
+  EventIntake,
+  type EventSink,
+  type SocketFactory,
+  SyncClient,
+  SyncMembership,
+  sealForSync,
+} from "@commons/core/sync";
+import { BUILT_IN_TEMPLATES } from "@commons/core/work";
+import type { ProjectSyncView } from "../../shared/protocol";
+import { WriteError } from "../project";
+import type { SnapshotSyncStore } from "./syncStore";
+
+/** What an invite carries besides the project key: enough to open the project on a new device. */
+export type InviteDetails = {
+  /** The project's creator, whose retractions always count. */
+  creator: string;
+  name: string;
+  goal: string | null;
+  /** The id of the project's built-in template, if it has one. */
+  template: string | null;
+};
+
+/**
+ * The invite payload as both apps write it (the daemon's `InviteProject`),
+ * so a link made by `commons invite` opens in the browser and the other way
+ * round. `goal` is a string, "" for none; `template` is the whole template.
+ */
+type InvitePayload = {
+  name: string;
+  goal: string;
+  creator: string;
+  template: unknown;
+  /** The verified manifest chain, first to last, so the joiner can check the relay. */
+  manifests: unknown[];
+};
+
+/** Reads an invite payload from either app, or null when it isn't one. */
+export function readInvitePayload(
+  value: unknown,
+): { details: InviteDetails; manifests: unknown[] } | null {
+  const record = value as Partial<InvitePayload> | null;
+  if (
+    typeof record !== "object" ||
+    record === null ||
+    typeof record.name !== "string" ||
+    !(typeof record.goal === "string" || record.goal === null) ||
+    typeof record.creator !== "string" ||
+    !Array.isArray(record.manifests)
+  ) {
+    return null;
+  }
+  const template = record.template as { id?: unknown } | string | null | undefined;
+  const templateId =
+    typeof template === "string" ? template : typeof template?.id === "string" ? template.id : null;
+  return {
+    details: {
+      creator: record.creator,
+      name: record.name,
+      goal: record.goal === "" ? null : (record.goal ?? null),
+      template: templateId,
+    },
+    manifests: record.manifests,
+  };
+}
+
+function invitePayload(details: InviteDetails, manifests: unknown[]): InvitePayload {
+  return {
+    name: details.name,
+    goal: details.goal ?? "",
+    creator: details.creator,
+    // The daemon reads a whole template, so the service always names one.
+    template: BUILT_IN_TEMPLATES.find((item) => item.id === details.template) ?? null,
+    manifests,
+  };
+}
+
+/** What `ProjectSync.open` needs. */
+export type ProjectSyncOptions = {
+  project: string;
+  creator: string;
+  /** This device's keys, and its member id. */
+  device: DeviceKeys;
+  member: string;
+  store: SnapshotSyncStore;
+  /** The Projector, which the intake applies verified events to. */
+  sink: EventSink;
+  /** The project's graph store, to read an applied event back. */
+  graph: GraphStore;
+  /** Project keys this device holds, by epoch. */
+  projectKeys: ReadonlyMap<number, Uint8Array>;
+  relayUrl: string;
+  socket?: SocketFactory;
+  /** While joining: the invite's one-time signing key, which signs this device's MemberAdded. */
+  inviteKeys?: SigningKeyPair;
+  /** Called after events from the relay were applied. */
+  onReceive: () => void;
+  /** Called when the connection's state or the outbox changes. */
+  onStatus: () => void;
+  now?: () => number;
+  reconnectMaxMs?: number;
+};
+
+const SOCKET_RECONNECT_MAX_MS = 30_000;
+
+/** One project's sync. */
+export class ProjectSync {
+  readonly #options: ProjectSyncOptions;
+  readonly membership: SyncMembership;
+  readonly #intake: EventIntake;
+  readonly #deviceId: string;
+  #client: SyncClient;
+  #joining: boolean;
+  #paused = false;
+  #lastError: string | null = null;
+  #statusTimer: ReturnType<typeof setInterval> | undefined;
+  #manifestWork: Promise<void> = Promise.resolve();
+
+  private constructor(
+    options: ProjectSyncOptions,
+    membership: SyncMembership,
+    intake: EventIntake,
+    deviceId: string,
+  ) {
+    this.#options = options;
+    this.membership = membership;
+    this.#intake = intake;
+    this.#deviceId = deviceId;
+    this.#joining = options.inviteKeys !== undefined;
+    this.#client = this.#newClient(options.inviteKeys ?? options.device.sign);
+  }
+
+  /** Opens sync for a project whose manifest chain is already in `store`. */
+  static async open(options: ProjectSyncOptions): Promise<ProjectSync> {
+    const membership = await SyncMembership.open({
+      project: options.project,
+      chain: await options.store.manifests(),
+      deviceKeys: options.device,
+      projectKeys: options.projectKeys,
+    });
+    const intake = new EventIntake({
+      project: options.project,
+      creator: options.creator,
+      sink: options.sink,
+      store: options.store,
+      membership,
+      ...(options.now === undefined ? {} : { now: options.now }),
+    });
+    const deviceId = await deviceIdOf(options.device.sign.publicKey);
+    return new ProjectSync(options, membership, intake, deviceId);
+  }
+
+  #newClient(signer: SigningKeyPair): SyncClient {
+    const options = this.#options;
+    return new SyncClient({
+      relayUrl: options.relayUrl,
+      project: options.project,
+      signer,
+      store: options.store,
+      intake: this.#intake,
+      chain: this.membership.chain,
+      ...(options.socket === undefined ? {} : { socket: options.socket }),
+      ...(options.now === undefined ? {} : { now: options.now }),
+      reconnectMaxMs: options.reconnectMaxMs ?? SOCKET_RECONNECT_MAX_MS,
+      onReceive: (outcomes) => {
+        if (outcomes.some((outcome) => outcome.status === "applied")) {
+          options.onReceive();
+          void this.#admitAll();
+        }
+        options.onStatus();
+      },
+      onManifest: () => {
+        options.onStatus();
+      },
+      onReject: (_eventId, reason) => {
+        this.#lastError = reason;
+        options.onStatus();
+      },
+      onError: (message) => {
+        this.#lastError = message;
+      },
+    });
+  }
+
+  /** Whether this device is an admin of the latest manifest, so it can invite and admit. */
+  get isAdmin(): boolean {
+    return this.membership.chain.latest.admins.includes(this.#deviceId);
+  }
+
+  /** Whether this device is waiting for an admin to let it in. */
+  get waiting(): boolean {
+    return !this.#joining && !this.membership.chain.latest.devices.includes(this.#deviceId);
+  }
+
+  /** The connection as the screens show it. */
+  view(): ProjectSyncView {
+    const status = this.#client.status;
+    const state = this.#paused
+      ? "paused"
+      : this.#joining
+        ? "joining"
+        : this.waiting
+          ? "waiting"
+          : status.state === "live"
+            ? "live"
+            : status.state === "connecting" || status.state === "joining"
+              ? "connecting"
+              : "offline";
+    return {
+      state,
+      outbox: status.outbox,
+      lastAckMs: status.lastAckMs ?? null,
+      relayUrl: this.#options.relayUrl,
+      lastError: this.#lastError,
+    };
+  }
+
+  async start(): Promise<void> {
+    if (!this.#paused) {
+      await this.#client.start();
+    }
+    // A joiner may have arrived while this device was closed.
+    void this.#admitAll();
+    // The client reports acknowledgements through its status only, so the
+    // status bar polls it while the project is open.
+    this.#statusTimer ??= setInterval(() => this.#options.onStatus(), STATUS_POLL_MS);
+  }
+
+  pause(): void {
+    this.#paused = true;
+    this.#client.pause();
+    this.#options.onStatus();
+  }
+
+  async resume(): Promise<void> {
+    this.#paused = false;
+    await this.#client.resume();
+    // A project opened while paused never started the status poll.
+    this.#statusTimer ??= setInterval(() => this.#options.onStatus(), STATUS_POLL_MS);
+    void this.#admitAll();
+    this.#options.onStatus();
+  }
+
+  stop(): void {
+    clearInterval(this.#statusTimer);
+    this.#statusTimer = undefined;
+    this.#client.stop();
+  }
+
+  /** The current epoch and its key. */
+  #epochKey(): { epoch: number; key: Uint8Array } {
+    const epoch = this.membership.chain.latest.epoch;
+    const key = this.#options.projectKeys.get(epoch);
+    if (key === undefined) {
+      throw new Error("this device has no key for the project's current epoch");
+    }
+    return { epoch, key };
+  }
+
+  /** Seals a local event with this device's key and sends it, or keeps it in the outbox. */
+  async publish(event: Event): Promise<void> {
+    if (this.#joining && !(event.kind === "MemberAdded" && event.body.invite !== undefined)) {
+      // An invite key may sign only this device's own MemberAdded, so other
+      // writes wait until the device has its own key on the relay.
+      throw new WriteError(
+        "This device is still joining the project. Try again once it shows as synced.",
+      );
+    }
+    const { epoch, key } = this.#epochKey();
+    const signer = this.#joining
+      ? (this.#options.inviteKeys as SigningKeyPair)
+      : this.#options.device.sign;
+    const sealed = await sealForSync(event, {
+      project: this.#options.project,
+      epoch,
+      projectKey: key,
+      signer,
+    });
+    await this.#client.publish(event, sealed);
+    this.#options.onStatus();
+  }
+
+  /**
+   * Finishes joining: once the relay has accepted the invite-signed
+   * MemberAdded, connects with this device's own key. The relay lets it in
+   * as soon as an admin's next manifest lists it.
+   */
+  async finishJoin(): Promise<void> {
+    if (!this.#joining) {
+      return;
+    }
+    this.#client.stop();
+    this.#joining = false;
+    this.#client = this.#newClient(this.#options.device.sign);
+    await this.start();
+  }
+
+  // Waits until the connection is live, or throws after INVITE_WAIT_MS.
+  async #waitLive(): Promise<void> {
+    const deadline = Date.now() + INVITE_WAIT_MS;
+    while (this.#client.status.state !== "live") {
+      if (this.#paused) {
+        throw new Error("sync is paused, so the invite can't reach the relay");
+      }
+      if (Date.now() > deadline) {
+        throw new Error("the relay can't be reached right now");
+      }
+      await new Promise((resolve) => setTimeout(resolve, LIVE_POLL_MS));
+    }
+  }
+
+  /** Whether everything this device wrote has reached the relay. */
+  get flushed(): boolean {
+    return this.#client.status.outbox === 0;
+  }
+
+  /**
+   * Creates an invite: a one-time key in the next manifest, and its bundle
+   * on the relay. Returns the link to share. Only an admin can.
+   */
+  async invite(site: string, details: InviteDetails): Promise<string> {
+    if (!this.isAdmin) {
+      throw new Error("only an admin of the project can invite");
+    }
+    // The manifest and the bundle go to the relay at once, so the connection must be up.
+    await this.#waitLive();
+    return this.#serial(() => this.#makeInvite(site, details));
+  }
+
+  async #makeInvite(site: string, details: InviteDetails): Promise<string> {
+    const { epoch, key } = this.#epochKey();
+    const latest = this.membership.chain.latest;
+    // The joiner gets the chain up to now. The manifest that lists this
+    // invite isn't signed yet (it needs the invite's key), so the relay sends
+    // it, and any later ones, when the joiner connects.
+    const members = invitePayload(details, await this.#options.store.manifests());
+    const created = await createInvite({
+      site,
+      project: this.#options.project,
+      epoch,
+      projectKey: key,
+      members: members as unknown as JsonValue,
+      now: (this.#options.now ?? Date.now)(),
+    });
+    const next = await createNextManifest(
+      latest,
+      {
+        admins: latest.admins,
+        devices: latest.devices,
+        invites: [...latest.invites, created.manifestEntry],
+      },
+      this.#options.device.sign,
+    );
+    await this.#client.publishManifest(next);
+    if (!(await this.#client.putInvite(created.bundle))) {
+      throw new Error("the relay didn't take the invite");
+    }
+    return created.link;
+  }
+
+  // Runs manifest changes one at a time, so each is built on the one before.
+  #serial<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.#manifestWork.then(work);
+    this.#manifestWork = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
+  // Admits every pending joiner, reporting a failure in the status instead of throwing.
+  #admitAll(): Promise<void> {
+    return this.#serial(() => this.#admit()).catch((error: unknown) => {
+      this.#lastError = error instanceof Error ? error.message : String(error);
+      this.#options.onStatus();
+    });
+  }
+
+  /**
+   * As an admin: lists the devices of new members who joined by invite, and
+   * drops their spent invites, in one new manifest. It reads what is stored,
+   * not only what just arrived, so a joiner whose MemberAdded came while this
+   * device was closed, or whose admission failed, is let in on the next try.
+   */
+  async #admit(): Promise<void> {
+    if (!this.isAdmin) {
+      return;
+    }
+    const latest = this.membership.chain.latest;
+    const openInvites = new Set(latest.invites.map((entry) => entry.key));
+    if (openInvites.size === 0) {
+      return;
+    }
+    // ponytail: scans every stored envelope; index invite-signed ones if projects grow large.
+    // Core counts only the lowest event ID among one invite's spends.
+    const winners = new Map<string, string>();
+    for (const stored of await this.#options.store.list()) {
+      const { device, eventId } = stored.envelope;
+      const best = winners.get(device);
+      if (openInvites.has(device) && (best === undefined || eventId < best)) {
+        winners.set(device, eventId);
+      }
+    }
+    const admitted: string[] = [];
+    const spent = new Set<string>();
+    for (const [invite, eventId] of winners) {
+      const device = await this.#joinedDevice(eventId);
+      if (device !== null) {
+        spent.add(invite);
+        if (!latest.devices.includes(device)) {
+          admitted.push(device);
+        }
+      }
+    }
+    if (spent.size === 0) {
+      return;
+    }
+    const next: RelayManifest = await createNextManifest(
+      latest,
+      {
+        admins: latest.admins,
+        devices: [...latest.devices, ...admitted],
+        invites: latest.invites.filter((entry) => !spent.has(entry.key)),
+      },
+      this.#options.device.sign,
+    );
+    await this.#client.publishManifest(next);
+    this.#options.onStatus();
+  }
+
+  // The device a MemberAdded names, read back from the event the intake applied.
+  async #joinedDevice(eventId: string): Promise<string | null> {
+    const rows = await this.#options.graph.run("MATCH (e:Event {id: $id}) RETURN e.json AS json", {
+      id: eventId,
+    });
+    const json = rows[0]?.json;
+    if (typeof json !== "string") {
+      return null;
+    }
+    const event = JSON.parse(json) as { kind?: unknown; body?: { device?: { sign?: unknown } } };
+    const sign = event.body?.device?.sign;
+    return event.kind === "MemberAdded" && typeof sign === "string" ? sign : null;
+  }
+}
+
+/** How long making an invite waits for the relay connection. */
+export const INVITE_WAIT_MS = 10_000;
+
+/** How often that wait checks the connection. */
+const LIVE_POLL_MS = 50;
+
+/** How often an open project's sync status is read again for the status bar. */
+export const STATUS_POLL_MS = 1_000;

@@ -13,6 +13,7 @@
     "playwright.config.ts",
     "e2e",
     "vite-licenses.ts",
+    "src/shared/relay.ts",
     "src/shared/assistant.ts",
     "src/worker/assistant/test-support.ts"
   ],

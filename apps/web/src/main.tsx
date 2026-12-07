@@ -1,6 +1,10 @@
-// The page entry: asks the browser to keep this site's storage, connects to
-// the worker that owns the stores, and renders the app.
+// The page entry: takes an invite link's secret out of the address bar, asks
+// the browser to keep this site's storage, connects to the worker that owns
+// the stores, and renders the app.
 
+// First: imports run in order, so this one clears an invite link's secret
+// from the address bar before any other module runs.
+import "./app/scrubJoinLink";
 import "@fontsource-variable/newsreader/opsz.css";
 import "./app/styles/global.css";
 import { StrictMode } from "react";

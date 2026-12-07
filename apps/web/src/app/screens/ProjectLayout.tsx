@@ -2,7 +2,9 @@
 // and the status bar with the time of its last change.
 
 import type { ReactNode } from "react";
-import { useApi, useNow } from "../api";
+import { useState } from "react";
+import type { ProjectSyncView } from "../../shared/protocol";
+import { useApi, useNotices, useNow } from "../api";
 import layout from "../layout.module.css";
 import { links, PROJECT_TABS, type ProjectTab } from "../router";
 import { Shell } from "../Shell";
@@ -30,8 +32,20 @@ export function ProjectLayout({
 }) {
   const now = useNow();
   const header = useApi("header", { project });
+  // The worker sends each change of this project's sync, so the status bar follows it live.
+  const [liveSync, setLiveSync] = useState<ProjectSyncView | null | undefined>(undefined);
+  useNotices((notice) => {
+    if (notice.kind === "sync" && notice.project === project) {
+      setLiveSync(notice.status);
+    }
+  });
+  const sync = liveSync ?? (header.state === "ready" ? header.data.sync : undefined);
   return (
-    <Shell now={now} lastChange={header.state === "ready" ? header.data.lastChange : null}>
+    <Shell
+      now={now}
+      lastChange={header.state === "ready" ? header.data.lastChange : null}
+      sync={sync}
+    >
       {header.state === "loading" ? (
         <Skeleton lines={3} label="Opening the project" />
       ) : header.state === "error" ? (
@@ -60,6 +74,14 @@ export function ProjectLayout({
               ) : null}
             </p>
           </div>
+          {sync?.state === "waiting" || sync?.state === "joining" ? (
+            <div style={{ marginBottom: "var(--s-6)" }}>
+              <Note title="Waiting to be let in">
+                The project's creator's device lets this one in the next time it's online. Then the
+                project's history arrives, and your changes reach the team.
+              </Note>
+            </div>
+          ) : null}
           <nav aria-label="Project">
             <ul className={layout.tabs}>
               {PROJECT_TABS.map((name) => (
