@@ -52,6 +52,13 @@ export interface ProjectStorage {
   putBundle(id: string, bundle: unknown, length: number): Promise<void>;
   deleteBundle(id: string): Promise<void>;
 
+  /**
+   * The author each device has written as, so a device keeps writing as one
+   * member across restarts. Optional: without it the binding lasts one run.
+   */
+  deviceAuthors?(): Promise<ReadonlyMap<string, string>>;
+  /** Records the author a device first wrote as. Written once per device. */
+  bindDevice?(device: string, author: string): Promise<void>;
   /** Records the time of the latest activity, for expiry. */
   touch(now: number): Promise<void>;
   /**
@@ -74,6 +81,15 @@ export class MemoryProjectStorage implements ProjectStorage {
   readonly #bundles = new Map<string, unknown>();
   #usage = 0;
   #lastActive: number | undefined;
+  readonly #deviceAuthors = new Map<string, string>();
+
+  async deviceAuthors(): Promise<ReadonlyMap<string, string>> {
+    return new Map(this.#deviceAuthors);
+  }
+
+  async bindDevice(device: string, author: string): Promise<void> {
+    this.#deviceAuthors.set(device, author);
+  }
 
   async load(): Promise<ProjectSnapshot> {
     return {
@@ -155,5 +171,6 @@ export class MemoryProjectStorage implements ProjectStorage {
     this.#bundles.clear();
     this.#usage = 0;
     this.#lastActive = undefined;
+    this.#deviceAuthors.clear();
   }
 }

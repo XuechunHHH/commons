@@ -419,3 +419,19 @@ describe("invites on the Worker", () => {
     again.close();
   });
 });
+
+describe("the Worker's alarm, in local workerd", () => {
+  it("deletes a project idle past its expiry, by its alarm and with no connection", async () => {
+    await restartWith({ IDLE_EXPIRY_MS: "2000" });
+    const ana = await connect();
+    await joinProject(ana, team.devices[0]);
+    put(ana, await sealFor(team, team.devices[0], factEvent(team, team.devices[0], "soon gone")));
+    await waitFor(() => ana.of("ack").length > 0, 10_000, "ack");
+    ana.close();
+    // No one connects; the alarm alone must expire it.
+    await new Promise((resolve) => setTimeout(resolve, 4_000));
+    const later = await connect();
+    expect(later.of("challenge")[0]?.manifestVersion).toBe(0);
+    later.close();
+  });
+});

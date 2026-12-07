@@ -79,46 +79,44 @@ export type RejectReason = (typeof REJECT_REASONS)[number];
 /** What the app shows for each reject reason: what happened, and what to do. */
 export const REJECT_MESSAGES: Readonly<Record<RejectReason, string>> = {
   malformed:
-    "The relay could not read this change, so it will not sync. It is still saved on this device. This may be a bug; please report it.",
-  "another project":
-    "This change belongs to another project, so it will not sync here. This may be a bug; please report it.",
+    "The relay could not read what this device sent, so it was refused. Your changes are still saved on this device.",
+  "another project": "The relay refused something this device sent for the wrong project.",
   "signer is not in the manifest":
-    "This device was not a member of the project when it made this change, so the relay refused it and it will not sync. It is still saved on this device.",
+    "The relay does not accept the device or member that signed this change, so it will not sync. It is still saved on this device. If this device is still in the project, ask an admin to check its membership.",
   "invite already used": "This invite was already used. Ask for a new one.",
   "invite expired": "This invite has expired. Ask for a new one.",
   "invite is for another epoch": "This invite is out of date. Ask for a new one.",
   "signature does not verify":
-    "This change's signature is not valid, so the relay refused it and it will not sync. This may be a bug; please report it.",
+    "This change's signature is not valid, so the relay refused it and it will not sync. It is still saved on this device.",
   "event already stored":
-    "The relay already holds a different change with the same ID, so this one will not sync. This may be a bug; please report it.",
+    "The relay already holds a different change with the same ID, so this one will not sync. It is still saved on this device.",
   "envelope too large":
     "This change is too large for the relay, so it will not sync. It is still saved on this device. Try splitting it into smaller changes.",
   "project storage full":
-    "This project has reached the relay's storage limit. New changes are saved on your devices but will not sync until the project has room.",
+    "This project has reached a limit of this relay: its storage, or the number of members it can hold. New changes are saved on your devices but will not sync to this relay.",
   "rate limited": "Too many messages at once. Commons will slow down and try again.",
   "key record refused": "The relay could not check this change's key. Commons will try again.",
   "not joined": "This device is still connecting. Commons will try again.",
   "hello refused":
     "The relay does not list this device in this project. If you just joined, an admin still needs to let you in; otherwise ask an admin to add this device again.",
   "unknown project": "The relay does not know this project yet. Commons will send it.",
-  "manifest refused": "The relay refused a membership update. This may be a bug; please report it.",
+  "manifest refused": "The relay refused a membership update this device sent.",
   "manifest gap": "The relay is missing a membership update. Commons will send it.",
   "bundle refused": "The relay refused this invite. Create a new one.",
-  "invite key may not do this":
-    "An invite can only add its new member, so the relay refused this. This may be a bug; please report it.",
+  "invite key may not do this": "An invite can only add its new member, so the relay refused this.",
   "too many connections":
     "This project has too many connections to the relay right now. Commons will try again.",
   "relay project limit reached":
-    "The relay cannot take new projects right now. Your changes are saved on this device, and Commons will send them when it reconnects.",
-  "relay busy": "The relay is busy. Commons will try again in a moment.",
+    "The relay is full and cannot take this project yet. Your changes are saved on this device. Commons will keep trying, but they will not sync until the relay has room.",
+  "relay busy":
+    "The relay is busy. Your changes are saved on this device, and Commons will try again when the relay allows, which may be later today.",
   "relay error": "The relay had an error. Commons will try again.",
 };
 
 /** What the app shows when sync stops because this device was removed from the project. */
 export const REMOVED_MESSAGE =
-  "This device was removed from the project. You keep what is already here, but new changes will not sync.";
+  "This device was removed from the project. It keeps what it already has, but it will no longer send or receive changes. To rejoin, ask an admin for a new invite.";
 
-/** The message the app shows for a reject reason. */
 export function rejectMessage(reason: RejectReason): string {
   return REJECT_MESSAGES[reason];
 }

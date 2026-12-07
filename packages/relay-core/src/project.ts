@@ -153,6 +153,10 @@ export class RelayProject {
   readonly #members = new Set<string>();
   /** Authors of stored envelopes. Capped, so `need` never exceeds `MAX_BUCKETS`. */
   readonly #authors = new Set<string>();
+  /** The author each device writes as, fixed by its first accepted envelope. */
+  readonly #deviceAuthors = new Map<string, string>();
+  /** Text that connections without a hello have waiting in the queue. */
+  #unjoinedQueuedLength = 0;
   #usage = 0;
   #lastTouch: number | undefined;
   /** Whether storage holds an activity time yet. */
@@ -195,9 +199,23 @@ export class RelayProject {
         await relay.#learnMembers(parsed);
       }
     }
+    // Stored events count only under authors a manifest vouches for, or as
+    // the one MemberAdded a spent invite let in. Anything else, such as
+    // envelopes made-up authors left before authors were checked, is not
+    // offered to devices, so it can never push a need past MAX_BUCKETS.
+    const spentEnvelopes = new Set(snapshot.spentInvites.map((spent) => spent.envelope));
     for (const { eventId, author } of snapshot.events) {
+      if (!relay.#members.has(author)) {
+        const stored = await storage.getEnvelope(eventId);
+        if (stored === undefined || !spentEnvelopes.has(stored.hash)) {
+          continue;
+        }
+      }
       relay.#index.add(author, eventId);
       relay.#authors.add(author);
+    }
+    for (const [device, author] of (await storage.deviceAuthors?.()) ?? []) {
+      relay.#deviceAuthors.set(device, author);
     }
     // Manifests count toward the project's storage too.
     relay.#usage =
@@ -331,9 +349,16 @@ export class RelayProject {
       return Promise.resolve();
     }
     const length = typeof data === "string" ? data.length : 0;
-    // Before its hello a connection may send only small messages: manifests,
-    // a hello, an invite request. It may not fill the shared queue.
-    if (!session.joined && length > UNJOINED_MESSAGE_LENGTH) {
+    // Before its hello a connection may send a few messages, up to the
+    // protocol's size (a hello of a large project carries thousands of bucket
+    // hashes), but connections without a hello share a small part of the
+    // queue, so they can never fill it for joined devices.
+    const unjoined = !session.joined;
+    if (
+      unjoined &&
+      (session.queued >= UNJOINED_QUEUED_MESSAGES ||
+        this.#unjoinedQueuedLength + length > UNJOINED_QUEUED_LENGTH)
+    ) {
       this.#reject(session, null, "not joined");
       return Promise.resolve();
     }
@@ -348,6 +373,9 @@ export class RelayProject {
     }
     session.queued += 1;
     this.#queuedLength += length;
+    if (unjoined) {
+      this.#unjoinedQueuedLength += length;
+    }
     const run = this.#queue.then(() => this.#handle(session, data));
     this.#queue = run.catch(() => undefined);
     return run
@@ -357,6 +385,9 @@ export class RelayProject {
       .finally(() => {
         session.queued -= 1;
         this.#queuedLength -= length;
+        if (unjoined) {
+          this.#unjoinedQueuedLength -= length;
+        }
       });
   }
 
@@ -701,7 +732,9 @@ export class RelayProject {
         !this.#gate.manifest.devices.includes(hello.device) &&
         this.#chain.some((manifest) => manifest.devices.includes(hello.device));
       if (removed) {
-        for (const manifest of this.#chainAfter(hello.manifestVersion)) {
+        // Up to the manifest that dropped it, and none after: a removed key
+        // learns why it was refused, and nothing about the project since.
+        for (const manifest of this.#chainUntilDropped(hello.device, hello.manifestVersion)) {
           session.send({ type: "manifest", signed: { ...manifest } });
         }
       }
@@ -745,6 +778,28 @@ export class RelayProject {
     }
   }
 
+  /**
+   * Whether `device` may write as `author`, from what the relay can see:
+   * - the author is the member ID of a device some verified manifest listed;
+   * - a device that wrote as its own member ID, a member's first device,
+   *   writes only as that member;
+   * - any other device, such as a member's second device, writes only as the
+   *   author of its first accepted envelope.
+   * The relay cannot read DeviceAdded, so a device's very first envelope is
+   * trusted; every peer's intake checks it against the membership log.
+   */
+  async #mayWriteAs(device: string, author: string): Promise<boolean> {
+    if (!this.#members.has(author)) {
+      return false;
+    }
+    const bound = this.#deviceAuthors.get(device);
+    if (bound !== undefined) {
+      return bound === author;
+    }
+    const own = await memberIdOfDevice(device);
+    return own === author || !this.#authors.has(own);
+  }
+
   /** Adds the member IDs of a verified manifest's devices to the authors devices may write as. */
   async #learnMembers(manifest: RelayManifest): Promise<void> {
     for (const device of manifest.devices) {
@@ -764,6 +819,17 @@ export class RelayProject {
     const invite = gate.manifest.invites.find((entry) => entry.key === key);
     const spent = gate.spentInvites.some((entry) => entry.key === key);
     return invite !== undefined && !spent && now < invite.expiresAt ? "invite" : undefined;
+  }
+
+  /** The manifests after `version`, up to the first one that no longer listed `device`. */
+  #chainUntilDropped(device: string, version: number): RelayManifest[] {
+    let lastListed = -1;
+    this.#chain.forEach((manifest, index) => {
+      if (manifest.devices.includes(device)) {
+        lastListed = index;
+      }
+    });
+    return this.#chain.slice(Math.max(0, version), lastListed + 2);
   }
 
   /** The manifests after `version`, from the chain kept in memory: no storage read. */
@@ -901,7 +967,6 @@ export class RelayProject {
     if (!listed) {
       return "signer is not in the manifest";
     }
-    const listedAsInvite = !gate.manifest.devices.includes(envelope.device);
     if (!(await verifyEnvelopeSignature(envelope))) {
       return "signature does not verify";
     }
@@ -913,23 +978,31 @@ export class RelayProject {
     if (this.#usage + length + (record?.length ?? 0) > this.limits.maxProjectBytes) {
       return "project storage full";
     }
-    // The author must be a member a manifest vouches for: the member ID of a
-    // device any verified manifest listed. An invite-signed envelope is the
-    // new member's own MemberAdded, so its author is new. Either way the
-    // number of authors is capped, so made-up authors can never push the
-    // relay's bucket list past what clients accept.
-    if (!listedAsInvite && !this.#members.has(envelope.author)) {
-      return "signer is not in the manifest";
-    }
+    // The number of authors is capped before anything is spent, so made-up
+    // authors can never push the relay's bucket list past what clients accept.
     if (
       !this.#authors.has(envelope.author) &&
       this.#authors.size >= this.limits.maxAuthorsPerProject
     ) {
       return "project storage full";
     }
+    // A device signing for an author it may not write as is refused before
+    // the gate: neither check spends an invite.
+    if (
+      gate.manifest.devices.includes(envelope.device) &&
+      !(await this.#mayWriteAs(envelope.device, envelope.author))
+    ) {
+      return "signer is not in the manifest";
+    }
     const result = await gate.check(envelope, now);
     if (!result.accepted) {
       return result.reason;
+    }
+    // Read again after the awaits: a device envelope's author must be a member
+    // a manifest vouches for. An invite-signed envelope is the new member's
+    // own MemberAdded, so its author is new.
+    if (result.via === "device" && !(await this.#mayWriteAs(envelope.device, envelope.author))) {
+      return "signer is not in the manifest";
     }
     if (record !== undefined && !(await gate.checkKeyRecord(record.record, envelope))) {
       return "key record refused";
@@ -956,6 +1029,10 @@ export class RelayProject {
     }
     this.#index.add(envelope.author, envelope.eventId);
     this.#authors.add(envelope.author);
+    if (result.via === "device" && !this.#deviceAuthors.has(envelope.device)) {
+      this.#deviceAuthors.set(envelope.device, envelope.author);
+      await this.#storage.bindDevice?.(envelope.device, envelope.author);
+    }
     return record === undefined
       ? { envelope, stored: true }
       : { envelope, keyRecord: record.record, stored: true };
@@ -1135,8 +1212,10 @@ function idOf(value: Record<string, unknown>): string | null {
 
 /** How long a device waits when the project's queue is full, in ms. */
 const QUEUE_FULL_RETRY_MS = 1_000;
-/** The largest message a connection may send before its hello, in UTF-16 code units: manifests fit. */
-const UNJOINED_MESSAGE_LENGTH = 256 * 1024;
+/** Messages one connection without a hello may have waiting: manifests, then its hello. */
+const UNJOINED_QUEUED_MESSAGES = 8;
+/** Text all connections without a hello may have waiting together, in UTF-16 code units. */
+const UNJOINED_QUEUED_LENGTH = 2 * 1024 * 1024;
 
 /** The author part of a bucket name, `<author>.<hex digit>`. */
 function authorOfBucket(bucket: string): string {

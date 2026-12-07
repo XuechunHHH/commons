@@ -223,6 +223,61 @@ describe("relay follow-ups", () => {
     expect(wakes.at(-1)).toBe(invite.manifestEntry.expiresAt);
   });
 
+  it("refuses a new author past the author cap, and still takes known authors", async () => {
+    const relay = await RelayProject.open(team.project, storage, {
+      limits: { maxAuthorsPerProject: 1 },
+    });
+    const ana = await joined(relay);
+    const first = await sealFor(team, team.devices[0], factEvent(team, team.devices[0], "a"));
+    await ana.send({
+      type: "put",
+      envelopes: [{ ...first.envelope }],
+      keyRecords: [{ ...first.keyRecord }],
+    });
+    const bo = await joined(relay, team.devices[1]);
+    const second = await sealFor(team, team.devices[1], factEvent(team, team.devices[1], "b"));
+    await bo.send({
+      type: "put",
+      envelopes: [{ ...second.envelope }],
+      keyRecords: [{ ...second.keyRecord }],
+    });
+    expect(rejects(bo)).toEqual(["project storage full"]);
+    const again = await sealFor(team, team.devices[0], factEvent(team, team.devices[0], "a2"));
+    await ana.send({
+      type: "put",
+      envelopes: [{ ...again.envelope }],
+      keyRecords: [{ ...again.keyRecord }],
+    });
+    expect(ana.of("ack")).toHaveLength(2);
+  });
+
+  it("takes a hello as large as the protocol allows, but keeps silent connections to a small share", async () => {
+    const relay = await RelayProject.open(team.project, storage);
+    await joined(relay);
+    // A hello of a project at the author cap: 4,096 buckets, about 385,000 characters.
+    const buckets: Record<string, string> = {};
+    const hash = "h".repeat(43);
+    for (let a = 0; a < 256; a += 1) {
+      const author = `m${a.toString().padStart(42, "0")}`;
+      for (const digit of "0123456789abcdef") {
+        buckets[`${author}.${digit}`] = hash;
+      }
+    }
+    const big = await rawClient(relay);
+    await big.hello(team.devices[1], buckets);
+    expect(big.of("need")).toHaveLength(1);
+    // Unjoined connections sending large messages get "not joined" past their share.
+    const floods = [];
+    for (let i = 0; i < 4; i += 1) {
+      floods.push(await rawClient(relay));
+    }
+    const filler = JSON.stringify({ type: "want", eventIds: [], pad: "x".repeat(900_000) });
+    const results = await Promise.all(floods.map((client) => client.send(filler)));
+    void results;
+    const refused = floods.flatMap((client) => rejects(client)).filter((r) => r === "not joined");
+    expect(refused.length).toBeGreaterThan(0);
+  });
+
   it("has a message the app can show for every reject reason", () => {
     for (const reason of REJECT_REASONS) {
       expect(REJECT_MESSAGES[reason].length).toBeGreaterThan(10);

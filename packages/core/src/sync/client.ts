@@ -139,6 +139,11 @@ export class SyncClient {
   readonly #writtenAt = new Map<string, number>();
   /** When each outbox entry was last sent on a live connection. */
   readonly #sentAt = new Map<string, number>();
+  /**
+   * When each outbox entry was first sent on this connection, kept across
+   * resends, so its ack time counts the whole wait while connected.
+   */
+  readonly #firstSentAt = new Map<string, number>();
   /** Event IDs this device refused, with when it may ask for them again. */
   readonly #refused = new Map<string, Refusal>();
   /** Set when the relay said a passing retry will not help, until the next connection. */
@@ -461,6 +466,7 @@ export class SyncClient {
     clearInterval(this.#heldTimer);
     this.#heldTimer = undefined;
     this.#sentAt.clear();
+    this.#firstSentAt.clear();
   }
 
   #disconnect(): void {
@@ -699,9 +705,10 @@ export class SyncClient {
       if (writtenAt === undefined) {
         continue;
       }
-      const sentAt = this.#sentAt.get(id) ?? writtenAt;
+      const sentAt = this.#firstSentAt.get(id) ?? writtenAt;
       this.#writtenAt.delete(id);
       this.#sentAt.delete(id);
+      this.#firstSentAt.delete(id);
       await this.#options.store.removeFromOutbox(id);
       this.#ackTimes.push(now - sentAt);
       if (this.#ackTimes.length > ACK_TIMES_KEPT) {
@@ -733,8 +740,13 @@ export class SyncClient {
       if (PERMANENT_REJECTS.has(reason)) {
         this.#writtenAt.delete(eventId);
         this.#sentAt.delete(eventId);
+        this.#firstSentAt.delete(eventId);
         await this.#options.store.removeFromOutbox(eventId);
         this.#options.onReject?.(eventId, reason);
+        // Its place in the window is free: send the next write, as an ack would.
+        if (this.#state === "live") {
+          await this.#flushOutbox();
+        }
       } else if (STALLED_REJECTS.has(reason)) {
         // Trying again soon will not help: say so once, keep the write in
         // the outbox, and send it again on the next connection.
@@ -810,6 +822,12 @@ export class SyncClient {
     if (this.#stalled) {
       return;
     }
+    // While the relay asked for a wait, send nothing: the scheduled retry
+    // sends the window once the wait is over.
+    if (this.#now() < this.#retryAfterUntil) {
+      this.#scheduleOutboxRetry();
+      return;
+    }
     let inFlight = 0;
     for (const id of this.#sentAt.keys()) {
       if (this.#writtenAt.has(id)) {
@@ -862,6 +880,9 @@ export class SyncClient {
       // after a refusal count the whole wait.
       if (typeof id === "string" && this.#writtenAt.has(id) && !this.#sentAt.has(id)) {
         this.#sentAt.set(id, this.#now());
+        if (!this.#firstSentAt.has(id)) {
+          this.#firstSentAt.set(id, this.#now());
+        }
       }
       if (item.keyRecord !== undefined) {
         keyRecords.push(item.keyRecord);

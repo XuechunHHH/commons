@@ -29,6 +29,8 @@ import {
   type EventSink,
   InviteLedger,
   MemorySyncStore,
+  REMOVED_MESSAGE,
+  rejectMessage,
   type SocketFactory,
   SyncClient,
   SyncMembership,
@@ -238,7 +240,11 @@ export class ProjectSync {
         options.onStatus();
       },
       onReject: (_eventId, reason) => {
-        this.#lastError = reason;
+        this.#lastError = rejectMessage(reason);
+        options.onStatus();
+      },
+      onRemoved: () => {
+        this.#lastError = REMOVED_MESSAGE;
         options.onStatus();
       },
       onError: (message) => {

@@ -43,6 +43,8 @@ import {
   EventIntake,
   isSyncable,
   MemorySyncStore,
+  REMOVED_MESSAGE,
+  rejectMessage,
   type SocketFactory,
   SyncClient,
   SyncMembership,
@@ -332,7 +334,7 @@ export class ProjectSync {
           return;
         }
         this.#notice?.(
-          `The relay refused ${id === null ? "the connection" : "a write"}: ${terminalSafe(reason)}.`,
+          `The relay refused ${id === null ? "the connection" : "a write"}: ${terminalSafe(rejectMessage(reason))}`,
         );
       },
     });
@@ -484,9 +486,7 @@ export class ProjectSync {
     }
     this.#removed = true;
     this.#client.stop();
-    this.#notice?.(
-      "The relay no longer accepts this device: an admin removed it from the project, so sync stopped. What it holds stays here.",
-    );
+    this.#notice?.(REMOVED_MESSAGE);
     this.#background(this.#writeStatus());
   }
 
