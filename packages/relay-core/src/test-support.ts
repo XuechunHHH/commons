@@ -183,7 +183,8 @@ export function memoryLink(relay: RelayProject): {
             }, 0);
           }
         },
-        close: (code) => shut(code),
+        // Like a WebSocket, messages sent before the close arrive before it.
+        close: (code) => setTimeout(() => shut(code), 0),
       });
       if (session === undefined) {
         shut();

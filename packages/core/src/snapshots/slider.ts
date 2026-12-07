@@ -3,6 +3,7 @@
 // from `verifyChain` or `writeSnapshot`.
 
 import { type OpenEnvelopeInput, openEnvelope, parseDecryptedJson } from "../crypto/index.js";
+import { claimsInviteSpend, isInviteMemberAdded } from "../crypto/membership-log.js";
 import { type Event, type EventKind, eventId, readEvent, type UnknownEvent } from "../events.js";
 import { Projector } from "../projector.js";
 import type { SnapshotStorage } from "../storage/storage.js";
@@ -77,32 +78,10 @@ export type SealedEventLoaderOptions = {
 // event body is refused before the event schema walks it.
 const parseEventBytes = (bytes: Uint8Array) => readEvent(parseDecryptedJson(bytes, "event")).event;
 
-// An invite key may sign only the MemberAdded that adds its own member and
-// names that invite key, as the intake requires (LLD-04), so a store
-// restored from a snapshot counts the same invite spends.
-function isOwnMemberAdded(
-  bytes: Uint8Array,
-  signer: { readonly author: string; readonly device: string },
-): boolean {
-  try {
-    const event = parseEventBytes(bytes);
-    const { member, invite } = event.body as { member?: unknown; invite?: unknown };
-    return event.kind === "MemberAdded" && member === signer.author && invite === signer.device;
-  } catch {
-    return false;
-  }
-}
-
-// Whether opened event bytes are a MemberAdded that names an invite, which
-// only that invite's own signature may do.
-function namesInvite(bytes: Uint8Array): boolean {
-  try {
-    const event = parseEventBytes(bytes);
-    return event.kind === "MemberAdded" && event.body.invite !== undefined;
-  } catch {
-    return false;
-  }
-}
+// The invite rule is crypto's, the same one sync's intake uses:
+// `isInviteMemberAdded` (the event adds its own author, names its invite, and
+// carries a valid device proof), and `claimsInviteSpend` for events that only
+// an invite may sign.
 
 /**
  * An EventLoader that opens each event's envelope from `storage` with
@@ -128,7 +107,7 @@ export function sealedEventLoader(options: SealedEventLoaderOptions): EventLoade
         project,
         projectKeyFor,
         isAuthorDevice,
-        isMemberAdded: isOwnMemberAdded,
+        isMemberAdded: isInviteMemberAdded,
         eventIdOf: (bytes) => eventId(parseEventBytes(bytes)),
         // A tombstoned event never opens, even if a key record came back.
         isRetracted: (eventId) => isTombstoned(storage, eventId),
@@ -138,7 +117,7 @@ export function sealedEventLoader(options: SealedEventLoaderOptions): EventLoade
         `the envelope of ${id} does not open: ${error instanceof Error ? error.message : "error"}`,
       );
     }
-    if (opened.via !== "invite" && namesInvite(opened.eventBytes)) {
+    if (opened.via !== "invite" && claimsInviteSpend(parseEventBytes(opened.eventBytes))) {
       throw new SnapshotIntegrityError(`event ${id} names an invite that did not sign it`);
     }
     return parseDecryptedJson(opened.eventBytes, "event");

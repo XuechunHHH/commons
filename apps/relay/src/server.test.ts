@@ -150,6 +150,44 @@ describe("folder storage", () => {
     expect(await reopened.getKeyRecord(stored?.hash as string)).toBeUndefined();
   });
 
+  it("fails closed on a corrupt spent list or manifest, and drops an envelope that does not read back", async () => {
+    const dir = await tempDir();
+    const team = await newTeam();
+    const storage = new FolderProjectStorage(dir, team.project);
+    const relay = await RelayProject.open(team.project, storage);
+    const client = await rawClient(relay);
+    await client.send({ type: "manifest", signed: { ...team.genesis } });
+    await client.hello(team.devices[0]);
+    const sealed = await sealFor(team, team.devices[0], factEvent(team, team.devices[0], "lost"));
+    await client.send({
+      type: "put",
+      envelopes: [{ ...sealed.envelope }],
+      keyRecords: [{ ...sealed.keyRecord }],
+    });
+    await storage.writeSpentInvites([]);
+    const project = join(dir, team.project);
+
+    // A power loss leaves the envelope's file empty after its rename.
+    const envelopeFile = `${sealed.envelope.eventId}.${team.devices[0].member}.json`;
+    await writeFile(join(project, "envelopes", envelopeFile), "");
+    const reopened = await RelayProject.open(
+      team.project,
+      new FolderProjectStorage(dir, team.project),
+    );
+    expect(reopened.eventCount).toBe(0);
+    expect(await readdir(join(project, "envelopes"))).toEqual([]);
+
+    // A corrupt spent list must not load as "nothing spent".
+    await writeFile(join(project, "spent.json"), '[{"key":');
+    await expect(new FolderProjectStorage(dir, team.project).load()).rejects.toThrow(/corrupt/);
+    await writeFile(join(project, "spent.json"), "[]");
+
+    // Nor may a corrupt manifest.
+    const [first] = await readdir(join(project, "manifests"));
+    await writeFile(join(project, "manifests", first as string), "{");
+    await expect(new FolderProjectStorage(dir, team.project).load()).rejects.toThrow(/corrupt/);
+  });
+
   it("does not open a project the sweep finds still active", async () => {
     const dir = await tempDir();
     const team = await newTeam();

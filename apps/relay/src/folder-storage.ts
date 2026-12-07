@@ -43,6 +43,30 @@ function isMissing(error: unknown): boolean {
   return (error as { code?: unknown } | null)?.code === "ENOENT";
 }
 
+/**
+ * Reads a file that must never silently read as empty: a manifest or the
+ * spent invite list. Missing is undefined; unreadable throws, so the project
+ * fails closed instead of loading as "nothing spent".
+ */
+async function readJsonStrict(path: string, what: string): Promise<unknown | undefined> {
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (error) {
+    if (isMissing(error)) {
+      return undefined;
+    }
+    throw error;
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(
+      `the stored ${what} is corrupt; the project will not open until it is repaired`,
+    );
+  }
+}
+
 /** Reads a JSON file. A missing or unreadable file counts as missing, never as an error. */
 async function readJson(path: string): Promise<unknown | undefined> {
   let text: string;
@@ -129,10 +153,18 @@ export class FolderProjectStorage implements ProjectStorage {
     const manifests: unknown[] = [];
     for (const name of await list(this.#path("manifests"))) {
       if (name.endsWith(".json")) {
-        manifests.push(await readJson(this.#path("manifests", name)));
+        const manifest = await readJsonStrict(this.#path("manifests", name), "manifest");
+        if (manifest === undefined) {
+          throw new Error("a stored manifest disappeared while the project was opening");
+        }
+        manifests.push(manifest);
       }
     }
-    const spent = ((await readJson(this.#path("spent.json"))) ?? []) as SpentInvite[];
+    const spentValue = await readJsonStrict(this.#path("spent.json"), "spent invite list");
+    if (spentValue !== undefined && !Array.isArray(spentValue)) {
+      throw new Error("the stored spent invite list is corrupt; the project will not open");
+    }
+    const spent = (spentValue ?? []) as SpentInvite[];
     const events: { eventId: string; author: string }[] = [];
     let usage = 0;
     this.#authors.clear();
@@ -147,9 +179,20 @@ export class FolderProjectStorage implements ProjectStorage {
         EVENT_ID_PATTERN.test(eventId) &&
         MEMBER_ID_PATTERN.test(author)
       ) {
+        // An envelope that does not read back, such as one a power loss left
+        // empty after its rename, is deleted, so the relay asks for it again
+        // instead of claiming an event it cannot serve.
+        const path = this.#path("envelopes", name);
+        const stored = (await readJson(path)) as StoredRelayEnvelope | undefined;
+        if (stored?.envelope?.eventId !== eventId || typeof stored.hash !== "string") {
+          await rm(path, { force: true });
+          continue;
+        }
         events.push({ eventId, author });
         this.#authors.set(eventId, author);
-        usage += (await stat(this.#path("envelopes", name))).size;
+        usage += (await stat(path)).size;
+      } else if (name.endsWith(TEMPORARY_SUFFIX)) {
+        await rm(this.#path("envelopes", name), { force: true });
       }
     }
     for (const sub of ["keyrecords", "bundles"]) {
