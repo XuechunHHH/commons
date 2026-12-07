@@ -59,7 +59,7 @@ import { KeyFileIdentityStore } from "../identity.js";
 import type { ProjectSettings } from "../project.js";
 import { FileSyncStore, type PersistentInviteLedger } from "./file-store.js";
 import { createProjectInvite } from "./invite-payload.js";
-import { relayManifestVersion, wsSocketFactory } from "./socket.js";
+import { relayHoldsManifest, wsSocketFactory } from "./socket.js";
 
 /** The hosted relay, used unless `--relay`, the project's settings, or COMMONS_RELAY names another. */
 export const DEFAULT_RELAY_URL = "wss://commons-relay.commons-memory.workers.dev";
@@ -75,6 +75,9 @@ const CATCH_UP_MAX_MS = 15_000;
 
 /** How long nothing new arrives before a catch-up counts as done. */
 const CATCH_UP_QUIET_MS = 1_000;
+
+/** How long after its envelope left the outbox the reseal waits for a reject to be reported. */
+const REJECT_SETTLE_MS = 200;
 
 /** How long the reseal waits for the relay to take the envelope before it stops waiting. */
 const RESEAL_ACK_WAIT_MS = 15_000;
@@ -156,6 +159,19 @@ export function relayUrlOf(
     return stored;
   }
   return relayFromEnvironment(env) ?? DEFAULT_RELAY_URL;
+}
+
+/**
+ * Whether an invite's spend counts: its clock (hlc) is before the invite's
+ * `expiresAt`. An expired invite still lets in a spend made before it
+ * expired, so an admin offline at the moment of expiry does not strand a
+ * member who joined in time; a later spend is refused. The web app uses the
+ * same rule. The joiner sets that clock, so this sorts honest late joiners
+ * from timely ones and is not a security check: the relay takes an
+ * invite-signed spend only while the invite is open.
+ */
+export function spendInTime(spend: Event, invite: { expiresAt: number }): boolean {
+  return parseHlc(spend.hlc).ms < invite.expiresAt;
 }
 
 /** Thrown when a write or an invite needs something sync does not have. */
@@ -246,8 +262,9 @@ export class ProjectSync {
   #saidWaiting = false;
   /** A refusal of a manifest this device published, for `#publishConfirmed`. */
   #manifestRefusal: string | undefined;
-  /** Events the relay answered "already stored" for: it holds them. */
-  readonly #alreadyStored = new Set<string>();
+  /** The event the reseal is sending again, and whether the relay held it already. */
+  #resealing: string | undefined;
+  #resealAlreadyStored = false;
   #helloRefusals = 0;
   /** Whether an admin removed this device: sync stops, and status says so even when no process runs. */
   #removed = false;
@@ -332,9 +349,11 @@ export class ProjectSync {
         if (id === null && MANIFEST_REFUSALS.has(reason)) {
           this.#manifestRefusal = reason;
         }
-        // The relay holds that event already: nothing was lost, and nothing to say.
-        if (id !== null && reason === "event already stored") {
-          this.#alreadyStored.add(id);
+        // A resealed envelope the relay holds already (the first one, with
+        // another nonce): nothing was lost. Anywhere else this reject means a
+        // different change took the ID, which the person should hear about.
+        if (id !== null && id === this.#resealing && reason === "event already stored") {
+          this.#resealAlreadyStored = true;
           return;
         }
         // The relay closes an invite's connections once the invite leaves the
@@ -542,14 +561,20 @@ export class ProjectSync {
       // A kind from a newer version of Commons: this device did not write it.
       const event = await this.#storedEvent(id).catch(() => undefined);
       if (event?.author === this.#options.identity.memberId && isSyncable(event)) {
+        this.#resealing = id;
+        this.#resealAlreadyStored = false;
         await this.#publish(event);
         // Say so once the relay took it, not when it was only queued; a relay
-        // that already held it ("event already stored") needed nothing.
+        // that already held it ("event already stored") needed nothing. The
+        // client leaves the outbox before it reports a reject, so this waits a
+        // moment more for that report.
         const sent = await this.#waitFor(
           async () => !(await this.store.outbox()).includes(id),
           RESEAL_ACK_WAIT_MS,
         );
-        if (sent && !this.#alreadyStored.has(id)) {
+        await sleep(REJECT_SETTLE_MS);
+        this.#resealing = undefined;
+        if (sent && !this.#resealAlreadyStored) {
           this.#notice?.("Sent again 1 change a crash had cut from the sync log.");
         }
       }
@@ -994,32 +1019,41 @@ export class ProjectSync {
   }
 
   /**
-   * Publishes a manifest and waits until the relay holds it. The relay
-   * sends nothing back to its publisher when it takes one, so this asks a
-   * fresh connection which version the relay holds, a few times with a
-   * growing wait, and stops at a refusal the client reports.
+   * Publishes a manifest and waits until the relay holds this very manifest.
+   * The relay sends nothing back to its publisher when it takes one, so this
+   * joins on a short second connection and compares the relay's manifest at
+   * that version by hash, a few times with a growing wait. It stops at a
+   * refusal the client reports, or at another admin's manifest there.
+   * Worst case: the waits (7.5 s) plus up to 5 s per unanswered ask.
    */
   async #publishConfirmed(manifest: RelayManifest): Promise<void> {
     this.#manifestRefusal = undefined;
     await this.#client.publishManifest(manifest);
+    const refused = (reason: string) =>
+      new SyncError(
+        `The relay refused the new manifest (${reason}). Another admin's change may have come first; run commons status before trying again.`,
+      );
     for (const wait of MANIFEST_CONFIRM_WAITS_MS) {
       await sleep(wait);
       if (this.#manifestRefusal !== undefined) {
-        throw new SyncError(
-          `The relay refused the new manifest (${this.#manifestRefusal}). Run commons status, then try again.`,
-        );
+        throw refused(this.#manifestRefusal);
       }
-      const held = await relayManifestVersion(
+      const held = await relayHoldsManifest(
         this.relay,
         this.#options.settings.id,
         this.#options.socket ?? wsSocketFactory,
+        this.#signer,
+        manifest,
       );
-      if (held !== undefined && held >= manifest.version) {
+      if (held === "same") {
         return;
+      }
+      if (held === "other") {
+        throw refused("another manifest holds that version");
       }
     }
     throw new SyncError(
-      `The relay at ${this.relay} has not confirmed the new manifest yet. It is sent again when this device reconnects; check commons status.`,
+      `The relay at ${this.relay} has not confirmed the new manifest yet. It is sent again when this device reconnects; check commons status before trying again.`,
     );
   }
 
@@ -1124,11 +1158,7 @@ export class ProjectSync {
       if (event?.kind !== "MemberAdded" || event.body.device === undefined) {
         continue;
       }
-      // An expired invite still lets in a spend made before it expired: an
-      // admin offline at the moment of expiry must not strand a member who
-      // joined in time (the relay took the spend only while the invite was
-      // open). A spend made after expiry does not count.
-      if (parseHlc(event.hlc).ms >= invite.expiresAt) {
+      if (!spendInTime(event, invite)) {
         continue;
       }
       const device = event.body.device.sign;

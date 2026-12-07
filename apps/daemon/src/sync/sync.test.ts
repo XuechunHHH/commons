@@ -8,11 +8,21 @@ import { join } from "node:path";
 import {
   compareHlc,
   createNextManifest,
+  DEFAULT_INVITE_TTL_MS,
   deviceIdOf,
   generateDeviceKeys,
   parseHlc,
+  proveDeviceKeys,
+  type SigningKeyPair,
 } from "@commons/core";
-import type { SocketFactory } from "@commons/core/sync";
+import {
+  type ClientMessage,
+  projectPath,
+  type RelayMessage,
+  type SocketFactory,
+  type SyncSocket,
+  signHello,
+} from "@commons/core/sync";
 import { type RunningRelay, startRelay } from "@commons/relay";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { EventWriter } from "../event-writer.js";
@@ -419,7 +429,7 @@ describe("two daemons through a local relay", () => {
       identity: ana.identity,
       projector: ana.host.project.projector,
       store: ana.host.project.store,
-      now: () => Date.now() + 8 * 24 * 60 * 60 * 1000,
+      now: () => Date.now() + DEFAULT_INVITE_TTL_MS + 24 * 60 * 60 * 1000,
     });
     await later.start();
     await until(
@@ -434,16 +444,7 @@ describe("two daemons through a local relay", () => {
     const ana = await adminHost();
     await ana.sync.stop();
     // A connection that loses every manifest this device sends.
-    const lossy: SocketFactory = (url) => {
-      const socket = wsSocketFactory(url);
-      const send = socket.send.bind(socket);
-      socket.send = (data: string) => {
-        if (!data.includes('"type":"manifest"')) {
-          send(data);
-        }
-      };
-      return socket;
-    };
+    const lossy = filteredSocket({ send: (message) => message.type !== "manifest" });
     const sync = await ProjectSync.open({
       home: ana.home,
       settings: ana.host.memory.settings,
@@ -463,25 +464,15 @@ describe("two daemons through a local relay", () => {
     const ana = await adminHost();
     const { link } = await ana.sync.invite(SITE);
     // A connection on which every manifest from the relay arrives late.
-    const slow: SocketFactory = (url) => {
-      const socket = wsSocketFactory(url);
-      const wrapped = Object.create(socket) as typeof socket;
-      Object.defineProperty(wrapped, "onmessage", {
-        set(handler: ((event: { readonly data: unknown }) => void) | null) {
-          socket.onmessage =
-            handler === null
-              ? null
-              : (event) => {
-                  if (String(event.data).includes('"type":"manifest"')) {
-                    setTimeout(() => handler(event), 500);
-                  } else {
-                    handler(event);
-                  }
-                };
-        },
-      });
-      return wrapped;
-    };
+    const slow = filteredSocket({
+      receive: (message, deliver) => {
+        if (message.type === "manifest") {
+          setTimeout(deliver, 500);
+        } else {
+          deliver();
+        }
+      },
+    });
     const boHome = await home();
     const bo = await new KeyFileIdentityStore(boHome).loadOrCreate("Bo");
     const steps: string[] = [];
@@ -497,6 +488,119 @@ describe("two daemons through a local relay", () => {
     });
     expect(steps).toContain("relay-slow");
     expect(joined.admitted).toBe(true);
+    await ana.host.close();
+  }, 60_000);
+
+  it("fails an invite the relay refuses because another admin's manifest came first", async () => {
+    const ana = await adminHost();
+    await ana.sync.stop();
+    // Ana's device never hears of the other manifest, so it builds on the old one.
+    const deaf = filteredSocket({
+      receive: (message, deliver) => {
+        if (message.type !== "manifest") {
+          deliver();
+        }
+      },
+    });
+    const sync = await ProjectSync.open({
+      home: ana.home,
+      settings: ana.host.memory.settings,
+      identity: ana.identity,
+      projector: ana.host.project.projector,
+      store: ana.host.project.store,
+      socket: deaf,
+    });
+    await sync.start();
+    await until(() => sync.client.status.state === "live", "ana live again");
+    const latest = sync.membership.chain.latest;
+    // Another admin device, here Ana's key on a second connection, takes the next version.
+    await publishRaw(
+      ana.host.memory.settings.id,
+      ana.identity.keys.sign,
+      await createNextManifest(
+        latest,
+        { admins: latest.admins, devices: latest.devices, invites: [] },
+        ana.identity.keys.sign,
+      ),
+    );
+    await expect(sync.invite(SITE)).rejects.toThrow("The relay refused the new manifest");
+    await sync.stop();
+    await ana.host.close();
+  }, 60_000);
+
+  it("says nothing when the relay already holds a write the reseal sends again", async () => {
+    const ana = await adminHost();
+    const bo = await joinedHost(ana.sync, "Bo");
+    await bo.host.memory.decide(undefined, { choice: "Round per line", reason: "law" });
+    await until(async () => (await choices(ana.host)).includes("Round per line"), "bo's write");
+    await until(() => bo.sync.client.status.outbox === 0, "bo's write acked");
+    await bo.sync.stop();
+    await tearLastLine(join(bo.home.syncDir(bo.host.memory.settings.id), "envelopes.jsonl"));
+    // Catch-up gets nothing back, so the reseal sends a second envelope.
+    const notices: string[] = [];
+    const again = await ProjectSync.open({
+      home: bo.home,
+      settings: bo.host.memory.settings,
+      identity: bo.identity,
+      projector: bo.host.project.projector,
+      store: bo.host.project.store,
+      socket: filteredSocket({
+        receive: (message, deliver) => {
+          if (message.type !== "ids" && message.type !== "put") {
+            deliver();
+          }
+        },
+      }),
+      onNotice: (text) => notices.push(text),
+    });
+    await again.start();
+    await until(() => again.store.resealPending === undefined, "the reseal to settle", 30_000);
+    expect(notices.filter((text) => text.startsWith("Sent again"))).toEqual([]);
+    expect(notices.filter((text) => text.includes("refused"))).toEqual([]);
+    await again.stop();
+    await ana.host.close();
+  }, 60_000);
+
+  it("records a member's devices that an earlier removal dropped, when it removes the rest", async () => {
+    const ana = await adminHost();
+    const bo = await joinedHost(ana.sync, "Bo");
+    // Bo adds a second device, and Ana lists it, then drops it with no record.
+    const second = await generateDeviceKeys();
+    const project = bo.host.memory.settings.id;
+    const writer = bo.sync.attachWriter(undefined as unknown as EventWriter) as EventWriter;
+    bo.sync.attachWriter(writer);
+    await writer.write("DeviceAdded", {
+      member: bo.identity.memberId,
+      device: await proveDeviceKeys(project, bo.identity.memberId, second),
+    });
+    const secondId = await deviceIdOf(second.sign.publicKey);
+    await until(
+      () => ana.sync.membership.log.registry.memberOf(secondId) === bo.identity.memberId,
+      "ana to know bo's second device",
+    );
+    const listed = ana.sync.membership.chain.latest.devices;
+    for (const devices of [[...listed, secondId], listed]) {
+      const latest = ana.sync.membership.chain.latest;
+      await ana.sync.client.publishManifest(
+        await createNextManifest(
+          latest,
+          { admins: latest.admins, devices, invites: [] },
+          ana.identity.keys.sign,
+        ),
+      );
+    }
+    expect(ana.sync.membership.chain.latest.devices).not.toContain(secondId);
+    expect(await ana.sync.remove(bo.identity.memberId)).toMatchObject({
+      removed: 2,
+      rotated: true,
+    });
+    const recorded = await ana.host.project.store.run(
+      "MATCH (r:DeviceRemoval) RETURN r.device AS device",
+    );
+    expect(recorded.map((row) => String(row.device)).sort()).toEqual(
+      [bo.identity.deviceId, secondId].sort(),
+    );
+    await bo.host.close();
     await ana.host.close();
   }, 60_000);
 
@@ -586,6 +690,103 @@ async function joinedHost(
   const sync = host.sync as ProjectSync;
   await until(() => sync.client.status.state === "live", `${name} live`);
   return { host, sync, home: joinerHome, identity };
+}
+
+// A socket that passes through what `send` allows and delivers what
+// `receive` delivers, for tests that lose or delay relay messages. Messages
+// that do not parse pass through unchanged.
+function filteredSocket(filters: {
+  send?: (message: RelayMessage | ClientMessage) => boolean;
+  receive?: (message: RelayMessage, deliver: () => void) => void;
+}): SocketFactory {
+  const parse = (data: unknown) => {
+    try {
+      return JSON.parse(String(data)) as RelayMessage;
+    } catch {
+      return undefined;
+    }
+  };
+  return (url) => {
+    const socket = wsSocketFactory(url);
+    const wrapped: SyncSocket = {
+      get readyState() {
+        return socket.readyState;
+      },
+      send(data: string) {
+        const message = parse(data);
+        if (message === undefined || (filters.send?.(message) ?? true)) {
+          socket.send(data);
+        }
+      },
+      close: (code, reason) => socket.close(code, reason),
+      set onopen(handler) {
+        socket.onopen = handler;
+      },
+      get onopen() {
+        return socket.onopen;
+      },
+      set onclose(handler) {
+        socket.onclose = handler;
+      },
+      get onclose() {
+        return socket.onclose;
+      },
+      set onerror(handler) {
+        socket.onerror = handler;
+      },
+      get onerror() {
+        return socket.onerror;
+      },
+      set onmessage(handler) {
+        socket.onmessage =
+          handler === null
+            ? null
+            : (event) => {
+                const message = parse(event.data);
+                if (message === undefined || filters.receive === undefined) {
+                  handler(event);
+                } else {
+                  filters.receive(message, () => handler(event));
+                }
+              };
+      },
+      get onmessage() {
+        return socket.onmessage;
+      },
+    };
+    return wrapped;
+  };
+}
+
+// Publishes a manifest on a connection of its own, as another admin device would.
+async function publishRaw(
+  project: string,
+  signer: SigningKeyPair,
+  manifest: unknown,
+): Promise<void> {
+  const socket = wsSocketFactory(`${relay.url}${projectPath(project)}`);
+  await new Promise<void>((resolve) => {
+    socket.onmessage = (event) => {
+      const message = JSON.parse(String(event.data)) as RelayMessage;
+      if (message.type === "challenge") {
+        void signHello(project, message.nonce, signer).then(({ device, sig }) => {
+          socket.send(
+            JSON.stringify({
+              type: "hello",
+              project,
+              device,
+              manifestVersion: 0,
+              buckets: {},
+              sig,
+            }),
+          );
+          socket.send(JSON.stringify({ type: "manifest", signed: manifest }));
+          setTimeout(resolve, 300);
+        });
+      }
+    };
+  });
+  socket.close(1000, "done");
 }
 
 // Cuts the last line of a log in half, as a crash during an append does.
