@@ -627,8 +627,9 @@ export class CommonsService {
           const opened = this.#open.get(project);
           this.#hub.close(project);
           if (record !== undefined && opened !== undefined) {
+            let store: ProjectStore | undefined;
             try {
-              const store = await opened;
+              store = await opened;
               await this.#hub.open(
                 record,
                 store,
@@ -636,7 +637,7 @@ export class CommonsService {
                 this.#registry.myName,
               );
             } catch (error) {
-              this.#hub.failed(project, error);
+              this.#syncFailed(project, store, error);
             }
           }
         }
@@ -697,6 +698,20 @@ export class CommonsService {
       }
     } catch {
       this.#model = { available: false, note: "The search model failed to load." };
+    }
+  }
+
+  // Sync for a project couldn't open: its status says so, and the project
+  // opens to read but takes no writes, since a write here would never be
+  // sealed and teammates would never get it.
+  #syncFailed(id: string, project: ProjectStore | undefined, error: unknown): void {
+    this.#hub.failed(id, error);
+    if (project !== undefined) {
+      project.publisher = async () => {
+        throw new WriteError(
+          "Sync for this project couldn't start, so the change wasn't saved. Reload to try again.",
+        );
+      };
     }
   }
 
@@ -867,14 +882,7 @@ export class CommonsService {
             this.#registry.myName,
           );
         } catch (error) {
-          // The project opens to read, but takes no writes: a write here
-          // would never be sealed, so teammates would never get it.
-          this.#hub.failed(record.id, error);
-          project.publisher = async () => {
-            throw new WriteError(
-              "Sync for this project couldn't start, so the change wasn't saved. Reload to try again.",
-            );
-          };
+          this.#syncFailed(record.id, project, error);
         }
       }
       // The store keeps the project's name, so a lost project list can be rebuilt from it.
