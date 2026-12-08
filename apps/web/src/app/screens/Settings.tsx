@@ -218,7 +218,7 @@ function SyncSettingsSection() {
           label="Relay"
           hint={
             settings.relayUrl === settings.defaultRelayUrl
-              ? "The default relay. Everyone on a project uses the same one. This site can also connect to a relay on this computer, at ws://127.0.0.1 and any port, such as ws://127.0.0.1:8791."
+              ? "The default relay. Everyone on a project uses the same one. This site can also connect to a relay on this computer, at ws://127.0.0.1:<port>."
               : `A relay on this computer. Everyone on a project uses the same one. Clear the field and save to use the default, ${settings.defaultRelayUrl}.`
           }
         >

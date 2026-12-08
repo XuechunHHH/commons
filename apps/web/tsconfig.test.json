@@ -10,7 +10,7 @@
     "resolveJsonModule": true,
     "tsBuildInfoFile": "dist/.tsbuildinfo.test"
   },
-  "include": ["src", "scripts"],
+  "include": ["src", "scripts", "playwright.config.ts"],
   "references": [
     {
       "path": "../../packages/core"
