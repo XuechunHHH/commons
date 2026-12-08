@@ -91,7 +91,18 @@ Once it is published, the same commands are `npx @commons-memory/cli connect …
 - `run` also prints `Live view: ws://127.0.0.1:<port>, pairing code <code>`. Paste that line into the Agent tab in the web app to watch the session there, with its plan, prompts, tool calls, memory actions, and questions, and to answer them. Each code works once, and after you pair the terminal prints a new line for the next tab, along with the site that paired. The page connects only to 127.0.0.1. `commons run` accepts pages from the hosted site, or from the sites `COMMONS_WEB_ORIGIN` names instead, and from pages on 127.0.0.1. A browser may ask before a page reaches your computer, or refuse; the page says when it couldn't connect.
 - During a turn, Ctrl-C stops the turn. Press it again, or type `/exit` at the prompt, to end the session.
 
-The core product needs no API key. The optional built-in assistant in the web app uses your own key from Anthropic or OpenAI. With Anthropic it calls the Messages API with `claude-sonnet-5-5` (Claude Sonnet 5.5); with OpenAI, the Responses API with `gpt-6.2-astra` (GPT-6.2 Astra). Enter the key in the app under Settings → Assistant, where you can also pick another model. One key works for every project in that browser. It is stored there encrypted and sent only to the provider you pick, along with your request and the project data the assistant reads.
+The core product needs no API key. The optional built-in assistant in the web app uses your own key from Anthropic, OpenAI, or DeepSeek, or a model on your computer through Ollama, which needs no key. By default it calls:
+
+- Anthropic's Messages API with `claude-sonnet-5-5` (Claude Sonnet 5.5);
+- OpenAI's Responses API with `gpt-6.2-astra` (GPT-6.2 Astra);
+- DeepSeek's Chat Completions API at `https://api.deepseek.com` with `deepseek-flash` (DeepSeek V4.1 Flash);
+- Ollama's OpenAI-compatible API at `http://127.0.0.1:11434` with `mimo-v2.6:9b` (MiMo V2.6 9B).
+
+Enter the key in the app under Settings → Assistant, where you can also pick another model. One key works for every project in that browser. It is stored there encrypted and sent only to the provider you pick, along with your request and the project data the assistant reads. With a local Ollama model, nothing leaves your computer. A cloud model in Ollama sends the same data to Ollama's cloud under its terms.
+
+Ollama answers a website only when the site is in `OLLAMA_ORIGINS`, so start it with `OLLAMA_ORIGINS=https://commons-memory.pages.dev ollama serve` (on a Mac with the Ollama app: `launchctl setenv OLLAMA_ORIGINS https://commons-memory.pages.dev`, then restart the app). Settings lists the models Ollama has and which of them can call tools; the assistant needs a model that can. Your browser may ask whether the site may reach your computer.
+
+The assistant can't use other OpenAI-compatible servers. The site's security policy names each address the assistant may reach, so an address you type in couldn't be allowed.
 
 ## Limits
 
@@ -99,7 +110,7 @@ The core product needs no API key. The optional built-in assistant in the web ap
 - **One browser holds a project's recent history.** The web app keeps up to 100,000 events per project in this browser, in OPFS. A browser that refuses persistent storage may clear it under storage pressure, and the status bar says so; export keeps a copy.
 - **The sample doesn't sync.** It, and projects made before sync, stay in the browser they were made in. Invites, sync, and offline merging work on a project you create.
 - **The browser can't open a `.rl` file.** Relate's WebAssembly build keeps its own layout in OPFS, so the browser moves projects as `.commons` files. `data/billing-rewrite.rl` opens with Relate's Node.js build.
-- **Terminal agents need a clone for now.** `@commons-memory/cli` isn't on npm yet, and the web app's Agent tab shows a recorded example or the built-in assistant, which needs your own Anthropic or OpenAI key.
+- **Terminal agents need a clone for now.** `@commons-memory/cli` isn't on npm yet, and the web app's Agent tab shows a recorded example or the built-in assistant, which needs your own Anthropic, OpenAI, or DeepSeek key, or Ollama on your computer.
 - **Sync needs a relay.** The hosted relay holds only ciphertext, keeps idle projects for 30 days, and has the abuse limits in `apps/relay-worker/DEPLOY.md`.
 
 ## Where the data lives

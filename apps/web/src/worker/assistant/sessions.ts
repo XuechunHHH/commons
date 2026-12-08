@@ -7,6 +7,7 @@
 import { type EventBody, type EventKind, EventValidationError } from "@commons/core";
 import { argumentName } from "@commons/core/tools";
 import { type AssistantProvider, PROVIDER_INFO } from "../../shared/assistant";
+import type { OllamaModels } from "../../shared/protocol";
 import type {
   MemoryAction,
   PermissionOption,
@@ -15,6 +16,8 @@ import type {
 } from "../../shared/session";
 import { type ProjectStore, WriteError } from "../project";
 import { ANTHROPIC_MESSAGES_PATH, anthropicConversation } from "./anthropic";
+import { chatConversation, DEEPSEEK_CHAT_PATH, OLLAMA_CHAT_PATH } from "./chat";
+import { ollamaModel, ollamaModels } from "./ollama";
 import { OPENAI_RESPONSES_PATH, openaiConversation } from "./openai";
 import { type ConversationOptions, type ProviderConversation, ProviderError } from "./provider";
 import { ToolError, toolSpecs } from "./tools";
@@ -41,6 +44,8 @@ export const CONFIRM_OPTIONS: PermissionOption[] = [
 const PATHS: Record<AssistantProvider, string> = {
   anthropic: ANTHROPIC_MESSAGES_PATH,
   openai: OPENAI_RESPONSES_PATH,
+  deepseek: DEEPSEEK_CHAT_PATH,
+  ollama: OLLAMA_CHAT_PATH,
 };
 
 const CONVERSATIONS: Record<
@@ -49,6 +54,8 @@ const CONVERSATIONS: Record<
 > = {
   anthropic: anthropicConversation,
   openai: openaiConversation,
+  deepseek: (options) => chatConversation(options, "reasoning_content"),
+  ollama: (options) => chatConversation(options, "reasoning"),
 };
 
 /** What the worker gives the assistant. */
@@ -201,6 +208,19 @@ export class AssistantSessions {
     });
   }
 
+  /** The models Ollama has, or that it can't be reached. */
+  async ollamaModels(): Promise<OllamaModels> {
+    const origin = this.#deps.origins?.ollama ?? PROVIDER_INFO.ollama.origin;
+    try {
+      return { reachable: true, models: await ollamaModels(this.#deps.fetch, origin) };
+    } catch (error) {
+      if (error instanceof ProviderError && error.network) {
+        return { reachable: false, models: [] };
+      }
+      throw error;
+    }
+  }
+
   /** Stops a running turn. Returns false if it was not running. */
   cancel(session: string): boolean {
     const running = this.#running.get(session);
@@ -238,6 +258,16 @@ export class AssistantSessions {
   ): Promise<StopReason> {
     const { signal } = reservation.controller;
     const origin = this.#deps.origins?.[request.provider] ?? PROVIDER_INFO[request.provider].origin;
+    // The assistant works only through tools, so a model that can't call them is refused up front.
+    if (
+      request.provider === "ollama" &&
+      !(await ollamaModel(this.#deps.fetch, origin, request.model)).tools
+    ) {
+      throw new ProviderError(
+        null,
+        `${request.model} can't call tools, and the assistant needs them. Pick a model marked "tools" in Settings.`,
+      );
+    }
     const conversation = CONVERSATIONS[request.provider]({
       key: request.key,
       model: request.model,
@@ -291,10 +321,18 @@ export class AssistantSessions {
 
 function describeFailure(error: unknown, provider: AssistantProvider): string {
   const label = PROVIDER_INFO[provider].label;
+  if (error instanceof ProviderError && provider === "ollama" && error.network) {
+    return ollamaUnreachable();
+  }
   if (error instanceof ProviderError) {
     return error.network
       ? `Couldn't reach ${label}. Check your connection and try again.`
       : `${label}: ${error.message}`;
   }
   return "The assistant stopped because of an error in this browser.";
+}
+
+/** What the assistant says when Ollama can't be reached. */
+export function ollamaUnreachable(): string {
+  return `Couldn't reach Ollama at ${PROVIDER_INFO.ollama.origin}. Check that it is running and that it was started with OLLAMA_ORIGINS set to this site, as Settings shows.`;
 }

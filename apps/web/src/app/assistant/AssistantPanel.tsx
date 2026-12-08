@@ -3,7 +3,13 @@
 // in the worker and shows in the same live view as any other agent.
 
 import { type FormEvent, type ReactNode, useState } from "react";
-import { MAX_PROMPT_LENGTH, modelOf, PROVIDER_INFO } from "../../shared/assistant";
+import {
+  assistantOn,
+  MAX_PROMPT_LENGTH,
+  modelOf,
+  PROVIDER_INFO,
+  type ProviderInfo,
+} from "../../shared/assistant";
 import type { SessionSource } from "../agent/session";
 import { useApi, useClient } from "../api";
 import { links } from "../router";
@@ -16,23 +22,36 @@ export const SHARE_NOTE =
   "Everything it recorded is already in this project on this device. Facts stay private to you unless it recorded them for the project.";
 
 /**
- * The setup text the hackathon rules ask for: the providers, the models, and
- * where the key is entered.
+ * The setup text the hackathon rules ask for: the providers, the models,
+ * where the key is entered, and what data goes where.
  */
 export function AssistantSetup() {
-  const { anthropic, openai } = PROVIDER_INFO;
+  const { anthropic, openai, deepseek, ollama } = PROVIDER_INFO;
+  const model = (info: ProviderInfo) => (
+    <>
+      <code>{info.defaultModel}</code> ({info.defaultModelName})
+    </>
+  );
   return (
-    <p className={styles.setup}>
-      The assistant uses your own key from {anthropic.label} or {openai.label}. With{" "}
-      {anthropic.label} it calls the {anthropic.api} with <code>{anthropic.defaultModel}</code> (
-      {anthropic.defaultModelName}); with {openai.label}, the {openai.api} with{" "}
-      <code>{openai.defaultModel}</code> ({openai.defaultModelName}). You can pick another model.
-      Enter the key in Settings, under Assistant: one key works for every project in this browser.
-      It stays in this browser, encrypted. When you ask, your request and the project data the
-      assistant reads, including your private facts, go to that provider under its terms, and
-      nowhere else. It asks you before it records a fact for the whole project or replaces a
-      decision, and, once it has read your private facts, before anything else it would share.
-    </p>
+    <div className={styles.setup}>
+      <p>
+        The assistant uses your own key from {anthropic.label}, {openai.label}, or {deepseek.label},
+        or a model on this computer through {ollama.label}, which needs no key. By default it calls
+        the {anthropic.label} {anthropic.api} with {model(anthropic)}, the {openai.label}{" "}
+        {openai.api} with {model(openai)}, the {deepseek.label} {deepseek.api} with{" "}
+        {model(deepseek)}, and {ollama.label}&apos;s {ollama.api} with {model(ollama)}. You can pick
+        another model.
+      </p>
+      <p>
+        Enter the key in Settings, under Assistant: one key works for every project in this browser.
+        It stays in this browser, encrypted. When you ask, your request and the project data the
+        assistant reads, including your private facts, go to that provider under its terms, and
+        nowhere else. With a local {ollama.label} model they stay on this computer; a cloud model in{" "}
+        {ollama.label} sends them to {ollama.label}&apos;s cloud under its terms. It asks you before
+        it records a fact for the whole project or replaces a decision, and, once it has read your
+        private facts, before anything else it would share.
+      </p>
+    </div>
   );
 }
 
@@ -58,15 +77,15 @@ export function AssistantPanel({
         {settings.error.message}
       </Note>
     );
-  } else if (!settings.data.hasKey || settings.data.provider === null) {
+  } else if (!assistantOn(settings.data) || settings.data.provider === null) {
     body = (
       <Note title="The assistant is off">
         <p className={styles.noteText}>
-          It needs an API key, which you add in Settings. Everything else in Commons works without
-          one.
+          It needs a provider, which you pick in Settings: an API key, or Ollama on this computer.
+          Everything else in Commons works without one.
         </p>
         <ButtonLink size="small" href={links.tab(project, "settings")}>
-          Add a key in Settings
+          Set it up in Settings
         </ButtonLink>
       </Note>
     );

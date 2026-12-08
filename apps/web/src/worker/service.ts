@@ -660,6 +660,7 @@ export class CommonsService {
       await this.#saveRegistry();
       return this.#assistant();
     },
+    ollamaModels: async () => this.#sessions.ollamaModels(),
     assistantStart: async ({ project, session, prompt }) =>
       this.#assistantStart(project, session, prompt),
     assistantCancel: async ({ session }) => ({ cancelled: this.#sessions.cancel(session) }),
@@ -745,7 +746,10 @@ export class CommonsService {
       );
     }
     const trimmed = typeof key === "string" ? key.trim() : "";
-    if (trimmed === "") {
+    if (!PROVIDER_INFO[provider].needsKey) {
+      // Ollama takes no key, so none is kept: the old provider's key goes with the switch.
+      await this.#deps.secrets.delete(ASSISTANT_KEY_SECRET);
+    } else if (trimmed === "") {
       // Changing only the model keeps the saved key, but only for the provider it belongs to.
       const saved = await this.#deps.secrets.get(ASSISTANT_KEY_SECRET);
       saved?.fill(0);
@@ -800,13 +804,13 @@ export class CommonsService {
       store = await this.#project(project);
       const chosen = this.#registry.assistantProvider;
       const bytes = await this.#deps.secrets.get(ASSISTANT_KEY_SECRET);
-      if (chosen === null || bytes === undefined) {
+      if (chosen === null || (bytes === undefined && PROVIDER_INFO[chosen].needsKey)) {
         bytes?.fill(0);
         throw new ServiceError("unavailable", "Add an API key in Settings to use the assistant.");
       }
       provider = chosen;
-      key = new TextDecoder().decode(bytes);
-      bytes.fill(0);
+      key = bytes === undefined ? "" : new TextDecoder().decode(bytes);
+      bytes?.fill(0);
     } catch (error) {
       this.#sessions.release(reservation);
       throw error;
