@@ -84,9 +84,8 @@ describe("source items in the agent tools", () => {
     expect(brief.open_items.rows.map((row) => [row.title, row.in, row.due])).toEqual([
       ["Finance needs a PDF attached to each invoice", "Invoices v1", "2026-12-18"],
     ]);
-    expect(brief.changes.rows.some((row) => row.what.startsWith("Imported GitHub issue"))).toBe(
-      true,
-    );
+    // Imports are not changes the brief walks through: open_items carries them.
+    expect(brief.changes.rows.some((row) => row.kind === "SourceItemSeen")).toBe(false);
   });
 
   it("decide cites an imported item by reference, and the decision links to it", async () => {

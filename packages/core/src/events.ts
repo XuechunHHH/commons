@@ -8,7 +8,7 @@ import {
   compareCodeUnits,
   isWellFormedString,
 } from "./canonical.js";
-import { compareHlc, HLC_PATTERN, parseHlc } from "./clock.js";
+import { compareHlc, HLC_PATTERN, MAX_CLOCK_DRIFT_MS, parseHlc } from "./clock.js";
 import { MAX_JSON_DEPTH } from "./crypto/bytes.js";
 import { sha256Hex } from "./hash.js";
 import {
@@ -493,6 +493,18 @@ export const eventSchema = z
       });
     }
     const madeAt = parseHlc(event.hlc).ms;
+    // The latest updatedAt wins, so a version may not claim a time after the
+    // event was written: one far in the future would beat every real import.
+    if (
+      event.kind === "SourceItemSeen" &&
+      Date.parse(event.body.updatedAt) > madeAt + MAX_CLOCK_DRIFT_MS
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["body", "updatedAt"],
+        message: "must not be later than the event's own time",
+      });
+    }
     if (event.kind === "Claimed" && event.body.until <= madeAt) {
       context.addIssue({
         code: "custom",

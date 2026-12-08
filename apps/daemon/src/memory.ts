@@ -364,7 +364,9 @@ export class ProjectMemory {
         ({ id, event }) =>
           !hidden.has(id) &&
           (!isRename(event.kind) || renames.get(id) === "current") &&
-          event.kind !== "Retracted",
+          event.kind !== "Retracted" &&
+          // One import can write hundreds of versions; open_items shows what is current.
+          event.kind !== "SourceItemSeen",
       )
       .map((item) => this.#summary(item, names, dates));
     const disagreements = await this.#projector.disagreements(this.#now());

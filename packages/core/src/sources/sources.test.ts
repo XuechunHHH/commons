@@ -117,6 +117,10 @@ describe("SourceItemSeen validation", () => {
       EventValidationError,
     );
     expect(() => parseEvent(withBody({ token: "x" }))).toThrow(EventValidationError);
+    // A time after the event's own would win over every real import.
+    expect(() => parseEvent(withBody({ updatedAt: "9999-12-31T23:59:59Z" }))).toThrow(
+      EventValidationError,
+    );
   });
 });
 
@@ -241,7 +245,7 @@ describe("the Projector's source items", () => {
     });
     // A later version, from anyone, stays hidden.
     await projector.apply(
-      seen(issue(1, { excerpt: "Body three", updatedAt: "2026-12-05T00:00:00Z" }), { ms: 9 }),
+      seen(issue(1, { excerpt: "Body three", updatedAt: "2026-12-03T12:00:00Z" }), { ms: 9 }),
     );
     expect(await projector.sourceItems()).toEqual([]);
     // Only the Event nodes keep the text, as for a retracted fact.
@@ -438,6 +442,14 @@ describe("the secret scrub", () => {
     expect(JSON.stringify(body)).not.toContain(token);
     expect(body.excerpt).toBe(`Use ${SECRET_PLACEHOLDER} and ${SECRET_PLACEHOLDER} to deploy`);
     expect(parseEvent(makeEvent("SourceItemSeen", body)).kind).toBe("SourceItemSeen");
+  });
+
+  it("removes a private key's whole block, not only its first line", () => {
+    const key =
+      "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA0abc\n-----END RSA PRIVATE KEY-----";
+    const { body, removed } = scrubSourceItem(issue(1, { excerpt: `Before\n${key}\nAfter` }));
+    expect(removed).toBe(1);
+    expect(body.excerpt).toBe(`Before\n${SECRET_PLACEHOLDER}\nAfter`);
   });
 
   it("keeps a scrubbed excerpt within the limit and valid Unicode", () => {

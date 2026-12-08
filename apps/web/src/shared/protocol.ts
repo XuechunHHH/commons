@@ -218,8 +218,23 @@ export type AskResult = {
   chain: ChainStep[];
   /** Other facts that match the question. */
   facts: (FactCard & { score: number })[];
+  /** Imported GitHub and Notion items that match the question (LLD-10). */
+  items: SourceItemHit[];
   /** How long the search and traversal took in the worker. */
   timings: { embedMs: number | null; searchMs: number; traverseMs: number };
+};
+
+/** An imported item an answer found: where it lives, and how well it matched. */
+export type SourceItemHit = {
+  id: string;
+  /** "GitHub" or "Notion". */
+  system: string;
+  /** Its kind, as a sentence names it, such as "issue" or "pull request". */
+  type: string;
+  title: string;
+  status: string;
+  url: string;
+  score: number;
 };
 
 /** The project as of one hour. */

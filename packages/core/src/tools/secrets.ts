@@ -34,10 +34,16 @@ export function findSecret(text: string): string | undefined {
 /** What `scrubSecrets` puts where a secret was. */
 export const SECRET_PLACEHOLDER = "[removed: looks like a secret]";
 
-// The same patterns, each matching every occurrence.
-const GLOBAL_SECRET_PATTERNS = SECRET_PATTERNS.map(
-  ({ pattern }) => new RegExp(pattern.source, `${pattern.flags}g`),
-);
+// A private key's whole block, through its END line or the end of the text.
+// `findSecret` needs only the BEGIN line to refuse; a scrub must remove the key.
+const PRIVATE_KEY_BLOCK =
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
+
+// The same patterns, each matching every occurrence, the private key's block first.
+const GLOBAL_SECRET_PATTERNS = [
+  PRIVATE_KEY_BLOCK,
+  ...SECRET_PATTERNS.map(({ pattern }) => new RegExp(pattern.source, `${pattern.flags}g`)),
+];
 
 /**
  * `text` with every match of the patterns `findSecret` knows replaced by
