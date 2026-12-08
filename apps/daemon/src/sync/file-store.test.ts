@@ -202,4 +202,20 @@ describe("FileSyncStore", () => {
     // Once, not again on the next open.
     expect(await (await FileSyncStore.open(dir)).deferredRetractions("t1")).toHaveLength(1);
   });
+
+  it("opens past a torn or broken line in deferred.jsonl, and rewrites the file without it", async () => {
+    const store = await FileSyncStore.open(dir);
+    await store.deferRetraction("t1", { kind: "FactAdded", author: "ana" });
+    await appendFile(join(dir, "deferred.jsonl"), `null\n42\n{"t":"t2","k":`);
+    const reopened = await FileSyncStore.open(dir);
+    expect(await reopened.deferredRetractions("t1")).toEqual([
+      { kind: "FactAdded", author: "ana" },
+    ]);
+    expect(await reopened.deferredRetractions("t2")).toEqual([]);
+    // The next deferral starts on its own line, not glued to the fragment.
+    await reopened.deferRetraction("t3", { kind: "TaskCreated", author: "bo" });
+    const again = await FileSyncStore.open(dir);
+    expect(await again.deferredRetractions("t3")).toEqual([{ kind: "TaskCreated", author: "bo" }]);
+    expect(await again.deferredRetractions("t1")).toHaveLength(1);
+  });
 });

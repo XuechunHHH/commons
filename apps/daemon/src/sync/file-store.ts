@@ -263,8 +263,11 @@ export class FileSyncStore implements SyncStore {
       try {
         line = JSON.parse(raw) as DeferredLine;
       } catch {
-        // A torn last line: that one wait is lost, and its target is decided
-        // as on a store without deferrals.
+        // A line torn by a crash: that one wait is lost, and its target is
+        // decided as on a store without deferrals.
+        continue;
+      }
+      if (typeof line !== "object" || line === null) {
         continue;
       }
       if ("clear" in line) {

@@ -10,7 +10,9 @@ import {
   createNextManifest,
   DEFAULT_INVITE_TTL_MS,
   deviceIdOf,
+  formatHlc,
   generateDeviceKeys,
+  parseEvent,
   parseHlc,
   proveDeviceKeys,
   type SigningKeyPair,
@@ -624,6 +626,7 @@ describe("two daemons through a local relay", () => {
     const ana = await adminHost();
     await ana.sync.stop();
     let losing = false;
+    const notices: string[] = [];
     const sync = await ProjectSync.open({
       home: ana.home,
       settings: ana.host.memory.settings,
@@ -633,6 +636,7 @@ describe("two daemons through a local relay", () => {
       // Ana's manifests stop reaching the relay after the invite.
       socket: filteredSocket({ send: (message) => !(losing && message.type === "manifest") }),
       pendingRecheckMs: 200,
+      onNotice: (text) => notices.push(text),
     });
     await sync.start();
     await until(() => sync.client.status.state === "live", "ana live again");
@@ -653,15 +657,154 @@ describe("two daemons through a local relay", () => {
     );
     // This device lists Bo, but the relay does not: not joined yet, and status says so.
     expect(sync.confirmedDevices).toBe(1);
+    expect(notices.filter((text) => text.startsWith("Let Bo"))).toEqual([]);
     await until(() => sync.status().pendingManifest === sync.membership.chain.version, "pending");
     // Once the manifest gets through, the next check confirms it.
     losing = false;
     sync.client.pause();
     await sync.client.resume();
     await until(() => sync.confirmedDevices === 2, "the relay to hold the admission");
+    // Said only now: by the admission itself if it was still waiting, or by the recheck.
+    expect(
+      notices.some((text) => text.startsWith("Let Bo") || text.includes("The relay now holds")),
+    ).toBe(true);
     expect(sync.status().pendingManifest).toBeNull();
+    // Bo's join gave up waiting, as a joiner does while the relay does not list them.
     expect(joined.admitted).toBe(false);
     await sync.stop();
+    await ana.host.close();
+  }, 60_000);
+
+  it("keeps an unconfirmed manifest pending across a restart, and clears it once the relay holds it", async () => {
+    const ana = await adminHost();
+    await ana.sync.stop();
+    const writer = ana.sync.attachWriter(undefined as unknown as EventWriter) as EventWriter;
+    const reopen = async (socket: SocketFactory) => {
+      const sync = await ProjectSync.open({
+        home: ana.home,
+        settings: ana.host.memory.settings,
+        identity: ana.identity,
+        projector: ana.host.project.projector,
+        store: ana.host.project.store,
+        socket,
+        pendingRecheckMs: 200,
+      });
+      sync.attachWriter(writer);
+      return sync;
+    };
+    // An event of Ana's to write through each sync directly.
+    const decision = (choice: string) =>
+      parseEvent({
+        v: 1,
+        kind: "DecisionMade",
+        project: ana.host.memory.settings.id,
+        author: ana.identity.memberId,
+        hlc: formatHlc({ ms: Date.now(), counter: 0, member: ana.identity.memberId }),
+        body: { choice, reason: "plan" },
+      });
+    const lossy = await reopen(filteredSocket({ send: (message) => message.type !== "manifest" }));
+    await lossy.start();
+    await until(() => lossy.client.status.state === "live", "ana live");
+    await expect(lossy.rotate()).rejects.toThrow("Do not run commons rotate again.");
+    const pending = lossy.membership.chain.version;
+    // Nothing is sealed in the unconfirmed rotation's key, nor in the old one.
+    await expect(lossy.write(decision("Ship in January"))).rejects.toThrow(
+      "is not confirmed by the relay yet",
+    );
+    // A new manifest is not built on it either.
+    await expect(lossy.invite(SITE)).rejects.toThrow("is not confirmed by the relay yet");
+    await lossy.stop();
+    // A later process knows, and finishes it once its manifests get through.
+    const later = await reopen(wsSocketFactory);
+    expect(later.status().pendingManifest).toBe(pending);
+    expect(later.confirmedDevices).toBe(1);
+    await later.start();
+    await until(() => later.status().pendingManifest === null, "the relay to hold the rotation");
+    expect((await later.write(decision("Keep PDFs"))).outcomes[0]?.status).toBe("applied");
+    await later.stop();
+    await ana.host.close();
+  }, 90_000);
+
+  it("drops a pending change the relay never took once another admin's holds that version", async () => {
+    const ana = await adminHost();
+    await ana.sync.stop();
+    let losing = true;
+    const notices: string[] = [];
+    const sync = await ProjectSync.open({
+      home: ana.home,
+      settings: ana.host.memory.settings,
+      identity: ana.identity,
+      projector: ana.host.project.projector,
+      store: ana.host.project.store,
+      // Ana's manifests do not reach the relay, and she does not hear the other admin's.
+      socket: filteredSocket({
+        send: (message) => !(losing && message.type === "manifest"),
+        receive: (message, deliver) => {
+          if (!(losing && message.type === "manifest")) {
+            deliver();
+          }
+        },
+      }),
+      pendingRecheckMs: 200,
+      onNotice: (text) => notices.push(text),
+    });
+    await sync.start();
+    await until(() => sync.client.status.state === "live", "ana live again");
+    const before = sync.membership.chain.latest;
+    await expect(sync.invite(SITE)).rejects.toThrow("has not confirmed the invite");
+    await publishRaw(
+      ana.host.memory.settings.id,
+      ana.identity.keys.sign,
+      await createNextManifest(
+        before,
+        { admins: before.admins, devices: before.devices, invites: [] },
+        ana.identity.keys.sign,
+      ),
+    );
+    losing = false;
+    await until(
+      () => notices.some((text) => text.includes("holds another admin's manifest")),
+      "the recheck to find the other manifest",
+    );
+    expect(sync.status().pendingManifest).toBeNull();
+    // Dropped here, then the relay's manifest arrives in its place.
+    await until(
+      async () => (await sync.store.manifests()).length === before.version + 1,
+      "the relay's manifest",
+    );
+    expect(sync.membership.chain.latest.invites).toEqual([]);
+    await sync.stop();
+    await ana.host.close();
+  }, 60_000);
+
+  it("refuses to record a removal in an epoch the device held, until a rotation follows", async () => {
+    const ana = await adminHost();
+    const bo = await joinedHost(ana.sync, "Bo");
+    await ana.sync.rotate();
+    // Bo's device leaves without a rotation: the epoch stays 1, whose key Bo holds.
+    const latest = ana.sync.membership.chain.latest;
+    await ana.sync.client.publishManifest(
+      await createNextManifest(
+        latest,
+        {
+          admins: latest.admins,
+          devices: latest.devices.filter((device) => device !== bo.identity.deviceId),
+          invites: [],
+        },
+        ana.identity.keys.sign,
+      ),
+    );
+    await expect(ana.sync.remove("Bo")).rejects.toThrow("left the project without a key rotation");
+    await ana.sync.rotate();
+    expect(await ana.sync.remove("Bo")).toMatchObject({ removed: 1, rotated: false, epoch: 2 });
+    await until(async () => {
+      const rows = await ana.host.project.store.run(
+        "MATCH (r:DeviceRemoval {device: $device}) RETURN r.fromEpoch AS fromEpoch",
+        { device: bo.identity.deviceId },
+      );
+      return rows[0]?.fromEpoch === 2;
+    }, "the record to name the first rotation after Bo left");
+    await bo.host.close();
     await ana.host.close();
   }, 60_000);
 

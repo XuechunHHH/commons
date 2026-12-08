@@ -444,6 +444,7 @@ export class ProjectSync {
     if (this.#started) {
       await this.#client.start();
     }
+    await this.#writeStatus();
   }
 
   /** Opens sync for a project whose store is open. Call `start` to connect. */
@@ -493,9 +494,13 @@ export class ProjectSync {
     // A manifest an earlier process published and the relay never confirmed.
     if (
       typeof saved?.pendingManifest === "number" &&
+      saved.pendingManifest > 1 &&
       saved.pendingManifest <= membership.chain.version
     ) {
       sync.#pendingManifest = saved.pendingManifest;
+      // What the relay is known to hold is the manifest before the pending one.
+      sync.#confirmedDevices =
+        membership.chain.at(saved.pendingManifest - 1)?.devices.length ?? sync.#confirmedDevices;
     }
     return sync;
   }
@@ -564,6 +569,7 @@ export class ProjectSync {
    * chain is the relay's again and the next change builds on the winner.
    */
   async #dropRefused(version: number): Promise<void> {
+    this.#pendingManifest = undefined;
     await this.store.dropManifestsFrom(version);
     const parts = await ProjectSync.#parts(this.#options, this.store, this.#ledger, this.#sink);
     this.#membership = parts.membership;
@@ -574,6 +580,7 @@ export class ProjectSync {
     if (this.#started) {
       await this.#client.start();
     }
+    await this.#writeStatus();
   }
 
   /** Connects to the relay, and keeps the status file current. */
@@ -780,17 +787,35 @@ export class ProjectSync {
     const deadline = this.#now() + KEY_WAIT_MS;
     for (;;) {
       const epoch = this.membership.chain.latest.epoch;
-      const key = this.#keyFor(epoch);
+      // A rotation of this device's the relay has not confirmed: nothing is
+      // sealed in its key yet, because if the relay refuses it, no other
+      // device could open those writes. Nothing goes in the old key either,
+      // which a member being removed still holds.
+      const unconfirmed = this.#rotationPending(epoch);
+      const key = unconfirmed ? undefined : this.#keyFor(epoch);
       if (key !== undefined) {
         return { epoch, key };
       }
       if (this.#now() > deadline) {
         throw new SyncError(
-          `The project key moved to epoch ${epoch}, and this device has not received the new key yet. Try again once it syncs.`,
+          unconfirmed
+            ? `The key rotation to epoch ${epoch} is not confirmed by the relay yet, so this device waits to write in it. Try again once commons status no longer shows it.`
+            : `The project key moved to epoch ${epoch}, and this device has not received the new key yet. Try again once it syncs.`,
         );
       }
       await sleep(POLL_MS);
     }
+  }
+
+  // Whether the pending manifest is this device's own rotation to `epoch`.
+  #rotationPending(epoch: number): boolean {
+    const version = this.#pendingManifest;
+    if (version === undefined) {
+      return false;
+    }
+    const pending = this.membership.chain.at(version);
+    const before = this.membership.chain.at(version - 1);
+    return pending?.epoch === epoch && before !== undefined && before.epoch < epoch;
   }
 
   /** Whether this device is an admin in the latest manifest. */
@@ -902,6 +927,7 @@ export class ProjectSync {
     if (!this.isAdmin) {
       throw new SyncError("Only an admin of the project can invite. This device is not one.");
     }
+    await this.#requireSettled();
     if (this.client.status.state !== "live") {
       throw new SyncError(
         `Not connected to the relay at ${this.relay}, so no invite can be stored.`,
@@ -939,6 +965,7 @@ export class ProjectSync {
         this.#options.identity.keys.sign,
       ),
       "the invite",
+      "No link was made. Once commons status no longer shows it, run commons invite again for a new link.",
     );
     if (!(await this.client.putInvite(invite.bundle))) {
       throw new SyncError("The relay did not store the invite. Try again.");
@@ -952,7 +979,7 @@ export class ProjectSync {
    * bundles hold the old key. Needs an admin device and a live connection.
    */
   rotate(): Promise<{ epoch: number; devices: number; droppedInvites: number }> {
-    return this.#serialManifest(() => this.#rotate([]));
+    return this.#serialManifest(() => this.#rotate([], "Do not run commons rotate again."));
   }
 
   /**
@@ -1028,7 +1055,10 @@ export class ProjectSync {
       const dropped = theirs.filter(
         (device) => !chain.latest.devices.includes(device) && !recorded.has(device),
       );
-      const rotated = await this.#rotate(devices);
+      const rotated = await this.#rotate(
+        devices,
+        `Their devices are out of this device's manifest, but the removal is not recorded yet: once commons status no longer shows it, run commons remove ${terminalSafe(name)} again to finish it.`,
+      );
       const writer = this.#requireWriter();
       for (const device of devices) {
         await writer.write("DeviceRemoved", { member: id, device, fromEpoch: rotated.epoch });
@@ -1060,9 +1090,12 @@ export class ProjectSync {
         last = version;
       }
     }
+    // The first rotation after it: a manifest that drops a device without
+    // rotating keeps the epoch, whose key the device held.
+    const held = chain.at(last)?.epoch ?? 0;
     for (let version = last + 1; version <= chain.version; version += 1) {
       const epoch = chain.at(version)?.epoch ?? 0;
-      if (epoch > 0) {
+      if (epoch > held) {
         return epoch;
       }
     }
@@ -1118,6 +1151,7 @@ export class ProjectSync {
 
   async #rotate(
     drop: readonly string[],
+    next: string,
   ): Promise<{ epoch: number; devices: number; droppedInvites: number }> {
     if (!this.isAdmin) {
       throw new SyncError(
@@ -1128,9 +1162,16 @@ export class ProjectSync {
       throw new SyncError(`Not connected to the relay at ${this.relay}, so the key cannot rotate.`);
     }
     const writer = this.#requireWriter();
+    await this.#requireSettled();
     // Let in first whoever spent an invite in time, so the new key is sealed
-    // to their device too.
-    await this.#admitAll();
+    // to their device too. If that does not go through, nothing rotated.
+    try {
+      await this.#admitAll();
+    } catch (error) {
+      throw new SyncError(
+        `Nothing rotated: letting a new member in first did not go through (${error instanceof Error ? error.message : String(error)}). Run the command again.`,
+      );
+    }
     const latest = this.membership.chain.latest;
     const devices = latest.devices.filter((device) => !drop.includes(device));
     // Open invites hold the old key, so they go. An invite whose in-time
@@ -1171,7 +1212,7 @@ export class ProjectSync {
     });
     // The rotation counts once the relay holds its manifest, so this waits
     // for that: with two admins rotating at once, one manifest loses.
-    await this.#publishConfirmed(rotated.manifest, `the key rotation to epoch ${epoch}`);
+    await this.#publishConfirmed(rotated.manifest, `the key rotation to epoch ${epoch}`, next);
     if (this.#keyFor(epoch) === undefined) {
       throw new SyncError("The key rotated, but this device could not open the new key.");
     }
@@ -1186,43 +1227,79 @@ export class ProjectSync {
    * refusal the client reports, or at another admin's manifest there.
    * Worst case: the waits (7.5 s) plus up to 5 s per unanswered ask.
    */
-  async #publishConfirmed(manifest: RelayManifest, change: string): Promise<void> {
+  /**
+   * `change` names it ("the invite"); `next` says what to do if the relay
+   * does not confirm it in time, which differs by command.
+   */
+  async #publishConfirmed(manifest: RelayManifest, change: string, next: string): Promise<void> {
     this.#manifestRefusal = undefined;
+    // Saved before it is sent, so a crash right after still leaves it pending.
     this.#pendingManifest = manifest.version;
+    this.#pendingCheckedAt = this.#now();
+    await this.#writeStatus();
     await this.#client.publishManifest(manifest);
     for (const wait of MANIFEST_CONFIRM_WAITS_MS) {
       await sleep(wait);
-      const held =
-        this.#manifestRefusal === undefined
-          ? await relayHoldsManifest(
-              this.relay,
-              this.#options.settings.id,
-              this.#socket,
-              this.#signer,
-              manifest,
-            )
-          : "other";
+      const held = this.#manifestRefusal === undefined ? await this.#askRelay(manifest) : "other";
       if (held === "same") {
         this.#confirmed(manifest);
+        await this.#writeStatus();
         return;
       }
-      if (held === "other" || this.#manifestRefusal !== undefined) {
+      if (held === "other") {
         const reason =
           this.#manifestRefusal === undefined
             ? "another admin's change holds that version"
             : rejectMessage(this.#manifestRefusal);
         await this.#dropRefused(manifest.version);
-        this.#pendingManifest = undefined;
-        await this.#writeStatus();
         throw new SyncError(
           `The relay refused ${change} (${terminalSafe(reason)}). This device had recorded it already, and has now dropped it again, so nothing changed. Run the command again.`,
         );
       }
     }
-    await this.#writeStatus();
     throw new SyncError(
-      `The relay at ${this.relay} has not confirmed ${change} yet. It is already recorded on this device (manifest version ${manifest.version}), and goes to the relay when this device reconnects; commons status shows it as not confirmed until then. Do not run the command again.`,
+      `The relay at ${this.relay} has not confirmed ${change} yet. It is already recorded on this device (manifest version ${manifest.version}), and goes to the relay the next time a Commons process for this project reaches it, such as commons sync --project=${this.#options.settings.id}; commons status shows it as not confirmed until then. ${next}`,
     );
+  }
+
+  // Asks the relay whether it holds `manifest`, checking another admin's
+  // manifest at that version against the one before it.
+  #askRelay(manifest: RelayManifest): Promise<"same" | "other" | "missing" | undefined> {
+    const previous = this.membership.chain.at(manifest.version - 1);
+    if (previous === undefined) {
+      return Promise.resolve(undefined);
+    }
+    return relayHoldsManifest(
+      this.relay,
+      this.#options.settings.id,
+      this.#socket,
+      this.#signer,
+      manifest,
+      previous,
+    );
+  }
+
+  /**
+   * Before building a new manifest: a manifest this device published that
+   * the relay has not confirmed is asked about first, and a new one is never
+   * built on it, so a refusal can always drop from there. Returns whether
+   * one is still pending.
+   */
+  async #settlePending(): Promise<boolean> {
+    if (this.#pendingManifest === undefined) {
+      return false;
+    }
+    await this.#recheckNow();
+    return this.#pendingManifest !== undefined;
+  }
+
+  // For invite and rotate: refuse while a change of this device's is pending.
+  async #requireSettled(): Promise<void> {
+    if (await this.#settlePending()) {
+      throw new SyncError(
+        `A change this device made earlier (manifest version ${this.#pendingManifest}) is not confirmed by the relay yet, so nothing new is built on it. Run this again once commons status no longer shows it.`,
+      );
+    }
   }
 
   // The relay holds `manifest`: nothing of this device's is pending up to it.
@@ -1234,27 +1311,35 @@ export class ProjectSync {
   }
 
   // Asks the relay again about a manifest it has not confirmed, now and then
-  // while live: it takes it when this device reconnects.
-  async #recheckPending(): Promise<void> {
+  // while live: it takes it when this device reconnects. In the manifest
+  // queue, so it never races a publish or another recheck.
+  #recheckPending(): Promise<void> {
+    return this.#serialManifest(() => this.#recheckNow());
+  }
+
+  async #recheckNow(): Promise<void> {
     const version = this.#pendingManifest;
     const manifest = version === undefined ? undefined : this.membership.chain.at(version);
     if (manifest === undefined) {
       this.#pendingManifest = undefined;
       return;
     }
-    const held = await relayHoldsManifest(
-      this.relay,
-      this.#options.settings.id,
-      this.#socket,
-      this.#signer,
-      manifest,
-    );
+    this.#pendingCheckedAt = this.#now();
+    const held = await this.#askRelay(manifest);
+    // The answer counts only for the manifest still pending.
+    if (
+      version === undefined ||
+      this.#pendingManifest !== version ||
+      this.membership.chain.at(version) !== manifest
+    ) {
+      return;
+    }
     if (held === "same") {
-      this.#confirmed(this.membership.chain.latest);
+      this.#confirmed(manifest);
+      await this.#writeStatus();
       this.#notice?.(`The relay now holds manifest version ${manifest.version}.`);
     } else if (held === "other") {
-      await this.#serialManifest(() => this.#dropRefused(manifest.version));
-      this.#pendingManifest = undefined;
+      await this.#dropRefused(manifest.version);
       this.#notice?.(
         `The relay holds another admin's manifest at version ${manifest.version}, so this device dropped its own change there. Run it again if it is still needed.`,
       );
@@ -1315,6 +1400,10 @@ export class ProjectSync {
    * device. Then the next manifest lists the device and drops the invite.
    */
   async #admitAll(): Promise<void> {
+    // Never build on a manifest the relay has not confirmed; the recheck finishes it first.
+    if (await this.#settlePending()) {
+      return;
+    }
     for (;;) {
       const latest = this.membership.chain.latest;
       if (!latest.admins.includes(this.#options.identity.deviceId)) {
@@ -1336,6 +1425,7 @@ export class ProjectSync {
           this.#options.identity.keys.sign,
         ),
         `letting ${terminalSafe(admission.name)} in`,
+        "There is nothing to run: they are let in once the relay takes it.",
       );
       this.#notice?.(`Let ${terminalSafe(admission.name)} into the project.`);
     }
