@@ -21,7 +21,7 @@ The look is light, like the site: paper `#faf9f6`, ink `#1d1c1a`, white cards wi
 |---|---|---|
 | 0:15 | "Meet Commons." | The question morphs into the wordmark. |
 | 0:17 | "Open a URL. Every agent on your team shares one memory." | `commons-memory.pages.dev`; four terminals connect to one "One memory" card, which turns clay. |
-| 0:21 | "It also imports GitHub, and keeps the Notion pages your agents record." | The issue #9 and Notion row cards connect to it. |
+| 0:21 | "It reads your GitHub and Notion too." | The issue #9 and Notion row cards connect to it. |
 | 0:26 | "No account. No server reads your data." | The card becomes a browser window; a sealed envelope crosses to a server, "sees ciphertext only". |
 | 0:29 | "It runs on Relate, in your browser." | "Relate · WebAssembly" writes in inside the browser. |
 
@@ -36,21 +36,30 @@ The look is light, like the site: paper `#faf9f6`, ink `#1d1c1a`, white cards wi
 | 0:48 | "Two teammates import the same issue." | Ana's and Bob's laptops each pull issue #2, "Invoices off by one cent", which both of them recorded in the sample. |
 | 0:50 | "It lands on one node, so every agent sees it." | Both land on one node, which pulses clay: `id = blake2b(project, "github", "commons-sample/billing#2") = d0074b1f0e399f7a…`. The store has one node for it. |
 | 0:54 | "Now ask: why did we switch to Stripe invoices?" | The serif question; the traversal's Cypher, small, in mono. |
-| 0:57 | "It's one traversal." | What is off the path fades out, and the path slowly grows to fill the frame. |
-| 1:00 | "Back through two older decisions, to issue #9 and its facts." | The key moment, held for 1.6 s: hop by hop in clay, Use Stripe invoices → Render invoice PDFs ourselves with headless Chromium → Email invoices as HTML, with no PDF, then `BASED_ON` to issue #9 and four facts. The measured time, such as "0.14 ms · median of 200 runs · 6 rows · Relate 1.5.0, Node.js build". |
-| 1:06 | "Work offline. A memory is a set of events." | The chain, small, twice: Ana's and Bob's laptops, "paused". One gains a fact, the other a task. |
+| 0:57 | "It's one traversal." | What is off the path fades out, and the path slowly grows to fill the frame width. |
+| 1:00 | "Back through two older decisions, to issue #9 and four facts." | The key moment, held for 1.6 s: hop by hop in clay, Use Stripe invoices → Render invoice PDFs ourselves with headless Chromium → Email invoices as HTML, with no PDF, then `BASED_ON` to issue #9 and four facts. The measured time in ink, so the clay stays on the path: such as "0.14 ms · median of 200 runs · 6 rows · Relate 1.5.0, Node.js build". |
+| 1:06 | "Work offline. A memory is a set of events." | The chain, small, twice, each under its laptop label with a "paused" pill: Ana's laptop, Bob's laptop. One gains a fact, the other a task. |
 | 1:09 | "Merging is just union. Any order, same graph." | `A ∪ B = B ∪ A`; the two graphs slide into one; "property-tested: any order, same graph" (`packages/core/src/projector.property.test.ts`). |
-| 1:13 | "The relay only sees ciphertext." | Sealed envelopes pass a relay, "relay: ciphertext only". |
+| 1:13 | "The relay only sees ciphertext." | Sealed envelopes travel on an arc from Ana's laptop through the relay to Bob's, "relay: ciphertext only". |
 
 ## 4. The real site, live (1:16, 22 s)
 
-A placeholder card until the site is recorded after the board ships. `video/assemble.py` reads `Part4Slot.mp4`; the recording replaces it.
+A placeholder card until the site is recorded. `video/assemble.py` reads `Part4Slot.mp4`, and the recording replaces it. The draft narration is `PART4_DRAFT` in `video/narration.py`, not voiced yet. Issue #N is the issue the recorded proposal closes, filled in from the sample when it is recorded.
+
+| Voice (draft) | Screen (planned) |
+|---|---|
+| "This is the real site, on the sample project." | `commons-memory.pages.dev`, then Try the sample. |
+| "Agents, GitHub, and Notion, together on one board." | The board, with each card's source mark. |
+| "Open an issue. See the decision it led to, and why." | A GitHub card opens on what the memory knows, then the decision's chain. |
+| "An agent finished the task, so Commons proposes closing issue #N." | The Updates tab, its count badge, and the proposal: "State: open → closed", the comment, and the reason. |
+| "Nothing is sent on its own. A person approves each update." | The cursor on Approve. |
+| "Approve it, and the issue closes on GitHub." | The proposal shows sent. This line holds only if the recording browser has a GitHub write token; without one, the line becomes "Approve it, and a device with a write token sends it." |
 
 ## End
 
 | Time | Voice | Screen |
 |---|---|---|
-| 1:38 | "Commons, on Relate. One memory for every agent on your team." | The wordmark, "on Relate", the site's headline "One memory for your team and its agents.", `commons-memory.pages.dev`, and the repo link. |
+| 1:38 | "Commons, on Relate. One memory for every agent on your team." | The wordmark, "on Relate", "One memory for every agent on your team." (the same words as the voice), `commons-memory.pages.dev`, and the repo link. |
 
 ## Where each number comes from
 
@@ -75,3 +84,7 @@ A placeholder card until the site is recorded after the board ships. `video/asse
 - Voice: local Kokoro `am_michael`. Spoken overrides: "re-late" for Relate, "Keeros" for Kiros, "issue number nine" for issue #9. Part 1 plays at 1.1x to 1.15x, parts 2 and 3 at 1.0x to 1.1x.
 - Captions: burned in and in the SRT, then checked against a faster-whisper transcript of the final audio (`video/transcript_check.py`, 0 differences after its spelling list: "clawed" for Claude, "Keros" for Kiros, "cipher text").
 - No third-party music, images, logos, or illustrations.
+
+## Before the next render
+
+`narration.py` and the scenes are ahead of the committed SRT and of the last cut: part 2's GitHub and Notion line, "and four facts", the single clay focus, the larger push in, the tab stops, the pills, the envelope arc, and the end card wording. The next run of the build steps regenerates the voice, the SRT, and the cut.

@@ -25,7 +25,7 @@ PART1 = {
 PART2 = {
     "b1": ("Meet Commons.", 1.0),
     "b2": ("Open a URL. Every agent on your team shares one memory.", 1.1),
-    "b3": ("It also imports GitHub, and keeps the Notion pages your agents record.", 1.1),
+    "b3": ("It reads your GitHub and Notion too.", 1.05),
     "b4": ("No account. No server reads your data.", 1.1),
     "b5": ("It runs on Relate, in your browser.", 1.05, "It runs on re-late, in your browser."),
 }
@@ -41,8 +41,8 @@ PART3 = {
     "c6": ("It lands on one node, so every agent sees it.", 1.0),
     "c7": ("Now ask: why did we switch to Stripe invoices?", 1.0),
     "c8": ("It's one traversal.", 0.9),
-    "c9": ("Back through two older decisions, to issue #9 and its facts.", 0.95,
-           "Back through two older decisions, to issue number nine, and its facts."),
+    "c9": ("Back through two older decisions, to issue #9 and four facts.", 0.95,
+           "Back through two older decisions, to issue number nine, and four facts."),
     "c10": ("Work offline. A memory is a set of events.", 1.0),
     "c11": ("Merging is just union. Any order, same graph.", 1.0),
     "c12": ("The relay only sees ciphertext.", 1.0),
@@ -51,6 +51,17 @@ PART3 = {
 END = {
     "e1": ("Commons, on Relate. One memory for every agent on your team.", 1.0,
            "Commons, on re-late. One memory for every agent on your team."),
+}
+
+# Part 4, drafted for the live recording of the site (video/presentation.md). Not voiced yet:
+# issue #N is the issue the recorded proposal closes, filled in from the sample when it is recorded.
+PART4_DRAFT = {
+    "d1": ("This is the real site, on the sample project.", 1.05),
+    "d2": ("Agents, GitHub, and Notion, together on one board.", 1.05),
+    "d3": ("Open an issue. See the decision it led to, and why.", 1.05),
+    "d4": ("An agent finished the task, so Commons proposes closing issue #N.", 1.05),
+    "d5": ("Nothing is sent on its own. A person approves each update.", 1.05),
+    "d6": ("Approve it, and the issue closes on GitHub.", 1.05),
 }
 
 SCRIPTS = {"part1": PART1, "part2": PART2, "part3": PART3, "end": END}

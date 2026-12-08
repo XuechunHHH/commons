@@ -19,12 +19,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 from look import (  # noqa: E402
-    CARD, CLAY, HAIRLINE, INK, LINE_W, MUTED, WASH, Voiced, arrow, browser, bubble, card, clip, edge_label,
+    CARD, CLAY, HAIRLINE, INK, LINE_W, MONO, MUTED, WASH, Voiced, arrow, browser, bubble, card, clip, edge_label,
     envelope, laptop, mono, node, node_height, page_icon, person, pill, sans, serif, server, terminal,
 )
 from manim import (  # noqa: E402
-    DOWN, LEFT, ORIGIN, RIGHT, UP, Circle, Create, Dot, FadeIn, FadeOut, Flash, Indicate, LaggedStart, Line,
-    ReplacementTransform, RoundedRectangle, ShowPassingFlash, Transform, VGroup, Write, linear, rate_functions,
+    DOWN, LEFT, ORIGIN, RIGHT, UP, ArcBetweenPoints, Circle, Create, Dot, FadeIn, FadeOut, Flash, Indicate, LaggedStart, Line,
+    MoveAlongPath, ReplacementTransform, RoundedRectangle, Text, ShowPassingFlash, Transform, VGroup, Write, linear, rate_functions,
     smooth,
 )
 from narration import text  # noqa: E402
@@ -54,6 +54,9 @@ def facts() -> dict:
     assert f"{words[older]} older decisions" in said["c9"], (f["chain"], said["c9"])
     issue_no = f["issue"]["ext"].rsplit("#", 1)[1]
     assert f"issue #{issue_no}" in said["c9"] and f["issue"]["nodes"] == 1 and f["issue"]["id"] == f["issue"]["derivedId"], f["issue"]
+    facts_on_path = {w["why"] for w in f["why"] if w["kind"] == "Fact"}
+    numbers = {4: "four"}
+    assert f"and {numbers[len(facts_on_path)]} facts" in said["c9"], (facts_on_path, said["c9"])
     kinds = {w["kind"] for w in f["why"]}
     assert kinds == {"SourceItem", "Fact"} and any(w["ref"] == f["issue"]["ext"] for w in f["why"]), f["why"]
     # c2: the decision's node ID is its event's ID.
@@ -134,7 +137,7 @@ class Part1(Voiced):
         notion_c.move_to(RIGHT * 0.3 + DOWN * 1.5)
         chat_c.move_to(RIGHT * 4.6 + DOWN * 0.55)
         with line("a4"):
-            self.play(group.animate.scale(0.72).move_to(UP * 2.2), run_time=0.5, rate_func=SMOOTH)
+            self.play(group.animate.scale(0.72).move_to(UP * 1.85), run_time=0.5, rate_func=SMOOTH)
             self.play(LaggedStart(FadeIn(issue_c, shift=UP * 0.3), FadeIn(notion_c, shift=UP * 0.3), FadeIn(chat_c, shift=UP * 0.3), lag_ratio=0.35), run_time=1.0)
         qs = [sans("?", 30, INK).next_to(b[0], UP, buff=0.05) for b in bubbles]
         with line("a5"):
@@ -301,14 +304,12 @@ class Part3(Voiced):
 
         # ---- 3a. Everything is an event -----------------------------------------------------------------
         dec = node("decision", f["question"], CARD, width=4.6, chars=40, size=26).move_to(UP * 0.5)
+        # One monospace line per field, the key padded to one width, so every value starts at one tab stop.
+        fields = (("kind", ev["kind"]), ("author", ev["author"]), ("agent", ev["agent"]), ("hlc", ev["hlc"]))
+        pad = max(len(k) for k, _ in fields) + 2
         chip_rows = VGroup(*[
-            VGroup(mono(k, 18, MUTED), mono(v, 18, INK)).arrange(RIGHT, buff=0.3)
-            for k, v in (("kind", ev["kind"]), ("author", ev["author"]), ("agent", ev["agent"]), ("hlc", ev["hlc"]))
+            Text(f"{k:<{pad}}{v}", font=MONO, font_size=18, color=INK, t2c={k: MUTED}) for k, v in fields
         ]).arrange(DOWN, buff=0.12, aligned_edge=LEFT)
-        for r in chip_rows:
-            r[1].align_to(chip_rows[0][1], LEFT)
-        for r in chip_rows[1:]:
-            r[1].move_to(r[0].get_right() + RIGHT * (chip_rows[0][1].get_left()[0] - chip_rows[0][0].get_right()[0]), aligned_edge=LEFT)
         chip = VGroup(card(chip_rows.width + 0.6, chip_rows.height + 0.5, WASH["agent"]), chip_rows)
         chip_rows.move_to(chip[0][1])
         chip.move_to(UP * 0.6)
@@ -408,10 +409,10 @@ class Part3(Voiced):
             self.play(FadeIn(graph), FadeIn(q, shift=DOWN * 0.1), run_time=0.8)
             self.play(FadeIn(cypher), run_time=0.6)
         # The slow push in: what is off the path leaves, and the path grows to fill the frame.
-        scale = min(1.12, 13.3 / path.width)
+        scale = min(1.3, 13.4 / path.width, 4.6 / path.height)
         with line("c8", gap=0.4):
             self.play(FadeOut(off), run_time=0.7)
-            self.play(path.animate.scale(scale).move_to(UP * (0.35 - 0.2)), run_time=1.8, rate_func=SMOOTH)
+            self.play(path.animate.scale(scale).move_to(UP * 0.3), run_time=1.8, rate_func=SMOOTH)
 
         def light(n: VGroup):
             return n[0][1].animate.set_stroke(CLAY, 3)
@@ -420,9 +421,9 @@ class Part3(Voiced):
             return [ShowPassingFlash(ln.copy().set_stroke(CLAY, 6), time_width=0.6), ln.animate.set_stroke(CLAY, 2.6).set_fill(CLAY)]
 
         timing = f["traversal"]
-        clock = VGroup(sans(f"{timing['medianMs']:.2f} ms", 34, CLAY, bold=True),
+        clock = VGroup(sans(f"{timing['medianMs']:.2f} ms", 34, INK, bold=True),
                        sans(f"median of {timing['runs']} runs · {timing['rows']} rows · {timing['runtime']}", 17, MUTED)).arrange(RIGHT, buff=0.3)
-        clock.move_to(DOWN * 2.45)
+        clock.move_to(DOWN * 2.6)
         with line("c9", gap=1.6):
             self.play(light(nodes["d0"][0]), run_time=0.5)
             self.play(*hop(lines[("d0", "d1")]), run_time=0.8)
@@ -436,8 +437,6 @@ class Part3(Voiced):
         # ---- 3e. Offline, then merge -------------------------------------------------------------------
         mini = self.mini_graph().scale(1.15)
         a_g, b_g = mini.copy().move_to(LEFT * 3.5 + UP * 0.9), mini.copy().move_to(RIGHT * 3.5 + UP * 0.9)
-        pa = pill("paused", MUTED, CARD, 16).next_to(a_g, UP, buff=0.3)
-        pb = pill("paused", MUTED, CARD, 16).next_to(b_g, UP, buff=0.3)
         # a_g: [d0, d1, d2, issue, fact, arrows...]; A learns a fact, B makes a task.
         new_a = self.mini_node("new fact", CARD).scale(1.15).next_to(a_g[4], DOWN, buff=0.45)
         new_b = self.mini_node("new task", WASH["task"]).scale(1.15).next_to(b_g[2], DOWN, buff=0.45)
@@ -445,28 +444,35 @@ class Part3(Voiced):
         link_a = arrow(a_g[4][0][1].get_bottom(), new_a[0][1].get_top(), INK, 1.4, 0.02)
         link_b = arrow(b_g[2][0][1].get_bottom(), new_b[0][1].get_top(), INK, 1.4, 0.02)
         names = [m.capitalize() for m in f["shared"]["authors"]]
-        tag_a = sans(f"{names[0]}'s laptop, offline", 17, MUTED).next_to(VGroup(a_g, new_a), DOWN, buff=0.3)
-        tag_b = sans(f"{names[1]}'s laptop, offline", 17, MUTED).next_to(VGroup(b_g, new_b), DOWN, buff=0.3).align_to(tag_a, UP)
+        # Each laptop's label carries its "paused" pill, so the pill reads as the laptop being offline.
+        tag_a = VGroup(sans(f"{names[0]}'s laptop", 18, INK), pill("paused", MUTED, CARD, 16)).arrange(RIGHT, buff=0.2)
+        tag_b = VGroup(sans(f"{names[1]}'s laptop", 18, INK), pill("paused", MUTED, CARD, 16)).arrange(RIGHT, buff=0.2)
+        tag_a.next_to(a_g, UP, buff=0.35)
+        tag_b.next_to(b_g, UP, buff=0.35)
         with line("c10"):
             self.play(FadeOut(VGroup(path, q, cypher, clock)), run_time=0.6)
-            self.play(FadeIn(a_g, shift=RIGHT * 0.3), FadeIn(b_g, shift=LEFT * 0.3), FadeIn(pa), FadeIn(pb), FadeIn(tag_a), FadeIn(tag_b), run_time=0.7)
+            self.play(FadeIn(a_g, shift=RIGHT * 0.3), FadeIn(b_g, shift=LEFT * 0.3), FadeIn(tag_a), FadeIn(tag_b), run_time=0.7)
             self.play(FadeIn(new_a, shift=UP * 0.2), Create(link_a), FadeIn(new_b, shift=UP * 0.2), Create(link_b), run_time=0.8)
         sets = mono("A ∪ B  =  B ∪ A", 30, INK).move_to(DOWN * 2.35)
         prop = sans("property-tested: any order, same graph", 18, CLAY).next_to(sets, UP, buff=0.22)
         with line("c11"):
-            self.play(FadeOut(pa), FadeOut(pb), FadeOut(tag_a), FadeOut(tag_b), Write(sets), run_time=0.8)
+            self.play(FadeOut(tag_a), FadeOut(tag_b), Write(sets), run_time=0.8)
             left = VGroup(a_g, new_a, link_a)
             right = VGroup(b_g, new_b, link_b)
             self.play(left.animate.shift(RIGHT * 3.5), right.animate.shift(LEFT * 3.5), run_time=1.3, rate_func=SMOOTH)
             self.play(FadeIn(prop), run_time=0.4)
-        srv = server(0.8).move_to(UP * 2.95)
-        srv_l = sans("relay: ciphertext only", 17, CLAY).next_to(srv, DOWN, buff=0.15)
+        srv = server(0.8).move_to(UP * 2.75)
+        srv_l = sans("relay: ciphertext only", 17, CLAY).next_to(srv, UP, buff=0.12)
+        ends = []
+        for name, x in zip(names, (-5.5, 5.5)):
+            lp = laptop(1.5).move_to(RIGHT * x + DOWN * 0.3)
+            ends.append(VGroup(lp, sans(name, 17, INK).next_to(lp, DOWN, buff=0.15)))
+        route = ArcBetweenPoints(ends[0][0][0].get_top() + UP * 0.3, ends[1][0][0].get_top() + UP * 0.3, angle=-1.5)
         with line("c12", gap=0.5):
-            self.play(FadeOut(sets), FadeOut(prop), VGroup(left, right).animate.shift(DOWN * 0.55), FadeIn(srv, shift=DOWN * 0.15), FadeIn(srv_l), run_time=0.6)
-            envs = [envelope(0.4).move_to(LEFT * 6.2 + UP * 2.95) for _ in range(3)]
-            self.add(*envs)
-            self.play(LaggedStart(*[env.animate(rate_func=linear).move_to(RIGHT * 6.2 + UP * 2.95) for env in envs], lag_ratio=0.3),
-                      run_time=1.6)
+            self.play(FadeOut(sets), FadeOut(prop), VGroup(left, right).animate.shift(DOWN * 0.75), FadeIn(srv, shift=DOWN * 0.15),
+                      FadeIn(srv_l), *[FadeIn(e) for e in ends], run_time=0.6)
+            envs = [envelope(0.65).move_to(route.get_start()).set_z_index(5) for _ in range(3)]
+            self.play(LaggedStart(*[MoveAlongPath(env, route, rate_func=SMOOTH) for env in envs], lag_ratio=0.3), run_time=1.7)
             self.remove(*envs)
 
     def mini_node(self, s: str, fill: str) -> VGroup:
@@ -510,7 +516,7 @@ class EndCard(Voiced):
 
     def construct(self):
         word = serif("Commons", 120, medium=True)
-        head = serif("One memory for your team and its agents.", 38, MUTED)
+        head = serif("One memory for every agent on your team.", 38, MUTED)
         links = VGroup(mono("commons-memory.pages.dev", 22, CLAY), mono("github.com/XuechunHHH/commons", 20, INK)).arrange(DOWN, buff=0.14)
         on = sans("on Relate", 24, INK)
         block = VGroup(word, on, head, links).arrange(DOWN, buff=0.3).shift(UP * 0.35)
