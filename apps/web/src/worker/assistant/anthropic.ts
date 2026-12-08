@@ -15,6 +15,7 @@ import {
   post,
   providerMessage,
   readJsonEvents,
+  responseBudget,
   type StepResult,
   type StepStop,
   type StreamEvent,
@@ -132,6 +133,8 @@ async function readMessage(
   const inputJson = new Map<number, string>();
   let stopReason: string | null = null;
   let stopped = false;
+  // Every block as it starts, and every delta, share one budget: all of it goes back next request.
+  const spend = responseBudget();
   for await (const { data: event } of readJsonEvents<MessageEvent>(body)) {
     if (event === "[DONE]") {
       continue;
@@ -143,6 +146,7 @@ async function readMessage(
           throw new ProviderError(null, "The provider sent a content block out of range.");
         }
         if (event.content_block !== undefined) {
+          spend(JSON.stringify(event.content_block));
           blocks[index] = { ...event.content_block };
           if (event.content_block.type === "tool_use") {
             inputJson.set(index, "");
@@ -157,14 +161,18 @@ async function readMessage(
           break;
         }
         if (delta.type === "text_delta" && typeof delta.text === "string") {
+          spend(delta.text);
           block.text = String(block.text ?? "") + delta.text;
           onEvent({ type: "text", text: delta.text });
         } else if (delta.type === "thinking_delta" && typeof delta.thinking === "string") {
+          spend(delta.thinking);
           block.thinking = String(block.thinking ?? "") + delta.thinking;
           onEvent({ type: "thought", text: delta.thinking });
         } else if (delta.type === "signature_delta" && typeof delta.signature === "string") {
+          spend(delta.signature);
           block.signature = String(block.signature ?? "") + delta.signature;
         } else if (delta.type === "input_json_delta" && typeof delta.partial_json === "string") {
+          spend(delta.partial_json);
           inputJson.set(index, (inputJson.get(index) ?? "") + delta.partial_json);
         }
         break;

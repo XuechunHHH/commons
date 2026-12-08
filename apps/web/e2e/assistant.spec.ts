@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import AxeBuilder from "@axe-core/playwright";
 import { type BrowserContext, expect, type Page, test } from "@playwright/test";
+import { RELAY_PORT } from "../playwright.config";
 import {
   ANTHROPIC_BROWSER_HEADER,
   ASSISTANT_API_ORIGINS,
@@ -19,7 +20,7 @@ import {
   type FakeProvider,
   startFakeProvider,
 } from "../src/worker/assistant/test-support";
-import { open, SAMPLE } from "./support";
+import { connectSources, open, SAMPLE } from "./support";
 
 const KEY = "sk-ant-e2e-fake-key-0123456789abcdef";
 
@@ -208,28 +209,32 @@ test("a turn streams into the live view, writes to the project, and the key goes
 
 test("only the worker's script lets the browser reach the providers", async ({ page }) => {
   const response = await page.goto("/app/");
-  const pagePolicy = response?.headers()["content-security-policy"] ?? "";
-  for (const origin of ASSISTANT_API_ORIGINS) {
-    expect(pagePolicy).not.toContain(origin);
-  }
   const meta = await page
     .locator('meta[http-equiv="Content-Security-Policy"]')
     .getAttribute("content");
-  for (const origin of ASSISTANT_API_ORIGINS) {
-    expect(meta ?? "").not.toContain(origin);
-  }
+  // The page's header and meta tag name only the site and this computer's live view, on any
+  // port: the daemon picks a random one (LLD-03).
+  const pageSources = ["'self'", "ws://127.0.0.1:*"];
+  expect(connectSources(response?.headers()["content-security-policy"])).toEqual(pageSources);
+  expect(connectSources(meta)).toEqual(pageSources);
   await open(page, "#/");
   const script = page.workers()[0]?.url();
   expect(script).toBeDefined();
   const worker = await page.request.get(script ?? "");
-  const workerPolicy = worker.headers()["content-security-policy"] ?? "";
-  for (const origin of ASSISTANT_API_ORIGINS) {
-    expect(workerPolicy).toContain(origin);
-  }
+  // The worker adds the L3 build's relay and the providers. Ollama's one port is the only http
+  // source, in the worker only: other local services stay out.
+  expect(connectSources(worker.headers()["content-security-policy"])).toEqual([
+    "'self'",
+    `ws://127.0.0.1:${RELAY_PORT}`,
+    "ws://127.0.0.1:*",
+    ...ASSISTANT_API_ORIGINS,
+  ]);
+  expect(ASSISTANT_API_ORIGINS.filter((origin) => origin.startsWith("http:"))).toEqual([
+    PROVIDER_INFO.ollama.origin,
+  ]);
   // The page itself can't reach a provider, Ollama on this computer included: its own policy
-  // blocks the request.
-  // The worker names Ollama's one port, not every local port: other local services stay out.
-  expect(workerPolicy).not.toContain("http://127.0.0.1:*");
+  // blocks the request. Chromium matches `ws://127.0.0.1:*` against WebSockets only; CSP3 lets it
+  // match http too (DEPLOY.md, "What ws://127.0.0.1:* also allows").
   for (const origin of ASSISTANT_API_ORIGINS) {
     const violation = await page.evaluate(async (target) => {
       const seen = new Promise<string>((resolve) =>

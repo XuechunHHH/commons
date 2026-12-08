@@ -128,6 +128,10 @@ curl -s -o /dev/null -w '%{http_code}\n' "$SITE/no-such-page"   # 404
 deploy/wrangler.sh pages project list | grep -qE '(^|[^A-Za-z0-9-])commons-memory\.pages\.dev' && echo "address: commons-memory.pages.dev"
 ```
 
+### What `ws://127.0.0.1:*` also allows
+
+The daemon's live view listens on a random port of `127.0.0.1` (LLD-03), and a local relay on any port its owner picks, so neither policy can name one port. CSP3 (section 6.7.2.9, scheme-part matching) lets a `ws:` source also match `wss:`, `http:`, and `https:`, and no source can say "WebSocket only". So in a browser that follows CSP3 here, the page and the worker may also reach any HTTP port on `127.0.0.1`, such as Ollama's port from the page. Chromium checks only `ws:` and `wss:` against this source and blocks HTTP, as the browser tests check. The risk stays small: both policies run only the site's own scripts (`script-src 'self'`), the site's code calls only the daemon's live view, the relay, and the providers, and a local service still needs CORS to let the site read its answer. A script injected into the site could still send requests to local HTTP services, as any web page can by navigation or a form. Narrowing this needs a fixed live view port, which is a design change to LLD-03.
+
 If a path shows two policies, the host did not apply the `! Content-Security-Policy` detach in `_headers`. The browser then enforces both: on the landing page the video frame is blocked, and in the app the assistant and sync can't reach their servers. The rest keeps working. Fix the rules before announcing the site.
 
 Then open the site in a browser: the landing page loads, "Try the sample" opens the sample project, "Start alone" opens a new project, and an old address such as `$SITE/#/p/sample-billing-rewrite` goes on to `/app/`.

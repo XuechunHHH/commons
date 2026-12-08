@@ -33,7 +33,11 @@ function policy(connect: string): string {
  *   it does not allow eval of JavaScript.
  * - `connect-src` adds `ws://127.0.0.1:*`, the Commons daemon's local live
  *   view (LLD-03), and nothing else. The page never calls the relay or a
- *   model provider: the worker does (WORKER_CONTENT_SECURITY_POLICY).
+ *   model provider: the worker does (WORKER_CONTENT_SECURITY_POLICY). The
+ *   live view's port is random, so the source can't name it. Under CSP3
+ *   (section 6.7.2.9) a `ws:` source also matches `http:` and `https:`, so a
+ *   browser that follows it lets this source reach any HTTP port on
+ *   127.0.0.1; Chromium doesn't. DEPLOY.md describes that residual risk.
  * - `frame-ancestors 'none'` keeps other sites from framing the app. It works
  *   only as an HTTP header, which the preview server and `_headers` send.
  *
@@ -58,7 +62,9 @@ const RELAY_ORIGIN = process.env.VITE_COMMONS_RELAY_URL || DEFAULT_RELAY_URL;
  * the visitor's own key and requests. Sync runs in the worker, so the page
  * needs none of them. A relay the person names in Settings elsewhere needs a
  * build with that relay here. On a host that can't set headers, the worker
- * has no policy and its code calls only these origins.
+ * has no policy and its code calls only these origins. Ollama's
+ * `http://127.0.0.1:11434` is in this policy only. `ws://127.0.0.1:*` may
+ * match more than WebSockets, as CONTENT_SECURITY_POLICY says.
  */
 export const WORKER_CONTENT_SECURITY_POLICY = policy(
   `'self' ${RELAY_ORIGIN} ws://127.0.0.1:* ${ASSISTANT_API_ORIGINS.join(" ")}`,
