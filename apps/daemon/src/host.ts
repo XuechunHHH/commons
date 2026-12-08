@@ -230,7 +230,8 @@ async function answerControl(
       return { ok: false, error: "Another agent session on this project uses that origin." };
     }
     const name = connection.sessions.claim(request.agent);
-    connection.session = { name, origin };
+    const session: { name: string; origin: string | undefined } = { name, origin };
+    connection.session = session;
     const { socket } = connection;
     // Every write reaches the session; only its own carry their origin, so
     // one session never learns another's.
@@ -238,14 +239,15 @@ async function answerControl(
       writeLine(socket, {
         write: written,
         description,
-        origin: origin !== undefined && writeOrigin === origin ? origin : undefined,
+        origin:
+          session.origin !== undefined && writeOrigin === session.origin ? writeOrigin : undefined,
       } satisfies SessionWrite);
     });
     connection.close = () => {
       stop();
       connection.sessions.release(name);
-      if (origin !== undefined) {
-        connection.sessions.releaseOrigin(origin);
+      if (session.origin !== undefined) {
+        connection.sessions.releaseOrigin(session.origin);
       }
     };
     return { ok: true, session: name };
@@ -311,6 +313,18 @@ async function answerMemory(
     !Array.isArray(request.args)
   ) {
     return { ok: false, error: "Not a control request." };
+  }
+  // A `commons run` from before the host bound origins (#50) opens its
+  // session without one and names it on every call: the first call binds it,
+  // and later calls cannot change it.
+  const named = request.origin;
+  if (
+    session.origin === undefined &&
+    typeof named === "string" &&
+    AGENT_ID_PATTERN.test(named) &&
+    connection.sessions.claimOrigin(named)
+  ) {
+    session.origin = named;
   }
   const memory = project.memory as unknown as Record<
     RemoteMemoryMethod,

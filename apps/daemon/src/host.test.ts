@@ -220,6 +220,56 @@ describe("StoreHost", () => {
     expect(running.sessions.claim("kiro")).toBe("kiro-2");
   });
 
+  it("binds the origin of a session from #50, which names it on each call, at its first call", async () => {
+    const running = await startHost();
+    const origins: (string | undefined)[] = [];
+    running.memory.onWrite((_written, _description, origin) => origins.push(origin));
+    const work = await running.memory.openWorkItem("Billing");
+    const first = await running.memory.createTask("Parser", work.id);
+    const second = await running.memory.createTask("Exporter", work.id);
+    origins.length = 0;
+    const connection = await connectToHost(home, TEST_SETTINGS.id, { control: true });
+    if (connection === undefined) {
+      throw new Error("no host");
+    }
+    const { socket } = connection;
+    let received = connection.rest.toString("utf8");
+    socket.on("data", (chunk: Buffer) => {
+      received += chunk.toString("utf8");
+    });
+    socket.resume();
+    const replies = () =>
+      received
+        .split("\n")
+        .filter((line) => line !== "")
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+    const send = async (request: object, count: number) => {
+      socket.write(`${JSON.stringify(request)}\n`);
+      const deadline = Date.now() + 2_000;
+      while (replies().filter((reply) => "ok" in reply).length < count && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    };
+    // What a #50 commons run sends: no origin on session, the origin on each call.
+    await send({ op: "session", agent: "kiro" }, 1);
+    const claim = (task: string, origin: string) => ({
+      op: "memory",
+      method: "claim",
+      args: ["kiro", { task, until: "1h" }],
+      origin,
+    });
+    await send(claim(first.id, "old-origin"), 2);
+    await send(claim(second.id, "someone-else"), 3);
+    expect(origins).toEqual(["old-origin", "old-origin"]);
+    // Its own writes come back with its origin.
+    expect(
+      replies()
+        .filter((reply) => "write" in reply)
+        .map((reply) => reply.origin),
+    ).toEqual(["old-origin", "old-origin"]);
+    socket.destroy();
+  });
+
   it("keeps a suffixed session name within 64 characters", () => {
     const names = new SessionNames();
     const long = "a".repeat(64);
