@@ -9,6 +9,12 @@
 // Two facts disagree on VAT rounding, so the brief has something to settle.
 // On Dec 4 Ana runs Claude and Codex side by side on the webhook work: Codex
 // finds the timeouts, and Claude decides from what Codex recorded.
+//
+// The memory also holds what the team wrote elsewhere (LLD-10): about 30
+// items from the team's GitHub repo (issues, pull requests that close them,
+// three milestones, the README, and ADRs) and a small Notion task database,
+// imported by Ana's and Bob's daemons as they changed. Three decisions and
+// two facts cite them. The repo, the database, and every item are made up.
 
 import {
   EVENT_SCHEMA_VERSION,
@@ -17,7 +23,9 @@ import {
   eventId,
   formatHlc,
   parseEvent,
+  type SourceSystem,
 } from "@commons/core";
+import { type SourceItemBody, sourceEntityId } from "@commons/core/sources";
 
 /** The sample project's id. */
 export const SAMPLE_PROJECT_ID = "sample-billing-rewrite";
@@ -161,7 +169,7 @@ const STEPS: Step[] = [
     {
       choice: "Store money as integer cents",
       reason: "Floats in dollars caused 37 one-cent errors on last year's invoices.",
-      basedOn: [r("f-floats")],
+      basedOn: [r("f-floats"), r("gh-floats")],
     },
     { name: "d-cents" },
   ),
@@ -660,7 +668,7 @@ const STEPS: Step[] = [
       reason:
         "Rendering PDFs ourselves would take about 4 more days, and Stripe invoices already group line items and attach a PDF.",
       supersedes: [r("d-pdf")],
-      basedOn: [r("f-four-days"), r("f-stripe"), r("f-finance-pdf")],
+      basedOn: [r("f-four-days"), r("f-stripe"), r("f-finance-pdf"), r("gh-finance-pdf")],
       workItem: r("w-invoices"),
     },
     { name: "d-stripe", agent: "claude" },
@@ -746,7 +754,7 @@ const STEPS: Step[] = [
       choice: "Acknowledge webhooks at once, then process them from a queue",
       reason:
         "Stripe retries slow handlers, and waiting for email made 2% of our handlers time out.",
-      basedOn: [r("f-retries"), r("f-event-ids"), r("f-timeouts")],
+      basedOn: [r("f-retries"), r("f-event-ids"), r("f-timeouts"), r("gh-timeouts")],
       workItem: r("w-payments"),
     },
     { name: "d-queue", agent: "claude" },
@@ -778,6 +786,562 @@ const STEPS: Step[] = [
   ),
 ];
 
+// The made-up GitHub repo and Notion task database the team imported.
+const REPO = "commons-sample/billing";
+const GITHUB = `https://github.com/${REPO}`;
+const NOTION_DATABASE = "6f1c2a9e-4b7d-4e2a-9c3f-1d8e5b0a7c21";
+const NOTION_DATABASE_URL =
+  "https://www.notion.so/Billing-launch-tasks-6f1c2a9e4b7d4e2a9c3f1d8e5b0a7c21";
+
+// Each imported item, by the name steps refer to it by: its system and ID.
+const SOURCE_ITEMS = new Map<string, { system: SourceSystem; externalId: string }>();
+
+type ItemVersion = { at: string; author?: string } & Partial<SourceItemBody>;
+
+// The versions of one item, each written by a daemon's import at `at`. Each
+// version repeats the item's fixed fields and changes what moved.
+function item(
+  name: string,
+  fixed: Omit<SourceItemBody, "updatedAt" | "via" | "status"> &
+    Partial<Pick<SourceItemBody, "status">>,
+  versions: ItemVersion[],
+): Step[] {
+  SOURCE_ITEMS.set(name, { system: fixed.system, externalId: fixed.externalId });
+  return versions.map(({ at, author = "ana", ...changes }) => {
+    // The system's updated time is a few minutes before the import that saw it.
+    const updatedAt = new Date(Date.parse(at) - 4 * 60_000).toISOString().replace(".000Z", "Z");
+    return step(at, author, "SourceItemSeen", {
+      status: "open",
+      updatedAt,
+      via: "daemon",
+      ...fixed,
+      ...changes,
+    });
+  });
+}
+
+const milestone = (number: number, title: string, due: string, excerpt: string) => ({
+  system: "github" as const,
+  externalId: `${REPO}/milestone/${number}`,
+  type: "milestone" as const,
+  url: `${GITHUB}/milestone/${number}`,
+  title,
+  excerpt,
+  fields: { due },
+});
+
+const issue = (
+  number: number,
+  title: string,
+  excerpt: string,
+  options: { milestone?: number; labels?: string; assignees?: string; links?: number[] } = {},
+) => ({
+  system: "github" as const,
+  externalId: `${REPO}#${number}`,
+  type: "issue" as const,
+  url: `${GITHUB}/issues/${number}`,
+  title,
+  excerpt,
+  state: "open",
+  ...(options.milestone === undefined ? {} : { parent: `${REPO}/milestone/${options.milestone}` }),
+  ...(options.links === undefined
+    ? {}
+    : { links: options.links.map((linked) => `${REPO}#${linked}`) }),
+  ...fieldsOf(options),
+});
+
+const pull = (
+  number: number,
+  title: string,
+  excerpt: string,
+  closes: number[],
+  options: { milestone?: number; labels?: string; assignees?: string } = {},
+) => ({
+  ...issue(number, title, excerpt, { ...options, links: closes }),
+  type: "pull" as const,
+  url: `${GITHUB}/pull/${number}`,
+});
+
+const doc = (path: string, title: string, excerpt: string) => ({
+  system: "github" as const,
+  externalId: `${REPO}/doc/${path}`,
+  type: "doc" as const,
+  url: `${GITHUB}/blob/main/${path}`,
+  title,
+  excerpt,
+});
+
+const row = (id: string, title: string, excerpt: string, fields: Record<string, string>) => ({
+  system: "notion" as const,
+  externalId: id,
+  type: "row" as const,
+  url: `https://www.notion.so/${title.replace(/[^A-Za-z0-9]+/g, "-")}-${id.replaceAll("-", "")}`,
+  title,
+  excerpt,
+  parent: NOTION_DATABASE,
+  fields,
+});
+
+function fieldsOf(options: { labels?: string; assignees?: string }) {
+  const fields = {
+    ...(options.labels === undefined ? {} : { labels: options.labels }),
+    ...(options.assignees === undefined ? {} : { assignees: options.assignees }),
+  };
+  return Object.keys(fields).length === 0 ? {} : { fields };
+}
+
+const done = { status: "done" as const, state: "closed" };
+const merged = { status: "done" as const, state: "merged" };
+
+const SOURCE_STEPS: Step[] = [
+  // Nov 20: Ana connects the repo, and her daemon imports what is there.
+  ...item(
+    "gh-m-discovery",
+    milestone(1, "Discovery", "2026-11-27", "Learn what the legacy billing scripts do."),
+    [{ at: "2026-11-20T17:30:30Z" }, { at: "2026-11-27T17:40:30Z", ...done }],
+  ),
+  ...item(
+    "gh-m-invoices",
+    milestone(2, "Invoices v1", "2026-12-18", "Every customer gets a correct monthly invoice."),
+    [{ at: "2026-11-20T17:31:30Z" }],
+  ),
+  ...item(
+    "gh-m-usage",
+    milestone(3, "Usage pipeline", "2026-12-11", "Import metered usage every hour."),
+    [{ at: "2026-11-20T17:32:30Z" }],
+  ),
+  ...item(
+    "gh-readme",
+    doc(
+      "README.md",
+      "Billing service",
+      "One service that replaces the legacy billing scripts: it imports usage, builds invoices, and takes payments through Stripe. See docs/adr for the decisions behind it.",
+    ),
+    [{ at: "2026-11-20T17:33:30Z" }],
+  ),
+  ...item(
+    "gh-inventory",
+    issue(
+      1,
+      "Inventory the legacy billing scripts",
+      "List every script cron runs on the 1st, what it reads, and what it writes.",
+      { milestone: 1, assignees: "ana" },
+    ),
+    [{ at: "2026-11-20T17:34:30Z" }, { at: "2026-11-27T17:20:30Z", ...done }],
+  ),
+  ...item(
+    "gh-discounts",
+    issue(
+      3,
+      "Audit legacy discount codes",
+      "Some codes look years old. Find which are still used before we migrate them.",
+      { milestone: 2, labels: "migration", assignees: "chen" },
+    ),
+    [{ at: "2026-11-20T17:35:30Z" }],
+  ),
+  ...item(
+    "gh-cron",
+    issue(
+      22,
+      "Turn off the legacy cron jobs",
+      "Once the new service sends a month of invoices, remove the cron entries and keep the scripts archived.",
+      { labels: "cleanup" },
+    ),
+    [{ at: "2026-11-20T17:36:30Z" }],
+  ),
+  ...item(
+    "gh-archive",
+    issue(
+      23,
+      "Archive the legacy billing scripts",
+      "Move the 14 scripts into an archive folder with a note on what replaced each one.",
+      { labels: "cleanup" },
+    ),
+    [{ at: "2026-11-20T17:37:30Z" }],
+  ),
+
+  // Nov 22 and 23: the cent errors, and the fix.
+  ...item(
+    "gh-floats",
+    issue(
+      2,
+      "Invoices off by one cent",
+      "A customer reported a one-cent difference between the invoice and their card charge. Amounts are floats in dollars.",
+      { milestone: 1, labels: "bug, money", assignees: "chen" },
+    ),
+    [
+      { at: "2026-11-22T19:10:30Z", author: "bob" },
+      { at: "2026-11-24T21:10:30Z", ...done },
+    ],
+  ),
+  ...item(
+    "gh-cents",
+    issue(
+      4,
+      "Store amounts as integer cents",
+      "Change every money column and type to integer cents.",
+      {
+        milestone: 2,
+        labels: "money",
+        assignees: "chen",
+      },
+    ),
+    [{ at: "2026-11-23T17:50:30Z" }, { at: "2026-11-24T21:11:30Z", ...done }],
+  ),
+  ...item(
+    "gh-cents-pr",
+    pull(
+      5,
+      "Switch money columns to integer cents",
+      "Closes #4 and #2. Adds a Money type in cents and migrates the ledger columns.",
+      [4, 2],
+      { milestone: 2, labels: "money", assignees: "chen" },
+    ),
+    [{ at: "2026-11-24T20:30:30Z" }, { at: "2026-11-24T21:12:30Z", ...merged }],
+  ),
+  ...item(
+    "gh-adr-cents",
+    doc(
+      "docs/adr/0001-integer-cents.md",
+      "ADR 1: Store money as integer cents",
+      "Status: accepted. Floats in dollars caused 37 one-cent errors on last year's invoices, so every amount is an integer number of cents.",
+    ),
+    [{ at: "2026-11-24T21:13:30Z" }],
+  ),
+  ...item(
+    "gh-map",
+    issue(
+      6,
+      "Map CSV line items to invoice rows",
+      "Each CSV row becomes one invoice line with quantity and unit price.",
+      { milestone: 2, labels: "csv", assignees: "bob" },
+    ),
+    [{ at: "2026-11-24T17:40:30Z" }, { at: "2026-11-26T18:10:30Z", author: "bob", ...done }],
+  ),
+  ...item(
+    "gh-map-pr",
+    pull(
+      7,
+      "CSV import for line items",
+      "Closes #6. Reads the monthly CSV export into invoice lines.",
+      [6],
+      {
+        milestone: 2,
+        labels: "csv",
+        assignees: "bob",
+      },
+    ),
+    [{ at: "2026-11-26T18:11:30Z", author: "bob", ...merged }],
+  ),
+  ...item(
+    "gh-bundles",
+    issue(
+      8,
+      "Bundles split into one row per product",
+      "A bundle is one CSV row but several products on the invoice.",
+      { milestone: 2, labels: "csv", assignees: "bob" },
+    ),
+    [{ at: "2026-11-25T22:50:30Z", author: "bob" }],
+  ),
+
+  // Nov 27: finance asks for PDFs.
+  ...item(
+    "gh-finance-pdf",
+    issue(
+      9,
+      "Finance needs a PDF attached to each invoice",
+      "Finance's accounting system takes invoices only as PDF attachments. HTML email alone won't do.",
+      { milestone: 2, labels: "finance", assignees: "ana" },
+    ),
+    [{ at: "2026-11-27T19:10:30Z" }, { at: "2026-12-04T16:50:30Z", ...done }],
+  ),
+  ...item(
+    "gh-postgres-adr",
+    doc(
+      "docs/adr/0002-postgres-ledger.md",
+      "ADR 2: Keep the billing ledger in Postgres",
+      "Status: accepted. Invoices and payments change together in one transaction, and the team already runs Postgres.",
+    ),
+    [{ at: "2026-11-30T18:40:30Z", author: "bob" }],
+  ),
+  ...item(
+    "gh-refunds",
+    issue(
+      24,
+      "Credit notes for partial refunds",
+      "A partial refund needs a credit note that finance can match to the invoice.",
+      {
+        labels: "payments",
+      },
+    ),
+    [{ at: "2026-11-30T17:10:30Z" }],
+  ),
+
+  // Usage: the slow parser and the duplicates.
+  ...item(
+    "gh-parser",
+    issue(16, "Parse a day of usage in under 10 minutes", "Today one day takes 41 minutes.", {
+      milestone: 3,
+      labels: "performance",
+      assignees: "bob",
+    }),
+    [
+      { at: "2026-11-24T20:20:30Z", author: "bob" },
+      { at: "2026-12-01T23:50:30Z", author: "bob", ...done },
+    ],
+  ),
+  ...item(
+    "gh-parser-pr",
+    pull(
+      17,
+      "Stream usage JSON instead of loading it whole",
+      "Closes #16. One day now parses in 6 minutes.",
+      [16],
+      {
+        milestone: 3,
+        labels: "performance",
+        assignees: "bob",
+      },
+    ),
+    [{ at: "2026-12-01T23:51:30Z", author: "bob", ...merged }],
+  ),
+  ...item(
+    "gh-dupes",
+    issue(
+      18,
+      "Drop duplicate usage events by event id",
+      "The pipeline delivers at least once, and 0.4% of one sample day were duplicates.",
+      { milestone: 3, labels: "data", assignees: "bob" },
+    ),
+    [
+      { at: "2026-11-26T21:40:30Z", author: "bob" },
+      { at: "2026-12-04T21:10:30Z", author: "bob", status: "doing" },
+    ],
+  ),
+  ...item(
+    "gh-hourly",
+    issue(
+      19,
+      "Import usage hourly in batches",
+      "Invoices need only hourly totals, so a batch every hour is enough.",
+      {
+        milestone: 3,
+        labels: "data",
+      },
+    ),
+    [{ at: "2026-11-30T21:10:30Z", author: "bob" }],
+  ),
+
+  // Tax.
+  ...item(
+    "gh-vat-rounding",
+    issue(
+      20,
+      "Round VAT per line item or on the invoice total?",
+      "The legacy scripts round each line; finance's totals round once on the invoice. They differ by 1 or 2 cents.",
+      { milestone: 2, labels: "tax, question", assignees: "chen" },
+    ),
+    [{ at: "2026-12-02T21:10:30Z", author: "bob" }],
+  ),
+  ...item(
+    "gh-vat-table",
+    issue(
+      21,
+      "Load EU VAT rates from TEDB",
+      "Rates change a few times a year; read them from the EU's TEDB.",
+      {
+        milestone: 2,
+        labels: "tax",
+        assignees: "chen",
+      },
+    ),
+    [{ at: "2026-12-01T17:40:30Z" }],
+  ),
+
+  // Dec 3 and 4: PDFs, then Stripe; the webhook timeouts.
+  ...item(
+    "gh-pdf-pr",
+    pull(
+      10,
+      "Render invoice PDFs with headless Chromium",
+      "Refs #9. Draws 3 of the 11 invoice templates so far.",
+      [9],
+      { milestone: 2, labels: "invoices", assignees: "ana" },
+    ),
+    [
+      { at: "2026-12-03T23:55:30Z" },
+      { at: "2026-12-04T16:45:30Z", status: "closed", state: "closed" },
+    ],
+  ),
+  ...item(
+    "gh-stripe",
+    issue(
+      11,
+      "Use Stripe invoices instead of our own PDFs",
+      "Stripe Invoicing groups line items and attaches a PDF, which covers what finance asked for in #9.",
+      { milestone: 2, labels: "invoices", assignees: "ana", links: [9] },
+    ),
+    [{ at: "2026-12-04T16:40:30Z" }],
+  ),
+  ...item(
+    "gh-stripe-adr",
+    doc(
+      "docs/adr/0003-stripe-invoices.md",
+      "ADR 3: Use Stripe invoices, not our own PDFs",
+      "Status: accepted. Supersedes rendering PDFs with headless Chromium, which needed about 4 more days.",
+    ),
+    [{ at: "2026-12-04T16:55:30Z" }],
+  ),
+  ...item(
+    "gh-stripe-items",
+    pull(
+      12,
+      "Create Stripe invoice items from usage",
+      "Refs #11. Turns hourly usage totals into Stripe invoice items.",
+      [11],
+      { milestone: 2, labels: "invoices", assignees: "bob" },
+    ),
+    [{ at: "2026-12-04T21:05:30Z", author: "bob", status: "doing" }],
+  ),
+  ...item(
+    "gh-timeouts",
+    issue(
+      13,
+      "Webhook handler times out on invoice.paid",
+      "212 of 10,480 invoice.paid deliveries timed out yesterday. The handler waits for the email to send.",
+      { milestone: 2, labels: "bug, webhooks", assignees: "ana" },
+    ),
+    [{ at: "2026-12-04T18:45:30Z" }, { at: "2026-12-04T19:10:30Z", ...done }],
+  ),
+  ...item(
+    "gh-queue-pr",
+    pull(
+      14,
+      "Acknowledge webhooks at once and queue the work",
+      "Closes #13. Returns 200 at once, and a worker sends the email from a queue.",
+      [13],
+      { milestone: 2, labels: "webhooks", assignees: "ana" },
+    ),
+    [{ at: "2026-12-04T19:09:30Z", ...merged }],
+  ),
+  ...item(
+    "gh-alert",
+    issue(
+      15,
+      "Alert when a webhook event fails 6 times",
+      "Page the on-call person when one event fails 6 times in a row.",
+      {
+        milestone: 2,
+        labels: "webhooks",
+      },
+    ),
+    [{ at: "2026-12-04T19:11:30Z" }],
+  ),
+  ...item(
+    "gh-queue-adr",
+    doc(
+      "docs/adr/0004-webhook-queue.md",
+      "ADR 4: Acknowledge webhooks at once, then process them from a queue",
+      "Status: accepted. Stripe retries slow handlers for up to 3 days, and waiting for email made 2% of handlers time out.",
+    ),
+    [{ at: "2026-12-04T19:12:30Z" }],
+  ),
+
+  // Notion: finance's launch checklist, a small task database.
+  ...item(
+    "notion-database",
+    {
+      system: "notion",
+      externalId: NOTION_DATABASE,
+      type: "page",
+      url: NOTION_DATABASE_URL,
+      title: "Billing launch tasks",
+      excerpt: "What finance and support need before the first invoices go out.",
+    },
+    [{ at: "2026-11-27T19:20:30Z" }],
+  ),
+  ...item(
+    "notion-fields",
+    row(
+      "a3d4e5f6-0718-4293-8a4b-5c6d7e8f9012",
+      "Collect finance's invoice field list",
+      "Finance listed the fields their accounting system reads from each invoice.",
+      { assignees: "Ana Ruiz" },
+    ),
+    [
+      { at: "2026-11-27T19:21:30Z", state: "In progress" },
+      { at: "2026-12-03T18:10:30Z", ...done, state: "Done" },
+    ],
+  ),
+  ...item(
+    "notion-tell-finance",
+    row(
+      "b4e5f607-1829-43a4-9b5c-6d7e8f901234",
+      "Tell finance about Stripe invoice PDFs",
+      "Show finance a Stripe test invoice and confirm the attached PDF works for them.",
+      { assignees: "Ana Ruiz" },
+    ),
+    [{ at: "2026-12-04T17:00:30Z", status: "doing", state: "In progress" }],
+  ),
+  ...item(
+    "notion-email",
+    row(
+      "c5f60718-293a-44b5-8c6d-7e8f90123456",
+      "Draft the customer email about new invoices",
+      "Explain the new invoice email and where to download the PDF.",
+      { assignees: "Chen Wei" },
+    ),
+    [{ at: "2026-12-04T17:01:30Z", state: "Not started" }],
+  ),
+  ...item(
+    "notion-vat",
+    row(
+      "d6071829-3a4b-45c6-9d7e-8f9012345678",
+      "Confirm VAT treatment for EU customers",
+      "Finance confirms we round VAT once on the invoice total for every EU country.",
+      { assignees: "Chen Wei", due: "2026-12-11" },
+    ),
+    [{ at: "2026-12-02T17:30:30Z", state: "Not started" }],
+  ),
+  ...item(
+    "notion-sign-off",
+    row(
+      "e7182930-4b5c-46d7-8e8f-901234567890",
+      "Sign off the December invoice run",
+      "Finance reviews the first full run before invoices go to customers.",
+      { assignees: "Ana Ruiz", due: "2026-12-18" },
+    ),
+    [{ at: "2026-12-04T17:02:30Z", state: "Not started" }],
+  ),
+
+  // Two facts cite imported items.
+  step("2026-12-02T21:20:30Z", "chen", "FactAdded", {
+    text: "Issue #20 is still open: the team hasn't chosen between rounding VAT per line and on the invoice total.",
+    sources: [{ kind: "other", ref: `github:${REPO}#20` }],
+    about: ["Tax", "VAT"],
+    scope: "project",
+  }),
+  step(
+    "2026-12-04T17:05:30Z",
+    "ana",
+    "FactAdded",
+    {
+      text: "Finance signs off the December invoice run by Dec 18, before invoices go to customers.",
+      sources: [{ kind: "other", ref: "notion:e7182930-4b5c-46d7-8e8f-901234567890" }],
+      about: ["Finance", "Invoices"],
+      scope: "project",
+    },
+    { agent: "claude" },
+  ),
+];
+
+// Every step of the story in time order: the team's own events, and the
+// imports and citations of source items.
+function storySteps(): Step[] {
+  const steps = [...STEPS, ...SOURCE_STEPS].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  return steps;
+}
+
 function resolve(value: unknown, ids: Map<string, string>): unknown {
   if (Array.isArray(value)) {
     return value.map((item) => resolve(item, ids));
@@ -802,9 +1366,13 @@ function resolve(value: unknown, ids: Map<string, string>): unknown {
 /** Builds every sample event, validated, in story order, with references resolved. */
 export async function buildSampleEvents(): Promise<Event[]> {
   const ids = new Map<string, string>();
+  // A source item's ID is derived, so a step may name it before its import.
+  for (const [name, ref] of SOURCE_ITEMS) {
+    ids.set(name, await sourceEntityId(SAMPLE_PROJECT_ID, ref.system, ref.externalId));
+  }
   const events: Event[] = [];
   let previousMs = 0;
-  for (const s of STEPS) {
+  for (const s of storySteps()) {
     const ms = Date.parse(s.at);
     if (!(ms > previousMs)) {
       throw new Error(`sample steps must move forward in time: ${s.at}`);

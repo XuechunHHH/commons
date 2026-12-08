@@ -1,7 +1,8 @@
 // A small secret scanner for text an agent asks Commons to store. HLD section
 // 9 says secrets are blocked before they are written. This is a first pass on
 // known key shapes only. It lives in core so the daemon's MCP tools and the
-// web app's built-in assistant refuse the same secrets.
+// web app's built-in assistant refuse the same secrets, and so imported
+// source items (LLD-10) are scrubbed of the same shapes.
 
 const SECRET_PATTERNS: readonly { name: string; pattern: RegExp }[] = [
   { name: "a private key", pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----/ },
@@ -28,4 +29,35 @@ const SECRET_PATTERNS: readonly { name: string; pattern: RegExp }[] = [
 /** The kind of secret found in `text`, or undefined. Never returns the secret itself. */
 export function findSecret(text: string): string | undefined {
   return SECRET_PATTERNS.find(({ pattern }) => pattern.test(text))?.name;
+}
+
+/** What `scrubSecrets` puts where a secret was. */
+export const SECRET_PLACEHOLDER = "[removed: looks like a secret]";
+
+// A private key's whole block, through its END line or the end of the text.
+// `findSecret` needs only the BEGIN line to refuse; a scrub must remove the key.
+const PRIVATE_KEY_BLOCK =
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
+
+// The same patterns, each matching every occurrence, the private key's block first.
+const GLOBAL_SECRET_PATTERNS = [
+  PRIVATE_KEY_BLOCK,
+  ...SECRET_PATTERNS.map(({ pattern }) => new RegExp(pattern.source, `${pattern.flags}g`)),
+];
+
+/**
+ * `text` with every match of the patterns `findSecret` knows replaced by
+ * SECRET_PLACEHOLDER, and how many it replaced. For text Commons copies in
+ * from elsewhere, which it cannot refuse the way it refuses an agent's.
+ */
+export function scrubSecrets(text: string): { text: string; removed: number } {
+  let removed = 0;
+  let scrubbed = text;
+  for (const pattern of GLOBAL_SECRET_PATTERNS) {
+    scrubbed = scrubbed.replace(pattern, () => {
+      removed += 1;
+      return SECRET_PLACEHOLDER;
+    });
+  }
+  return { text: scrubbed, removed };
 }

@@ -1,0 +1,61 @@
+// `@commons/core/sources`: what the connectors (LLD-10), the web app, and the
+// daemon share about items imported from GitHub and Notion. The derived ID
+// and the references agents cite, the secret scrub and dedupe a connector
+// runs before it writes, the import budgets, and the board, milestone, and
+// brief views across Commons tasks and source items (LLD-11). The event
+// itself, `SourceItemSeen`, and its limits are in the main entry point.
+
+export {
+  briefSourceItems,
+  RECALL_EXCERPT_LENGTH,
+  type ResolvedCitations,
+  recallSourceItems,
+  resolveBasedOn,
+  type SourceItemRow,
+  sourceCitationProblem,
+  sourceItemRow,
+} from "./agent.js";
+export {
+  type ImportBudget,
+  type ImportUsage,
+  MAX_IMPORT_DOC_BYTES,
+  MAX_IMPORT_DOCS,
+  MAX_IMPORT_ITEMS,
+  MAX_IMPORT_REQUESTS,
+  MAX_PROJECT_EVENTS_FOR_IMPORT,
+  reachedBudget,
+} from "./budgets.js";
+export {
+  formatSourceRef,
+  parseSourceRef,
+  type SourceRef,
+  sourceEntityId,
+} from "./ids.js";
+export {
+  cutText,
+  FIELD_LIST_SEPARATOR,
+  fieldList,
+  needsWrite,
+  type ProjectedSourceItem,
+  SOURCE_FIELDS,
+  SOURCE_SYSTEM_NAMES,
+  SOURCE_TYPE_NAMES,
+  type SourceItemBody,
+  scrubSourceItem,
+  sourceContentHash,
+  sourceItemText,
+} from "./item.js";
+export {
+  BOARD_COLUMNS,
+  BOARD_SOURCE_TYPES,
+  type BoardCard,
+  type BoardColumn,
+  boardCards,
+  type CurrentSourceItem,
+  currentSourceItems,
+  type MilestoneView,
+  milestones,
+  type Origin,
+  SOURCE_BOARD_COLUMNS,
+  TASK_BOARD_COLUMNS,
+} from "./views.js";

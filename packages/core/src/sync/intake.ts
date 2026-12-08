@@ -529,6 +529,14 @@ export class EventIntake {
    */
   async #retractTarget(event: Extract<Event, { kind: "Retracted" }>): Promise<void> {
     const { target: id, targetKind } = event.body;
+    // A source item's ID is derived (LLD-10), not an event's, so no key
+    // record has it, and waiting for one would wait forever. The graph hides
+    // the item and every version of it.
+    // ponytail: the versions' key records stay; deleting them needs the
+    // event-log import to know a version's item without opening it.
+    if (targetKind === "SourceItemSeen") {
+      return;
+    }
     const target = await this.#options.store.get(id);
     if (target !== undefined && target.keyRecord === undefined) {
       return;

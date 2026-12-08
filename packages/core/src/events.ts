@@ -8,7 +8,7 @@ import {
   compareCodeUnits,
   isWellFormedString,
 } from "./canonical.js";
-import { compareHlc, HLC_PATTERN, parseHlc } from "./clock.js";
+import { compareHlc, HLC_PATTERN, MAX_CLOCK_DRIFT_MS, parseHlc } from "./clock.js";
 import { MAX_JSON_DEPTH } from "./crypto/bytes.js";
 import { sha256Hex } from "./hash.js";
 import {
@@ -95,6 +95,7 @@ export const EVENT_KINDS = [
   "WorkItemRenamed",
   "TaskRenamed",
   "TemplateChosen",
+  "SourceItemSeen",
 ] as const;
 
 /**
@@ -110,10 +111,74 @@ export const RETRACTABLE_KINDS = [
   "HandedOff",
   "WorkItemRenamed",
   "TaskRenamed",
+  // Targets a source item's derived ID (`sourceEntityId`), not one event,
+  // and hides every version of the item (LLD-10).
+  "SourceItemSeen",
 ] as const;
 
 /** A kind of event a `Retracted` can target. */
 export type RetractableKind = (typeof RETRACTABLE_KINDS)[number];
+
+/** The systems a source item can come from (LLD-10). */
+export const SOURCE_SYSTEMS = ["github", "notion"] as const;
+
+/** A system a source item comes from. */
+export type SourceSystem = (typeof SOURCE_SYSTEMS)[number];
+
+/**
+ * The one host each system's item URLs may name. A source item's `url` is
+ * https on exactly this host, so a card never links anywhere else.
+ */
+export const SOURCE_URL_HOSTS = {
+  github: "github.com",
+  notion: "www.notion.so",
+} as const satisfies Record<SourceSystem, string>;
+
+/** The kinds of source item. */
+export const SOURCE_ITEM_TYPES = [
+  "issue",
+  "pull",
+  "milestone",
+  "project-item",
+  "doc",
+  "page",
+  "row",
+] as const;
+
+/** A kind of source item. */
+export type SourceItemType = (typeof SOURCE_ITEM_TYPES)[number];
+
+/**
+ * A source item's normalized status, for the board. The system's own word,
+ * such as "merged" or a Notion status, is in `state`.
+ */
+export const SOURCE_ITEM_STATUSES = ["open", "doing", "done", "closed"] as const;
+
+/** A source item's normalized status. */
+export type SourceItemStatus = (typeof SOURCE_ITEM_STATUSES)[number];
+
+/** Where an import ran, for the change feed. */
+export const SOURCE_IMPORT_PLACES = ["browser", "daemon"] as const;
+
+/** The longest external ID or link a source item may hold. */
+export const MAX_EXTERNAL_ID_LENGTH = 512;
+
+/** The longest source item excerpt: the body, cut at this many UTF-16 code units. */
+export const MAX_EXCERPT_LENGTH = 4_000;
+
+/** The longest system state, such as "merged" or a Projects column. */
+export const MAX_STATE_LENGTH = 64;
+
+/** The most fields a source item may hold, and the longest name and value of one. */
+export const MAX_SOURCE_FIELDS = 32;
+export const MAX_FIELD_NAME_LENGTH = 64;
+export const MAX_FIELD_VALUE_LENGTH = 256;
+
+/** The most links (externalIds it refers to) a source item may hold. */
+export const MAX_SOURCE_LINKS = 64;
+
+/** The longest source item URL. */
+export const MAX_SOURCE_URL_LENGTH = 2_048;
 
 // An event kind's shape, so a kind this code does not know can still be
 // stored: a capital letter, then letters.
@@ -136,6 +201,17 @@ const isNotBlank = (value: string) => value.trim().length > 0;
 const name = unicode.max(MAX_NAME_LENGTH).refine(isNotBlank, "must not be blank");
 const text = unicode.max(MAX_TEXT_LENGTH).refine(isNotBlank, "must not be blank");
 const entityIds = z.array(entityId).min(1).max(MAX_LIST_LENGTH);
+// A source item's ID in its system, such as "owner/repo#123": printable, no
+// space or control character, so a reference such as "github:owner/repo#123"
+// reads back as exactly one item.
+const externalId = unicode
+  .min(1)
+  .max(MAX_EXTERNAL_ID_LENGTH)
+  .refine((value) => !/[\s\p{Cc}]/u.test(value), "must have no space or control character");
+// An https URL that names no user, port, or anything the URL parser would
+// rewrite: the parsed URL must equal the text. Which host is allowed depends
+// on the system, checked with the whole event.
+const httpsUrl = unicode.max(MAX_SOURCE_URL_LENGTH).refine(isPlainHttpsUrl, "must be an https URL");
 
 /**
  * A 32-byte public key as unpadded base64url: an Ed25519 signing key or an
@@ -270,6 +346,37 @@ const bodies = {
     template: z.string().regex(TEMPLATE_ID_PATTERN, "must be a template id"),
     version: z.int().positive(),
   }),
+  // One version of an item from GitHub or Notion (LLD-10). The item's ID is
+  // derived from (project, system, externalId), so every importer names the
+  // same node, and the version with the latest `updatedAt` wins.
+  SourceItemSeen: z.strictObject({
+    system: z.enum(SOURCE_SYSTEMS),
+    // github: "owner/repo#123", "owner/repo/milestone/4",
+    // "owner/repo/doc/docs/adr/0003.md", "project/<node id>/item/<node id>";
+    // notion: the page or row UUID.
+    externalId,
+    type: z.enum(SOURCE_ITEM_TYPES),
+    url: httpsUrl,
+    title: name,
+    status: z.enum(SOURCE_ITEM_STATUSES),
+    state: unicode.min(1).max(MAX_STATE_LENGTH).optional(),
+    // The system's own updated time, in UTC.
+    updatedAt: z.iso.datetime(),
+    excerpt: unicode.max(MAX_EXCERPT_LENGTH).refine(isNotBlank, "must not be blank").optional(),
+    // Labels, assignees, iteration, due date (SOURCE_FIELDS).
+    fields: z
+      .record(unicode.min(1).max(MAX_FIELD_NAME_LENGTH), unicode.max(MAX_FIELD_VALUE_LENGTH))
+      .refine(
+        (fields) => Object.keys(fields).length <= MAX_SOURCE_FIELDS,
+        `must have at most ${MAX_SOURCE_FIELDS} fields`,
+      )
+      .optional(),
+    // The externalId of its milestone, project, or Notion database.
+    parent: externalId.optional(),
+    // The externalIds it refers to, such as the issue a PR closes.
+    links: z.array(externalId).max(MAX_SOURCE_LINKS).optional(),
+    via: z.enum(SOURCE_IMPORT_PLACES),
+  }),
 } satisfies Record<(typeof EVENT_KINDS)[number], z.ZodType>;
 
 const projectId = z.string().regex(PROJECT_ID_PATTERN, "must be a project id");
@@ -329,6 +436,7 @@ export const eventSchema = z
     variant("WorkItemRenamed"),
     variant("TaskRenamed"),
     variant("TemplateChosen"),
+    variant("SourceItemSeen"),
   ])
   .superRefine((event, context) => {
     clockMemberIsAuthor(event, context);
@@ -377,7 +485,26 @@ export const eventSchema = z
         message: "the rotation and manifest must name the event's epoch and key ID",
       });
     }
+    if (event.kind === "SourceItemSeen" && !urlIsOnHost(event.body.url, event.body.system)) {
+      context.addIssue({
+        code: "custom",
+        path: ["body", "url"],
+        message: "must be an https URL on the system's own host",
+      });
+    }
     const madeAt = parseHlc(event.hlc).ms;
+    // The latest updatedAt wins, so a version may not claim a time after the
+    // event was written: one far in the future would beat every real import.
+    if (
+      event.kind === "SourceItemSeen" &&
+      Date.parse(event.body.updatedAt) > madeAt + MAX_CLOCK_DRIFT_MS
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["body", "updatedAt"],
+        message: "must not be later than the event's own time",
+      });
+    }
     if (event.kind === "Claimed" && event.body.until <= madeAt) {
       context.addIssue({
         code: "custom",
@@ -404,6 +531,31 @@ export const eventSchema = z
       });
     }
   });
+
+// Printable ASCII with no space, percent sign, backslash, or "@": nothing for the URL parser
+// to decode, and no user name.
+const PLAIN_URL = /^[\x21-\x24\x26-\x3f\x41-\x5b\x5d-\x7e]+$/;
+
+function parsedPlainHttps(value: string): URL | null {
+  if (!PLAIN_URL.test(value)) {
+    return null;
+  }
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  return url.protocol === "https:" && url.port === "" && url.href === value ? url : null;
+}
+
+function isPlainHttpsUrl(value: string): boolean {
+  return parsedPlainHttps(value) !== null;
+}
+
+function urlIsOnHost(value: string, system: SourceSystem): boolean {
+  return parsedPlainHttps(value)?.hostname === SOURCE_URL_HOSTS[system];
+}
 
 // The fields every event has, whatever its version or kind. An event of a
 // version or kind this code does not know must still have these, and may have

@@ -19,7 +19,7 @@ export function howFound(result: AskResult): string {
 
 /** An answer. */
 export function Answer({ project, result }: { project: string; result: AskResult }) {
-  if (result.chain.length === 0 && result.facts.length === 0) {
+  if (result.chain.length === 0 && result.facts.length === 0 && result.items.length === 0) {
     return (
       <div className={styles.answer}>
         <p>Nothing in this project matches that yet.</p>
@@ -38,6 +38,23 @@ export function Answer({ project, result }: { project: string; result: AskResult
           <ul className={chainStyles.facts}>
             {result.facts.map((fact) => (
               <Fact key={fact.id} fact={fact} />
+            ))}
+          </ul>
+        </section>
+      ) : null}
+      {result.items.length > 0 ? (
+        <section aria-label="From your sources" style={{ display: "grid", gap: 8 }}>
+          <h2 style={{ fontSize: "var(--t-lg)" }}>From your sources</h2>
+          <ul className={chainStyles.facts}>
+            {result.items.map((item) => (
+              <li key={item.id}>
+                <a href={item.url} target="_blank" rel="noopener noreferrer">
+                  {item.title}
+                </a>{" "}
+                <span>
+                  ({item.system} {item.type}, {item.status})
+                </span>
+              </li>
             ))}
           </ul>
         </section>

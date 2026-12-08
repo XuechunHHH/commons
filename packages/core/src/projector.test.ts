@@ -274,6 +274,7 @@ describe.each(STORE_BUILDS)("Projector on the $name build", ({ open }) => {
       workItem: null,
       section: null,
       hlc: fact.event.hlc,
+      sourceItems: [],
     });
     expect(facts.find((view) => view.id === other.id)).toMatchObject({
       scope: "private",
@@ -327,6 +328,7 @@ describe.each(STORE_BUILDS)("Projector on the $name build", ({ open }) => {
       current: true,
       workItem: work.id,
       basedOn: [fact.id],
+      basedOnSources: [],
       source: null,
       hlc: next.event.hlc,
     });

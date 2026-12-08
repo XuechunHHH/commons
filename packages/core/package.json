@@ -17,6 +17,12 @@
       "import": "./dist/snapshots/index.js",
       "default": "./dist/snapshots/index.js"
     },
+    "./sources": {
+      "@commons/source": "./src/sources/index.ts",
+      "types": "./dist/sources/index.d.ts",
+      "import": "./dist/sources/index.js",
+      "default": "./dist/sources/index.js"
+    },
     "./storage": {
       "@commons/source": "./src/storage/index.ts",
       "types": "./dist/storage/index.d.ts",

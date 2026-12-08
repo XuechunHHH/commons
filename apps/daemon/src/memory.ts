@@ -28,6 +28,12 @@ import {
   visibleNode,
 } from "@commons/core";
 import {
+  briefSourceItems,
+  recallSourceItems,
+  resolveBasedOn,
+  sourceCitationProblem,
+} from "@commons/core/sources";
+import {
   argumentName,
   DEFAULT_ROW_LIMIT,
   describeEvent,
@@ -185,6 +191,11 @@ export class ProjectMemory {
     if (input.task !== undefined) {
       await this.#requireTask(input.task);
     }
+    // A ref such as github:owner/repo#12 cites an imported item (LLD-10).
+    const problem = await sourceCitationProblem(this.#projector, input.source.ref);
+    if (problem !== null) {
+      throw new ToolError(problem);
+    }
     return this.#write(
       "FactAdded",
       {
@@ -218,21 +229,17 @@ export class ProjectMemory {
         );
       }
     }
-    const basedOn = [...new Set(input.basedOn ?? [])];
-    if (basedOn.length > 0) {
-      for (const fact of basedOn) {
-        requireId(fact, "based_on", "recall");
-      }
+    // Facts by ID, and imported items by reference such as github:owner/repo#12 (LLD-10).
+    const resolved = await resolveBasedOn(this.#projector, [...new Set(input.basedOn ?? [])]);
+    if (!resolved.ok) {
+      throw new ToolError(resolved.message);
+    }
+    const basedOn = resolved.ids;
+    if (resolved.facts.length > 0) {
       const facts = new Map((await this.#projector.facts()).map((fact) => [fact.id, fact]));
-      const missing = basedOn.find((id) => !facts.has(id));
-      if (missing !== undefined) {
-        throw new ToolError(
-          `No fact has id "${missing}". Call recall with words from that fact to find its id.`,
-        );
-      }
       // A decision in a synced project reaches teammates; a private fact
       // never does, so it cannot point at one (and so leak its ID).
-      const kept = basedOn.find((id) => facts.get(id)?.scope === "private");
+      const kept = resolved.facts.find((id) => facts.get(id)?.scope === "private");
       if (kept !== undefined && this.#settings.sync !== undefined) {
         throw new ToolError(
           `Fact "${kept}" is private to this device, and this decision is shared with the project. Leave it out of based_on, or record the fact again with scope "project".`,
@@ -245,9 +252,7 @@ export class ProjectMemory {
         choice: input.choice,
         reason: input.reason,
         ...(supersedes.length === 0 ? {} : { supersedes }),
-        ...(input.basedOn === undefined || input.basedOn.length === 0
-          ? {}
-          : { basedOn: input.basedOn }),
+        ...(basedOn.length === 0 ? {} : { basedOn }),
       },
       agent,
     );
@@ -359,7 +364,9 @@ export class ProjectMemory {
         ({ id, event }) =>
           !hidden.has(id) &&
           (!isRename(event.kind) || renames.get(id) === "current") &&
-          event.kind !== "Retracted",
+          event.kind !== "Retracted" &&
+          // One import can write hundreds of versions; open_items shows what is current.
+          event.kind !== "SourceItemSeen",
       )
       .map((item) => this.#summary(item, names, dates));
     const disagreements = await this.#projector.disagreements(this.#now());
@@ -378,6 +385,8 @@ export class ProjectMemory {
       changes: { rows: changes, truncated },
       ...(truncated ? { next: "More changes are waiting: call brief again." } : {}),
       disagreements,
+      // The open GitHub and Notion items in current milestones (LLD-10).
+      open_items: limitRows(await briefSourceItems(this.#projector), limit),
     };
   }
 
@@ -448,6 +457,7 @@ export class ProjectMemory {
       as_of: showTime(at),
       facts: limitRows(facts, limit),
       decisions: limitRows(decisions, limit),
+      items: limitRows(await recallSourceItems(this.#projector, words, at), limit),
     };
   }
 

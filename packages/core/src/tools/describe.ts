@@ -2,6 +2,7 @@
 // as "Recorded a decision: use Stripe invoices (replaces 2026-12-03)".
 
 import type { Event } from "../events.js";
+import { SOURCE_SYSTEM_NAMES, SOURCE_TYPE_NAMES } from "../sources/item.js";
 import { showDate, showTime } from "./time.js";
 
 /** A member's name, or their id when the project doesn't know it. */
@@ -76,6 +77,8 @@ export function describeEvent(
       return `Removed a device of ${nameOf(names, event.body.member)}, starting at key epoch ${event.body.fromEpoch}`;
     case "KeyRotated":
       return `Rotated the project key (epoch ${event.body.epoch})`;
+    case "SourceItemSeen":
+      return `Imported ${SOURCE_SYSTEM_NAMES[event.body.system]} ${SOURCE_TYPE_NAMES[event.body.type]}: ${event.body.title}`;
     default:
       // A kind from a newer version of Commons, stored but not projected.
       return `Recorded a ${(event as { kind: string }).kind} event`;
@@ -100,6 +103,8 @@ function describeWithoutText(event: Event, names: ReadonlyMap<string, string>): 
       return "Renamed a work item";
     case "TaskRenamed":
       return "Renamed a task";
+    case "SourceItemSeen":
+      return "Imported an item";
     case "TaskStatusChanged":
     case "Claimed":
     case "Released":

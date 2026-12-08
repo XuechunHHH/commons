@@ -125,6 +125,16 @@ describe("parseEvent", () => {
       makeEvent("WorkItemRenamed", { workItem: OTHER_ID, title: "y" }),
       makeEvent("TaskRenamed", { task: OTHER_ID, title: "y" }),
       makeEvent("TemplateChosen", { template: "feature-work", version: 1 }),
+      makeEvent("SourceItemSeen", {
+        system: "github",
+        externalId: "owner/repo#1",
+        type: "issue",
+        url: "https://github.com/owner/repo/issues/1",
+        title: "x",
+        status: "open",
+        updatedAt: "2026-12-04T00:00:00Z",
+        via: "daemon",
+      }),
     ];
     expect(events.map((event) => event.kind)).toEqual([...EVENT_KINDS]);
   });

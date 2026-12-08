@@ -17,7 +17,7 @@ describe("the sample project", () => {
     const { service } = await startTestService();
     const header = await service.handle("header", { project: SAMPLE_ID });
     expect(header.name).toBe("Billing rewrite");
-    expect(header.eventCount).toBe(77);
+    expect(header.eventCount).toBe(129);
     expect(header.members.map((m) => m.name)).toEqual(["Ana Ruiz", "Bob Okafor", "Chen Wei"]);
   });
 
@@ -38,6 +38,9 @@ describe("the sample project", () => {
     expect(stripe?.basedOn.some((fact) => fact.estimate)).toBe(true);
     expect(stripe?.basedOn.flatMap((fact) => fact.sources.map((s) => s.ref))).toContain(
       "https://docs.stripe.com/invoicing",
+    ); // The embedded source items are searched by meaning too (LLD-10).
+    expect(answer.items.map((item) => item.title)).toContain(
+      "Use Stripe invoices instead of our own PDFs",
     );
   });
 
@@ -50,6 +53,14 @@ describe("the sample project", () => {
     expect(answer.mode).toBe("keyword");
     expect(answer.modeNote).not.toBeNull();
     expect(answer.chain[0]?.choice).toBe("Use Stripe invoices, not our own PDFs");
+    // Imported items are searched too (LLD-10).
+    expect(answer.items).toContainEqual(
+      expect.objectContaining({
+        system: "GitHub",
+        type: "issue",
+        title: "Use Stripe invoices instead of our own PDFs",
+      }),
+    );
   });
 
   it("shows the project before the switch on Dec 3", async () => {

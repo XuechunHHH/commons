@@ -4,8 +4,15 @@
 // run as Cypher in the project's own Relate store. Without the embedding
 // model, the search step matches keywords instead and says so.
 
-import type { GraphStore } from "@commons/core";
-import type { AskResult, FactCard } from "../shared/protocol";
+import {
+  GRAPH_LABELS,
+  type GraphStore,
+  type SourceItemType,
+  type SourceSystem,
+  visibleNode,
+} from "@commons/core";
+import { SOURCE_SYSTEM_NAMES, SOURCE_TYPE_NAMES, sourceItemText } from "@commons/core/sources";
+import type { AskResult, FactCard, SourceItemHit } from "../shared/protocol";
 import { chainFromHead, headOf } from "./chain";
 import { EMBEDDING_DIMENSIONS, type Embedder } from "./embedder";
 import type { ProjectGraph } from "./project";
@@ -17,10 +24,23 @@ export const FACT_INDEX = "fact_embedding";
 /** The vector index over decision embeddings. */
 export const DECISION_INDEX = "decision_embedding";
 
+/** The vector index over source item embeddings: each item's title and excerpt (LLD-10). */
+export const SOURCE_ITEM_INDEX = "source_item_embedding";
+
+// The label each vector index covers.
+const INDEX_LABELS = {
+  [FACT_INDEX]: GRAPH_LABELS.fact,
+  [DECISION_INDEX]: GRAPH_LABELS.decision,
+  [SOURCE_ITEM_INDEX]: GRAPH_LABELS.sourceItem,
+} as const;
+
 /** How many nearest neighbours each search returns. */
 export const SEARCH_TOP_K = 8;
 
-/** A related fact is shown only above this cosine similarity. */
+/** How many imported items an answer shows. */
+export const MAX_ITEM_HITS = 4;
+
+/** A related fact or imported item is shown only above this cosine similarity. */
 export const MIN_FACT_SCORE = 0.3;
 
 /**
@@ -35,9 +55,8 @@ export const RELATED_FACT_MARGIN = 0.15;
 /** A decision anchors the answer only above this cosine similarity. */
 export const MIN_DECISION_SCORE = 0.3;
 
-/** The statements that create the two vector indexes. Safe to run again. */
-export const VECTOR_INDEX_STATEMENTS = [FACT_INDEX, DECISION_INDEX].map((index) => {
-  const label = index === FACT_INDEX ? "Fact" : "Decision";
+/** The statements that create the vector indexes. Safe to run again. */
+export const VECTOR_INDEX_STATEMENTS = Object.entries(INDEX_LABELS).map(([index, label]) => {
   return (
     `CREATE VECTOR INDEX ${index} IF NOT EXISTS FOR (n:${label}) ON n.embedding ` +
     `OPTIONS {indexConfig: {\`vector.dimensions\`: ${EMBEDDING_DIMENSIONS}, \`vector.similarity_function\`: 'cosine'}}`
@@ -50,8 +69,9 @@ export function decisionText(choice: string, reason: string): string {
 }
 
 /**
- * Computes embeddings for facts and decisions that have none, and stores
- * them on the nodes. Returns how many it embedded. Does nothing without a
+ * Computes embeddings for facts, decisions, and source items that have none,
+ * and stores them on the nodes. A source item is embedded from its title
+ * and excerpt, and again whenever a newer version wins. Returns how many it embedded. Does nothing without a
  * model. A node the model fails on is marked `embeddingFailed` and skipped
  * from then on, so one bad node never fails the writes after it; it is
  * found by keywords only.
@@ -61,15 +81,29 @@ export async function embedMissing(store: GraphStore, embedder: Embedder): Promi
     return 0;
   }
   const rows = await store.run(
-    "MATCH (n) WHERE (n:Fact OR n:Decision) AND n.embedding IS NULL AND n.author IS NOT NULL " +
+    `MATCH (n) WHERE (n:${GRAPH_LABELS.fact} OR n:${GRAPH_LABELS.decision} OR n:${GRAPH_LABELS.sourceItem}) ` +
+      "AND n.embedding IS NULL AND n.author IS NOT NULL " +
       "AND n.retracted IS NULL AND n.embeddingFailed IS NULL " +
-      "RETURN n.id AS id, labels(n) AS labels, n.text AS text, n.choice AS choice, n.reason AS reason",
+      "RETURN n.id AS id, labels(n) AS labels, n.text AS text, n.choice AS choice, n.reason AS reason, " +
+      "n.title AS title, n.excerpt AS excerpt",
   );
   let count = 0;
   for (const row of rows) {
-    const isFact = (row.labels as string[]).includes("Fact");
-    const input = isFact ? String(row.text) : decisionText(String(row.choice), String(row.reason));
-    const label = isFact ? "Fact" : "Decision";
+    const labels = row.labels as string[];
+    const label = labels.includes(GRAPH_LABELS.fact)
+      ? GRAPH_LABELS.fact
+      : labels.includes(GRAPH_LABELS.decision)
+        ? GRAPH_LABELS.decision
+        : GRAPH_LABELS.sourceItem;
+    const input =
+      label === GRAPH_LABELS.fact
+        ? String(row.text)
+        : label === GRAPH_LABELS.decision
+          ? decisionText(String(row.choice), String(row.reason))
+          : sourceItemText(
+              String(row.title),
+              row.excerpt === null || row.excerpt === undefined ? null : String(row.excerpt),
+            );
     let vector: number[] | null;
     try {
       vector = await embedder.embed(input);
@@ -129,6 +163,67 @@ async function vectorSearch(store: GraphStore, index: string, vector: number[]):
   return rows.map((row) => ({ id: String(row.id), score: Number(row.score) }));
 }
 
+// The visible imported items that match the question: by meaning when there
+// is a vector, otherwise by keywords in the title and excerpt.
+async function searchSourceItems(
+  store: GraphStore,
+  vector: number[] | null,
+  question: string,
+): Promise<SourceItemHit[]> {
+  let hits: Hit[];
+  if (vector !== null) {
+    hits = (await vectorSearch(store, SOURCE_ITEM_INDEX, vector)).filter(
+      (hit) => hit.score >= MIN_FACT_SCORE,
+    );
+  } else {
+    const query = keywords(question);
+    const rows = await store.run(
+      `MATCH (n:${GRAPH_LABELS.sourceItem}) WHERE ${visibleNode("n")} ` +
+        "RETURN n.id AS id, n.title AS title, n.excerpt AS excerpt",
+    );
+    hits = rows
+      .map((row) => ({
+        id: String(row.id),
+        score: keywordScore(
+          query,
+          sourceItemText(
+            String(row.title),
+            row.excerpt === null || row.excerpt === undefined ? null : String(row.excerpt),
+          ),
+        ),
+      }))
+      .filter((hit) => hit.score > 0)
+      .sort((a, b) => b.score - a.score);
+  }
+  hits = hits.slice(0, MAX_ITEM_HITS);
+  if (hits.length === 0) {
+    return [];
+  }
+  const rows = await store.run(
+    `MATCH (n:${GRAPH_LABELS.sourceItem}) WHERE n.id IN $ids AND ${visibleNode("n")} ` +
+      "RETURN n.id AS id, n.system AS system, n.type AS type, n.title AS title, " +
+      "n.status AS status, n.url AS url",
+    { ids: hits.map((hit) => hit.id) },
+  );
+  const byId = new Map(rows.map((row) => [String(row.id), row]));
+  return hits.flatMap((hit) => {
+    const row = byId.get(hit.id);
+    return row === undefined
+      ? []
+      : [
+          {
+            id: hit.id,
+            system: SOURCE_SYSTEM_NAMES[String(row.system) as SourceSystem],
+            type: SOURCE_TYPE_NAMES[String(row.type) as SourceItemType],
+            title: String(row.title),
+            status: String(row.status),
+            url: String(row.url),
+            score: hit.score,
+          },
+        ];
+  });
+}
+
 /** Answers a question about one project. */
 export async function askProject(
   store: GraphStore,
@@ -171,6 +266,7 @@ export async function askProject(
       [...graph.decisions.values()].map((d) => [d.id, decisionText(d.choice, d.reason)]),
     );
   }
+  const itemHits = await searchSourceItems(store, vector, question);
   const searchMs = performance.now() - searchFrom;
 
   const traverseStart = performance.now();
@@ -209,6 +305,7 @@ export async function askProject(
     modeNote: vector === null ? status.note : null,
     chain,
     facts,
+    items: itemHits,
     timings: {
       embedMs: embedMs === null ? null : Math.round(embedMs),
       searchMs: Math.round(searchMs),

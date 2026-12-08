@@ -55,7 +55,11 @@ export const TOOL_ARGUMENTS = {
     source: z
       .object({
         kind: z.enum(SOURCE_KINDS),
-        ref: z.string().describe("For example src/tax.ts@3f2a1c, a URL, or a command"),
+        ref: z
+          .string()
+          .describe(
+            "For example src/tax.ts@3f2a1c, a URL, a command, or an imported item such as github:owner/repo#12",
+          ),
       })
       .describe("Where the fact came from"),
     scope: z
@@ -73,7 +77,12 @@ export const TOOL_ARGUMENTS = {
       .union([id, z.array(id).min(1)])
       .optional()
       .describe("The decision this one replaces, or a list of decisions"),
-    based_on: z.array(id).optional().describe("Facts the decision rests on"),
+    based_on: z
+      .array(z.string())
+      .optional()
+      .describe(
+        "Facts the decision rests on, by id, and imported GitHub or Notion items, such as github:owner/repo#12 or notion:<page id>",
+      ),
   },
   work: {
     filter: z
@@ -116,9 +125,9 @@ export const TOOL_ARGUMENTS = {
 /** What each tool does, as agents read it. */
 export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
   brief:
-    "What changed in the project since you last called brief: new facts, decisions, tasks, claims, and open disagreements.",
+    "What changed in the project since you last called brief: new facts, decisions, tasks, claims, and open disagreements, and the open GitHub and Notion items in current milestones.",
   recall:
-    "Facts and decisions relevant to a query, matched by words, optionally as they stood at a past time.",
+    "Facts, decisions, and imported GitHub and Notion items relevant to a query, matched by words, optionally as they stood at a past time.",
   remember:
     "Record a fact you learned. Every fact needs a source: a file and commit, a URL, or the command whose output showed it.",
   decide:
