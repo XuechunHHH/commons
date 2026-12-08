@@ -324,13 +324,30 @@ export class FileSyncStore implements SyncStore {
   }
 
   async retract(eventId: string): Promise<void> {
+    const tombstoned = this.#tombstones.has(eventId);
+    const pending = this.#pendingRetracts.has(eventId);
     this.#tombstones.add(eventId);
     this.#pendingRetracts.add(eventId);
     const item = this.#items.get(eventId);
     if (item !== undefined) {
       this.#items.set(eventId, { envelope: item.envelope });
     }
-    await this.#saveState();
+    try {
+      await this.#saveState();
+    } catch (error) {
+      // Memory goes back to before the retract, so a retry retracts again
+      // instead of finding the key record already gone.
+      if (!tombstoned) {
+        this.#tombstones.delete(eventId);
+      }
+      if (!pending) {
+        this.#pendingRetracts.delete(eventId);
+      }
+      if (item !== undefined) {
+        this.#items.set(eventId, item);
+      }
+      throw error;
+    }
     // The key record must leave the disk too: rewrite the log without it.
     if (item?.keyRecord !== undefined) {
       await this.#compact();

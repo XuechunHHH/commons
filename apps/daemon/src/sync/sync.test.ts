@@ -12,6 +12,7 @@ import {
   deviceIdOf,
   formatHlc,
   generateDeviceKeys,
+  type Projector,
   parseEvent,
   parseHlc,
   proveDeviceKeys,
@@ -27,6 +28,7 @@ import {
 } from "@commons/core/sync";
 import { type RunningRelay, startRelay } from "@commons/relay";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { statusLines } from "../commands.js";
 import type { EventWriter } from "../event-writer.js";
 import type { CommonsHome } from "../home.js";
 import { readJsonFile } from "../home.js";
@@ -452,6 +454,82 @@ describe("two daemons through a local relay", () => {
     await ana.host.close();
   }, 60_000);
 
+  it("opens with sync off when rebuilding membership fails on a stored event, and refuses writes", async () => {
+    const ana = await adminHost();
+    await ana.sync.stop();
+    // A graph that throws on every event while the project opens (twice:
+    // the open tries once more), with event text in its message.
+    const { projector } = ana.host.project;
+    let breaking = true;
+    const broken = withApply(projector, async (input) => {
+      if (breaking) {
+        throw new TypeError("could not read: SECRET TEXT");
+      }
+      return projector.apply(input);
+    });
+    const sync = await ProjectSync.open({
+      home: ana.home,
+      settings: ana.host.memory.settings,
+      identity: ana.identity,
+      projector: broken,
+      store: ana.host.project.store,
+    });
+    breaking = false;
+    const failed = sync.status().failed ?? "";
+    expect(failed).toMatch(
+      /^Commons could not rebuild this project's members from stored event [0-9a-f]{64} \(TypeError\)\.$/,
+    );
+    await sync.start();
+    expect(sync.client.status.state).not.toBe("live");
+    await expect(sync.write({} as never)).rejects.toThrow("sync is off for this project");
+    await expect(sync.invite(SITE)).rejects.toThrow("Sync is off for this project");
+    await expect(sync.share()).rejects.toThrow("Sync is off for this project");
+    const running = statusLines(ana.host.memory.settings, { status: sync.status(), running: true });
+    expect(running.join("\n")).toContain("Sync: off. Commons could not rebuild");
+    expect(running.join("\n")).toContain("Start Commons again to retry");
+    expect(running.join("\n")).not.toContain("SECRET");
+    // Once no process runs, the saved status says what the last run found.
+    const saved = statusLines(ana.host.memory.settings, { status: sync.status(), running: false });
+    expect(saved.join("\n")).toContain("Sync: not running.");
+    expect(saved.join("\n")).toContain("Last run: sync was off.");
+    // A private fact never syncs, so it is still written.
+    const settings = ana.host.memory.settings;
+    const privateFact = parseEvent({
+      v: 1,
+      kind: "FactAdded",
+      project: settings.id,
+      author: ana.identity.memberId,
+      hlc: formatHlc({ ms: Date.now(), counter: 0, member: ana.identity.memberId }),
+      body: { text: "mine", sources: [SOURCE] },
+    });
+    expect((await sync.write(privateFact)).outcomes[0]?.status).toBe("applied");
+    await sync.stop();
+    await ana.host.close();
+  }, 60_000);
+
+  it("opens with sync on when rebuilding membership fails once, as on a full disk", async () => {
+    const ana = await adminHost();
+    await ana.sync.stop();
+    const { projector } = ana.host.project;
+    let failures = 1;
+    const flaky = withApply(projector, async (input) => {
+      if (failures > 0) {
+        failures -= 1;
+        throw new Error("ENOSPC");
+      }
+      return projector.apply(input);
+    });
+    const sync = await ProjectSync.open({
+      home: ana.home,
+      settings: ana.host.memory.settings,
+      identity: ana.identity,
+      projector: flaky,
+      store: ana.host.project.store,
+    });
+    expect(sync.status().failed).toBeUndefined();
+    await ana.host.close();
+  }, 60_000);
+
   it("fails an invite the relay never confirms, instead of printing a link that cannot work", async () => {
     const ana = await adminHost();
     await ana.sync.stop();
@@ -847,6 +925,19 @@ describe("two daemons through a local relay", () => {
 });
 
 // A new admin's project, held and live.
+// The projector, with `apply` replaced and every other method its own.
+function withApply(projector: Projector, apply: Projector["apply"]): Projector {
+  return new Proxy(projector, {
+    get(target, key) {
+      if (key === "apply") {
+        return apply;
+      }
+      const value = Reflect.get(target, key, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
 async function adminHost(): Promise<{
   host: StoreHost;
   sync: ProjectSync;

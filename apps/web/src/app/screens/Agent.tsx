@@ -3,8 +3,10 @@
 // person running the agent; the project keeps only facts, decisions, tasks,
 // claims, and handoffs, never thinking or transcripts.
 
-import { useEffect, useReducer, useState } from "react";
+import { type FormEvent, useEffect, useReducer, useState } from "react";
+import { connectDaemon, type LiveTarget, parseLiveLine } from "../agent/live";
 import {
+  ANSWERED_ELSEWHERE,
   answerPermission,
   EMPTY_SESSION,
   exampleSession,
@@ -20,7 +22,7 @@ import {
 import { AssistantPanel, SHARE_NOTE } from "../assistant/AssistantPanel";
 import { latestAssistantSession } from "../assistant/source";
 import { count } from "../ui/format";
-import { Button, Note, Tag } from "../ui/ui";
+import { Button, Field, inputClass, Tag } from "../ui/ui";
 import styles from "./agent.module.css";
 import screens from "./screens.module.css";
 
@@ -77,7 +79,13 @@ function Row({
     );
   }
   if (item.kind === "permission") {
-    const answered = item.request.options.find((option) => option.id === item.answer);
+    const answered =
+      item.answer === null
+        ? undefined
+        : (item.request.options.find((option) => option.id === item.answer) ?? {
+            id: item.answer,
+            name: item.answer === ANSWERED_ELSEWHERE ? "Answered in the terminal" : "Closed",
+          });
     return (
       <li className={`${styles.row} ${answered ? "" : styles.permission}`}>
         <div className={styles.rowHead}>
@@ -85,7 +93,9 @@ function Row({
           <span className={styles.rowTitle}>{item.request.title}</span>
           {answered ? <Tag>{answered.name}</Tag> : <Tag tone="accent">Needs you</Tag>}
         </div>
-        <pre className={styles.terminal}>{item.request.detail}</pre>
+        {item.request.detail === "" ? null : (
+          <pre className={styles.terminal}>{item.request.detail}</pre>
+        )}
         {answered ? null : (
           <fieldset className={styles.options}>
             <legend className="visually-hidden">{item.request.title}</legend>
@@ -219,11 +229,13 @@ export function SessionView({
           <p id="digest-title" className={styles.digestText}>
             {digestSentence(state.stop, digest, shareNote === undefined)}
           </p>
-          {shareNote !== undefined && digest.learned + digest.decided > 0 ? (
-            <p className={screens.muted}>{shareNote}</p>
+          {shareNote !== undefined ? (
+            digest.learned + digest.decided > 0 ? (
+              <p className={screens.muted}>{shareNote}</p>
+            ) : null
           ) : state.stop.reason === "end_turn" ? (
             <div className={styles.options}>
-              {/* The assistant's Ask is this page's one primary button. */}
+              {/* Secondary, so a card's or the assistant's button stays the one primary on the page. */}
               <Button disabled={!live}>Share with the project</Button>
               <Button disabled={!live}>Review first</Button>
             </div>
@@ -301,18 +313,91 @@ function useSession(source: SessionSource | null) {
  * The agent screen. On a project it offers the built-in assistant (LLD-09),
  * and with no daemon connected, the recorded example.
  */
+/** Connecting to `commons run` in a terminal: the person pastes the line it prints. */
+function DaemonConnect({
+  connect,
+  onConnected,
+}: {
+  connect: (target: LiveTarget) => Promise<SessionSource>;
+  onConnected: (source: SessionSource) => void;
+}) {
+  const [line, setLine] = useState("");
+  const [state, setState] = useState<{ busy: boolean; error: string | null }>({
+    busy: false,
+    error: null,
+  });
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    const target = parseLiveLine(line);
+    if (target === null) {
+      setState({
+        busy: false,
+        error:
+          'Paste the whole line that starts with "Live view:", with its port and pairing code.',
+      });
+      return;
+    }
+    setState({ busy: true, error: null });
+    try {
+      onConnected(await connect(target));
+      setLine("");
+      setState({ busy: false, error: null });
+    } catch (error) {
+      setState({ busy: false, error: error instanceof Error ? error.message : String(error) });
+    }
+  };
+  return (
+    <section className={screens.panel} aria-labelledby="daemon-title">
+      <h2 id="daemon-title" style={{ fontSize: "var(--t-lg)" }}>
+        An agent in your terminal
+      </h2>
+      <p className={screens.muted}>
+        Run <code>commons run claude</code> (or codex) in your project. It prints a line like{" "}
+        <code>Live view: ws://127.0.0.1:53124, pairing code ABCD2345</code>. Paste it here to watch
+        the session and answer its questions. The page talks only to your own computer.
+      </p>
+      <form className={screens.form} onSubmit={submit}>
+        <Field label="Live view line" error={state.error}>
+          {(props) => (
+            <input
+              {...props}
+              className={inputClass}
+              value={line}
+              onChange={(event) => setLine(event.target.value)}
+              autoComplete="off"
+              spellCheck={false}
+            />
+          )}
+        </Field>
+        <div>
+          <Button type="submit" disabled={state.busy || line.trim() === ""}>
+            {state.busy ? "Connecting" : "Connect"}
+          </Button>
+        </div>
+      </form>
+    </section>
+  );
+}
+
 export function Agent({
   project,
   makeExample = exampleSession,
+  connect = connectDaemon,
 }: {
   project?: string;
   makeExample?: () => SessionSource;
+  connect?: (
+    target: LiveTarget,
+    options: { onEnded: (message: string) => void },
+  ) => Promise<SessionSource>;
 }) {
   // A turn still running, or finished, in this tab shows again when the person comes back.
   const [source, setSource] = useState<SessionSource | null>(() =>
     project === undefined ? null : latestAssistantSession(project),
   );
   const { state, answer } = useSession(source);
+  // Whether the terminal session's connection closed for good.
+  const [ended, setEnded] = useState(false);
   const running = source !== null && state.stop === null;
   return (
     <div className={`${screens.stack} ${screens.column}`} style={{ gap: "var(--s-6)" }}>
@@ -331,17 +416,19 @@ export function Agent({
           onStart={setSource}
         />
       )}
+      {source?.daemon === true && !ended ? null : (
+        <DaemonConnect
+          connect={(target) => connect(target, { onEnded: () => setEnded(true) })}
+          onConnected={(next) => {
+            setEnded(false);
+            setSource(next);
+          }}
+        />
+      )}
       {source === null ? (
-        <>
-          <Note title="No agent is connected">
-            Terminal agents connect through the Commons daemon, which isn't part of this build yet.
-            When it is, a session started with <code>commons run claude</code> shows up here as it
-            happens.
-          </Note>
-          <div>
-            <Button onClick={() => setSource(makeExample())}>Play a recorded example</Button>
-          </div>
-        </>
+        <div>
+          <Button onClick={() => setSource(makeExample())}>Play a recorded example</Button>
+        </div>
       ) : (
         <>
           <div className={styles.banner}>
@@ -362,11 +449,13 @@ export function Agent({
             running={running}
             live={source.live}
             onAnswer={(request, option) => {
-              answer(request, option);
-              source.respond(request, option);
+              // A card shows its answer only once the answer could be sent.
+              if (source.respond(request, option) !== false) {
+                answer(request, option);
+              }
             }}
             onStop={() => source.cancel()}
-            shareNote={source.live ? SHARE_NOTE : undefined}
+            shareNote={source.shareNote ?? (source.live ? SHARE_NOTE : undefined)}
           />
         </>
       )}

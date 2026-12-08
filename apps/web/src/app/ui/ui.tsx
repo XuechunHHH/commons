@@ -110,15 +110,18 @@ export function Note({
   title,
   children,
   tone = "neutral",
+  announce = false,
 }: {
   title?: string;
   children?: ReactNode;
   tone?: "neutral" | "error";
+  /** Announces a note that appears without a page change, as a polite status. */
+  announce?: boolean;
 }) {
   return (
     <div
       className={`${styles.note} ${tone === "error" ? styles.errorNote : ""}`}
-      role={tone === "error" ? "alert" : undefined}
+      role={tone === "error" ? "alert" : announce ? "status" : undefined}
     >
       {title ? <p className={styles.noteTitle}>{title}</p> : null}
       {children ? <div>{children}</div> : null}
@@ -200,7 +203,13 @@ export function Dialog({
       ref={ref}
       className={styles.dialog}
       aria-labelledby={titleId}
-      onClose={onClose}
+      // A `close` event can arrive after the dialog was opened again (Escape,
+      // then a quick `#/new`): only a dialog that is really closed reports it.
+      onClose={() => {
+        if (ref.current?.open !== true) {
+          onClose();
+        }
+      }}
       onCancel={onClose}
     >
       {open ? (

@@ -1,12 +1,12 @@
 import { formatHlc, GraphStoreError, InMemorySecretStore, parseEvent } from "@commons/core";
 import { describe, expect, it } from "vitest";
+import { SAMPLE_ID } from "../shared/sample";
 import { NO_EMBEDDER } from "./embedder";
 import { MAX_OPEN_STORES } from "./limits";
 import { WriteError } from "./project";
 import { plainProjectFile } from "./projectFile";
 import type { RegistryData } from "./registry";
 import { emptyRegistry, memoryRegistry, RegistryCorruptError } from "./registry";
-import { SAMPLE_ID } from "./sample";
 import { DEFAULT_TEMPLATE, writeFailure } from "./service";
 import { startTestService, UNREACHABLE_RELAY, wordEmbedder } from "./test-support";
 

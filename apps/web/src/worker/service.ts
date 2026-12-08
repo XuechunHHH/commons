@@ -290,6 +290,21 @@ export class CommonsService {
     );
   }
 
+  /**
+   * Opens a synced project's sync. If it can't open, the project still
+   * opens to read but takes no writes: a write would never be sealed, so
+   * teammates would never get it. Every place that opens sync goes through here.
+   */
+  async #openSync(record: ProjectRecord, opened: Promise<ProjectStore>): Promise<void> {
+    let store: ProjectStore | undefined;
+    try {
+      store = await opened;
+      await this.#hub.open(record, store, await storeNameOf(record.id), this.#registry.myName);
+    } catch (error) {
+      this.#syncFailed(record.id, store, error);
+    }
+  }
+
   #relayUrl(): string {
     return this.#registry.relayUrl ?? this.#defaultRelayUrl();
   }
@@ -607,7 +622,7 @@ export class CommonsService {
       if (trimmed !== "" && !isRelayUrl(trimmed, this.#defaultRelayUrl())) {
         throw new ServiceError(
           "invalid",
-          `This site can connect only to its own relay (${this.#defaultRelayUrl()}) or to one on this computer at ws://127.0.0.1:<port>.`,
+          `This site can connect only to its own relay (${this.#defaultRelayUrl()}) or to a relay on this computer, at ws://127.0.0.1 and any port, such as ws://127.0.0.1:8791.`,
         );
       }
       // Stored as the URL parser writes it; the build's own relay is stored as "default".
@@ -627,17 +642,7 @@ export class CommonsService {
           const opened = this.#open.get(project);
           this.#hub.close(project);
           if (record !== undefined && opened !== undefined) {
-            try {
-              const store = await opened;
-              await this.#hub.open(
-                record,
-                store,
-                await storeNameOf(project),
-                this.#registry.myName,
-              );
-            } catch (error) {
-              this.#hub.failed(project, error);
-            }
+            await this.#openSync(record, opened);
           }
         }
       }
@@ -697,6 +702,20 @@ export class CommonsService {
       }
     } catch {
       this.#model = { available: false, note: "The search model failed to load." };
+    }
+  }
+
+  // Sync for a project couldn't open: its status says so, and the project
+  // opens to read but takes no writes, since a write here would never be
+  // sealed and teammates would never get it.
+  #syncFailed(id: string, project: ProjectStore | undefined, error: unknown): void {
+    this.#hub.failed(id, error);
+    if (project !== undefined) {
+      project.publisher = async () => {
+        throw new WriteError(
+          "Sync for this project couldn't start, so the change wasn't saved. Reload to try again.",
+        );
+      };
     }
   }
 
@@ -859,23 +878,7 @@ export class CommonsService {
         close: opened.close,
       });
       if (record.synced === true) {
-        try {
-          await this.#hub.open(
-            record,
-            project,
-            await storeNameOf(record.id),
-            this.#registry.myName,
-          );
-        } catch (error) {
-          // The project opens to read, but takes no writes: a write here
-          // would never be sealed, so teammates would never get it.
-          this.#hub.failed(record.id, error);
-          project.publisher = async () => {
-            throw new WriteError(
-              "Sync for this project couldn't start, so the change wasn't saved. Reload to try again.",
-            );
-          };
-        }
+        await this.#openSync(record, Promise.resolve(project));
       }
       // The store keeps the project's name, so a lost project list can be rebuilt from it.
       await store.run(
@@ -1451,8 +1454,7 @@ export class CommonsService {
       this.#hub.close(id);
       const opened = this.#open.get(id);
       if (opened !== undefined) {
-        const store = await opened;
-        await this.#hub.open(existing, store, await storeNameOf(id), this.#registry.myName);
+        await this.#openSync(existing, opened);
       }
       this.#changed(id);
       return { id };

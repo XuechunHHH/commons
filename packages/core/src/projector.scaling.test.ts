@@ -13,6 +13,14 @@ const BATCH = 100;
 
 // 4 times the events may take at most this many times as long.
 const MAX_RATIO = 6;
+// Each size is timed this many times, interleaved, and the medians compared,
+// so one run slowed by a busy machine cannot decide the ratio.
+const RUNS = 3;
+
+function median(values: readonly number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.floor(sorted.length / 2)] as number;
+}
 
 function facts(count: number) {
   return Array.from({ length: count }, (_, index) =>
@@ -45,8 +53,12 @@ describe("Projector scaling", () => {
   it(`applies ${LARGE} large facts in less than ${MAX_RATIO} times the time of ${SMALL}`, async () => {
     // Warm up the engine, so the first measurement is not mostly start-up.
     await timeToApply(BATCH / 4);
-    const small = await timeToApply(SMALL);
-    const large = await timeToApply(LARGE);
-    expect(large / small).toBeLessThan(MAX_RATIO);
-  }, 60_000);
+    const small: number[] = [];
+    const large: number[] = [];
+    for (let run = 0; run < RUNS; run += 1) {
+      small.push(await timeToApply(SMALL));
+      large.push(await timeToApply(LARGE));
+    }
+    expect(median(large) / median(small)).toBeLessThan(MAX_RATIO);
+  }, 120_000);
 });

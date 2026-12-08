@@ -222,7 +222,7 @@ test("the recorded agent session runs to its share digest, with a permission car
   page,
 }) => {
   await open(page, `#/p/${SAMPLE}/agent`);
-  await expect(page.getByText("No agent is connected")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "An agent in your terminal" })).toBeVisible();
   await page.getByRole("button", { name: "Play a recorded example" }).click();
   await page.getByRole("button", { name: "Allow once" }).click();
   await expect(

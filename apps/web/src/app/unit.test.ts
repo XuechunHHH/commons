@@ -1,4 +1,6 @@
+import { INVITE_PATH, JOIN_FRAGMENT_KEY } from "@commons/core";
 import { describe, expect, it } from "vitest";
+import { APP_PATH, JOIN_HASH, NEW_PROJECT_HASH } from "../shared/routes";
 import { keywords } from "../worker/ask";
 import { MAX_EMBED_TOKENS, truncateTokens } from "../worker/embedder";
 import { plainProjectFile, projectFileName } from "../worker/projectFile";
@@ -11,6 +13,7 @@ describe("routes", () => {
   it("round-trip through their links", () => {
     for (const route of [
       { name: "home" },
+      { name: "home", create: true },
       { name: "project", project: "p1", tab: "brief" },
       { name: "project", project: "p1", tab: "time" },
       { name: "decision", project: "p1", id: "a".repeat(64) },
@@ -23,6 +26,18 @@ describe("routes", () => {
     expect(parseRoute("#join=abc.secret")).toEqual({ name: "join" });
     expect(parseRoute("#/p/x/nope")).toEqual({ name: "missing" });
     expect(parseRoute("#/p/%E0%A4%A")).toEqual({ name: "missing" });
+  });
+
+  it("open the new-project dialog only at #/new", () => {
+    expect(parseRoute(NEW_PROJECT_HASH)).toEqual({ name: "home", create: true });
+    expect(href({ name: "home", create: true })).toBe(NEW_PROJECT_HASH);
+    expect(parseRoute("#new")).toEqual({ name: "missing" });
+    expect(parseRoute("#/new/x")).toEqual({ name: "missing" });
+  });
+
+  it("use the same app path and join fragment as core's invite links", () => {
+    expect(APP_PATH).toBe(INVITE_PATH);
+    expect(JOIN_HASH).toBe(`#${JOIN_FRAGMENT_KEY}`);
   });
 });
 

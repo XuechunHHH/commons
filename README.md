@@ -22,6 +22,32 @@ Commons gives a project one shared memory that every agent and every teammate re
 - **Why this mode:** a project's memory is one Relate store: a `.rl` file in Node.js, and Relate's own layout in OPFS in the browser, through its WebAssembly build. Export downloads a portable `.commons` file of the project's encrypted events, which any Commons device can import, in Node.js or the browser. The daemon can also export the `.rl` file itself.
 - **What the graph models:** members, facts, decisions, work items, tasks, claims, handoffs, and their sources.
 
+## For judges
+
+Everything below runs at https://commons-memory.pages.dev with nothing to install, except where a command is shown, which runs from a clone with Node.js 22.12 or later after `npm ci --registry=https://registry.npmjs.org/`.
+
+**Relate and connected context.** Click "Try the sample" on the website. On the sample's brief, ask "Why did we switch to Stripe invoices?". Vector search over facts and decisions finds the decision, and one Cypher traversal follows `SUPERSEDES` back through the decisions it replaced and `BASED_ON` to the facts and their sources, all inside the page through Relate's WebAssembly build. Then open the Time tab and drag the slider to Dec 3 to see what the team knew before the switch. The same chain is in the committed store, through Relate's Node.js build:
+
+```sh
+node --input-type=module -e 'import { Database } from "@relate/relate"; const db = Database.open("data/billing-rewrite.rl", { readOnly: true }); console.table(db.connect().query("MATCH (new:Decision)-[:SUPERSEDES]->(old:Decision) RETURN new.choice AS decision, old.choice AS replaces").rows)'
+```
+
+**Functionality and completeness.** Click "Start a project", name it, and record a decision. In its Settings, under Members and invites, make an invite link and open it in a private window, keeping the first window open on the project, because that window lets the teammate in. Change something on each side and watch it arrive. Check "Pause sync on this device", change both sides, and uncheck it: both histories merge, and a conflict made while paused is flagged. In Settings, under Export and import, "Export this project" downloads a sealed `.commons` file, and "Import a project file" in the private window that joined through the invite merges it.
+
+**Usefulness.** The sample is two weeks of a team and its Claude and Codex agents in one memory: work items with their requirements, tasks with claims and handoffs, and a decision that replaced another, with the reason. Open its Work tab, then its Decisions tab. On the Agent tab, "Play a recorded example" shows an agent's plan, tool calls, and memory actions, and the built-in assistant does the same live with your own key (see "Setup and run").
+
+**Documentation and reproducibility.** "Setup and run" and "Terminal agents" below give every command, and "Limits" lists what doesn't work yet. To run the whole product locally and its tests:
+
+```sh
+npm ci --registry=https://registry.npmjs.org/
+npm run check                       # types, lint, and every unit and integration test
+npm run assets -w apps/web          # the embedding model, once
+npm run dev -w apps/web             # the site on http://127.0.0.1:5173, the app at /app/
+npx vitest run packages/core/src/projector.property.test.ts   # merging gives one graph, in every order
+```
+
+**Creativity.** One memory for people and for agents from any vendor, which works offline, rewinds to any hour, and keeps its database and search in the page, so no server reads the project. Agents in a terminal join the same project as another device of the same member (`node apps/daemon/dist/cli.js connect`, under "Terminal agents"), and `commons run` shows their plan, tool calls, and memory actions live in the terminal.
+
 ## Setup and run
 
 - **Try it in the browser:** open the website, once it launches. No install and no sign-up.
@@ -52,6 +78,8 @@ node apps/daemon/dist/cli.js invite         # prints a one-time link for a teamm
 The teammate runs `commons connect - --as Bo` on their machine and pastes the link, so it stays out of the shell history. If the project uses its own relay, `invite` prints the `--relay` to add.
 
 Once it is published, the same commands are `npx @commons-memory/cli connect …` and `commons run claude`. Any other MCP agent can use a project through `commons mcp --project <id>` over stdio.
+
+`commons run` prints a line like `Live view: ws://127.0.0.1:53124, pairing code ABCD2345`. Paste it into a project's Agent tab in the web app to watch the session and answer its questions there. The page connects only to 127.0.0.1, only after you paste the code, and only from the hosted site, a page on 127.0.0.1, or an origin in `COMMONS_WEB_ORIGIN`. A browser may ask before a page reaches your computer, or refuse; the page says when it couldn't connect.
 
 - `connect` creates this device's keys, then creates a project (`--new`) or joins one by invite link. Joining waits for an admin's device to let the new device in, so an admin needs a Commons process running for the project, such as `commons sync`.
 - Projects sync end-to-end encrypted through a relay: the one `--relay` names at `connect`, else `COMMONS_RELAY`, else the hosted one at `wss://commons-relay.commons-memory.workers.dev`. A project keeps the relay it was created or joined with. The relay holds only ciphertext. Sync runs while a Commons process holds the project: `commons run`, an agent's `commons mcp`, or `commons sync`, which only syncs. A private fact never leaves the device. What an agent writes stays on the device until you share it, with "Share all" at the end of a `commons run` turn or with `commons share`.

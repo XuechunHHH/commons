@@ -5,7 +5,8 @@ import "@fontsource-variable/newsreader/opsz.css";
 import "../app/styles/global.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { APP_PATH } from "./config";
+import { Mark } from "../app/ui/Mark";
+import { APP_PATH } from "../shared/routes";
 import styles from "./landing.module.css";
 
 /** The 404 page. */
@@ -14,6 +15,7 @@ export function NotFound() {
     <div className={styles.page}>
       <header className={styles.top}>
         <a className={styles.wordmark} href="/">
+          <Mark />
           Commons
         </a>
       </header>

@@ -4,8 +4,8 @@
 // daemon's wording for refused writes.
 
 import { afterEach, describe, expect, it } from "vitest";
+import { SAMPLE_ID } from "../../shared/sample";
 import type { SessionUpdate } from "../../shared/session";
-import { SAMPLE_ID } from "../sample";
 import { startTestService } from "../test-support";
 import { takesAdaptiveThinking } from "./anthropic";
 import { takesReasoning } from "./openai";
