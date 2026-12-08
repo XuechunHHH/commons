@@ -417,7 +417,7 @@ export type RunOptions = {
 /**
  * `commons agents`: the agents `commons run` knows, and whether each is
  * ready here: its CLI on PATH, its adapter installed, or a command of the
- * person's own in COMMONS_ACP_<NAME>.
+ * person's own in COMMONS_ACP_<AGENT>.
  */
 export async function agentsCommand(home: CommonsHome, io: Io): Promise<number> {
   const out = (text: string) => io.stdout.write(`${text}\n`);
@@ -438,7 +438,7 @@ export async function agentsCommand(home: CommonsHome, io: Io): Promise<number> 
       state =
         path === undefined
           ? `not installed: ${command.binary} is not on PATH. ${agent.install}`
-          : `installed: ${[path, ...command.args].join(" ")}`;
+          : `installed: ${terminalSafe([path, ...command.args].join(" "))}`;
     }
     out(`  ${agent.name.padEnd(10)} ${agentDisplayName(agent.name).padEnd(10)} ${state}`);
   }
@@ -496,6 +496,8 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
     host = await StoreHost.start({ home, settings, identity });
     memory = host.memory;
     agentName = host.sessions.claim(options.agent);
+    // This session's origin too, so no session through the socket can take it.
+    host.sessions.claimOrigin(origin);
   } catch (error) {
     if (!(error instanceof StoreBusyError)) {
       throw error;
@@ -690,7 +692,10 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
     const ended = await Promise.race([adapter.ended, sleep(ADAPTER_EXIT_WAIT_MS, undefined)]);
     await cleanupAndReport();
     removeHandlers();
-    throw new AgentStartError(startFailure(options.agent, command, ended, adapter.stderr(), error));
+    // The adapter's stderr and errors are its own text: escape codes in them stay out of the terminal.
+    throw new AgentStartError(
+      terminalSafe(startFailure(options.agent, command, ended, adapter.stderr(), error)),
+    );
   }
   const renderer = new TerminalRenderer((text) => io.stdout.write(text), {
     showThinking: options.showThinking ?? false,

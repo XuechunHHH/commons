@@ -26,9 +26,9 @@
 
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -79,7 +79,8 @@ export const KNOWN_AGENTS: readonly KnownAgent[] = [
   {
     name: "gemini",
     command: { binary: "gemini", args: ["--acp"] },
-    install: "Install the Gemini CLI: npm install -g @google/gemini-cli (https://geminicli.com).",
+    install:
+      "Install the Gemini CLI 0.33.0 or later, the first with --acp: npm install -g @google/gemini-cli (https://geminicli.com).",
     login: "Run gemini once in a terminal and sign in, then try again.",
   },
   {
@@ -92,7 +93,7 @@ export const KNOWN_AGENTS: readonly KnownAgent[] = [
     name: "qwen",
     command: { binary: "qwen", args: ["--acp"] },
     install:
-      "Install Qwen Code: npm install -g @qwen-code/qwen-code (https://qwenlm.github.io/qwen-code-docs/).",
+      "Install Qwen Code 0.6.1 or later, the first with --acp: npm install -g @qwen-code/qwen-code (https://qwenlm.github.io/qwen-code-docs/).",
     login: "Run qwen once in a terminal and sign in, then try again.",
   },
   {
@@ -165,27 +166,45 @@ export class MissingAgentError extends Error {
 }
 
 /**
- * The full path of `binary` on PATH, or undefined. Windows tries .cmd and .exe
- * first, since an npm install puts a shell script with the bare name beside them.
+ * The full path of `binary` on PATH, or undefined. Only absolute PATH entries
+ * count, so a relative one such as "." never picks a file from the current
+ * folder, and only a regular file that this user may run. Windows looks for
+ * .cmd and .exe only: an npm install puts a shell script with the bare name
+ * beside them, which Windows cannot run.
  */
 export function findOnPath(
   binary: string,
   env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
   const windows = process.platform === "win32";
-  const names = windows ? [`${binary}.cmd`, `${binary}.exe`, binary] : [binary];
+  const names = windows ? [`${binary}.cmd`, `${binary}.exe`] : [binary];
   for (const dir of (env.PATH ?? env.Path ?? "").split(delimiter)) {
-    if (dir === "") {
+    if (!isAbsolute(dir)) {
       continue;
     }
     for (const name of names) {
       const path = join(dir, name);
-      if (existsSync(path)) {
+      if (isRunnableFile(path, windows)) {
         return path;
       }
     }
   }
   return undefined;
+}
+
+// A regular file, and on Unix one this user may execute.
+function isRunnableFile(path: string, windows: boolean): boolean {
+  try {
+    if (!statSync(path).isFile()) {
+      return false;
+    }
+    if (!windows) {
+      accessSync(path, constants.X_OK);
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** The public registry, the only one Commons installs from. */

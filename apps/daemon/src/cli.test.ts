@@ -16,6 +16,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CommonsHome } from "./home.js";
+import { type ControlRequest, controlRequest } from "./host.js";
 import { isRunning } from "./processes.js";
 import { temporaryHome } from "./test-support.js";
 
@@ -256,6 +257,48 @@ describe("commons CLI", () => {
     expect(shared.stdout).toContain("Not everything reached the relay yet.");
   }, 45_000);
 
+  it.skipIf(process.platform === "win32")(
+    "a second session's Share all keeps its writes in the outbox file on a project without sync",
+    async () => {
+      const project = await connect();
+      // A project made without sync: its settings have no sync part.
+      const settingsFile = home.projectFile(project);
+      const { sync: _sync, ...settings } = JSON.parse(readFileSync(settingsFile, "utf8"));
+      writeFileSync(settingsFile, JSON.stringify(settings));
+      const bin = join(home.root, "bin");
+      mkdirSync(bin);
+      writeFileSync(
+        join(bin, "kiro-cli"),
+        `#!/bin/sh\nexec "${process.execPath}" "${FAKE_ADAPTER}" "$@"\n`,
+        { mode: 0o755 },
+      );
+      const path = { PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` };
+      const first = start(["run", "kiro", "--prompt", "Wait"], {
+        ...path,
+        FAKE_ADAPTER_MODE: "wait",
+      });
+      const firstDone = collect(first);
+      await until(() => firstDone.output().stdout.includes("turn started"), "the first turn");
+      const child = start(["run", "kiro", "--prompt", "Pick an invoice vendor"], path);
+      const done = collect(child);
+      // The share question lists "Keep on this device" first, so "Share all" is 2.
+      child.stdin.end("2\n");
+      const second = await done;
+      expect(second.code, second.stderr).toBe(0);
+      expect(second.stdout).toContain("this session is kiro-2.");
+      expect(second.stdout).toContain("2. Share all");
+      expect(second.stdout).toContain("Shared with the project.");
+      process.kill(-Number(first.pid), "SIGINT");
+      first.stdin.end();
+      expect((await firstDone).code).toBe(0);
+      const outbox = JSON.parse(readFileSync(home.outboxFile(project), "utf8")) as {
+        events: string[];
+      };
+      expect(outbox.events.length).toBeGreaterThan(0);
+    },
+    60_000,
+  );
+
   it("explains an adapter that cannot start", async () => {
     await connect();
     const missingBinary = await cli([
@@ -361,6 +404,12 @@ describe("commons CLI", () => {
       });
       const firstDone = collect(first);
       await until(() => firstDone.output().stdout.includes("turn started"), "the first turn");
+      // A share with ids that are not a list of strings is refused, never read as "share everything".
+      for (const ids of [null, "all", [1]]) {
+        expect(
+          await controlRequest(home, project, { op: "share", ids } as unknown as ControlRequest),
+        ).toEqual({ ok: false, error: "Not a control request." });
+      }
       // The second Kiro and a Gemini reach the project through it, and each records a decision.
       const runAlongside = async (agent: string) => {
         const child = start(["run", agent, "--prompt", "Pick an invoice vendor"], path);
