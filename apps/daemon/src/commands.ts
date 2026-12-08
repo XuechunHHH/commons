@@ -38,6 +38,15 @@ import {
 } from "./acp/questions.js";
 import { TerminalRenderer, terminalSafe } from "./acp/render.js";
 import { AgentSession, type ShareOutbox } from "./acp/session.js";
+import {
+  canRefresh,
+  loadSources,
+  SOURCE_REFRESH_MINUTES,
+  SOURCE_TOKEN_ENV,
+  SourceRefresher,
+  type SourceTokens,
+  takeSourceToken,
+} from "./connected-sources.js";
 import { COMMONS_HOME_ENV, type CommonsHome, readJsonFile, writePrivateJson } from "./home.js";
 import { type ControlReply, type ControlRequest, controlRequest, StoreHost } from "./host.js";
 import {
@@ -162,7 +171,10 @@ function checkRelayUrl(value: string): string {
 
 // The first line of stdin: `commons connect -` reads the invite link there,
 // so the link stays out of the process list and the shell history.
-async function readLine(stdin: Readable, options: { blank?: boolean } = {}): Promise<string> {
+export async function readLine(
+  stdin: Readable,
+  options: { blank?: boolean } = {},
+): Promise<string> {
   const lines = createInterface({ input: stdin });
   try {
     for await (const line of lines) {
@@ -465,6 +477,9 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
   const identity = await requireIdentity(home);
   const settings = await resolveProject(home, options.project);
   const cwd = resolve(options.cwd ?? process.cwd());
+  // Out of the environment before the adapter starts: the agent and its
+  // tools never see the Notion token, which only the refresh uses.
+  const notionToken = takeSourceToken(process.env);
   const out = (text: string) => io.stdout.write(`${terminalSafe(text)}\n`);
 
   await home.ensure();
@@ -525,6 +540,7 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
   const live = new LiveAnswerer(() => lines.closed);
   lines.onClose(() => live.terminalClosed());
   let session: AgentSession | undefined;
+  let refresher: SourceRefresher | undefined;
   const server = await LiveServer.start({
     home,
     webOrigins,
@@ -570,6 +586,7 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
   const cleanup = () => {
     cleaned ??= (async () => {
       const steps = [
+        () => refresher?.stop(),
         () => session?.close(),
         () => adapter.stop(),
         () => rl.close(),
@@ -697,6 +714,38 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
       terminalSafe(startFailure(options.agent, command, ended, adapter.stderr(), error)),
     );
   }
+  // Connected sources refresh beside the agent while this process holds the
+  // project, with the token from the environment only.
+  if (host !== undefined) {
+    const connected = await loadSources(home, settings.id);
+    const githubToken = process.env[SOURCE_TOKEN_ENV.github]?.trim();
+    const tokens: SourceTokens = {
+      ...(notionToken === undefined ? {} : { notion: notionToken }),
+      ...(githubToken === undefined || githubToken === "" ? {} : { github: githubToken }),
+    };
+    const refreshable = connected.filter((source) => canRefresh(source, tokens));
+    refresher = new SourceRefresher({
+      home,
+      project: host.project,
+      projectId: settings.id,
+      tokens,
+      env: process.env,
+      out,
+    });
+    // It runs even with nothing to refresh yet: a source connected while
+    // this process holds the project is refreshed with the rest.
+    refresher.start();
+    if (refreshable.length > 0) {
+      out(
+        `  Refreshing ${refreshable.length === 1 ? "the connected source" : `${refreshable.length} connected sources`} every ${SOURCE_REFRESH_MINUTES} minutes.`,
+      );
+    }
+    if (refreshable.length < connected.length) {
+      out(
+        `  ${connected.length - refreshable.length} connected source${connected.length - refreshable.length === 1 ? " is" : "s are"} not refreshed: start commons run with ${SOURCE_TOKEN_ENV.notion} (or ${SOURCE_TOKEN_ENV.github} for a private repo) set to refresh them.`,
+      );
+    }
+  }
   const renderer = new TerminalRenderer((text) => io.stdout.write(text), {
     showThinking: options.showThinking ?? false,
   });
@@ -759,7 +808,7 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-async function requireIdentity(home: CommonsHome): Promise<DeviceIdentity> {
+export async function requireIdentity(home: CommonsHome): Promise<DeviceIdentity> {
   const identity = await new KeyFileIdentityStore(home).load();
   if (identity === undefined) {
     throw new NotReadyError('This device is not set up yet. Run "commons connect" first.');
@@ -1053,7 +1102,7 @@ export async function confirmRemoval(io: Io, member: string, project: string): P
 }
 
 // Whether a stream is a terminal a person types into.
-function isTerminal(stream: Readable): boolean {
+export function isTerminal(stream: Readable): boolean {
   return (stream as { isTTY?: boolean }).isTTY === true;
 }
 

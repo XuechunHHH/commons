@@ -32,6 +32,8 @@ export type OpenProject = {
   memory: ProjectMemory;
   store: GraphStore;
   projector: Projector;
+  /** Writes this device's own events, such as imported source items, through sync when it has it. */
+  writer: EventWriter;
   /** Sync, for a project made with sync, unless `sync: false` was passed. Not started yet. */
   sync: ProjectSync | undefined;
   checkpoint(): void;
@@ -123,7 +125,7 @@ export async function openProject(options: {
     cursors,
     ...(options.now === undefined ? {} : { now: options.now }),
   });
-  return { memory, store, projector, sync, checkpoint };
+  return { memory, store, projector, writer, sync, checkpoint };
 }
 
 /** Brief cursors and arrivals kept in memory only. */
