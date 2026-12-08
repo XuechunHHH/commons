@@ -1,12 +1,24 @@
-// A terminal agent's session, from the Commons daemon's live view (LLD-03):
-// `commons run claude` opens a WebSocket on 127.0.0.1 at a random port and
-// prints the port and a one-time pairing code. The page connects only after
-// the person types that line in, sends the code, and keeps the session token
-// the daemon returns in memory, to reconnect after a drop. It answers
-// permission cards and the daemon's questions only on a connection paired by
-// code. The daemon's view events (apps/daemon/src/acp/view.ts) become the
-// same session updates the screen shows for every source.
+// A terminal agent's session, from the live view of `commons run` (LLD-03):
+// it opens a WebSocket on 127.0.0.1 at a random port and prints the port and
+// a one-time pairing code. The page connects only after the person pastes
+// that line in, sends the code, and keeps the session token it gets back in
+// memory, to reconnect after a drop. It answers permission cards and
+// questions only on a connection paired by code. The view events
+// (apps/daemon/src/acp/view.ts) become the same session updates the screen
+// shows for every source.
+//
+// The session outlives the screen: leaving the Agent tab keeps the
+// connection and the view, and coming back shows them again. Only
+// Disconnect, or the terminal ending, closes it.
 
+import {
+  LIVE_AUTH_TIMEOUT_MS,
+  LIVE_CLOSE_CODES,
+  LIVE_HOST,
+  MAX_PAIRING_ATTEMPTS,
+  PAIRING_ALPHABET,
+  PAIRING_LENGTH,
+} from "@commons/core";
 import type {
   MemoryAction,
   PermissionOption,
@@ -18,16 +30,12 @@ import type {
   ToolContent,
   ToolKind,
 } from "../../shared/session";
-import type { SessionSource } from "./session";
-
-/** The only address the daemon's live view binds (apps/daemon/src/live.ts LIVE_HOST). */
-export const LIVE_HOST = "127.0.0.1";
+import { EMPTY_SESSION, reduceSession, type SessionSource, type SessionState } from "./session";
 
 /** The port and code a person copies from the terminal. */
 export type LiveTarget = { port: number; code: string };
 
-// The daemon's pairing alphabet: no 0, O, 1, I, or L.
-const PAIRING_CODE = /\b([A-HJKMNP-Z2-9]{8})\b/;
+const PAIRING_CODE = new RegExp(`\\b([${PAIRING_ALPHABET}]{${PAIRING_LENGTH}})\\b`);
 
 /**
  * Reads the terminal's line, "Live view: ws://127.0.0.1:53124, pairing code
@@ -37,7 +45,7 @@ export function parseLiveLine(text: string): LiveTarget | null {
   const upper = text.trim().toUpperCase();
   const port =
     /WS:\/\/127\.0\.0\.1:(\d{1,5})\b/.exec(upper)?.[1] ??
-    /(?:^|\s)(\d{2,5})(?:\s|,|$)/.exec(upper)?.[1];
+    /(?:^|\s)(\d{1,5})(?:\s|,|$)/.exec(upper)?.[1];
   const withoutUrl = upper.replace(/WS:\/\/\S+/, " ");
   const code = PAIRING_CODE.exec(withoutUrl)?.[1];
   const number = Number(port);
@@ -47,25 +55,25 @@ export function parseLiveLine(text: string): LiveTarget | null {
   return { port: number, code };
 }
 
-/** Why a connection to the daemon didn't work. The message is for the person. */
+/** Why a connection didn't work. The message is for the person. */
 export class LiveError extends Error {
   override readonly name = "LiveError";
   constructor(
-    readonly reason: "blocked" | "code" | "busy" | "closed",
+    readonly reason: "blocked" | "code" | "busy" | "bad" | "timeout",
     message: string,
   ) {
     super(message);
   }
 }
 
-/** The daemon's close codes (apps/daemon/src/live.ts CLOSE_CODES). */
-const CLOSE = { unauthorized: 4401, tooMany: 4429 } as const;
-
 /** How many times a dropped, paired connection tries to reconnect. */
 export const LIVE_RECONNECTS = 3;
 
 /** The wait before each reconnect, doubling each time. */
 export const LIVE_RECONNECT_MS = 500;
+
+/** How long the page waits for `commons run` to accept the code: its own limit, and a margin. */
+export const LIVE_CONNECT_TIMEOUT_MS = LIVE_AUTH_TIMEOUT_MS + 2_000;
 
 /** The smallest part of a WebSocket the source uses, so tests can pass a fake. */
 export type LiveSocket = {
@@ -79,35 +87,44 @@ export type LiveSocket = {
 
 const browserSocket = (url: string): LiveSocket => new WebSocket(url) as unknown as LiveSocket;
 
-const BLOCKED =
-  "The page couldn't reach your computer. Check that `commons run` is still running and that the port is right. If the browser asks to let this site reach devices on your local network, allow it. Some browsers refuse a hosted page's connection to your computer; then try another browser.";
+const MESSAGES = {
+  blocked:
+    "The page couldn't reach your computer. Check that commons run is still running in your terminal and that the port is right. If the browser asks to let this site reach devices on your local network, allow it. If it still refuses, try another browser.",
+  code: `That pairing code didn't work. Copy the newest Live view line from the terminal: each code works once. After ${MAX_PAIRING_ATTEMPTS} wrong codes, pairing pauses and the terminal says for how long; wait until then and try again.`,
+  busy: "commons run has too many connections waiting. Try again in a moment.",
+  bad: "commons run didn't understand the page. Reload the page and try again.",
+  timeout:
+    "Nothing answered on that port in time. Check the port in the Live view line, and that commons run is still running.",
+  ended: "The connection to your terminal closed. The session may have ended.",
+} as const;
 
-/**
- * Pairs with the daemon and resolves with the live session, or rejects with
- * a LiveError. Updates that arrive before the screen starts listening wait.
- */
+/** The live session this tab is connected to, kept while the person moves between screens. */
+let held: SessionSource | null = null;
+
+/** The terminal session this tab holds, if any. */
+export function heldLiveSession(): SessionSource | null {
+  return held;
+}
+
+/** Pairs with `commons run` and resolves with the live session, or rejects with a LiveError. */
 export function connectDaemon(
   target: LiveTarget,
-  options: {
-    socket?: (url: string) => LiveSocket;
-    /** Called when the connection drops for good after it was paired. */
-    onEnded?: (message: string) => void;
-  } = {},
+  options: { socket?: (url: string) => LiveSocket } = {},
 ): Promise<SessionSource> {
   const open = options.socket ?? browserSocket;
   const url = `ws://${LIVE_HOST}:${target.port}`;
   let translator = new ViewTranslator();
-  const buffered: SessionUpdate[] = [];
-  let emit: ((update: SessionUpdate) => void) | null = null;
+  // The source keeps the view itself, so a screen that comes back shows it again.
+  let state: SessionState = EMPTY_SESSION;
+  const listeners = new Set<(update: SessionUpdate) => void>();
   let ws: LiveSocket | null = null;
   let token: string | null = null;
   let closedByUs = false;
   const deliver = (updates: SessionUpdate[]) => {
     for (const update of updates) {
-      if (emit === null) {
-        buffered.push(update);
-      } else {
-        emit(update);
+      state = reduceSession(state, update);
+      for (const listener of listeners) {
+        listener(update);
       }
     }
   };
@@ -125,27 +142,38 @@ export function connectDaemon(
     }
   };
   const source: SessionSource = {
-    label: "Live: an agent running in your terminal, through the Commons daemon.",
+    label: "Live: an agent in your terminal.",
     live: true,
     daemon: true,
-    shareNote:
-      "The agent asks you whether to share what it wrote. Answer that card here, or in the terminal.",
+    shareNote: "",
     start(onUpdate) {
-      emit = onUpdate;
-      for (const update of buffered.splice(0)) {
-        onUpdate(update);
-      }
+      listeners.add(onUpdate);
       return () => {
-        emit = null;
-        closedByUs = true;
-        ws?.close();
+        listeners.delete(onUpdate);
       };
     },
+    snapshot: () => state,
     respond(request, option) {
-      return send({ type: "answer", question: translator.questionFor(request), choice: option });
+      const sent = send({
+        type: "answer",
+        question: translator.questionFor(request),
+        choice: option,
+      });
+      if (sent) {
+        deliver([{ kind: "answered", request, option }]);
+      }
+      return sent;
     },
     cancel() {
       send({ type: "cancel" });
+    },
+    close() {
+      closedByUs = true;
+      paired = false;
+      ws?.close();
+      if (held === source) {
+        held = null;
+      }
     },
   };
 
@@ -155,6 +183,18 @@ export function connectDaemon(
       const socket = open(url);
       ws = socket;
       let welcomed = false;
+      let settled = false;
+      const fail = (error: LiveError) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(error);
+        }
+      };
+      const timer = setTimeout(() => {
+        fail(new LiveError("timeout", MESSAGES.timeout));
+        socket.close();
+      }, LIVE_CONNECT_TIMEOUT_MS);
       socket.onopen = () => {
         socket.send(
           JSON.stringify(
@@ -164,25 +204,26 @@ export function connectDaemon(
       };
       socket.onerror = () => undefined;
       socket.onmessage = (event) => {
-        let message: Record<string, unknown>;
+        let message: unknown;
         try {
-          message = JSON.parse(String(event.data)) as Record<string, unknown>;
-          if (!isObject(message)) {
-            return;
-          }
+          message = JSON.parse(String(event.data));
         } catch {
+          return;
+        }
+        if (!isObject(message)) {
           return;
         }
         if (message.type === "welcome") {
           welcomed = true;
+          settled = true;
+          clearTimeout(timer);
           paired = true;
           if (typeof message.token === "string") {
             token = message.token;
           }
-          // A reconnect gets the whole view again, so the screen starts over.
           if (!first) {
-            // The daemon resends its whole view, so a new translator reads it
-            // from nothing, as the screen does.
+            // The whole view comes again, so a new translator reads it from
+            // nothing, as the view starts over.
             translator = new ViewTranslator();
             deliver([{ kind: "reset" }]);
           }
@@ -192,24 +233,20 @@ export function connectDaemon(
         try {
           deliver(translator.translate(message));
         } catch {
-          // A malformed frame from the daemon shows nothing, and the view goes on.
+          // A malformed frame shows nothing, and the view goes on.
         }
       };
       socket.onclose = (event) => {
         paired = false;
         if (!welcomed) {
-          reject(
-            event.code === CLOSE.unauthorized
-              ? new LiveError(
-                  "code",
-                  "That pairing code didn't work. Each code works once, and pairing pauses after five wrong tries, so copy the current line from the terminal.",
-                )
-              : event.code === CLOSE.tooMany
-                ? new LiveError(
-                    "busy",
-                    "The daemon has too many connections waiting. Try again in a moment.",
-                  )
-                : new LiveError("blocked", BLOCKED),
+          fail(
+            event.code === LIVE_CLOSE_CODES.unauthorized
+              ? new LiveError("code", MESSAGES.code)
+              : event.code === LIVE_CLOSE_CODES.tooMany
+                ? new LiveError("busy", MESSAGES.busy)
+                : event.code === LIVE_CLOSE_CODES.badMessage
+                  ? new LiveError("bad", MESSAGES.bad)
+                  : new LiveError("blocked", MESSAGES.blocked),
           );
           return;
         }
@@ -232,19 +269,33 @@ export function connectDaemon(
         // Try again, then give up.
       }
     }
-    const message = "The connection to your terminal closed. The session may have ended.";
+    if (closedByUs) {
+      return;
+    }
     deliver([
       {
         kind: "stop",
         reason: "error",
-        error: message,
+        error: MESSAGES.ended,
         digest: { learned: 0, decided: 0, finished: 0 },
       },
+      ...(state.session === undefined
+        ? []
+        : [{ kind: "session" as const, ...state.session, ended: true as const }]),
     ]);
-    options.onEnded?.(message);
+    if (held === source) {
+      held = null;
+    }
   };
 
-  return attach(true).then(() => source);
+  return attach(true).then(() => {
+    // One terminal session per tab: a new one replaces the one before.
+    if (held !== null && held !== source) {
+      held.close?.();
+    }
+    held = source;
+    return source;
+  });
 }
 
 const TOOL_KINDS: readonly ToolKind[] = [
@@ -287,6 +338,9 @@ const EFFECTS: Record<string, MemoryAction["effect"]> = {
 
 const PERMISSION_QUESTION = "permission-";
 
+/** The share question's id prefix (apps/daemon/src/acp/session.ts `nextId("share")`). */
+const SHARE_QUESTION = "share-";
+
 type Row = {
   id: string;
   title: string;
@@ -314,17 +368,44 @@ const text = (value: unknown) => (typeof value === "string" ? value : "");
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
 
+const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+
+const PRIORITIES: readonly PlanEntry["priority"][] = ["high", "medium", "low"];
+const PLAN_STATUSES: readonly PlanEntry["status"][] = ["pending", "in_progress", "completed"];
+
+// Plan entries as the screen can show them: text, and a priority and status it knows.
+function planEntries(value: unknown): PlanEntry[] {
+  return list(value).flatMap((entry) => {
+    if (!isObject(entry) || text(entry.content) === "") {
+      return [];
+    }
+    return [
+      {
+        content: text(entry.content),
+        priority: PRIORITIES.includes(entry.priority as PlanEntry["priority"])
+          ? (entry.priority as PlanEntry["priority"])
+          : "medium",
+        status: PLAN_STATUSES.includes(entry.status as PlanEntry["status"])
+          ? (entry.status as PlanEntry["status"])
+          : "pending",
+      },
+    ];
+  });
+}
+
 function toolCall(row: Row): ToolCall {
   const command = isObject(row.input) ? text(row.input.command) : "";
+  const output = text(row.output);
   const content: ToolContent[] = [];
-  if (row.output !== "" || command !== "") {
+  if (output !== "" || command !== "") {
     content.push(
-      command !== ""
-        ? { type: "terminal", command, output: row.output }
-        : { type: "text", text: row.output },
+      command !== "" ? { type: "terminal", command, output } : { type: "text", text: output },
     );
   }
-  for (const diff of row.diffs) {
+  for (const diff of list(row.diffs) as Row["diffs"]) {
+    if (!isObject(diff)) {
+      continue;
+    }
     content.push({
       type: "text",
       text: `${diff.path}: ${diff.added} added, ${diff.removed} removed`,
@@ -332,33 +413,35 @@ function toolCall(row: Row): ToolCall {
   }
   return {
     id: row.id,
-    title: row.title === "" ? "Tool call" : row.title,
+    title: text(row.title) === "" ? "Tool call" : text(row.title),
     kind: TOOL_KINDS.includes(row.kind as ToolKind) ? (row.kind as ToolKind) : "other",
     status: TOOL_STATUSES.includes(row.status as ToolCall["status"])
       ? (row.status as ToolCall["status"])
       : "pending",
-    locations: row.locations.map((location) =>
-      location.line === null
-        ? { path: location.path }
-        : { path: location.path, line: location.line },
-    ),
+    locations: (list(row.locations) as Row["locations"])
+      .filter((location) => isObject(location) && text(location.path) !== "")
+      .map((location) =>
+        typeof location.line === "number"
+          ? { path: location.path, line: location.line }
+          : { path: location.path },
+      ),
     content,
   };
 }
 
 function cardRequest(card: Card): SessionUpdate {
-  const detail = [card.command ?? "", ...(card.paths ?? [])]
+  const detail = [text(card.command), ...list(card.paths).map(text)]
     .filter((line) => line !== "")
     .join("\n");
   return {
     kind: "permission",
     request: {
       id: card.id,
-      title: card.title,
+      title: text(card.title),
       detail,
-      options: card.options.map((option) => ({
-        id: option.id,
-        name: option.name,
+      options: (list(card.options) as Card["options"]).filter(isObject).map((option) => ({
+        id: text(option.id),
+        name: text(option.name),
         kind: OPTION_KINDS.includes(option.kind as PermissionOption["kind"])
           ? (option.kind as PermissionOption["kind"])
           : "reject_once",
@@ -408,9 +491,20 @@ export class ViewTranslator {
 
   #snapshot(state: Record<string, unknown>): SessionUpdate[] {
     const updates: SessionUpdate[] = [];
-    if (Array.isArray(state.plan)) {
-      updates.push({ kind: "plan", entries: state.plan as PlanEntry[] });
+    if (text(state.agent) !== "" && text(state.project) !== "") {
+      updates.push({ kind: "session", agent: text(state.agent), project: text(state.project) });
     }
+    // The ordered log of view events, when `commons run` keeps one: it
+    // replays the session as it happened, notices and turns included.
+    if (Array.isArray(state.log)) {
+      for (const event of state.log) {
+        if (isObject(event)) {
+          updates.push(...this.#event(event));
+        }
+      }
+      return updates;
+    }
+    updates.push({ kind: "plan", entries: planEntries(state.plan) });
     if (text(state.thinking) !== "") {
       updates.push({ kind: "thought", text: text(state.thinking) });
     }
@@ -445,13 +539,11 @@ export class ViewTranslator {
       case "thought_chunk":
         return [{ kind: "thought", text: text(event.text) }];
       case "plan":
-        return Array.isArray(event.entries)
-          ? [{ kind: "plan", entries: event.entries as PlanEntry[] }]
-          : [];
+        return [{ kind: "plan", entries: planEntries(event.entries) }];
       case "tool":
         return isObject(event.row) ? this.#tool(event.row as Row) : [];
       case "memory":
-        return this.#memory(event as { id: string; kind: string; text: string });
+        return this.#memory({ id: text(event.id), kind: text(event.kind), text: text(event.text) });
       case "permission":
         return isObject(event.card) ? this.#card(event.card as Card) : [];
       case "notice":
@@ -525,48 +617,70 @@ export class ViewTranslator {
 
   #note(note: string, effect: MemoryAction["effect"] = "other"): SessionUpdate {
     this.#memoryCount += 1;
+    // Notices are written for the terminal; on the page, code marks are left out.
     return {
       kind: "memory",
-      action: { id: `note-${this.#memoryCount}`, text: note, link: null, effect },
+      action: {
+        id: `note-${this.#memoryCount}`,
+        text: note.replaceAll("`", ""),
+        link: null,
+        effect,
+      },
     };
   }
 
   // A permission card, new or answered. Its question goes to the daemon as
   // `permission-<tool call id>`.
   #card(card: Card): SessionUpdate[] {
+    if (text(card.id) === "") {
+      return [];
+    }
     const known = this.#cards.has(card.id);
     this.#cards.set(card.id, `${PERMISSION_QUESTION}${card.id}`);
     const updates: SessionUpdate[] = known ? [] : [cardRequest(card)];
-    if (card.answer !== undefined) {
+    if (isObject(card.answer)) {
+      const optionId = typeof card.answer.optionId === "string" ? card.answer.optionId : null;
       updates.push({
         kind: "answered",
         request: card.id,
-        option: card.answer.by === "cancelled" ? "closed" : card.answer.optionId,
+        option: card.answer.by === "cancelled" ? "closed" : optionId,
       });
+      // A refused or withdrawn request never runs, so its tool row says so.
+      const kind = (list(card.options) as Card["options"]).find(
+        (option) => isObject(option) && option.id === optionId,
+      )?.kind;
+      const refused =
+        card.answer.by === "cancelled" || kind === "reject_once" || kind === "reject_always";
+      if (refused && this.#tools.has(card.id)) {
+        updates.push({ kind: "tool_call_update", id: card.id, patch: { status: "failed" } });
+      }
     }
     return updates;
   }
 
   // The daemon's other questions, such as "Share these items with the
   // project?", become cards with one button per choice.
+  // Every choice looks the same: Commons never nudges toward sharing (tenet
+  // 2, private by default), or toward a yes.
   #question(question: Question): SessionUpdate[] {
-    if (question.id.startsWith(PERMISSION_QUESTION) || this.#cards.has(question.id)) {
+    const id = text(question.id);
+    if (id === "" || id.startsWith(PERMISSION_QUESTION) || this.#cards.has(id)) {
       return [];
     }
-    this.#cards.set(question.id, question.id);
-    const [first, ...rest] = question.text.split("\n");
+    this.#cards.set(id, id);
+    const [first, ...rest] = text(question.text).split("\n");
     return [
       {
         kind: "permission",
         request: {
-          id: question.id,
+          id,
           title: first ?? "",
           detail: rest.map((line) => line.trim()).join("\n"),
-          options: question.choices.map((choice, index) => ({
-            id: choice.id,
-            name: choice.label,
-            kind: index === 0 ? "allow_once" : "reject_once",
-          })),
+          neutral: true,
+          ...(id.startsWith(SHARE_QUESTION) ? { share: true as const } : {}),
+          options: (list(question.choices) as Question["choices"])
+            .filter((choice) => isObject(choice) && text(choice.id) !== "")
+            .map((choice) => ({ id: choice.id, name: text(choice.label), kind: "reject_once" })),
         },
       },
     ];

@@ -1,8 +1,17 @@
 // The daemon's live view, through a fake socket that plays the daemon's
 // side: pairing by code, a snapshot, view events, questions, and a drop.
 
-import { describe, expect, it } from "vitest";
-import { connectDaemon, LiveError, type LiveSocket, parseLiveLine } from "./live";
+import { describe, expect, it, vi } from "vitest";
+import {
+  connectDaemon,
+  heldLiveSession,
+  LIVE_CONNECT_TIMEOUT_MS,
+  LIVE_RECONNECT_MS,
+  LIVE_RECONNECTS,
+  LiveError,
+  type LiveSocket,
+  parseLiveLine,
+} from "./live";
 import { EMPTY_SESSION, reduceSession, type SessionState, type SessionUpdate } from "./session";
 
 /** One fake connection: what the page sent, and a way to answer as the daemon. */
@@ -47,7 +56,8 @@ function fakes() {
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 function watch(source: Awaited<ReturnType<typeof connectDaemon>>) {
-  let state: SessionState = EMPTY_SESSION;
+  // The source keeps the view, so a screen that starts late sees all of it.
+  let state: SessionState = source.snapshot?.() ?? EMPTY_SESSION;
   const updates: SessionUpdate[] = [];
   source.start((update) => {
     updates.push(update);
@@ -202,9 +212,11 @@ describe("a session from the daemon", () => {
     source.respond("share-1", "share");
     expect(socket.sent.at(-1)).toEqual({ type: "answer", question: "share-1", choice: "share" });
     socket.daemon({ type: "question_closed", id: "share-1" });
+    // The answer given here stays; it is neither primary nor the default.
     expect(view.state().items.at(-1)).toMatchObject({
       kind: "permission",
-      answer: "answered-elsewhere",
+      answer: "share",
+      request: { neutral: true, share: true },
     });
 
     // A new prompt starts a new turn.
@@ -307,5 +319,174 @@ describe("a session from the daemon", () => {
     blocked.sockets[0]?.drop(1006);
     await expect(never).rejects.toBeInstanceOf(LiveError);
     await expect(never).rejects.toMatchObject({ reason: "blocked" });
+  });
+
+  it("says why for a busy terminal, a message it didn't understand, and no answer at all", async () => {
+    const busy = fakes();
+    const one = connectDaemon({ port: 4000, code: "ABCD2345" }, { socket: busy.factory });
+    busy.sockets[0]?.open();
+    busy.sockets[0]?.drop(4429);
+    await expect(one).rejects.toMatchObject({ reason: "busy" });
+
+    const bad = fakes();
+    const two = connectDaemon({ port: 4000, code: "ABCD2345" }, { socket: bad.factory });
+    bad.sockets[0]?.open();
+    bad.sockets[0]?.drop(4400);
+    await expect(two).rejects.toMatchObject({ reason: "bad" });
+
+    vi.useFakeTimers();
+    try {
+      const silent = fakes();
+      const three = connectDaemon({ port: 4000, code: "ABCD2345" }, { socket: silent.factory });
+      silent.sockets[0]?.open();
+      const outcome = expect(three).rejects.toMatchObject({ reason: "timeout" });
+      await vi.advanceTimersByTimeAsync(LIVE_CONNECT_TIMEOUT_MS);
+      await outcome;
+      expect(silent.sockets[0]?.closed).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives up after its reconnects, and ends the session; after Disconnect it doesn't", async () => {
+    vi.useFakeTimers();
+    try {
+      const { sockets, factory } = fakes();
+      const connecting = connectDaemon({ port: 4000, code: "ABCD2345" }, { socket: factory });
+      sockets[0]?.open();
+      sockets[0]?.daemon({ type: "welcome", token: "t" });
+      sockets[0]?.daemon({ type: "state", state: { agent: "claude", project: "p1", log: [] } });
+      const source = await connecting;
+      expect(heldLiveSession()).toBe(source);
+      const view = watch(source);
+      sockets[0]?.drop(1006);
+      for (let attempt = 0; attempt < LIVE_RECONNECTS; attempt++) {
+        await vi.advanceTimersByTimeAsync(LIVE_RECONNECT_MS * 2 ** attempt);
+        sockets.at(-1)?.drop(1006);
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(view.state().session).toEqual({ agent: "claude", project: "p1", ended: true });
+      expect(view.state().stop).toMatchObject({ reason: "error" });
+      expect(heldLiveSession()).toBeNull();
+
+      const again = fakes();
+      const second = connectDaemon({ port: 4000, code: "ABCD2345" }, { socket: again.factory });
+      again.sockets[0]?.open();
+      again.sockets[0]?.daemon({ type: "welcome", token: "u" });
+      const closed = await second;
+      const updates = watch(closed).updates;
+      closed.close?.();
+      again.sockets[0]?.drop(1000);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(again.sockets).toHaveLength(1);
+      expect(updates).toEqual([]);
+      expect(heldLiveSession()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("the view, from the terminal's events", () => {
+  async function paired() {
+    const { sockets, factory } = fakes();
+    const connecting = connectDaemon({ port: 4000, code: "ABCD2345" }, { socket: factory });
+    const socket = sockets[0] as FakeSocket;
+    socket.open();
+    socket.daemon({ type: "welcome", token: "t" });
+    const source = await connecting;
+    return { socket, view: watch(source) };
+  }
+  const view = (event: unknown) => ({ type: "view", event });
+
+  it("replays the ordered log with the session's agent and project, and starts each turn with its prompt", async () => {
+    const { socket, view: watched } = await paired();
+    socket.daemon({
+      type: "state",
+      state: {
+        agent: "claude",
+        project: "p1",
+        log: [
+          { type: "prompt", text: "Pick a vendor" },
+          { type: "notice", text: "Kept on this device. Run `commons share` later." },
+          { type: "memory", id: "e1", kind: "DecisionMade", text: "Recorded a decision" },
+          { type: "stop", reason: "end_turn" },
+          { type: "prompt", text: "Now the tests" },
+        ],
+      },
+    });
+    const items = watched.state().items;
+    expect(watched.state().session).toEqual({ agent: "claude", project: "p1", ended: false });
+    expect(items.map((item) => item.kind)).toEqual(["turn", "memory", "memory", "turn"]);
+    expect(items[0]).toMatchObject({ kind: "turn", text: "Pick a vendor" });
+    // Code marks written for the terminal are left out on the page.
+    expect(items[1]).toMatchObject({
+      action: { text: "Kept on this device. Run commons share later." },
+    });
+    // The second prompt started a new turn: no stop yet.
+    expect(watched.state().stop).toBeNull();
+  });
+
+  it("marks a tool row failed when its card is rejected, and keeps plan entries it can show", async () => {
+    const { socket, view: watched } = await paired();
+    const row = {
+      id: "t1",
+      title: "Edit .env",
+      kind: "edit",
+      status: "pending",
+      memory: false,
+      locations: [{ path: "/repo/.env", line: null }],
+      diffs: [],
+      output: "",
+    };
+    socket.daemon(view({ type: "tool", row, isNew: true }));
+    socket.daemon(
+      view({
+        type: "permission",
+        card: {
+          id: "t1",
+          title: "Edit .env",
+          options: [{ id: "no", name: "Reject once", kind: "reject_once" }],
+          answer: { optionId: "no", by: "rule" },
+        },
+      }),
+    );
+    expect(watched.state().items[0]).toMatchObject({ kind: "tool", call: { status: "failed" } });
+    socket.daemon(
+      view({
+        type: "plan",
+        entries: [
+          { content: "Read the handler", priority: "high", status: "completed" },
+          { content: { not: "text" }, priority: "high", status: "pending" },
+          { content: "Odd fields", priority: "urgent", status: "done" },
+        ],
+      }),
+    );
+    expect(watched.state().plan).toEqual([
+      { content: "Read the handler", priority: "high", status: "completed" },
+      { content: "Odd fields", priority: "medium", status: "pending" },
+    ]);
+  });
+
+  it("updates the stop's digest when the digest comes after it, and shows handoffs", async () => {
+    const { socket, view: watched } = await paired();
+    socket.daemon(view({ type: "stop", reason: "end_turn" }));
+    socket.daemon(
+      view({ type: "handoff_draft", task: "t", done: "A", remaining: "B", recorded: true }),
+    );
+    socket.daemon(
+      view({
+        type: "digest",
+        facts: 2,
+        decisions: 1,
+        tasksFinished: 1,
+        text: "I learned 2 things",
+      }),
+    );
+    expect(watched.state().stop?.digest).toEqual({ learned: 2, decided: 1, finished: 1 });
+    expect(watched.state().items.at(-1)).toMatchObject({
+      kind: "memory",
+      action: { effect: "handedOff", text: "Recorded a handoff. Done: A Remaining: B" },
+    });
   });
 });
