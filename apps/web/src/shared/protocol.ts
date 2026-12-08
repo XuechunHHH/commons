@@ -294,7 +294,11 @@ export type AssistantSettings = {
 };
 
 /** What Ollama answered: `reachable` is false when it isn't running or doesn't accept this site. */
-export type OllamaModels = { reachable: boolean; models: { name: string; tools: boolean }[] };
+export type OllamaModels = {
+  reachable: boolean;
+  /** `cloud` is true for a model that runs on Ollama's cloud, not this computer. */
+  models: { name: string; tools: boolean; cloud: boolean }[];
+};
 
 /** A project file the page downloads, and its name. */
 export type ExportedFile = { fileName: string; bytes: Uint8Array; eventCount: number };

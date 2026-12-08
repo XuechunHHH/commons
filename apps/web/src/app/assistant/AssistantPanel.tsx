@@ -46,9 +46,10 @@ export function AssistantSetup() {
         Enter the key in Settings, under Assistant: one key works for every project in this browser.
         It stays in this browser, encrypted. When you ask, your request and the project data the
         assistant reads, including your private facts, go to that provider under its terms, and
-        nowhere else. With {ollama.label} they stay on this computer. It asks you before it records
-        a fact for the whole project or replaces a decision, and, once it has read your private
-        facts, before anything else it would share.
+        nowhere else. With a local {ollama.label} model they stay on this computer; a cloud model in{" "}
+        {ollama.label} sends them to {ollama.label}&apos;s cloud under its terms. It asks you before
+        it records a fact for the whole project or replaces a decision, and, once it has read your
+        private facts, before anything else it would share.
       </p>
     </div>
   );

@@ -135,8 +135,11 @@ export function chatConversation(
           finish = choice.finish_reason;
         }
       }
-      // Without a finish reason the stream was cut off: its tool calls may be partial.
-      if (finish === undefined) {
+      // Without a finish reason the stream was cut off, and a reason this client doesn't know
+      // (DeepSeek's `aborted` or `insufficient_system_resource`) means the same: its tool calls
+      // may be partial, so none run and the answer isn't taken as complete.
+      const known = finish === undefined ? undefined : STOPS[finish];
+      if (known === undefined) {
         throw new ProviderError(null, ENDED_EARLY);
       }
       // A response cut at the token limit or by a filter may hold partial calls: none run.
@@ -162,11 +165,7 @@ export function chatConversation(
             }),
       });
       // A finished response that made calls asks for their results, whatever its finish reason says.
-      const stop = cutShort
-        ? (STOPS[finish] ?? "max_tokens")
-        : toolCalls.length > 0
-          ? "tool_use"
-          : (STOPS[finish] ?? "end_turn");
+      const stop = cutShort ? known : toolCalls.length > 0 ? "tool_use" : known;
       return { stop, toolCalls };
     },
     addToolResults(results: ToolResult[]) {

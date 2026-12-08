@@ -225,7 +225,18 @@ function OllamaModels() {
   if (found.state === "loading") {
     return <Skeleton lines={1} label="Looking for Ollama" />;
   }
-  if (found.state === "error" || !found.data.reachable) {
+  if (found.state === "error") {
+    // Ollama answered, but not with what it should: its address and origins are fine.
+    return (
+      <Note tone="error" title="Ollama answered with an error">
+        <p className={styles.noteText}>{found.error.message}</p>
+        <Button size="small" onClick={found.reload}>
+          Check again
+        </Button>
+      </Note>
+    );
+  }
+  if (!found.data.reachable) {
     return (
       <Note tone="error" title={`Ollama isn't answering at ${PROVIDER_INFO.ollama.origin}`}>
         {start}
@@ -237,6 +248,9 @@ function OllamaModels() {
   }
   const usable = found.data.models.filter((model) => model.tools).map((model) => model.name);
   const other = found.data.models.filter((model) => !model.tools).map((model) => model.name);
+  const cloud = found.data.models
+    .filter((model) => model.tools && model.cloud)
+    .map((model) => model.name);
   return (
     <Note
       title={
@@ -252,6 +266,9 @@ function OllamaModels() {
         {other.length === 0
           ? null
           : ` The assistant works through tools, so these can't be used: ${other.join(", ")}.`}
+        {cloud.length === 0
+          ? null
+          : ` These run on Ollama's cloud, not this computer, so your request and the project data the assistant reads go to Ollama under its terms: ${cloud.join(", ")}.`}
       </p>
       <datalist id={OLLAMA_LIST}>
         {usable.map((name) => (

@@ -10,9 +10,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import { PROVIDER_INFO } from "../../shared/assistant";
 import { SAMPLE_ID } from "../../shared/sample";
 import { startTestService } from "../test-support";
-import { DEEPSEEK_CHAT_PATH, OLLAMA_CHAT_PATH } from "./chat";
+import { chatConversation, DEEPSEEK_CHAT_PATH, OLLAMA_CHAT_PATH } from "./chat";
 import { OLLAMA_SHOW_PATH, OLLAMA_TAGS_PATH } from "./ollama";
-import { ENDED_EARLY } from "./provider";
+import { ENDED_EARLY, type ToolCallRequest } from "./provider";
 import { closeProviders, setupAssistant as setup, untilStopped } from "./service/test-support";
 import { ASSISTANT_AGENT, ollamaUnreachable } from "./sessions";
 import { chat, FAKE_KEY as KEY, ollamaShow, TEST_SESSION as SESSION } from "./test-support";
@@ -45,6 +45,72 @@ async function closedPort(): Promise<number> {
   await new Promise((resolve) => server.close(resolve));
   return typeof address === "object" && address !== null ? address.port : 0;
 }
+
+/** The tool calls the client reads from one response made of these Chat Completions deltas. */
+async function callsFrom(deltas: Record<string, unknown>[]): Promise<ToolCallRequest[]> {
+  const body = [
+    ...deltas.map((delta) => ({ choices: [{ delta }] })),
+    {
+      choices: [{ delta: {}, finish_reason: "tool_calls" }],
+    },
+  ]
+    .map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`)
+    .join("");
+  const conversation = chatConversation(
+    {
+      key: "",
+      model: "m",
+      system: "s",
+      prompt: "p",
+      tools: [],
+      endpoint: "http://127.0.0.1:1/v1/chat/completions",
+      fetch: async () => new Response(`${body}data: [DONE]\n\n`),
+    },
+    "reasoning",
+  );
+  return (await conversation.step(() => undefined, new AbortController().signal)).toolCalls;
+}
+
+describe("the Chat Completions client", () => {
+  it("joins calls streamed in pieces under their index, interleaved", async () => {
+    expect(
+      await callsFrom([
+        { tool_calls: [{ index: 0, id: "a", function: { name: "recall", arguments: '{"qu' } }] },
+        { tool_calls: [{ index: 1, id: "b", function: { name: "tasks", arguments: "{}" } }] },
+        { tool_calls: [{ index: 0, function: { arguments: 'ery":"x"}' } }] },
+      ]),
+    ).toEqual([
+      { id: "a", name: "recall", input: { query: "x" } },
+      { id: "b", name: "tasks", input: {} },
+    ]);
+  });
+
+  it("starts a new call for an index that isn't a small whole number, and names a call with no id", async () => {
+    const whole = (index: unknown, id?: string) => ({
+      tool_calls: [
+        {
+          index,
+          ...(id === undefined ? {} : { id }),
+          function: { name: "tasks", arguments: "{}" },
+        },
+      ],
+    });
+    const calls = await callsFrom([
+      whole(0, "a"),
+      whole(undefined, "b"),
+      whole(1.5, "c"),
+      whole(-1, "d"),
+      whole(64, "e"),
+      whole(0),
+    ]);
+    expect(calls.map((call) => call.id)).toEqual(["a", "b", "c", "d", "e"]);
+    // The last part reused index 0, so it joined the first call rather than making its own.
+    expect(calls[0]?.input).toBeUndefined();
+    expect(await callsFrom([whole(undefined)])).toEqual([
+      { id: "call_0", name: "tasks", input: {} },
+    ]);
+  });
+});
 
 describe("the assistant with DeepSeek", () => {
   it("runs tools over Chat Completions, and sends its thinking back", async () => {
@@ -109,6 +175,19 @@ describe("the assistant with DeepSeek", () => {
     expect((await untilStopped(limited.notices)).at(-1)).toMatchObject({ reason: "max_tokens" });
     expect(await assistantFacts(limited.service)).toEqual([]);
 
+    // A finish reason the client doesn't know, such as DeepSeek's "aborted", is a cut-off too.
+    const aborted = await setup("deepseek", [chat.reply({ tools: [REMEMBER], finish: "aborted" })]);
+    await aborted.service.handle("assistantStart", {
+      project: SAMPLE_ID,
+      session: SESSION,
+      prompt: "Hi",
+    });
+    expect((await untilStopped(aborted.notices)).at(-1)).toMatchObject({
+      reason: "error",
+      error: `DeepSeek: ${ENDED_EARLY}`,
+    });
+    expect(await assistantFacts(aborted.service)).toEqual([]);
+
     const cut = await setup("deepseek", [chat.reply({ tools: [REMEMBER], cut: true })]);
     await cut.service.handle("assistantStart", {
       project: SAMPLE_ID,
@@ -139,7 +218,6 @@ describe("the assistant with Ollama", () => {
       chat.reply({ reasoningField: "reasoning", thought: "Look it up.", tools: [RECALL] }),
       chat.reply({ text: "Nothing open." }),
     ]);
-    // Saving Ollama keeps no key, even the one the setup saved first.
     expect(await service.handle("assistant", {})).toEqual({
       provider: "ollama",
       hasKey: false,
@@ -161,6 +239,21 @@ describe("the assistant with Ollama", () => {
     const messages = fake.requests[2]?.body.messages as Message[];
     expect(messages[2]).toMatchObject({ reasoning: "Look it up." });
     expect(messages[2]?.reasoning_content).toBeUndefined();
+  });
+
+  it("removes a saved key when the person switches to Ollama", async () => {
+    const { service } = await setup("deepseek", []);
+    expect((await service.handle("assistant", {})).hasKey).toBe(true);
+    await service.handle("saveAssistant", { provider: "ollama", key: "", model: null });
+    expect(await service.handle("assistant", {})).toEqual({
+      provider: "ollama",
+      hasKey: false,
+      model: null,
+    });
+    // Going back needs the key again: it is gone, not hidden.
+    await expect(
+      service.handle("saveAssistant", { provider: "deepseek", key: "", model: null }),
+    ).rejects.toThrow("Enter your DeepSeek API key.");
   });
 
   it("refuses a model that can't call tools, before any chat request", async () => {
@@ -195,11 +288,38 @@ describe("the assistant with Ollama", () => {
     expect(await service.handle("ollamaModels", {})).toEqual({
       reachable: true,
       models: [
-        { name: "mimo-v2.6:9b", tools: true },
-        { name: "gemma9:2b", tools: false },
+        { name: "mimo-v2.6:9b", tools: true, cloud: false },
+        { name: "gemma9:2b", tools: false, cloud: false },
       ],
     });
     expect(fake.requests[0]).toMatchObject({ method: "GET", path: OLLAMA_TAGS_PATH });
+  });
+
+  it("marks a model that runs on Ollama's cloud", async () => {
+    const { service } = await setup("ollama", [
+      { status: 200, json: { models: [{ name: "gpt-oss:120b-cloud" }, { name: "big:remote" }] } },
+      ollamaShow(["completion", "tools"]),
+      { status: 200, json: { capabilities: ["tools"], remote_host: "https://ollama.com:443" } },
+    ]);
+    expect((await service.handle("ollamaModels", {})).models).toEqual([
+      { name: "gpt-oss:120b-cloud", tools: true, cloud: true },
+      { name: "big:remote", tools: true, cloud: true },
+    ]);
+  });
+
+  it("lists the other models when Ollama can't describe one of them", async () => {
+    const { service } = await setup("ollama", [
+      { status: 200, json: { models: [{ name: "mimo-v2.6:9b" }, { name: "half:pulled" }] } },
+      ollamaShow(["completion", "tools"]),
+      { status: 500, json: { error: "unable to load model" } },
+    ]);
+    expect(await service.handle("ollamaModels", {})).toEqual({
+      reachable: true,
+      models: [
+        { name: "mimo-v2.6:9b", tools: true, cloud: false },
+        { name: "half:pulled", tools: false, cloud: false },
+      ],
+    });
   });
 
   it("says Ollama isn't running, in the list and in a turn", async () => {

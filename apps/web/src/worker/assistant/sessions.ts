@@ -17,7 +17,7 @@ import type {
 import { type ProjectStore, WriteError } from "../project";
 import { ANTHROPIC_MESSAGES_PATH, anthropicConversation } from "./anthropic";
 import { chatConversation, DEEPSEEK_CHAT_PATH, OLLAMA_CHAT_PATH } from "./chat";
-import { ollamaCanCallTools, ollamaModels } from "./ollama";
+import { ollamaModel, ollamaModels } from "./ollama";
 import { OPENAI_RESPONSES_PATH, openaiConversation } from "./openai";
 import { type ConversationOptions, type ProviderConversation, ProviderError } from "./provider";
 import { ToolError, toolSpecs } from "./tools";
@@ -261,7 +261,7 @@ export class AssistantSessions {
     // The assistant works only through tools, so a model that can't call them is refused up front.
     if (
       request.provider === "ollama" &&
-      !(await ollamaCanCallTools(this.#deps.fetch, origin, request.model))
+      !(await ollamaModel(this.#deps.fetch, origin, request.model)).tools
     ) {
       throw new ProviderError(
         null,

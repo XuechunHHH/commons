@@ -183,6 +183,7 @@ describe("The assistant's settings with Ollama", () => {
     ).toBeTruthy();
     expect(screen.getByText(/Pick one in the model field: mimo-v2.6:9b\./)).toBeTruthy();
     expect(screen.getByText(/these can't be used: gemma9:2b/)).toBeTruthy();
+    expect(screen.queryByText(/run on Ollama's cloud/)).toBeNull();
     expect(screen.queryByLabelText(/API key/)).toBeNull();
     expect(screen.getByText("Ollama takes no key.")).toBeTruthy();
     expect(asked[0]).toBe(`${PROVIDER_INFO.ollama.origin}/api/tags`);
@@ -196,6 +197,18 @@ describe("The assistant's settings with Ollama", () => {
       hasKey: false,
       model: "mimo-v2.6:9b",
     });
+  });
+
+  it("says which models send the project's data to Ollama's cloud", async () => {
+    await withOllama([
+      { models: [{ name: "gpt-oss:120b-cloud" }] },
+      { capabilities: ["completion", "tools"] },
+    ]);
+    expect(
+      await screen.findByText(
+        /These run on Ollama's cloud, not this computer, .* go to Ollama under its terms: gpt-oss:120b-cloud\./,
+      ),
+    ).toBeTruthy();
   });
 
   it("says clearly when Ollama isn't running, and how to start it for this site", async () => {

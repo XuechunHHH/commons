@@ -96,7 +96,7 @@ The core product needs no API key. The optional built-in assistant in the web ap
 - DeepSeek's Chat Completions API at `https://api.deepseek.com` with `deepseek-flash` (DeepSeek V4.1 Flash);
 - Ollama's OpenAI-compatible API at `http://127.0.0.1:11434` with `mimo-v2.6:9b` (MiMo V2.6 9B).
 
-Enter the key in the app under Settings → Assistant, where you can also pick another model. One key works for every project in that browser. It is stored there encrypted and sent only to the provider you pick, along with your request and the project data the assistant reads. With Ollama, nothing leaves your computer.
+Enter the key in the app under Settings → Assistant, where you can also pick another model. One key works for every project in that browser. It is stored there encrypted and sent only to the provider you pick, along with your request and the project data the assistant reads. With a local Ollama model, nothing leaves your computer. A cloud model in Ollama sends the same data to Ollama's cloud under its terms.
 
 Ollama answers a website only when the site is in `OLLAMA_ORIGINS`, so start it with `OLLAMA_ORIGINS=https://commons-memory.pages.dev ollama serve` (on a Mac with the Ollama app: `launchctl setenv OLLAMA_ORIGINS https://commons-memory.pages.dev`, then restart the app). Settings lists the models Ollama has and which of them can call tools; the assistant needs a model that can. Your browser may ask whether the site may reach your computer.
 
