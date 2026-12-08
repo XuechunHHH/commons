@@ -129,6 +129,11 @@ export function reduceSession(state: SessionState, update: SessionUpdate): Sessi
         : update.by === "rule"
           ? ruleAnswered(state, update.request, update.option)
           : answerPermission(state, update.request, update.option);
+    case "drop":
+      return {
+        ...state,
+        items: state.items.filter((item) => !(item.kind === "notice" && item.id === update.id)),
+      };
     case "notice":
       return {
         ...state,

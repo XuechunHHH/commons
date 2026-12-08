@@ -605,6 +605,52 @@ describe("how a question ended, and in what order its choices come", () => {
   });
 });
 
+describe("a rule's refusal, in either order", () => {
+  it("is one row when the card and the note come before the tool's row", async () => {
+    const { sockets, factory } = fakes();
+    const connecting = connectDaemon({ port: 4000, code: "ABCD2345" }, { socket: factory });
+    const socket = sockets[0] as FakeSocket;
+    socket.open();
+    socket.daemon({ type: "welcome", token: "t" });
+    const watched = watch(await connecting);
+    const view = (event: unknown) => ({ type: "view", event });
+    socket.daemon(
+      view({
+        type: "permission",
+        card: {
+          id: "t1",
+          title: "Edit .env",
+          options: [{ id: "no", name: "Reject once", kind: "reject_once" }],
+          answer: { optionId: "no", by: "rule" },
+        },
+      }),
+    );
+    socket.daemon(view({ type: "notice", text: "The rule rejected: Edit .env.", about: "t1" }));
+    socket.daemon(
+      view({
+        type: "tool",
+        row: {
+          id: "t1",
+          title: "Edit .env",
+          kind: "edit",
+          status: "pending",
+          memory: false,
+          locations: [],
+          diffs: [],
+          output: "",
+        },
+        isNew: true,
+      }),
+    );
+    const items = watched.state().items;
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      kind: "tool",
+      call: { refused: "rule", note: "The rule rejected: Edit .env." },
+    });
+  });
+});
+
 describe("a welcome after the connect timeout", () => {
   it("is ignored, and opens nothing more", async () => {
     vi.useFakeTimers();
