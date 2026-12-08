@@ -3,9 +3,16 @@
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { projectPath } from "@commons/core/sync";
+import { type ClientMessage, projectPath } from "@commons/core/sync";
 import { RelayProject } from "@commons/relay-core";
-import { factEvent, newTeam, rawClient, sealFor, waitFor } from "@commons/relay-core/test-support";
+import {
+  factEvent,
+  failSecondUploadWrite,
+  newTeam,
+  rawClient,
+  sealFor,
+  waitFor,
+} from "@commons/relay-core/test-support";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { exposureWarning, parseRelayArgs } from "./cli.js";
@@ -123,6 +130,37 @@ describe("folder storage", () => {
     expect(await storage.getKeyRecord(gone?.hash as string)).toBeUndefined();
   });
 
+  it("stores the key record before the envelope, so a torn upload leaves no envelope without one", async () => {
+    const dir = await tempDir();
+    const team = await newTeam();
+    const relay = await RelayProject.open(
+      team.project,
+      failSecondUploadWrite(new FolderProjectStorage(dir, team.project)),
+    );
+    const client = await rawClient(relay);
+    await client.send({ type: "manifest", signed: { ...team.genesis } });
+    await client.hello(team.devices[0]);
+    const sealed = await sealFor(team, team.devices[0], factEvent(team, team.devices[0], "a"));
+    const put: ClientMessage = {
+      type: "put",
+      envelopes: [{ ...sealed.envelope }],
+      keyRecords: [{ ...sealed.keyRecord }],
+    };
+    await client.send(put);
+    expect(client.of("reject").map((message) => message.reason)).toEqual(["relay error"]);
+
+    const storage = new FolderProjectStorage(dir, team.project);
+    expect(await storage.getEnvelope(sealed.envelope.eventId)).toBeUndefined();
+    const reopened = await RelayProject.open(team.project, storage);
+    expect(reopened.eventCount).toBe(0);
+    const again = await rawClient(reopened);
+    await again.hello(team.devices[0]);
+    await again.send(put);
+    expect(again.of("ack")).toHaveLength(1);
+    const stored = await storage.getEnvelope(sealed.envelope.eventId);
+    expect(await storage.getKeyRecord(stored?.hash as string)).toEqual(sealed.keyRecord);
+  });
+
   it("treats a torn file as missing and skips files still being written", async () => {
     const dir = await tempDir();
     const team = await newTeam();
@@ -186,6 +224,26 @@ describe("folder storage", () => {
     const [first] = await readdir(join(project, "manifests"));
     await writeFile(join(project, "manifests", first as string), "{");
     await expect(new FolderProjectStorage(dir, team.project).load()).rejects.toThrow(/corrupt/);
+  });
+
+  it("keeps device bindings across a reopen, keeps the first, and fails closed on a corrupt file", async () => {
+    const dir = await tempDir();
+    const team = await newTeam();
+    const storage = new FolderProjectStorage(dir, team.project);
+    await storage.bindDevice(team.devices[1].device, team.devices[1].member);
+    await storage.bindDevice(team.devices[1].device, team.devices[0].member);
+    const reopened = new FolderProjectStorage(dir, team.project);
+    expect([...(await reopened.deviceAuthors())]).toEqual([
+      [team.devices[1].device, team.devices[1].member],
+    ]);
+    await writeFile(join(dir, team.project, "devices.json"), '{"a":1}');
+    await expect(new FolderProjectStorage(dir, team.project).deviceAuthors()).rejects.toThrow(
+      /corrupt/,
+    );
+    await writeFile(join(dir, team.project, "devices.json"), "{");
+    await expect(new FolderProjectStorage(dir, team.project).deviceAuthors()).rejects.toThrow(
+      /corrupt/,
+    );
   });
 
   it("does not open a project the sweep finds still active", async () => {

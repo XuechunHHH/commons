@@ -8,19 +8,14 @@
 // its next message, on the next wake, or when a newer connection needs its
 // place: silent connections have their own small limit, oldest out first.
 
-import {
-  CLOSE_CODES,
-  DEFAULT_LIMITS,
-  RelayProject,
-  type Session,
-  type SessionState,
-} from "@commons/relay-core";
+import { CLOSE_CODES, RelayProject, type Session, type SessionState } from "@commons/relay-core";
 import { WorkerBudget } from "./budget.js";
 import { projectLimits, type RelayWorkerConfig, readConfig } from "./config.js";
 import { askRegistry } from "./registry.js";
 import { PROJECT_HEADER, type RelayEnv } from "./routes.js";
 import { releaseSodium } from "./sodium-shim.js";
 import { DurableProjectStorage } from "./storage.js";
+import { runWake } from "./wake.js";
 
 /** A connection's attachment: its project, session state, and when it opened. */
 interface Attachment {
@@ -49,7 +44,10 @@ export class RelayProjectObject implements DurableObject {
   /** Opens the project once per wake, and restores the sessions of sockets kept while asleep. */
   #open(project: string): Promise<RelayProject> {
     releaseSodium();
-    this.#relay ??= this.#ctx.blockConcurrencyWhile(async () => {
+    if (this.#relay !== undefined) {
+      return this.#relay;
+    }
+    const opening = this.#ctx.blockConcurrencyWhile(async () => {
       await this.#budget.start();
       const registry = this.#env.REGISTRY;
       const relay = await RelayProject.open(project, this.#storage, {
@@ -72,7 +70,14 @@ export class RelayProjectObject implements DurableObject {
       }
       return relay;
     });
-    return this.#relay;
+    // A failed open is not kept: the next request or wake tries again.
+    this.#relay = opening;
+    opening.catch(() => {
+      if (this.#relay === opening) {
+        this.#relay = undefined;
+      }
+    });
+    return opening;
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -136,25 +141,12 @@ export class RelayProjectObject implements DurableObject {
     if (project === undefined) {
       return;
     }
-    // If anything below throws, including opening the project, a fallback
-    // wake an hour from now keeps expiry and cleanup from being lost once
-    // the runtime stops retrying this alarm.
-    let next = Date.now() + DEFAULT_LIMITS.touchEveryMs;
-    try {
-      const relay = await this.#open(project);
-      if (relay.isExpired(Date.now())) {
-        await relay.expire();
-        this.#relay = undefined;
-        return;
-      }
-      next = relay.nextWakeAt(Date.now());
-      // An invite expired, or the project went idle: delete closed bundles.
-      await relay.cleanup();
-      next = relay.nextWakeAt(Date.now());
-    } finally {
-      if (this.#relay !== undefined || this.#storage.project !== undefined) {
-        await this.#ctx.storage.setAlarm(next);
-      }
+    const result = await runWake(
+      () => this.#open(project),
+      (at) => this.#ctx.storage.setAlarm(at),
+    );
+    if (result === "expired") {
+      this.#relay = undefined;
     }
   }
 }

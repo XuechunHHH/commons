@@ -41,10 +41,13 @@ import {
   type SigningKeyPair,
 } from "@commons/core";
 import {
+  type DeferredRetraction,
   EventIntake,
+  failReplay,
   isSyncable,
   MemorySyncStore,
   REMOVED_MESSAGE,
+  ReplayError,
   rejectMessage,
   type SocketFactory,
   SyncClient,
@@ -53,7 +56,7 @@ import {
   sealForSync,
 } from "@commons/core/sync";
 import { terminalSafe } from "../acp/render.js";
-import type { EventWriter } from "../event-writer.js";
+import { EventRejectedError, type EventWriter } from "../event-writer.js";
 import type { CommonsHome } from "../home.js";
 import { readJsonFile, writePrivateJson } from "../home.js";
 import type { DeviceIdentity } from "../identity.js";
@@ -199,6 +202,8 @@ export type SyncStatusFile = {
   /** Agent writes that wait on this device until the person shares them. */
   unshared: number;
   updatedAt: number;
+  /** Why sync is off on this device, when it could not start. */
+  failed?: string;
 };
 
 export type ProjectSyncOptions = {
@@ -229,6 +234,10 @@ class RecordingSink {
   async apply(input: unknown): Promise<ApplyResult> {
     this.last = await this.#projector.apply(input);
     return this.last;
+  }
+
+  retractionsOf(target: string): Promise<DeferredRetraction[]> {
+    return this.#projector.retractionsOf(target);
   }
 }
 
@@ -270,6 +279,8 @@ export class ProjectSync {
   #helloRefusals = 0;
   /** Whether an admin removed this device: sync stops, and status says so even when no process runs. */
   #removed = false;
+  /** Why sync is off on this device, when rebuilding membership failed at open. */
+  #failure: string | undefined;
   /** The status file writes, one after another. */
   #statusWrites: Promise<void> = Promise.resolve();
   /** Where short lines for the person go: `onNotice`, or a later `listen`. */
@@ -384,9 +395,7 @@ export class ProjectSync {
           }
           return;
         }
-        this.#notice?.(
-          `The relay refused ${id === null ? "the connection" : "a write"}: ${terminalSafe(rejectMessage(reason))}`,
-        );
+        this.#notice?.(terminalSafe(rejectMessage(reason)));
       },
     });
   }
@@ -433,31 +442,57 @@ export class ProjectSync {
         projectKeys.set(epoch, key);
       }
     }
-    const membership = await SyncMembership.open({
-      project: settings.id,
-      chain: manifests,
-      deviceKeys: identity.keys,
-      projectKeys,
-    });
     const ledger = await store.ledger();
     // Rebuild membership from what this device already holds, through the
     // real projector: it answers "duplicate" for every event the graph has,
     // and applies any the graph is missing, such as one stored just before
     // a crash that came before the store's checkpoint. An event from a newer
     // version of Commons is kept and applied the same way, never refused.
-    const replay = new EventIntake({
-      project: settings.id,
-      creator: settings.creator,
-      sink: options.projector,
-      store: new MemorySyncStore(),
-      membership,
-      ledger,
-      // A failure here would open the project with membership missing an event.
-      onError: (error) => {
-        throw error;
-      },
-    });
-    await replay.receive(await store.list());
+    const rebuild = async () => {
+      const rebuilt = await SyncMembership.open({
+        project: settings.id,
+        chain: manifests,
+        deviceKeys: identity.keys,
+        projectKeys,
+      });
+      await new EventIntake({
+        project: settings.id,
+        creator: settings.creator,
+        sink: options.projector,
+        store: new MemorySyncStore(),
+        membership: rebuilt,
+        ledger,
+        // A failure here would leave membership missing an event: stop with
+        // an error that names only the event, and open with sync off.
+        onError: failReplay,
+      }).receive(await store.list());
+      return rebuilt;
+    };
+    let membership: SyncMembership;
+    let failure: string | undefined;
+    try {
+      membership = await rebuild();
+    } catch (first) {
+      if (!(first instanceof ReplayError)) {
+        throw first;
+      }
+      // Once more, for a failure that passes, such as a full disk; a second
+      // failure on stored data turns sync off until Commons opens it again.
+      try {
+        membership = await rebuild();
+      } catch (second) {
+        if (!(second instanceof ReplayError)) {
+          throw second;
+        }
+        failure = second.message;
+        membership = await SyncMembership.open({
+          project: settings.id,
+          chain: manifests,
+          deviceKeys: identity.keys,
+          projectKeys,
+        });
+      }
+    }
     const sink = new RecordingSink(options.projector);
     // A device not yet in the manifest signs with the invite key it joined with.
     const listed = membership.chain.latest.devices.includes(identity.deviceId);
@@ -491,12 +526,19 @@ export class ProjectSync {
       | Partial<SyncStatusFile>
       | undefined;
     sync.#removed = saved?.state === "removed";
+    sync.#failure = failure;
     return sync;
   }
 
   /** Connects to the relay, and keeps the status file current. */
   async start(): Promise<void> {
     if (this.#removed) {
+      return;
+    }
+    if (this.#failure !== undefined) {
+      // The project opens to read; nothing connects, and writes are refused.
+      this.#notice?.(`Sync is off for this project. ${this.#failure}`);
+      await this.#writeStatus();
       return;
     }
     this.#started = true;
@@ -721,8 +763,15 @@ export class ProjectSync {
    * shares it (tenet 2, HLD section 7). Returns the projector's result.
    */
   async write(event: Event): Promise<ApplyResult> {
+    // A private fact, or its retraction, never leaves this device: it works with sync off.
     if (!isSyncable(event) || (await this.#retractsPrivateFact(event))) {
       return this.#options.projector.apply(event);
+    }
+    if (this.#failure !== undefined) {
+      // Never applied here unsealed: teammates would never get it.
+      throw new EventRejectedError(
+        `sync is off for this project. ${this.#failure.replace(/\.$/, "")}`,
+      );
     }
     if (event.agent !== undefined) {
       const result = await this.#options.projector.apply(event);
@@ -755,6 +804,7 @@ export class ProjectSync {
    * these event IDs. Each is sealed and published. Returns how many.
    */
   async share(ids?: readonly string[]): Promise<number> {
+    this.#requireOn();
     const wanted = ids === undefined ? undefined : new Set(ids);
     let shared = 0;
     for (const event of await this.store.unshared()) {
@@ -1079,11 +1129,21 @@ export class ProjectSync {
       admin: this.isAdmin,
       unshared: this.#unshared,
       updatedAt: this.#now(),
+      ...(this.#failure === undefined ? {} : { failed: this.#failure }),
     };
+  }
+
+  #requireOn(): void {
+    if (this.#failure !== undefined) {
+      throw new SyncError(`Sync is off for this project. ${this.#failure}`);
+    }
   }
 
   // Runs manifest-building work after any already queued.
   #serialManifest<T>(work: () => Promise<T>): Promise<T> {
+    if (this.#failure !== undefined) {
+      return Promise.reject(new SyncError(`Sync is off for this project. ${this.#failure}`));
+    }
     const result = this.#manifestWork.then(work);
     this.#manifestWork = result.catch(() => undefined);
     return result;

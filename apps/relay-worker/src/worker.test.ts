@@ -15,11 +15,15 @@ import { promisify } from "node:util";
 import {
   createInvite,
   createNextManifest,
+  type Event,
+  eventId,
+  eventIdText,
   formatHlc,
   openInviteBundle,
   parseEvent,
   parseInviteLink,
   type SealedEnvelope,
+  sealEnvelope,
 } from "@commons/core";
 import {
   bucketHash,
@@ -195,7 +199,12 @@ async function connect(project = team.project): Promise<Client> {
   };
 }
 
-async function joinProject(client: Client, who: TestDevice, buckets: Record<string, string> = {}) {
+async function joinProject(
+  client: Client,
+  who: TestDevice,
+  buckets: Record<string, string> = {},
+  manifestVersion = 1,
+) {
   const challenge = client.of("challenge")[0];
   if (challenge === undefined) {
     throw new Error("no challenge");
@@ -204,12 +213,25 @@ async function joinProject(client: Client, who: TestDevice, buckets: Record<stri
     client.send({ type: "manifest", signed: { ...team.genesis } });
   }
   const signed = await signHello(team.project, challenge.nonce, who.keys.sign);
-  client.send({ type: "hello", project: team.project, manifestVersion: 1, buckets, ...signed });
+  client.send({ type: "hello", project: team.project, manifestVersion, buckets, ...signed });
   await waitFor(
     () => client.of("need").length > 0 || client.of("reject").length > 0,
     10_000,
     "need",
   );
+}
+
+/** Seals an event as `author`, signed by `signer`'s key, as any device could. */
+async function sealWith(event: Event, author: string, signer: TestDevice): Promise<SealedEnvelope> {
+  return sealEnvelope({
+    eventBytes: new TextEncoder().encode(eventIdText(event)),
+    eventId: await eventId(event),
+    project: team.project,
+    epoch: 0,
+    author,
+    signer: signer.keys.sign,
+    projectKey: team.projectKey,
+  });
 }
 
 function put(client: Client, sealed: SealedEnvelope): void {
@@ -433,5 +455,56 @@ describe("the Worker's alarm, in local workerd", () => {
     const later = await connect();
     expect(later.of("challenge")[0]?.manifestVersion).toBe(0);
     later.close();
+  });
+});
+
+describe("device bindings on the Worker", () => {
+  it("keeps a second device bound to its member across a hard restart", async () => {
+    await restartWith({});
+    const ana = await connect();
+    await joinProject(ana, team.devices[0]);
+    // ana writes as herself, so she is a real member.
+    put(ana, await sealFor(team, team.devices[0], factEvent(team, team.devices[0], "ana")));
+    await waitFor(() => ana.of("ack").length > 0, 10_000, "ana's write");
+    const second = await newDevice("bo2");
+    ana.send({
+      type: "manifest",
+      signed: {
+        ...(await createNextManifest(
+          team.genesis,
+          {
+            admins: [team.devices[0].device],
+            devices: [...team.devices.map((d) => d.device), second.device],
+            invites: [],
+          },
+          team.devices[0].keys.sign,
+        )),
+      },
+    });
+    ana.close();
+    // bo writes from his first device, so bo is a real member too.
+    const bo = await connect();
+    await joinProject(bo, team.devices[1], {}, 2);
+    put(bo, await sealFor(team, team.devices[1], factEvent(team, team.devices[1], "bo")));
+    await waitFor(() => bo.of("ack").length > 0, 10_000, "bo's write");
+    bo.close();
+    // bo2 writes first as bo, which binds it to bo.
+    const bo2 = await connect();
+    await joinProject(bo2, second, {}, 2);
+    const asBo = factEvent(team, team.devices[1], "from bo's laptop");
+    put(bo2, await sealWith(asBo, team.devices[1].member, second));
+    await waitFor(() => bo2.of("ack").length > 0, 10_000, "bo2's write");
+    bo2.close();
+
+    await stopWorkerd();
+    await startWorkerd();
+    // After the restart bo2 is still bound to bo, so writing as ana is refused.
+    const again = await connect();
+    await joinProject(again, second, {}, 2);
+    const asAna = factEvent(team, team.devices[0], "says ana");
+    put(again, await sealWith(asAna, team.devices[0].member, second));
+    await waitFor(() => again.of("reject").length > 0, 10_000, "refused");
+    expect(again.of("reject").map((r) => r.reason)).toEqual(["signer is not in the manifest"]);
+    again.close();
   });
 });

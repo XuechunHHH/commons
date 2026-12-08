@@ -164,7 +164,8 @@ export class DurableProjectStorage implements ProjectStorage {
 
   async putKeyRecord(envelopeHash: string, record: KeyRecord, length: number): Promise<void> {
     this.#write().exec(
-      "INSERT INTO key_records (hash, event_id, body, length) VALUES (?, ?, ?, ?)",
+      // Replaces a key record a torn upload left without its envelope.
+      "INSERT OR REPLACE INTO key_records (hash, event_id, body, length) VALUES (?, ?, ?, ?)",
       envelopeHash,
       record.eventId,
       JSON.stringify(record),
