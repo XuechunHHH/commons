@@ -66,7 +66,7 @@ const CRITERIA: {
     name: "Functionality and completeness",
     points: 25,
     where:
-      "Start a project of your own, make an invite link in its Settings, and open the link in a private window while the first window stays open on the project: the first window lets the teammate in. Pause sync, change both sides, and resume. Export the project and import it elsewhere. The sample stays in this browser, so try sync on your own project.",
+      "Start a project of your own, make an invite link in its Settings, and open the link in a private window while the first window stays open on the project: the first window lets the teammate in. Pause sync, change both sides, and resume. Export the project, and import the file in the window that joined to merge it. The sample stays in this browser, so try sync on your own project.",
     link: { href: START_URL, label: "Start a project" },
   },
   {
