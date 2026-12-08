@@ -980,6 +980,11 @@ async function holdProject(
     await host.close();
     throw new NotReadyError(REMOVED_TEXT);
   }
+  const failed = sync?.status().failed;
+  if (failed !== undefined) {
+    await host.close();
+    throw new NotReadyError(syncOffText(failed));
+  }
   if (
     sync === undefined ||
     (requireLive &&
@@ -1172,6 +1177,13 @@ async function currentStatus(
   return { status: saved ?? null, running: false };
 }
 
+const RESTART_TEXT = "Start Commons again to retry; if sync stays off, update Commons.";
+
+// What a command that needs sync says when sync is off for the project.
+function syncOffText(failed: string): string {
+  return `Sync is off for this project. ${terminalSafe(failed)} ${RESTART_TEXT}`;
+}
+
 /** The lines `commons status` prints for one project. */
 export function statusLines(
   settings: ProjectSettings,
@@ -1190,6 +1202,10 @@ export function statusLines(
     );
     return lines;
   }
+  if (running && status?.failed !== undefined) {
+    lines.push(`  Sync: off. ${terminalSafe(status.failed)} Writes are refused. ${RESTART_TEXT}`);
+    return lines;
+  }
   if (!running) {
     lines.push(
       `  Sync: not running. No Commons process holds this project; start one with commons sync --project=${settings.id}`,
@@ -1198,6 +1214,9 @@ export function statusLines(
       lines.push(
         "  This device is still waiting for an admin to let it in. It finishes joining while commons sync runs.",
       );
+    }
+    if (status?.failed !== undefined) {
+      lines.push(`  Last run: sync was off. ${terminalSafe(status.failed)} ${RESTART_TEXT}`);
     }
   } else if (status?.waitingForAdmin === true) {
     lines.push("  Sync: waiting for an admin's device to let this device in.");
@@ -1296,6 +1315,11 @@ export async function syncCommand(
   if (sync?.removed === true) {
     await host.close();
     throw new NotReadyError(REMOVED_TEXT);
+  }
+  const failed = sync?.status().failed;
+  if (failed !== undefined) {
+    await host.close();
+    throw new NotReadyError(syncOffText(failed));
   }
   out(`Syncing "${terminalSafe(settings.name)}" through ${sync?.relay}. Ctrl-C stops.`);
   const stopped = new Promise<keyof typeof SIGNAL_EXIT_CODES | "removed">((resolve) => {

@@ -296,21 +296,12 @@ export class CommonsService {
    * teammates would never get it. Every place that opens sync goes through here.
    */
   async #openSync(record: ProjectRecord, opened: Promise<ProjectStore>): Promise<void> {
-    let store: ProjectStore;
+    let store: ProjectStore | undefined;
     try {
       store = await opened;
-    } catch {
-      return;
-    }
-    try {
       await this.#hub.open(record, store, await storeNameOf(record.id), this.#registry.myName);
     } catch (error) {
-      this.#hub.failed(record.id, error);
-      store.publisher = async () => {
-        throw new WriteError(
-          "Sync for this project couldn't start, so the change wasn't saved. Reload to try again.",
-        );
-      };
+      this.#syncFailed(record.id, store, error);
     }
   }
 
@@ -711,6 +702,20 @@ export class CommonsService {
       }
     } catch {
       this.#model = { available: false, note: "The search model failed to load." };
+    }
+  }
+
+  // Sync for a project couldn't open: its status says so, and the project
+  // opens to read but takes no writes, since a write here would never be
+  // sealed and teammates would never get it.
+  #syncFailed(id: string, project: ProjectStore | undefined, error: unknown): void {
+    this.#hub.failed(id, error);
+    if (project !== undefined) {
+      project.publisher = async () => {
+        throw new WriteError(
+          "Sync for this project couldn't start, so the change wasn't saved. Reload to try again.",
+        );
+      };
     }
   }
 

@@ -28,6 +28,7 @@ import {
 import {
   EventIntake,
   type EventSink,
+  failReplay,
   InviteLedger,
   MemorySyncStore,
   REMOVED_MESSAGE,
@@ -204,10 +205,10 @@ export class ProjectSync {
       membership,
       ledger,
       ...now,
-      // A failure here would open the project with membership missing an event.
-      onError: (error) => {
-        throw error;
-      },
+      // A failure here would open the project with membership missing an
+      // event: stop with an error that names only the event, and the project
+      // opens to read (see WorkerService).
+      onError: failReplay,
     }).receive(await options.store.list());
     const intake = new EventIntake({
       project: options.project,
