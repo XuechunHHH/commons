@@ -464,20 +464,44 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
   // which session/new passes to it.
   const adapter: AdapterProcess = spawnAdapter(command, home.adaptersDir);
   let cleaned: Promise<void> | undefined;
+  // Every step runs even if one before it fails, so a failed step never
+  // leaves the socket, the token file, or the live.json entry behind.
   const cleanup = () => {
     cleaned ??= (async () => {
-      session?.close();
-      await adapter.stop();
-      rl.close();
-      await server.close();
-      await host.close();
+      const steps = [
+        () => session?.close(),
+        () => adapter.stop(),
+        () => rl.close(),
+        () => server.close(),
+        () => host.close(),
+      ];
+      let failure: unknown;
+      for (const step of steps) {
+        try {
+          await step();
+        } catch (error) {
+          failure ??= error;
+        }
+      }
+      if (failure !== undefined) {
+        throw failure;
+      }
     })();
     return cleaned;
   };
   // A signal that ends the process still removes the socket, the token
   // files, and the live.json entry, and stops the adapter's processes.
+  // Cleans up, says on stderr if a step failed, and never throws, so the
+  // error that ended the session is the one the caller sees.
+  const cleanupAndReport = async () => {
+    try {
+      await cleanup();
+    } catch (error) {
+      io.stderr.write(`Cleanup failed: ${terminalSafe(errorText(error))}\n`);
+    }
+  };
   const onSignal = (signal: keyof typeof SIGNAL_EXIT_CODES) => {
-    void cleanup().finally(() => process.exit(SIGNAL_EXIT_CODES[signal]));
+    void cleanupAndReport().finally(() => process.exit(SIGNAL_EXIT_CODES[signal]));
   };
   const onTerminate = () => onSignal("SIGTERM");
   const onHangup = () => onSignal("SIGHUP");
@@ -544,7 +568,7 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
   } catch (error) {
     // Give the adapter a moment to exit, so its stderr and exit code explain the failure.
     const ended = await Promise.race([adapter.ended, sleep(ADAPTER_EXIT_WAIT_MS, undefined)]);
-    await cleanup();
+    await cleanupAndReport();
     removeHandlers();
     throw new AgentStartError(startFailure(options.agent, command, ended, adapter.stderr(), error));
   }
@@ -587,10 +611,15 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
       }
     }
   } finally {
-    await cleanup();
+    await cleanupAndReport();
     removeHandlers();
   }
   return 0;
+}
+
+/** A thrown value's message, for anything that was thrown. */
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 async function requireIdentity(home: CommonsHome): Promise<DeviceIdentity> {

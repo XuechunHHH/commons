@@ -245,8 +245,11 @@ export class ProjectSync {
       onManifest: () => {
         options.onStatus();
       },
-      onReject: (_eventId, reason) => {
-        this.#lastError = rejectMessage(reason);
+      onReject: (eventId, reason, retryAfterMs) => {
+        this.#lastError = rejectMessage(reason, {
+          eventId,
+          ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+        });
         options.onStatus();
       },
       onRemoved: () => {

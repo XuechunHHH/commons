@@ -1,14 +1,18 @@
 // One coordinating Durable Object for the whole relay: it counts projects,
-// limits new connections per IP address, and keeps the daily budgets that
+// limits new connections and connections without a hello per IP address,
+// and keeps the daily budgets that
 // keep one account inside the free plan. Every project's object and the
 // Worker entry ask it; nothing else is stored here.
 //
 // Counters live in memory and are written to storage at most once a minute,
 // so the budget itself costs few row writes. A restart can lose up to a
-// minute of counts; the per-IP window is memory only.
+// minute of counts; the per-IP counts are memory only.
 
+import { DEFAULT_LIMITS } from "@commons/relay-core";
 import { msUntilUtcMidnight, type RelayWorkerConfig, readConfig } from "./config.js";
 
+/** The IP address of clients without `CF-Connecting-IP`: they share one limit, never unlimited. */
+export const UNKNOWN_IP = "unknown";
 /** The registry's one instance name. */
 export const REGISTRY_NAME = "relay";
 /** How long the per-IP connection window is, in ms. */
@@ -37,6 +41,12 @@ export class RelayRegistry implements DurableObject {
   readonly #ctx: DurableObjectState;
   readonly #config: RelayWorkerConfig;
   readonly #ips = new Map<string, { start: number; count: number }>();
+  /**
+   * For each IP address, when each connection it opened without a hello yet
+   * stops counting: at the hello timeout, or when its project object reports
+   * a hello, whichever is first. Oldest first.
+   */
+  readonly #unjoined = new Map<string, number[]>();
   #counters: Counters | undefined;
   #persistedAt = 0;
 
@@ -72,8 +82,12 @@ export class RelayRegistry implements DurableObject {
     let answer: RegistryAnswer;
     switch (action) {
       case "connect":
-        answer = this.#connect(counters, String(body.ip ?? "unknown"), now);
+        answer = this.#connect(counters, String(body.ip ?? UNKNOWN_IP), now);
         await this.#persist(now);
+        break;
+      case "joined":
+        this.#joined(String(body.ip ?? UNKNOWN_IP), now);
+        answer = { ok: true };
         break;
       case "reserve":
         answer =
@@ -116,6 +130,18 @@ export class RelayRegistry implements DurableObject {
         }
       }
     }
+    if (this.#unjoined.size > MAX_TRACKED_IPS) {
+      for (const [key, until] of this.#unjoined) {
+        if (until.every((end) => end <= now)) {
+          this.#unjoined.delete(key);
+        }
+      }
+    }
+    const unjoined = this.#liveUnjoined(ip, now);
+    const [oldest] = unjoined;
+    if (oldest !== undefined && unjoined.length >= this.#config.unjoinedConnectionsPerIp) {
+      return { ok: false, retryAfterMs: oldest - now };
+    }
     let window = this.#ips.get(ip);
     if (window === undefined || now - window.start >= IP_WINDOW_MS) {
       window = { start: now, count: 0 };
@@ -126,7 +152,29 @@ export class RelayRegistry implements DurableObject {
     }
     window.count += 1;
     counters.connections += 1;
+    unjoined.push(now + DEFAULT_LIMITS.helloTimeoutMs);
+    this.#unjoined.set(ip, unjoined);
     return { ok: true };
+  }
+
+  /** This IP address's connections without a hello that still count. */
+  #liveUnjoined(ip: string, now: number): number[] {
+    const live = (this.#unjoined.get(ip) ?? []).filter((end) => end > now);
+    if (live.length === 0) {
+      this.#unjoined.delete(ip);
+    }
+    return live;
+  }
+
+  /** A connection from this IP address sent its hello: one fewer counts. */
+  #joined(ip: string, now: number): void {
+    const live = this.#liveUnjoined(ip, now);
+    live.shift();
+    if (live.length > 0) {
+      this.#unjoined.set(ip, live);
+    } else {
+      this.#unjoined.delete(ip);
+    }
   }
 
   /** Grants a chunk of the daily message and envelope budgets, or says when they reset. */
@@ -146,7 +194,7 @@ export class RelayRegistry implements DurableObject {
 /** Asks the registry. A registry that does not answer counts as a refusal: fail closed. */
 export async function askRegistry(
   namespace: DurableObjectNamespace,
-  action: "connect" | "reserve" | "release" | "spend",
+  action: "connect" | "joined" | "reserve" | "release" | "spend",
   body: Record<string, unknown> = {},
 ): Promise<RegistryAnswer> {
   try {

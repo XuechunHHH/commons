@@ -11,15 +11,18 @@
 import { CLOSE_CODES, RelayProject, type Session, type SessionState } from "@commons/relay-core";
 import { WorkerBudget } from "./budget.js";
 import { projectLimits, type RelayWorkerConfig, readConfig } from "./config.js";
-import { askRegistry } from "./registry.js";
-import { PROJECT_HEADER, type RelayEnv } from "./routes.js";
+import { ipKey } from "./ip.js";
+import { askRegistry, UNKNOWN_IP } from "./registry.js";
+import { CLIENT_IP_HEADER, PROJECT_HEADER, type RelayEnv } from "./routes.js";
 import { releaseSodium } from "./sodium-shim.js";
 import { DurableProjectStorage } from "./storage.js";
 import { runWake } from "./wake.js";
 
-/** A connection's attachment: its project, session state, and when it opened. */
+/** A connection's attachment: its project, session state, its IP address, and when it opened. */
 interface Attachment {
   readonly project: string;
+  /** Missing on connections attached before this field existed. */
+  readonly ip?: string;
   readonly state: SessionState;
   readonly openedAt: number;
 }
@@ -28,6 +31,8 @@ export class RelayProjectObject implements DurableObject {
   readonly #ctx: DurableObjectState;
   readonly #storage: DurableProjectStorage;
   readonly #sessions = new WeakMap<WebSocket, Session>();
+  /** Each connection's IP address, for the registry's count of connections without a hello. */
+  readonly #ips = new WeakMap<Session, string>();
   readonly #env: RelayEnv;
   readonly #config: RelayWorkerConfig;
   readonly #budget: WorkerBudget;
@@ -57,14 +62,24 @@ export class RelayProjectObject implements DurableObject {
         releaseProject: async () => {
           await askRegistry(registry, "release");
         },
+        // The registry counts this IP address's connections without a hello.
+        onJoin: async (session) => {
+          await askRegistry(registry, "joined", { ip: this.#ips.get(session) ?? UNKNOWN_IP });
+        },
       });
       for (const ws of this.#ctx.getWebSockets()) {
         const attachment = ws.deserializeAttachment() as Attachment | null;
         if (attachment !== null) {
-          const transport = transportFor(ws, project, attachment.openedAt);
+          const transport = transportFor(
+            ws,
+            project,
+            attachment.ip ?? UNKNOWN_IP,
+            attachment.openedAt,
+          );
           const session = relay.restore(transport, attachment.state, attachment.openedAt);
           if (session !== undefined) {
             this.#sessions.set(ws, session);
+            this.#ips.set(session, attachment.ip ?? UNKNOWN_IP);
           }
         }
       }
@@ -93,9 +108,11 @@ export class RelayProjectObject implements DurableObject {
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
     this.#ctx.acceptWebSocket(server);
-    const session = await relay.connect(transportFor(server, project, Date.now()));
+    const ip = ipKey(request.headers.get(CLIENT_IP_HEADER) ?? UNKNOWN_IP);
+    const session = await relay.connect(transportFor(server, project, ip, Date.now()));
     if (session !== undefined) {
       this.#sessions.set(server, session);
+      this.#ips.set(session, ip);
     }
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -151,12 +168,12 @@ export class RelayProjectObject implements DurableObject {
   }
 }
 
-function transportFor(ws: WebSocket, project: string, openedAt: number) {
+function transportFor(ws: WebSocket, project: string, ip: string, openedAt: number) {
   return {
     send: (text: string) => ws.send(text),
     close: (code: number, reason: string) => ws.close(code, reason),
     save: (state: SessionState) => {
-      const attachment: Attachment = { project, state, openedAt };
+      const attachment: Attachment = { project, ip, state, openedAt };
       ws.serializeAttachment(attachment);
     },
   };
