@@ -5,8 +5,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
-import { deviceIdOf, type Event, formatHlc, memberIdOf } from "@commons/core";
-import { findSecret, parseUntil } from "@commons/core/tools";
+import { AGENT_ID_PATTERN, deviceIdOf, type Event, formatHlc, memberIdOf } from "@commons/core";
+import { agentDisplayName, findSecret, parseUntil } from "@commons/core/tools";
 import { decidePermission } from "@commons/core/work";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -14,6 +14,8 @@ import {
   BUNDLED_ADAPTERS_DIR,
   chooseAdapter,
   installAdapter,
+  KNOWN_AGENTS,
+  MissingAgentError,
   npmCiArguments,
 } from "./acp/launch.js";
 import { bestTaskMatch, draftHandoff, titleSimilarity } from "./acp/plan.js";
@@ -377,9 +379,90 @@ describe("arguments", () => {
       kind: "command",
       command: ["codex-acp", "--x"],
     });
-    expect(() => chooseAdapter("gemini", undefined, {})).toThrow(
-      'does not know the agent "gemini"',
+    expect(() => chooseAdapter("mistral", undefined, {})).toThrow(
+      'does not know the agent "mistral". Run commons agents for the list, or pass --adapter',
     );
+  });
+
+  it("know each agent once, with a command or a pinned adapter, an install hint, and a login hint", () => {
+    const names = KNOWN_AGENTS.map((agent) => agent.name);
+    expect(new Set(names).size).toBe(names.length);
+    for (const name of [
+      "claude",
+      "codex",
+      "gemini",
+      "kiro",
+      "qwen",
+      "opencode",
+      "goose",
+      "copilot",
+      "kimi",
+      "vibe",
+      "junie",
+      "auggie",
+      "openhands",
+    ]) {
+      expect(names).toContain(name);
+    }
+    for (const agent of KNOWN_AGENTS) {
+      expect(AGENT_ID_PATTERN.test(agent.name), agent.name).toBe(true);
+      // Exactly one way to start it.
+      expect((agent.adapter === undefined) !== (agent.command === undefined), agent.name).toBe(
+        true,
+      );
+      expect(agent.install, agent.name).not.toBe("");
+      expect(agent.login, agent.name).not.toBe("");
+      expect(agentDisplayName(agent.name), agent.name).not.toBe(agent.name);
+    }
+    // Only Claude and Codex have a pinned adapter: no third-party agent is installed.
+    expect(Object.keys(AGENT_ADAPTERS).sort()).toEqual(["claude", "codex"]);
+  });
+
+  it("start an agent's own CLI from PATH, and say how to install and log in when it is missing", async () => {
+    const { home, cleanup } = await temporaryHome();
+    try {
+      const bin = join(home.root, "bin");
+      await mkdir(bin);
+      const env = { PATH: bin };
+      for (const agent of KNOWN_AGENTS) {
+        const command = agent.command;
+        if (command === undefined) {
+          continue;
+        }
+        expect(() => chooseAdapter(agent.name, undefined, env), agent.name).toThrow(
+          MissingAgentError,
+        );
+        expect(() => chooseAdapter(agent.name, undefined, env), agent.name).toThrow(
+          `Commons cannot find ${command.binary} on PATH. ${agent.install} ${agent.login}`,
+        );
+        await writeFile(join(bin, command.binary), "#!/bin/sh\n", { mode: 0o755 });
+        expect(chooseAdapter(agent.name, undefined, env), agent.name).toEqual({
+          kind: "command",
+          command: [join(bin, command.binary), ...command.args],
+        });
+      }
+      expect(chooseAdapter("kiro", undefined, env)).toEqual({
+        kind: "command",
+        command: [join(bin, "kiro-cli"), "acp", "--agent-engine", "v2"],
+      });
+      expect(chooseAdapter("copilot", undefined, env)).toEqual({
+        kind: "command",
+        command: [join(bin, "copilot"), "--acp", "--stdio"],
+      });
+      // The person's own command still wins.
+      expect(chooseAdapter("kiro", undefined, { ...env, COMMONS_ACP_KIRO: "my-kiro acp" })).toEqual(
+        {
+          kind: "command",
+          command: ["my-kiro", "acp"],
+        },
+      );
+      expect(chooseAdapter("gemini", "fake-acp", env)).toEqual({
+        kind: "command",
+        command: ["fake-acp"],
+      });
+    } finally {
+      await cleanup();
+    }
   });
 });
 

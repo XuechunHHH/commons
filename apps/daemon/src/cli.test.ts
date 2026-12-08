@@ -8,8 +8,8 @@
 
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, join, relative } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -169,16 +169,16 @@ describe("commons CLI", () => {
     expect(existsSync(home.keysFile)).toBe(false);
     expect((await cli(["remove"])).code).toBe(2);
 
-    const unknown = await cli(["run", "gemini"]);
+    const unknown = await cli(["run", "mistral"]);
     expect(unknown.code).toBe(2);
     expect(unknown.stderr).toBe(
-      'Commons does not know the agent "gemini". Use claude or codex, or pass --adapter with an ACP command.\n',
+      'Commons does not know the agent "mistral". Run commons agents for the list, or pass --adapter with an ACP command.\n',
     );
     expect((await cli(["mcp", "--agent", "bad name"])).code).toBe(2);
     expect((await cli(["--version"])).stdout).toBe("0.0.0\n");
     const help = await cli(["run", "--help"]);
     expect(help.code).toBe(0);
-    expect(help.stdout).toContain("commons run <claude|codex>");
+    expect(help.stdout).toContain("commons run <agent>");
   }, 30_000);
 
   it("connect names the device, and --as renames it in every project", async () => {
@@ -316,6 +316,99 @@ describe("commons CLI", () => {
     ]);
     await client.close();
   }, 30_000);
+
+  it.skipIf(process.platform === "win32")(
+    "commons agents lists every known agent and whether it is installed",
+    async () => {
+      const bin = join(home.root, "agents-bin");
+      mkdirSync(bin);
+      writeFileSync(join(bin, "kiro-cli"), "#!/bin/sh\n", { mode: 0o755 });
+      const child = start(["agents"], { PATH: bin, COMMONS_ACP_GOOSE: "my-goose acp" });
+      const done = collect(child);
+      child.stdin.end();
+      const listed = await done;
+      expect(listed.code, listed.stderr).toBe(0);
+      const line = (name: string) =>
+        listed.stdout.split("\n").find((text) => text.trimStart().startsWith(`${name} `)) ?? "";
+      expect(line("kiro")).toContain(`installed: ${join(bin, "kiro-cli")} acp --agent-engine v2`);
+      expect(line("qwen")).toContain("not installed: qwen is not on PATH. Install Qwen Code");
+      expect(line("goose")).toContain("runs my-goose acp (from COMMONS_ACP_GOOSE)");
+      expect(line("claude")).toContain("adapter installs on the first run");
+      expect(line("copilot")).toContain("Copilot");
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "two Kiro sessions and a Gemini share one project, each under its own name",
+    async () => {
+      const project = await connect();
+      // Stand-ins named kiro-cli and gemini on PATH, which is how Commons finds
+      // the real ones (Gemini is not installed on this machine).
+      const bin = join(home.root, "bin");
+      mkdirSync(bin);
+      for (const name of ["kiro-cli", "gemini"]) {
+        writeFileSync(
+          join(bin, name),
+          `#!/bin/sh\nexec "${process.execPath}" "${FAKE_ADAPTER}" "$@"\n`,
+          { mode: 0o755 },
+        );
+      }
+      const path = { PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` };
+      // The first Kiro holds the project and waits in its turn.
+      const first = start(["run", "kiro", "--prompt", "Wait"], {
+        ...path,
+        FAKE_ADAPTER_MODE: "wait",
+      });
+      const firstDone = collect(first);
+      await until(() => firstDone.output().stdout.includes("turn started"), "the first turn");
+      // The second Kiro and a Gemini reach the project through it, and each records a decision.
+      const runAlongside = async (agent: string) => {
+        const child = start(["run", agent, "--prompt", "Pick an invoice vendor"], path);
+        const done = collect(child);
+        child.stdin.end("1\n");
+        return done;
+      };
+      const second = await runAlongside("kiro");
+      expect(second.code, second.stderr).toBe(0);
+      expect(second.stdout).toContain("this session is kiro-2.");
+      expect(second.stdout).toContain("  Memory: Recorded a decision: Use Stripe invoices\n");
+      const gemini = await runAlongside("gemini");
+      expect(gemini.code, gemini.stderr).toBe(0);
+      expect(gemini.stdout).toContain("this session is gemini.");
+      process.kill(-Number(first.pid), "SIGINT");
+      first.stdin.end();
+      expect((await firstDone).code).toBe(0);
+
+      const client = new Client({ name: "test", version: "0.0.0" });
+      await client.connect(
+        new StdioClientTransport({
+          command: process.execPath,
+          args: [CLI, "mcp", `--project=${project}`, "--agent", "codex"],
+          env: { ...process.env, COMMONS_HOME: home.root, COMMONS_RELAY: CLOSED_RELAY } as Record<
+            string,
+            string
+          >,
+          cwd: APP_DIR,
+        }),
+      );
+      const result = (await client.callTool({
+        name: "timeline",
+        arguments: { since: "1970-01-01T00:00:00Z" },
+      })) as { content: { text: string }[] };
+      const rows = JSON.parse(result.content[0]?.text ?? "").rows as {
+        kind: string;
+        agent?: string;
+      }[];
+      expect(
+        rows
+          .filter((row) => row.kind === "DecisionMade")
+          .map((row) => row.agent)
+          .sort(),
+      ).toEqual(["gemini", "kiro-2"]);
+      await client.close();
+    },
+    60_000,
+  );
 
   it.skipIf(process.platform === "win32")(
     "a terminal Ctrl-C cancels the turn through session/cancel, and the adapter keeps running",

@@ -20,7 +20,8 @@ import { MAX_ROW_LIMIT, showTime } from "@commons/core/tools";
 import { decidePermission, rulesText } from "@commons/core/work";
 import type { WrittenEvent } from "../event-writer.js";
 import { MCP_SERVER_VERSION } from "../mcp.js";
-import { type ProjectMemory, withOrigin } from "../memory.js";
+import { withOrigin } from "../memory.js";
+import type { SessionMemory } from "../remote-memory.js";
 import { commandOf, pathsOf, ruleCoversTool } from "../template.js";
 import { bestTaskMatch, draftHandoff } from "./plan.js";
 import { PERMISSION_QUESTION_PREFIX, type QuestionBroker, YES_NO } from "./questions.js";
@@ -49,7 +50,8 @@ export interface ShareOutbox {
 
 export type AgentSessionOptions = {
   agent: string;
-  memory: ProjectMemory;
+  /** The project memory: this process's, or the one holding the project (`RemoteMemory`). */
+  memory: SessionMemory;
   questions: QuestionBroker;
   cwd: string;
   mcpServer: McpServer;

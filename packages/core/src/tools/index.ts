@@ -3,6 +3,7 @@
 // names, descriptions, and argument shapes, the row limits, the secret
 // scanner, time arguments, and the sentence that describes an event.
 
+export { AGENT_DISPLAY_NAMES, agentDisplayName } from "./agents.js";
 export {
   argumentName,
   DEFAULT_ROW_LIMIT,

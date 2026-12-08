@@ -12,7 +12,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type CommonsHome, writePrivateJson } from "./home.js";
 import { connectToHost, controlRequest, StoreHost } from "./host.js";
 import { runMcpCommand } from "./mcp-command.js";
+import { withOrigin } from "./memory.js";
 import { StoreBusyError } from "./open-project.js";
+import { RemoteMemory } from "./remote-memory.js";
 import { TEST_IDENTITY, TEST_SETTINGS, temporaryHome } from "./test-support.js";
 
 // An MCP client transport over a pair of streams, the client side of stdio.
@@ -160,6 +162,65 @@ describe("StoreHost", () => {
     } finally {
       await new Promise((resolve) => silent.close(resolve));
     }
+  });
+
+  it("gives each agent session its own name, carries its memory calls, and sends it every write", async () => {
+    const running = await startHost();
+    expect(running.sessions.claim("kiro")).toBe("kiro");
+    const second = await RemoteMemory.connect({
+      home,
+      settings: TEST_SETTINGS,
+      agent: "kiro",
+      origin: "second-origin",
+    });
+    if (second === undefined) {
+      throw new Error("no host");
+    }
+    expect(second.session).toBe("kiro-2");
+    const writes: (string | undefined)[] = [];
+    second.onWrite((_written, description, origin) => writes.push(`${origin}: ${description}`));
+    // A write in the host reaches the remote session, with its origin.
+    await withOrigin("host-origin", () =>
+      running.memory.decide("kiro", { choice: "Use Stripe", reason: "fast" }),
+    );
+    // The remote session's own write carries its origin.
+    const work = await running.memory.openWorkItem("Billing");
+    const task = await running.memory.createTask("Parser", work.id);
+    const claimed = await second.claim("kiro-2", { task: task.id, until: "1h" });
+    expect(claimed.event.kind).toBe("Claimed");
+    expect((await second.tasks({ status: "open" })).rows.map((row) => row.title)).toEqual([
+      "Parser",
+    ]);
+    await expect(second.claim("kiro-2", { task: "f".repeat(64), until: "1h" })).rejects.toThrow(
+      /No task has id/,
+    );
+    const deadline = Date.now() + 2_000;
+    while (writes.length < 4 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    expect(writes[0]).toMatch(/^host-origin: Recorded a decision/);
+    expect(writes.at(-1)).toMatch(/^second-origin: Claimed a task/);
+    // Its name is free again once it closes.
+    second.close();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(running.sessions.claim("kiro")).toBe("kiro-2");
+  });
+
+  it("tells a remote session when the host exits, and fails its later calls", async () => {
+    const running = await startHost();
+    const second = await RemoteMemory.connect({ home, settings: TEST_SETTINGS, agent: "kiro" });
+    if (second === undefined) {
+      throw new Error("no host");
+    }
+    let lost = false;
+    void second.lost.then(() => {
+      lost = true;
+    });
+    await running.close();
+    host = undefined;
+    await second.lost;
+    expect(lost).toBe(true);
+    await expect(second.tasks({ status: "open" })).rejects.toThrow(/is gone/);
   });
 
   it("connectToHost finds no host when none is running", async () => {
