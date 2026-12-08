@@ -748,8 +748,7 @@ export class CommonsService {
     const trimmed = typeof key === "string" ? key.trim() : "";
     if (!PROVIDER_INFO[provider].needsKey) {
       // Ollama takes no key, so none is kept: the old provider's key goes with the switch. A
-      // turn already running keeps its own copy and finishes; clearAssistant stops turns. A
-      // turn already running keeps its own copy and finishes; clearAssistant is what stops turns.
+      // turn already running keeps its own copy and finishes; clearAssistant stops turns.
       await this.#deps.secrets.delete(ASSISTANT_KEY_SECRET);
     } else if (trimmed === "") {
       // Changing only the model keeps the saved key, but only for the provider it belongs to.
@@ -1710,14 +1709,14 @@ function inviteFailure(error: unknown, fallback: string): ServiceError {
  * The registry with an assistant provider this build doesn't know turned off.
  * A registry saved by a newer build, then read by an older one (a stale tab,
  * a rollback), names a provider the older one can't call; the assistant is
- * then off until the person picks one. The file is not rewritten here.
+ * then off until the person picks one. Nothing is written here, but the next
+ * save of any setting stores the null, so the newer build's choice is gone
+ * after that: failing closed costs the person one pick in Settings.
  */
 export function knownProvider(registry: RegistryData): RegistryData {
+  // A registry from before the assistant (#22) has no provider field at all: that is off too.
   const provider: unknown = registry.assistantProvider;
-  if (provider === null || provider === undefined) {
-    return registry;
-  }
-  return (ASSISTANT_PROVIDERS as readonly unknown[]).includes(provider)
+  return provider === null || (ASSISTANT_PROVIDERS as readonly unknown[]).includes(provider)
     ? registry
     : { ...registry, assistantProvider: null, assistantModel: null };
 }

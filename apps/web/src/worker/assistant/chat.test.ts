@@ -499,5 +499,8 @@ describe("a stored provider this build doesn't know", () => {
     });
     const known = { ...emptyRegistry(), assistantProvider: "ollama" as const };
     expect(knownProvider(known)).toBe(known);
+    // A registry saved before the assistant existed has no provider field at all.
+    const { assistantProvider: _, ...older } = emptyRegistry();
+    expect(knownProvider(older as never)).toMatchObject({ assistantProvider: null });
   });
 });
