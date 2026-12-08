@@ -53,7 +53,7 @@ function watch(source: Awaited<ReturnType<typeof connectDaemon>>) {
     updates.push(update);
     state = reduceSession(state, update);
   });
-  return { updates, state: () => state };
+  return { updates, state: () => state, source };
 }
 
 describe("the live view line", () => {
@@ -212,22 +212,86 @@ describe("a session from the daemon", () => {
     expect(view.state().stop).toBeNull();
   });
 
-  it("reconnects with its session token after a drop, and starts the view over", async () => {
+  it("reconnects with its session token after a drop, and rebuilds the view from the snapshot", async () => {
     const { sockets, factory } = fakes();
     const connecting = connectDaemon({ port: 4000, code: "ABCD2345" }, { socket: factory });
+    const snapshot = {
+      type: "state",
+      state: {
+        plan: [],
+        messages: [],
+        thinking: "",
+        tools: [
+          {
+            id: "t1",
+            title: "Read handler.ts",
+            kind: "read",
+            status: "completed",
+            memory: false,
+            locations: [],
+            diffs: [],
+            output: "",
+          },
+        ],
+        memory: [{ id: "e1", kind: "FactAdded", text: "Recorded a fact" }],
+        permissions: [
+          {
+            id: "t2",
+            title: "Edit handler.ts",
+            options: [{ id: "ok", name: "Allow once", kind: "allow_once" }],
+          },
+        ],
+        stopReason: "end_turn",
+      },
+    };
+    const share = {
+      type: "question",
+      question: {
+        id: "share-1",
+        text: "Share it?",
+        choices: [{ id: "share", label: "Share all" }],
+      },
+    };
     const first = sockets[0] as FakeSocket;
     first.open();
     first.daemon({ type: "welcome", token: "kept" });
+    first.daemon(snapshot);
+    first.daemon(share);
     const view = watch(await connecting);
+    const before = view.state().items.map((item) => item.kind);
+    expect(before).toEqual(["tool", "memory", "permission", "permission"]);
     first.drop(1006);
+    // While it reconnects, an answer can't be sent, and the source says so.
+    const source = view.source;
+    expect(source.respond("t2", "ok")).toBe(false);
     // The first reconnect waits LIVE_RECONNECT_MS.
     await new Promise((resolve) => setTimeout(resolve, 600));
     const second = sockets[1] as FakeSocket;
     second.open();
     expect(second.sent).toEqual([{ type: "hello", token: "kept" }]);
     second.daemon({ type: "welcome" });
+    expect(source.respond("t2", "ok")).toBe(true);
+    second.daemon(snapshot);
+    second.daemon(share);
     await tick();
-    expect(view.updates.at(-1)).toEqual({ kind: "reset" });
+    // The same view as before the drop, the open cards included, and the fact counted once.
+    expect(view.state().items.map((item) => item.kind)).toEqual(before);
+    expect(view.state().stop?.digest).toEqual({ learned: 1, decided: 0, finished: 0 });
+  });
+
+  it("ignores frames that aren't the daemon's shape, and goes on", async () => {
+    const { sockets, factory } = fakes();
+    const connecting = connectDaemon({ port: 4000, code: "ABCD2345" }, { socket: factory });
+    const socket = sockets[0] as FakeSocket;
+    socket.open();
+    socket.daemon({ type: "welcome", token: "t" });
+    const view = watch(await connecting);
+    socket.onmessage?.({ data: "null" });
+    socket.onmessage?.({ data: "42" });
+    socket.daemon({ type: "question", question: { id: "q1" } });
+    socket.daemon({ type: "view", event: { type: "permission", card: { id: "c1" } } });
+    socket.daemon({ type: "view", event: { type: "message_chunk", text: "still here" } });
+    expect(view.state().message).toBe("still here");
   });
 
   it("says why it couldn't connect: a wrong code, or a browser that blocks it", async () => {

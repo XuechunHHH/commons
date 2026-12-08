@@ -96,7 +96,7 @@ export function connectDaemon(
 ): Promise<SessionSource> {
   const open = options.socket ?? browserSocket;
   const url = `ws://${LIVE_HOST}:${target.port}`;
-  const translator = new ViewTranslator();
+  let translator = new ViewTranslator();
   const buffered: SessionUpdate[] = [];
   let emit: ((update: SessionUpdate) => void) | null = null;
   let ws: LiveSocket | null = null;
@@ -111,7 +111,19 @@ export function connectDaemon(
       }
     }
   };
-  const send = (message: unknown) => ws?.send(JSON.stringify(message));
+  // Whether the current socket is paired and open. An answer is sent only then.
+  let paired = false;
+  const send = (message: unknown): boolean => {
+    if (!paired || ws === null) {
+      return false;
+    }
+    try {
+      ws.send(JSON.stringify(message));
+      return true;
+    } catch {
+      return false;
+    }
+  };
   const source: SessionSource = {
     label: "Live: an agent running in your terminal, through the Commons daemon.",
     live: true,
@@ -130,7 +142,7 @@ export function connectDaemon(
       };
     },
     respond(request, option) {
-      send({ type: "answer", question: translator.questionFor(request), choice: option });
+      return send({ type: "answer", question: translator.questionFor(request), choice: option });
     },
     cancel() {
       send({ type: "cancel" });
@@ -155,24 +167,36 @@ export function connectDaemon(
         let message: Record<string, unknown>;
         try {
           message = JSON.parse(String(event.data)) as Record<string, unknown>;
+          if (!isObject(message)) {
+            return;
+          }
         } catch {
           return;
         }
         if (message.type === "welcome") {
           welcomed = true;
+          paired = true;
           if (typeof message.token === "string") {
             token = message.token;
           }
           // A reconnect gets the whole view again, so the screen starts over.
           if (!first) {
+            // The daemon resends its whole view, so a new translator reads it
+            // from nothing, as the screen does.
+            translator = new ViewTranslator();
             deliver([{ kind: "reset" }]);
           }
           resolve();
           return;
         }
-        deliver(translator.translate(message));
+        try {
+          deliver(translator.translate(message));
+        } catch {
+          // A malformed frame from the daemon shows nothing, and the view goes on.
+        }
       };
       socket.onclose = (event) => {
+        paired = false;
         if (!welcomed) {
           reject(
             event.code === CLOSE.unauthorized

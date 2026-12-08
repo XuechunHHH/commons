@@ -145,7 +145,8 @@ export type SessionSource = {
   /** False for anything that isn't a real agent running now. */
   live: boolean;
   start(onUpdate: (update: SessionUpdate) => void): () => void;
-  respond(request: string, option: string): void;
+  /** Sends an answer. False if it couldn't be sent now, so the card stays open. */
+  respond(request: string, option: string): boolean | void;
   cancel(): void;
   /** Whether this is a terminal agent through the daemon's live view. */
   daemon?: true;

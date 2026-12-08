@@ -449,8 +449,10 @@ export function Agent({
             running={running}
             live={source.live}
             onAnswer={(request, option) => {
-              answer(request, option);
-              source.respond(request, option);
+              // A card shows its answer only once the answer could be sent.
+              if (source.respond(request, option) !== false) {
+                answer(request, option);
+              }
             }}
             onStop={() => source.cancel()}
             shareNote={source.shareNote ?? (source.live ? SHARE_NOTE : undefined)}
