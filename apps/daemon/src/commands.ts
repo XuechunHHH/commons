@@ -24,7 +24,12 @@ import {
   spawnAdapter,
   UnknownAgentError,
 } from "./acp/launch.js";
-import { type Answerer, type Question, QuestionBroker } from "./acp/questions.js";
+import {
+  type Answerer,
+  PERMISSION_QUESTION_PREFIX,
+  type Question,
+  QuestionBroker,
+} from "./acp/questions.js";
 import { TerminalRenderer, terminalSafe } from "./acp/render.js";
 import { AgentSession, type ShareOutbox } from "./acp/session.js";
 import { COMMONS_HOME_ENV, type CommonsHome, readJsonFile, writePrivateJson } from "./home.js";
@@ -439,6 +444,9 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
   if (!AGENT_ID_PATTERN.test(options.agent)) {
     throw new UsageError("The agent name must be 1 to 64 letters, digits, _ or -.");
   }
+  // Checked first, before any socket, token, or adapter exists, so a bad
+  // value leaves nothing behind.
+  const webOrigins = liveWebOrigins();
   let choice: ReturnType<typeof chooseAdapter>;
   try {
     choice = chooseAdapter(options.agent, options.adapter);
@@ -511,7 +519,7 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
   let session: AgentSession | undefined;
   const server = await LiveServer.start({
     home,
-    webOrigins: liveWebOrigins(),
+    webOrigins,
     onPaired: (origin) => out(`  Live view paired with ${origin ?? "a local tool"}.`),
     onPairingCode: (code, port) =>
       out(`  Live view: ws://${LIVE_HOST}:${port}, pairing code ${code}`),
@@ -537,7 +545,11 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
   // keeps it, so a page that connects later shows the real answer.
   questions.onSettled((question, choice) => {
     server.broadcast({ type: "question_closed", id: question.id, choice: choice ?? null });
-    session?.view.emit({ type: "question", question, choice: choice ?? null });
+    // A permission question's card already records how it ended, and its
+    // text holds the whole command, so the log keeps only the card.
+    if (!question.id.startsWith(PERMISSION_QUESTION_PREFIX)) {
+      session?.view.emit({ type: "question", question, choice: choice ?? null });
+    }
   });
 
   out(`Starting ${options.agent} in ${cwd} for "${settings.name}"...`);
@@ -963,35 +975,14 @@ export const DEFAULT_SITE_ORIGIN = "https://commons-memory.pages.dev";
  */
 export function liveWebOrigins(env: NodeJS.ProcessEnv = process.env): string[] {
   const named = webOriginsFromEnvironment(env);
-  if (named.length === 0) {
-    return [DEFAULT_SITE_ORIGIN];
-  }
-  // A browser's Origin header is scheme, host, and port only, so a value
-  // with a path or a trailing slash would never match. Each must be https://,
-  // or http:// on this machine, as for invite links; "null" never is.
-  return named.map((value) => {
-    let url: URL;
-    try {
-      url = new URL(value);
-    } catch {
-      throw new UsageError(
-        `${WEB_ORIGIN_ENV} must list https:// origins, such as https://commons.example. "${value}" isn't one.`,
-      );
-    }
-    const local = url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname);
-    if ((url.protocol !== "https:" && !local) || url.pathname !== "/" || url.search !== "") {
-      throw new UsageError(
-        `${WEB_ORIGIN_ENV} must list origins only, https:// (http:// only for this machine), with no path: "${value}" isn't one.`,
-      );
-    }
-    return url.origin;
-  });
+  return named.length === 0
+    ? [DEFAULT_SITE_ORIGIN]
+    : named.map((value) => checkedOrigin(value, WEB_ORIGIN_ENV));
 }
 
 /**
  * The site invite links point at: --site, then COMMONS_WEB_ORIGIN, then the
- * web app. It must be https://, or http:// on this machine, as core's
- * createInvite requires; checked here so a bad --site is a usage error.
+ * web app, checked as an origin; a bad --site is a usage error.
  */
 export function inviteSite(flag: string | undefined, env: NodeJS.ProcessEnv = process.env): string {
   const fromEnv = webOriginsFromEnvironment(env)[0];
@@ -999,17 +990,43 @@ export function inviteSite(flag: string | undefined, env: NodeJS.ProcessEnv = pr
   // The error names where the bad value came from.
   const source =
     flag !== undefined ? "--site" : fromEnv !== undefined ? WEB_ORIGIN_ENV : "The site";
+  return checkedOrigin(site, source);
+}
+
+/**
+ * A site as a browser names it in its Origin header: scheme, host, and port,
+ * nothing else. https://, or http:// only on this machine, as core's
+ * createInvite requires. A user name, password, path, query, or fragment is
+ * refused rather than dropped, so what someone reads in their shell config
+ * is exactly what is allowed: `https://site@evil.example` is refused, never
+ * read as `https://evil.example`. One trailing slash is allowed.
+ */
+export function checkedOrigin(value: string, source: string): string {
+  const refuse = () =>
+    new UsageError(
+      `${source} must be an https:// origin, such as https://commons.example (http:// only for this machine), with nothing after the host and port. "${value}" isn't one.`,
+    );
   let url: URL;
   try {
-    url = new URL(site);
+    url = new URL(value);
   } catch {
-    throw new UsageError(`${source} must be an https:// origin, such as https://commons.example.`);
+    throw refuse();
   }
   const local = url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname);
-  if (url.protocol !== "https:" && !local) {
-    throw new UsageError(`${source} must be an https:// origin (http:// only for this machine).`);
+  const plainHost = /^[a-z0-9.-]+$/i.test(url.hostname) || LOOPBACK_HOSTS.has(url.hostname);
+  if (
+    (url.protocol !== "https:" && !local) ||
+    !plainHost ||
+    url.username !== "" ||
+    url.password !== "" ||
+    value.includes("@") ||
+    value.includes("?") ||
+    value.includes("#") ||
+    url.pathname !== "/"
+  ) {
+    throw refuse();
   }
-  return site;
+  return url.origin;
 }
 
 /**

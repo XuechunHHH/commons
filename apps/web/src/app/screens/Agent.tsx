@@ -10,6 +10,7 @@ import {
   answerPermission,
   EMPTY_SESSION,
   exampleSession,
+  NOT_ANSWERED,
   reduceSession,
   type SessionItem,
   type SessionSource,
@@ -107,10 +108,16 @@ function Row({
         ? undefined
         : (item.request.options.find((option) => option.id === item.answer) ?? {
             id: item.answer,
-            name: item.answer === ANSWERED_ELSEWHERE ? "Answered elsewhere" : "Closed",
+            name:
+              item.answer === NOT_ANSWERED
+                ? "Not answered"
+                : item.answer === ANSWERED_ELSEWHERE
+                  ? "Answered elsewhere"
+                  : "Closed",
           });
     return (
-      <li className={`${styles.row} ${answered ? "" : styles.permission}`}>
+      // A question, such as whether to share, waits quietly: no accent, no default.
+      <li className={`${styles.row} ${answered || item.request.neutral ? "" : styles.permission}`}>
         <div className={styles.rowHead}>
           <Icon
             kind="permission"
@@ -122,10 +129,12 @@ function Row({
               {item.by === "rule"
                 ? "kind" in answered &&
                   (answered.kind === "reject_once" || answered.kind === "reject_always")
-                  ? "Rejected by a rule"
+                  ? REFUSED_TEXT.rule
                   : `${answered.name}, by a rule`
                 : answered.name}
             </Tag>
+          ) : item.request.neutral ? (
+            <Tag>Waiting for you</Tag>
           ) : (
             <Tag tone="accent">Needs you</Tag>
           )}
@@ -133,10 +142,22 @@ function Row({
         {item.request.detail === "" ? null : (
           <pre className={styles.terminal}>{item.request.detail}</pre>
         )}
+        {answered || !item.request.truncated ? null : (
+          <p className={styles.rowNote}>
+            This request is longer than the page shows. Refuse it here, or read it whole in your
+            terminal before you allow it there.
+          </p>
+        )}
         {answered ? null : (
           <fieldset className={styles.options}>
             <legend className="visually-hidden">{item.request.title}</legend>
-            {item.request.options.map((option) => (
+            {(item.request.truncated
+              ? // What the page can't show, it can't allow.
+                item.request.options.filter(
+                  (option) => option.kind !== "allow_once" && option.kind !== "allow_always",
+                )
+              : item.request.options
+            ).map((option) => (
               <Button
                 key={option.id}
                 size="small"
@@ -168,6 +189,7 @@ function Row({
           </Tag>
         )}
       </div>
+      {call.note === undefined ? null : <p className={styles.rowNote}>{call.note}</p>}
       {call.locations.map((location) => (
         <span key={`${location.path}:${location.line ?? ""}`} className={styles.location}>
           {location.path}
@@ -472,9 +494,12 @@ export function Agent({
   // person comes back, and so does a terminal session.
   // A connected terminal session comes first; a stopped assistant turn
   // must not hide it.
-  const [source, setSource] = useState<SessionSource | null>(
-    () => heldLiveSession() ?? (project === undefined ? null : latestAssistantSession(project)),
-  );
+  const [source, setSource] = useState<SessionSource | null>(() => {
+    const assistant = project === undefined ? null : latestAssistantSession(project);
+    // A running assistant turn stays on screen; otherwise a connected
+    // terminal session comes before a stopped assistant turn.
+    return assistant?.running?.() === true ? assistant : (heldLiveSession() ?? assistant);
+  });
   const { state, answer } = useSession(source);
   const terminal = source?.daemon === true;
   const ended = state.session?.ended === true;
@@ -500,6 +525,8 @@ export function Agent({
   const assistant =
     project === undefined ? null : (
       <AssistantPanel
+        // One key in both places it can render, so moving it keeps what was typed.
+        key="assistant"
         project={project}
         running={running && source?.live === true}
         onStart={(next) => {

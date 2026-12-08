@@ -70,17 +70,14 @@ test("pairs with `commons run`, shows the session, and answers its share questio
   ]);
   connected.stdin.end();
   await finished(connected);
-  run = commons([
-    "run",
-    "claude",
-    "--adapter",
-    `${process.execPath} ${FAKE_ADAPTER}`,
-    "--prompt",
-    "Pick an invoice vendor",
-  ]);
+  run = commons(["run", "claude", "--adapter", `${process.execPath} ${FAKE_ADAPTER}`]);
   run.stdout.on("data", (chunk) => {
     output += chunk;
   });
+  // An interactive session, typed into like a terminal: it stays open after
+  // the turn, so the page can connect again.
+  await expect.poll(() => output).toContain("Type a prompt");
+  run.stdin.write("Pick an invoice vendor\n");
   // The terminal keeps its input open, so the share question waits for the page.
   await expect
     .poll(() => /Live view: ws:\/\/127\.0\.0\.1:\d+, pairing code \w+/.exec(output)?.[0])
@@ -103,8 +100,9 @@ test("pairs with `commons run`, shows the session, and answers its share questio
   await expect(page.getByText("This session works in another project")).toBeVisible();
   await expect(page.getByText("Pick an invoice vendor")).toBeVisible();
   await expect(page.getByText("Recorded a decision: Use Stripe invoices")).toBeVisible();
-  // The rule rejected the .env edit: the card and the tool row both say so, quietly.
-  await expect(page.getByText("Rejected by a rule")).toHaveCount(2);
+  // The rule rejected the .env edit: one quiet row says so, with the rule's words.
+  await expect(page.getByText("Rejected by a rule")).toHaveCount(1);
+  await expect(page.getByText(/The "credential-files" rule rejected: Edit \.env\./)).toBeVisible();
   await expect(page.getByText("Failed")).toHaveCount(0);
   await expect(page.getByText("Compare invoice vendors").first()).toBeVisible();
   // The share question offers both choices alike, with none the primary button.
@@ -112,6 +110,12 @@ test("pairs with `commons run`, shows the session, and answers its share questio
   const share = page.getByRole("button", { name: "Share all" });
   await expect(keep).toBeVisible();
   expect(await keep.getAttribute("class")).toBe(await share.getAttribute("class"));
+  // Keeping comes first, and the card waits quietly.
+  const choices = page.getByRole("group", {
+    name: "I made 1 decision. Share it with the project?",
+  });
+  await expect(choices.getByRole("button").first()).toHaveText("Keep on this device");
+  await expect(page.getByText("Waiting for you")).toBeVisible();
   await expect(
     page.getByText("I made 1 decision. Share it with the project?").first(),
   ).toBeVisible();
@@ -125,6 +129,14 @@ test("pairs with `commons run`, shows the session, and answers its share questio
   await keep.click();
   await expect(page.getByText("Keep on this device")).toBeVisible();
   await expect.poll(() => output).toContain("Kept on this device.");
+  // A page that connects later gets the answer from the log.
+  await page.getByRole("button", { name: "Disconnect" }).click();
+  const lines = [...output.matchAll(/Live view: ws:\/\/127\.0\.0\.1:\d+, pairing code \w+/g)];
+  await page.getByLabel("Live view line").fill(lines.at(-1)?.[0] ?? "");
+  await page.getByRole("button", { name: "Connect" }).click();
+  await expect(page.getByText("Live: Claude in your terminal.")).toBeVisible();
+  await expect(page.getByText("Keep on this device")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Share all" })).toHaveCount(0);
   if (process.env.SCREENSHOTS === "1") {
     await page.screenshot({ path: "screenshots/live-desktop.png", fullPage: true });
     await page.setViewportSize({ width: 390, height: 844 });

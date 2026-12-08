@@ -42,6 +42,10 @@ export type PermissionCard = {
   paths?: string[];
   options: { id: string; name: string; kind: string }[];
   answer?: { optionId: string | null; by: "rule" | "person" | "cancelled"; rule?: string };
+  /** Set when the command or paths were cut for a page, so it never asks to allow what it can't show. */
+  truncated?: true;
+  /** How many paths were left out for a page. */
+  pathsOmitted?: number;
 };
 
 /** What the view shows, sent to the terminal and the live view. */
@@ -53,7 +57,8 @@ export type ViewEvent =
   | { type: "plan"; entries: PlanEntry[] }
   | { type: "memory"; id: string; kind: string; text: string }
   | { type: "permission"; card: PermissionCard }
-  | { type: "notice"; text: string }
+  /** `about`: the tool call a notice explains, such as a rule's refusal. */
+  | { type: "notice"; text: string; about?: string }
   | { type: "stop"; reason: string }
   | {
       type: "handoff_draft";
@@ -190,8 +195,8 @@ export class SessionView {
     this.#emit({ type: "permission", card });
   }
 
-  notice(text: string): void {
-    this.#emit({ type: "notice", text });
+  notice(text: string, about?: string): void {
+    this.#emit({ type: "notice", text, ...(about === undefined ? {} : { about }) });
   }
 
   stop(reason: string): void {
@@ -245,7 +250,7 @@ export class SessionView {
       log[log.length - 1] = { type: event.type, text: last.text + event.text };
       return;
     }
-    const kept = event.type === "tool" ? { ...event, row: logRow(event.row), isNew: true } : event;
+    const kept = event.type === "tool" ? { ...event, isNew: true } : event;
     const index = log.findIndex((earlier) => sameItem(earlier, event));
     if (index !== -1) {
       log[index] = kept;
@@ -312,10 +317,14 @@ export class SessionView {
     this.#emit({ type: "tool", row: { ...row }, isNew });
   }
 
+  // What leaves the session view, to the terminal, every paired page, and
+  // the log, is trimmed once here: a tool row carries only its capped
+  // command, and a card its capped command and paths, never raw input.
   #emit(event: ViewEvent): void {
-    this.#record(event);
+    const sent = outgoing(event);
+    this.#record(sent);
     for (const listener of this.#listeners) {
-      listener(event);
+      listener(sent);
     }
   }
 }
@@ -329,20 +338,52 @@ function lastIndex(log: ViewEvent[], test: (event: ViewEvent) => boolean): numbe
   return -1;
 }
 
-/** The longest tool command the log keeps. */
+/** The longest command a view event carries; longer ones end with an ellipsis. */
 export const MAX_LOGGED_COMMAND_CHARS = 2_000;
 
-// A tool row as the log keeps it: the raw input can hold a whole file, and a
-// page shows only the command, so only a command, capped, stays.
-function logRow(row: ToolRow): ToolRow {
+/** The most file paths a permission card carries. */
+export const MAX_CARD_PATHS = 20;
+
+const capped = (text: string): string =>
+  text.length > MAX_LOGGED_COMMAND_CHARS ? `${text.slice(0, MAX_LOGGED_COMMAND_CHARS)}…` : text;
+
+// A tool row as it leaves the view: the raw input can hold a whole file, and
+// a page shows only the command, so only a command, capped, goes.
+function outgoingRow(row: ToolRow): ToolRow {
   const { input, ...rest } = row;
   const command =
     typeof input === "object" && input !== null && "command" in input
       ? (input as { command?: unknown }).command
       : undefined;
-  return typeof command === "string"
-    ? { ...rest, input: { command: command.slice(0, MAX_LOGGED_COMMAND_CHARS) } }
-    : rest;
+  return typeof command === "string" ? { ...rest, input: { command: capped(command) } } : rest;
+}
+
+function outgoing(event: ViewEvent): ViewEvent {
+  if (event.type === "tool") {
+    return { ...event, row: outgoingRow(event.row) };
+  }
+  if (event.type === "permission") {
+    const { card } = event;
+    const paths = card.paths ?? [];
+    const omitted = Math.max(0, paths.length - MAX_CARD_PATHS);
+    // A card cut short says so: the page then shows what was left out and
+    // leaves allowing to the terminal, which shows the whole request.
+    const truncated =
+      omitted > 0 ||
+      (card.command?.length ?? 0) > MAX_LOGGED_COMMAND_CHARS ||
+      paths.some((path) => path.length > MAX_LOGGED_COMMAND_CHARS);
+    return {
+      ...event,
+      card: {
+        ...card,
+        ...(card.command === undefined ? {} : { command: capped(card.command) }),
+        ...(card.paths === undefined ? {} : { paths: paths.slice(0, MAX_CARD_PATHS).map(capped) }),
+        ...(truncated ? { truncated: true as const } : {}),
+        ...(omitted > 0 ? { pathsOmitted: omitted } : {}),
+      },
+    };
+  }
+  return event;
 }
 
 function sameItem(a: ViewEvent, b: ViewEvent): boolean {

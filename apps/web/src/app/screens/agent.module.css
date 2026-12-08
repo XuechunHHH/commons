@@ -210,5 +210,11 @@
   padding: var(--s-2) var(--s-4);
   color: var(--ink-2);
   font-size: var(--t-sm);
-  border-left: 2px solid var(--line);
+  border-inline-start: 2px solid var(--line);
+}
+
+/* What a rule said when it refused a tool call, under that call's row. */
+.rowNote {
+  color: var(--ink-2);
+  font-size: var(--t-sm);
 }
