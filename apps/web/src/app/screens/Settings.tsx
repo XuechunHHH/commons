@@ -123,7 +123,7 @@ function Invite({
       ) : (
         <Field
           label="Invite link"
-          hint={`Works once, until ${formatDateTime(link.expiresAt)}. Anyone who has it can join, so send it privately. Your teammate gets in while this project is open here.`}
+          hint={`Works once, until ${formatDateTime(link.expiresAt)}. Anyone who has it can join, so send it privately. Keep this project open in this browser until your teammate is in.`}
         >
           {(props) => (
             <span className={styles.inlineField}>
@@ -218,8 +218,8 @@ function SyncSettingsSection() {
           label="Relay"
           hint={
             settings.relayUrl === settings.defaultRelayUrl
-              ? "The default relay. Everyone on a project uses the same one. This site can also reach a relay on this computer, at ws://127.0.0.1."
-              : `A relay on this computer. Everyone on a project uses the same one. The default is ${settings.defaultRelayUrl}.`
+              ? "The default relay. Everyone on a project uses the same one. This site can also connect to a relay on this computer, at ws://127.0.0.1 and any port, such as ws://127.0.0.1:8791."
+              : `A relay on this computer. Everyone on a project uses the same one. Clear the field and save to use the default, ${settings.defaultRelayUrl}.`
           }
         >
           {(props) => (

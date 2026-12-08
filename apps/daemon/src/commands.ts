@@ -436,7 +436,8 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
   let session: AgentSession | undefined;
   const server = await LiveServer.start({
     home,
-    webOrigins: webOriginsFromEnvironment(),
+    // The hosted site's agent view connects here too, once paired by code.
+    webOrigins: [DEFAULT_SITE_ORIGIN, ...webOriginsFromEnvironment()],
     onPairingCode: (code, port) =>
       out(`  Live view: ws://${LIVE_HOST}:${port}, pairing code ${code}`),
     onPairingPaused: (ms) =>

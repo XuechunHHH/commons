@@ -10,10 +10,12 @@ import { emptyRegistry, memoryRegistry } from "../../worker/registry";
 import { SAMPLE_ID } from "../../worker/sample";
 import { startTestService } from "../../worker/test-support";
 import { digestOf, EMPTY_SESSION, EXAMPLE_SCRIPT, reduceSession } from "../agent/session";
+import { forgetJoinLink, heldJoinLink, takeJoinLinkFromAddress } from "../joinLink";
 import { Agent } from "./Agent";
 import { Brief } from "./Brief";
 import { Decision, Decisions } from "./Decisions";
 import { Home } from "./Home";
+import { Join } from "./Join";
 import { Settings } from "./Settings";
 import { Time } from "./Time";
 import { Work } from "./Work";
@@ -170,9 +172,42 @@ describe("the recorded agent session", () => {
 describe("Agent", () => {
   it("says no agent is connected, and labels the example as recorded", async () => {
     renderWith(loadingClient, <Agent />);
-    expect(screen.getByText("No agent is connected")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "An agent in your terminal" })).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Play a recorded example" }));
     expect(screen.getByText(/Recorded example. Not a live agent/)).toBeTruthy();
+  });
+});
+
+describe("Join", () => {
+  const take = (hash: string) =>
+    takeJoinLinkFromAddress(
+      { hash, href: `http://127.0.0.1/app/${hash}`, pathname: "/app/", search: "" } as Location,
+      { replaceState: () => undefined } as unknown as History,
+    );
+
+  it("keeps a running join, and announces a link that changed before it", async () => {
+    take("#join=p1.s1");
+    let finish: (value: { id: string }) => void = () => undefined;
+    const client = {
+      call: () =>
+        new Promise<{ id: string }>((resolve) => {
+          finish = resolve;
+        }),
+      onNotice: () => () => undefined,
+    } as unknown as Parameters<typeof renderWith>[0];
+    renderWith(client, <Join />);
+    // Another page changes this tab's address before the person joins.
+    take("#join=p2.s2");
+    const note = await screen.findByText("This is a different invite link");
+    expect(note.closest("[role=status]")).not.toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Join the project" }));
+    // A third link arrives mid-join: the join keeps running with its link.
+    take("#join=p3.s3");
+    expect(screen.getByRole("button", { name: "Joining" })).toHaveProperty("disabled", true);
+    finish({ id: "p2" });
+    // The newer link stays held for the next visit to #join.
+    await waitFor(() => expect(heldJoinLink()).toBe("http://127.0.0.1/app/#join=p3.s3"));
+    forgetJoinLink();
   });
 });
 

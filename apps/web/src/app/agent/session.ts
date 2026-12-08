@@ -3,9 +3,9 @@
 // updates, permission requests, and the stop reason), plus Commons' own
 // memory actions. One reducer turns the stream into what the screen shows.
 //
-// STUB for LLD-03: the daemon will stream a real agent's updates to the
-// page. Until it exists, `SessionSource` has one implementation, a recorded
-// example that the screen labels as an example, which writes nothing.
+// Sources: the built-in assistant (app/assistant/source.ts), a terminal
+// agent through the daemon's live view (live.ts), and a recorded example
+// that the screen labels as an example, which writes nothing.
 
 import type {
   MemoryAction,
@@ -82,6 +82,24 @@ export function reduceSession(state: SessionState, update: SessionUpdate): Sessi
         ...state,
         items: [...state.items, { kind: "permission", request: update.request, answer: null }],
       };
+    case "prompt":
+      return { ...state, thought: "", message: "", stop: null };
+    case "reset":
+      return EMPTY_SESSION;
+    case "answered":
+      // A card closed without an option keeps an answer the person gave here.
+      return update.option === null
+        ? {
+            ...state,
+            items: state.items.map((item) =>
+              item.kind === "permission" &&
+              item.request.id === update.request &&
+              item.answer === null
+                ? { ...item, answer: ANSWERED_ELSEWHERE }
+                : item,
+            ),
+          }
+        : answerPermission(state, update.request, update.option);
     case "stop":
       return {
         ...state,
@@ -100,6 +118,9 @@ export function digestOf(state: SessionState): ShareDigest {
     state.items.filter((item) => item.kind === "memory" && item.action.effect === effect).length;
   return { learned: count("learned"), decided: count("decided"), finished: count("finished") };
 }
+
+/** The answer a card gets when it was closed without one of its options, such as in the terminal. */
+export const ANSWERED_ELSEWHERE = "answered-elsewhere";
 
 /** Records the person's answer to a permission card. */
 export function answerPermission(
@@ -126,6 +147,10 @@ export type SessionSource = {
   start(onUpdate: (update: SessionUpdate) => void): () => void;
   respond(request: string, option: string): void;
   cancel(): void;
+  /** Whether this is a terminal agent through the daemon's live view. */
+  daemon?: true;
+  /** Shown instead of the share buttons when the turn ends; the source asks in its own way. */
+  shareNote?: string;
   /** The permission answers already given, for a source the view shows again. */
   answers?(): [request: string, option: string][];
 };
