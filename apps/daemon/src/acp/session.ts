@@ -257,12 +257,12 @@ export class AgentSession {
     params: RequestPermissionRequest,
     requestSignal: AbortSignal,
   ): Promise<RequestPermissionResponse> {
-    // Answer only after Commons finished what earlier updates started, such
-    // as a claim offer: the agent waits for this answer, so its later writes
-    // come after Commons' own, and the person gets one question at a time.
-    // Without this, a claim offer and the agent's next tool call race, and
-    // the memory rows come out in either order.
-    await Promise.allSettled([...this.#pending]);
+    // The question closes if the turn ends, or the agent withdraws the
+    // request. Read now, while this request's turn is current.
+    const signal = AbortSignal.any([
+      requestSignal,
+      ...(this.#turn === undefined ? [] : [this.#turn.signal]),
+    ]);
     const { toolCall, options } = params;
     const row = this.view.tool(toolCall.toolCallId);
     const title = toolCall.title ?? row?.title ?? "a tool call";
@@ -316,9 +316,18 @@ export class AgentSession {
         return { outcome: { outcome: "selected", optionId: option.optionId } };
       }
     }
+    // Before asking the person, let Commons finish what earlier updates
+    // started, such as a claim offer. The agent waits for this answer, so
+    // its writes after a permission request follow Commons' own; otherwise a
+    // claim offer and the agent's next tool call race, and the memory rows
+    // come out in either order. A rule's answer above never waits, and a
+    // withdrawn request or an ended turn stops the wait.
+    await settledOrAborted(Promise.allSettled([...this.#pending]), signal);
+    if (signal.aborted) {
+      this.view.permission({ ...card, answer: { optionId: null, by: "cancelled" } });
+      return { outcome: { outcome: "cancelled" } };
+    }
     this.view.permission(card);
-    // The question closes if the turn ends, or the agent withdraws the request.
-    const signals = [requestSignal, ...(this.#turn === undefined ? [] : [this.#turn.signal])];
     const details = [
       ...(command === undefined ? [] : [`\n  Command: ${command}`]),
       ...(card.paths === undefined ? [] : [`\n  Files: ${card.paths.join(", ")}`]),
@@ -330,7 +339,7 @@ export class AgentSession {
         text: `${this.#options.agent} asks to run: ${title}${details}`,
         choices: offered.map((option) => ({ id: option.optionId, label: option.name })),
       },
-      AbortSignal.any(signals),
+      signal,
     );
     if (choice === undefined) {
       this.view.permission({ ...card, answer: { optionId: null, by: "cancelled" } });
@@ -353,6 +362,8 @@ export class AgentSession {
       this.#offeredSteps.add(step.content);
     }
     const { memory, questions } = this.#options;
+    // The offer closes when its turn ends, so a cancelled turn never leaves it open.
+    const turnSignal = this.#turn?.signal;
     const open = (await memory.tasks({ status: "open", limit: MAX_ROW_LIMIT })).rows;
     for (const step of steps) {
       const task = bestTaskMatch(
@@ -368,11 +379,14 @@ export class AgentSession {
         others.length === 0
           ? ""
           : ` It is claimed by ${others.map((claim) => claim.by).join(", ")}.`;
-      const answer = await questions.ask({
-        id: questions.nextId("claim"),
-        text: `Plan step "${step.content}" matches the task "${task.title}".${held} Claim it for ${OFFERED_CLAIM}?`,
-        choices: YES_NO,
-      });
+      const answer = await questions.ask(
+        {
+          id: questions.nextId("claim"),
+          text: `Plan step "${step.content}" matches the task "${task.title}".${held} Claim it for ${OFFERED_CLAIM}?`,
+          choices: YES_NO,
+        },
+        turnSignal,
+      );
       if (answer === "yes") {
         const claimed = await withOrigin(this.#options.origin, () =>
           memory.claim(this.#options.agent, { task: task.id, until: OFFERED_CLAIM }),
@@ -486,4 +500,19 @@ export class AgentSession {
 
 function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+/** Resolves when `work` settles or `signal` aborts, whichever is first. */
+function settledOrAborted(work: Promise<unknown>, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const done = () => {
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    signal.addEventListener("abort", done, { once: true });
+    void work.then(done, done);
+  });
 }

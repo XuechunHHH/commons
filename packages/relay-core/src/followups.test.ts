@@ -14,12 +14,18 @@ import {
   type RelayManifest,
   sealEnvelope,
 } from "@commons/core";
-import { CLOSE_CODES, REJECT_MESSAGES, REJECT_REASONS } from "@commons/core/sync";
+import {
+  CLOSE_CODES,
+  type ClientMessage,
+  REJECT_MESSAGES,
+  REJECT_REASONS,
+} from "@commons/core/sync";
 import { beforeEach, describe, expect, it } from "vitest";
 import { RelayProject } from "./project.js";
 import { MemoryProjectStorage } from "./storage.js";
 import {
   factEvent,
+  failSecondUploadWrite,
   newDevice,
   newTeam,
   type RawClient,
@@ -434,6 +440,39 @@ describe("relay follow-ups", () => {
     await device.hello(team.devices[0], {}, chain.length);
     expect(relay.manifestVersion).toBe(12);
     expect(device.of("need")).toHaveLength(1);
+  });
+
+  it("refuses a message that passed the cap as a manifest but parses as another type", async () => {
+    const relay = await RelayProject.open(team.project, storage);
+    const client = await rawClient(relay);
+    await client.send({ type: "manifest", signed: { ...team.genesis } });
+    const disguised = `{"type":"manifest","type":"invite.get","id":"${"a".repeat(43)}"}`;
+    for (let i = 0; i < 3; i += 1) {
+      await client.send(disguised);
+    }
+    expect(rejects(client)).toEqual(["malformed", "malformed", "malformed"]);
+  });
+
+  it("stores the key record before the envelope, so a torn upload leaves no envelope without one", async () => {
+    const relay = await RelayProject.open(team.project, failSecondUploadWrite(storage));
+    const ana = await joined(relay);
+    const sealed = await sealFor(team, team.devices[0], factEvent(team, team.devices[0], "a"));
+    const put: ClientMessage = {
+      type: "put",
+      envelopes: [{ ...sealed.envelope }],
+      keyRecords: [{ ...sealed.keyRecord }],
+    };
+    await ana.send(put);
+    expect(rejects(ana)).toEqual(["relay error"]);
+    expect(await storage.getEnvelope(sealed.envelope.eventId)).toBeUndefined();
+    const reopened = await RelayProject.open(team.project, storage);
+    expect(reopened.eventCount).toBe(0);
+    // The device's next upload stores both, replacing the record left behind.
+    const again = await joined(reopened);
+    await again.send(put);
+    expect(again.of("ack")).toHaveLength(1);
+    const stored = await storage.getEnvelope(sealed.envelope.eventId);
+    expect(await storage.getKeyRecord(stored?.hash as string)).toEqual(sealed.keyRecord);
   });
 
   it("has a message the app can show for every reject reason", () => {

@@ -375,13 +375,14 @@ export class RelayProject {
     // hashes), but connections without a hello share a small part of the
     // queue, so they can never fill it for joined devices.
     const unjoined = !session.joined;
+    let manifest = false;
     if (unjoined) {
       // One connection may hold only its own part of the share, so it can
       // never take the whole share from the others: refused as its own fault.
       // Manifests don't count toward the message cap: a device putting back
       // a long chain on a relay that expired the project sends them all
       // before its hello.
-      const manifest = typeof data === "string" && data.startsWith(MANIFEST_MESSAGE_PREFIX);
+      manifest = typeof data === "string" && data.startsWith(MANIFEST_MESSAGE_PREFIX);
       if (
         (!manifest && session.unjoinedMessages >= UNJOINED_QUEUED_MESSAGES) ||
         session.queuedLength + length > UNJOINED_SESSION_LENGTH
@@ -413,7 +414,7 @@ export class RelayProject {
     if (unjoined) {
       this.#unjoinedQueuedLength += length;
     }
-    const run = this.#queue.then(() => this.#handle(session, data));
+    const run = this.#queue.then(() => this.#handle(session, data, unjoined && manifest));
     this.#queue = run.catch(() => undefined);
     return run
       .catch(() => {
@@ -493,7 +494,8 @@ export class RelayProject {
     }
   }
 
-  async #handle(session: Session, data: unknown): Promise<void> {
+  /** `exempt` is set when the message skipped the cap on messages before hello as a manifest. */
+  async #handle(session: Session, data: unknown, exempt: boolean): Promise<void> {
     if (!this.#sessions.has(session) || this.#destroyed) {
       return;
     }
@@ -507,6 +509,12 @@ export class RelayProject {
         return;
       }
       throw error;
+    }
+    // The cap's test reads only the text's start, and JSON keeps the last of
+    // two "type" keys: a message that passed as a manifest must parse as one.
+    if (exempt && message.type !== "manifest") {
+      this.#reject(session, null, "malformed");
+      return;
     }
     if (message.type === "manifest") {
       return this.#onManifest(session, message.signed, now);
@@ -1073,12 +1081,16 @@ export class RelayProject {
     if ((await this.#storage.getEnvelope(envelope.eventId)) !== undefined) {
       return "event already stored";
     }
-    await this.#storage.putEnvelope({ envelope, hash }, length);
-    this.#usage += length;
-    if (record !== undefined && !(await this.#storage.isRetracted(envelope.eventId))) {
+    // The key record first, the envelope last: a write torn between them
+    // leaves a key record no envelope points to, which nothing serves and the
+    // envelope's next upload replaces. The other order would leave an
+    // envelope without its key record, which peers read as retracted.
+    const keep = record !== undefined && !(await this.#storage.isRetracted(envelope.eventId));
+    if (keep) {
       await this.#storage.putKeyRecord(hash, record.record, record.length);
-      this.#usage += record.length;
     }
+    await this.#storage.putEnvelope({ envelope, hash }, length);
+    this.#usage += length + (keep ? record.length : 0);
     this.#index.add(envelope.author, envelope.eventId);
     this.#authors.add(envelope.author);
     if (result.via === "device" && envelope.author === (await memberIdOfDevice(envelope.device))) {
