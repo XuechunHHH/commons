@@ -26,18 +26,21 @@ let codes: string[];
 let pauses: number[];
 let received: unknown[];
 let clock: number;
+let pairedFrom: (string | undefined)[];
 
 beforeEach(async () => {
   ({ home, cleanup } = await temporaryHome());
   codes = [];
   pauses = [];
   received = [];
+  pairedFrom = [];
   clock = 1_000_000;
   server = await LiveServer.start({
     home,
     webOrigins: [SITE],
     onPairingCode: (code) => codes.push(code),
     onPairingPaused: (ms) => pauses.push(ms),
+    onPaired: (origin) => pairedFrom.push(origin),
     now: () => clock,
     onMessage: (message) => received.push(message),
     snapshot: () => [{ type: "snapshot" }],
@@ -144,6 +147,8 @@ describe("LiveServer", () => {
     expect(welcome.type).toBe("welcome");
     expect(welcome.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(codes).toHaveLength(2);
+    // The terminal can say which site paired.
+    expect(pairedFrom).toEqual([SITE]);
     expect((await session({ type: "pair", code }, { Origin: SITE })).closeCode).toBe(
       CLOSE_CODES.unauthorized,
     );

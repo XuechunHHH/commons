@@ -9,7 +9,16 @@ import { SAMPLE_ID } from "../../shared/sample";
 import { failingClient, loadingClient, renderWith, serviceClient } from "../../test/render";
 import { emptyRegistry, memoryRegistry } from "../../worker/registry";
 import { startTestService } from "../../worker/test-support";
-import { digestOf, EMPTY_SESSION, EXAMPLE_SCRIPT, reduceSession } from "../agent/session";
+import { LiveError } from "../agent/live";
+import {
+  digestOf,
+  EMPTY_SESSION,
+  EXAMPLE_SCRIPT,
+  reduceSession,
+  type SessionSource,
+  type SessionState,
+  type SessionUpdate,
+} from "../agent/session";
 import { forgetJoinLink, heldJoinLink, takeJoinLinkFromAddress } from "../joinLink";
 import { Agent } from "./Agent";
 import { Brief } from "./Brief";
@@ -166,6 +175,90 @@ describe("the recorded agent session", () => {
       }
     }
     expect(digest).toEqual(digestOf(state));
+  });
+});
+
+describe("Agent, with an agent in the terminal", () => {
+  const terminalSource = (): SessionSource => {
+    let state: SessionState = EMPTY_SESSION;
+    for (const update of [
+      { kind: "session", agent: "claude", project: "another-project" },
+      { kind: "prompt", text: "Pick an invoice vendor" },
+    ] as SessionUpdate[]) {
+      state = reduceSession(state, update);
+    }
+    return {
+      label: "Live",
+      live: true,
+      daemon: true,
+      shareNote: "",
+      start: () => () => undefined,
+      snapshot: () => state,
+      respond: () => true,
+      cancel: () => undefined,
+      close: () => undefined,
+    };
+  };
+
+  it("asks for the whole line, and shows why a connection failed", async () => {
+    const connect = async () => {
+      throw new LiveError("code", "That pairing code didn't work.");
+    };
+    renderWith(loadingClient, <Agent project={SAMPLE_ID} connect={connect} />);
+    const field = screen.getByLabelText("Live view line");
+    await userEvent.type(field, "not a line");
+    await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+    expect(await screen.findByText(/Paste the whole line/)).toBeTruthy();
+    await userEvent.clear(field);
+    await userEvent.type(field, "53124 ABCD2345");
+    await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+    expect(await screen.findByText("That pairing code didn't work.")).toBeTruthy();
+  });
+
+  it("names the agent and its project, shows the prompt, and asks before the example drops it", async () => {
+    const source = terminalSource();
+    let closed = false;
+    source.close = () => {
+      closed = true;
+    };
+    renderWith(loadingClient, <Agent project={SAMPLE_ID} connect={async () => source} />);
+    await userEvent.type(screen.getByLabelText("Live view line"), "53124 ABCD2345");
+    await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+    expect(await screen.findByText("Live: Claude in your terminal.")).toBeTruthy();
+    expect(screen.getByText("This session works in another project")).toBeTruthy();
+    expect(screen.getByText("Pick an invoice vendor")).toBeTruthy();
+    // Connected: no connect form, and a way out.
+    expect(screen.queryByLabelText("Live view line")).toBeNull();
+    expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+    expect(closed).toBe(true);
+    expect(screen.getByLabelText("Live view line")).toBeTruthy();
+  });
+
+  it("asks before the recorded example replaces a live session", async () => {
+    const source = terminalSource();
+    let closed = false;
+    source.close = () => {
+      closed = true;
+    };
+    // A session whose turn ended, so the example button shows.
+    const ended = reduceSession(source.snapshot?.() ?? EMPTY_SESSION, {
+      kind: "stop",
+      reason: "end_turn",
+      digest: { learned: 0, decided: 0, finished: 0 },
+    });
+    source.snapshot = () => ended;
+    renderWith(loadingClient, <Agent project={SAMPLE_ID} connect={async () => source} />);
+    await userEvent.type(screen.getByLabelText("Live view line"), "53124 ABCD2345");
+    await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Play a recorded example" }));
+    expect(screen.getByText("Disconnect from your terminal?")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Keep watching" }));
+    expect(closed).toBe(false);
+    await userEvent.click(screen.getByRole("button", { name: "Play a recorded example" }));
+    await userEvent.click(screen.getByRole("button", { name: "Disconnect and play the example" }));
+    expect(closed).toBe(true);
+    expect(screen.getByText(/Recorded example. Not a live agent/)).toBeTruthy();
   });
 });
 

@@ -35,7 +35,9 @@ export type {
 export type SessionItem =
   | { kind: "tool"; call: ToolCall }
   | { kind: "memory"; action: MemoryAction }
-  | { kind: "permission"; request: PermissionRequest; answer: string | null };
+  | { kind: "permission"; request: PermissionRequest; answer: string | null }
+  /** The person's prompt, which starts a turn. */
+  | { kind: "turn"; id: string; text: string };
 
 /** What the screen shows. */
 export type SessionState = {
@@ -44,6 +46,8 @@ export type SessionState = {
   message: string;
   items: SessionItem[];
   stop: { reason: StopReason; digest: ShareDigest; error?: string } | null;
+  /** For a terminal agent: its name, its project, and whether the connection ended. */
+  session?: { agent: string; project: string; ended: boolean };
 };
 
 /** A session with nothing in it yet. */
@@ -82,8 +86,24 @@ export function reduceSession(state: SessionState, update: SessionUpdate): Sessi
         ...state,
         items: [...state.items, { kind: "permission", request: update.request, answer: null }],
       };
-    case "prompt":
-      return { ...state, thought: "", message: "", stop: null };
+    case "prompt": {
+      const turns = state.items.filter((item) => item.kind === "turn").length;
+      return {
+        ...state,
+        thought: "",
+        message: "",
+        stop: null,
+        items:
+          update.text === ""
+            ? state.items
+            : [...state.items, { kind: "turn", id: `turn-${turns + 1}`, text: update.text }],
+      };
+    }
+    case "session":
+      return {
+        ...state,
+        session: { agent: update.agent, project: update.project, ended: update.ended === true },
+      };
     case "reset":
       return EMPTY_SESSION;
     case "answered":
@@ -119,7 +139,7 @@ export function digestOf(state: SessionState): ShareDigest {
   return { learned: count("learned"), decided: count("decided"), finished: count("finished") };
 }
 
-/** The answer a card gets when it was closed without one of its options, such as in the terminal. */
+/** The answer a card gets when it was closed without one of its options: in the terminal, or another tab. */
 export const ANSWERED_ELSEWHERE = "answered-elsewhere";
 
 /** Records the person's answer to a permission card. */
@@ -146,10 +166,14 @@ export type SessionSource = {
   live: boolean;
   start(onUpdate: (update: SessionUpdate) => void): () => void;
   /** Sends an answer. False if it couldn't be sent now, so the card stays open. */
-  respond(request: string, option: string): boolean | void;
+  respond(request: string, option: string): boolean | undefined;
   cancel(): void;
   /** Whether this is a terminal agent through the daemon's live view. */
   daemon?: true;
+  /** The view so far, for a source the screen shows again after it was away. */
+  snapshot?(): SessionState;
+  /** Ends the source for good, such as disconnecting from the terminal. */
+  close?(): void;
   /** Shown instead of the share buttons when the turn ends; the source asks in its own way. */
   shareNote?: string;
   /** The permission answers already given, for a source the view shows again. */

@@ -178,3 +178,21 @@
   font-family: var(--font-display);
   font-size: var(--t-xl);
 }
+
+/* The person's prompt: it starts a turn, so a rule sets it apart from the turn before. */
+.turn {
+  display: grid;
+  gap: var(--s-1);
+  padding-top: var(--s-4);
+  border-top: 1px solid var(--line);
+}
+
+.turn:first-child {
+  padding-top: 0;
+  border-top: none;
+}
+
+.turnText {
+  font-size: var(--t-lg);
+  color: var(--ink);
+}

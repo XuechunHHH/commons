@@ -436,8 +436,8 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
   let session: AgentSession | undefined;
   const server = await LiveServer.start({
     home,
-    // The hosted site's agent view connects here too, once paired by code.
-    webOrigins: [DEFAULT_SITE_ORIGIN, ...webOriginsFromEnvironment()],
+    webOrigins: liveWebOrigins(),
+    onPaired: (origin) => out(`  Live view paired with ${origin ?? "a local tool"}.`),
     onPairingCode: (code, port) =>
       out(`  Live view: ws://${LIVE_HOST}:${port}, pairing code ${code}`),
     onPairingPaused: (ms) =>
@@ -811,6 +811,16 @@ export const DEFAULT_INVITE_WAIT_MS = 10 * 60 * 1000;
 
 /** The web app's public origin, where invite links point by default. */
 export const DEFAULT_SITE_ORIGIN = "https://commons-memory.pages.dev";
+
+/**
+ * The sites whose pages may pair with the live view, besides 127.0.0.1:
+ * COMMONS_WEB_ORIGIN if it names any, which replaces the hosted site, as it
+ * does for invite links; else the hosted site.
+ */
+export function liveWebOrigins(env: NodeJS.ProcessEnv = process.env): string[] {
+  const named = webOriginsFromEnvironment(env);
+  return named.length > 0 ? named : [DEFAULT_SITE_ORIGIN];
+}
 
 /**
  * The site invite links point at: --site, then COMMONS_WEB_ORIGIN, then the
