@@ -3,15 +3,14 @@
 // never lists projects.
 
 import { CLOSE_CODES, encodeMessage, projectFromPath } from "@commons/core/sync";
-import { askRegistry } from "./registry.js";
+import { ipKey } from "./ip.js";
+import { askRegistry, UNKNOWN_IP } from "./registry.js";
 
 /** The header the Worker uses to tell a Durable Object which project it serves. */
 export const PROJECT_HEADER = "x-commons-project";
 
 /** The header Cloudflare sets to the client's IP address. */
 export const CLIENT_IP_HEADER = "CF-Connecting-IP";
-/** Clients without the header share one limit: fail closed, never unlimited. */
-const UNKNOWN_IP = "unknown";
 
 /**
  * Refusals this Worker instance remembers, by IP address, with the time to
@@ -66,9 +65,10 @@ export async function handleRequest(request: Request, env: RelayEnv): Promise<Re
   if (request.headers.get("Upgrade") !== "websocket") {
     return new Response("Expected a WebSocket upgrade\n", { status: 426 });
   }
-  // Each new connection counts against its IP address's per-minute limit
-  // and the relay's daily budget, before any project object is woken.
-  const ip = request.headers.get(CLIENT_IP_HEADER) ?? UNKNOWN_IP;
+  // Each new connection counts against its IP address's per-minute limit,
+  // its limit of connections without a hello, and the relay's daily budget,
+  // before any project object is woken.
+  const ip = ipKey(request.headers.get(CLIENT_IP_HEADER) ?? UNKNOWN_IP);
   const now = Date.now();
   const waitUntil = Math.max(refusedUntil.get(ip) ?? 0, refusedUntil.get(EVERYONE) ?? 0);
   if (waitUntil > now) {

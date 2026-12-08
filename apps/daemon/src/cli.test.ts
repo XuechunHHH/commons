@@ -372,12 +372,12 @@ describe("commons CLI", () => {
       const stubbornPid = Number(readFileSync(`${pidFile}.child`, "utf8"));
       child.kill("SIGTERM");
       const result = await done;
-      expect(result.code).toBe(143);
-      expect(isRunning(adapterPid)).toBe(false);
+      expect(result.code, result.stderr).toBe(143);
+      expect(isRunning(adapterPid), "adapter running").toBe(false);
       // Killed with the group after the grace period. A zombie counts as gone once reaped by init.
       await until(() => !isRunning(stubbornPid), "the stubborn child to end");
-      expect(existsSync(home.socketTokenFile(project))).toBe(false);
-      expect(existsSync(home.socketPath(project))).toBe(false);
+      expect(existsSync(home.socketTokenFile(project)), "token file").toBe(false);
+      expect(existsSync(home.socketPath(project)), "socket").toBe(false);
       const live = JSON.parse(readFileSync(home.liveFile, "utf8")) as { sessions: unknown[] };
       expect(live.sessions).toEqual([]);
     },
