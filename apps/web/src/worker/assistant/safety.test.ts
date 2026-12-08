@@ -4,12 +4,13 @@
 // daemon's wording for refused writes.
 
 import { afterEach, describe, expect, it } from "vitest";
+import { type AssistantProvider, PROVIDER_INFO } from "../../shared/assistant";
 import { SAMPLE_ID } from "../../shared/sample";
 import type { SessionUpdate } from "../../shared/session";
 import { startTestService } from "../test-support";
 import { takesAdaptiveThinking } from "./anthropic";
 import { takesReasoning } from "./openai";
-import { ENDED_EARLY } from "./provider";
+import { ENDED_EARLY, MAX_RESPONSE_BYTES, RESPONSE_TOO_LARGE } from "./provider";
 import {
   closeProviders,
   setupAssistant,
@@ -23,7 +24,14 @@ import {
   MAX_WRITES_PER_TURN,
   systemPrompt,
 } from "./sessions";
-import { anthropic, FAKE_KEY, openai, TEST_SESSION } from "./test-support";
+import {
+  anthropic,
+  chat,
+  FAKE_KEY,
+  openai,
+  type ScriptedReply,
+  TEST_SESSION,
+} from "./test-support";
 import { MAX_TOOL_CALLS_PER_RESPONSE } from "./turn";
 
 afterEach(closeProviders);
@@ -261,6 +269,76 @@ describe("how a turn ends", () => {
     await start(cut.service);
     expect(stopOf(await untilStopped(cut.notices))).toMatchObject({ reason: "max_tokens" });
   });
+
+  // Many events, each far under the stream reader's limit, that together pass the response's budget.
+  const PIECE = "x".repeat(256 * 1024);
+  const PIECES = Math.ceil(MAX_RESPONSE_BYTES / PIECE.length) + 1;
+  const tooLarge: Record<string, ScriptedReply> = {
+    anthropic: (() => {
+      const reply = anthropic.reply({ tools: [remember("a", "Should never be written")] });
+      const events = "events" in reply ? reply.events : [];
+      // After the tool call's block, a text block that never ends.
+      const stop = events.findIndex((event) => event.event === "message_delta");
+      const text = [
+        {
+          event: "content_block_start",
+          data: {
+            type: "content_block_start",
+            index: 1,
+            content_block: { type: "text", text: "" },
+          },
+        },
+        ...Array.from({ length: PIECES }, () => ({
+          event: "content_block_delta",
+          data: {
+            type: "content_block_delta",
+            index: 1,
+            delta: { type: "thinking_delta", thinking: PIECE },
+          },
+        })),
+      ];
+      return { events: [...events.slice(0, stop), ...text, ...events.slice(stop)] };
+    })(),
+    openai: (() => {
+      const reply = openai.reply({ tools: [remember("a", "Should never be written")] });
+      const events = "events" in reply ? reply.events : [];
+      const deltas = Array.from({ length: PIECES }, () => ({
+        event: "response.output_text.delta",
+        data: { type: "response.output_text.delta", delta: PIECE },
+      }));
+      return { events: [...events.slice(0, -1), ...deltas, ...events.slice(-1)] };
+    })(),
+    deepseek: (() => {
+      const reply = chat.reply({ tools: [remember("a", "Should never be written")] });
+      const events = "events" in reply ? reply.events : [];
+      // The call's arguments keep streaming under its index.
+      const more = Array.from({ length: PIECES }, () => ({
+        data: {
+          choices: [
+            { index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: PIECE } }] } },
+          ],
+        },
+      }));
+      return { events: [...events.slice(0, -2), ...more, ...events.slice(-2)] };
+    })(),
+  };
+
+  for (const provider of ["anthropic", "openai", "deepseek"] as AssistantProvider[]) {
+    it(`ends a response from ${PROVIDER_INFO[provider].label} past its byte budget with an error, and runs none of its tool calls`, async () => {
+      const reply = tooLarge[provider];
+      if (reply === undefined) {
+        throw new Error(`No reply for ${provider}.`);
+      }
+      const { service, notices, fake } = await setupAssistant(provider, [reply]);
+      await start(service);
+      expect(stopOf(await untilStopped(notices, TEST_SESSION, 3000))).toMatchObject({
+        reason: "error",
+        error: `${PROVIDER_INFO[provider].label}: ${RESPONSE_TOO_LARGE}`,
+      });
+      expect(fake.requests).toHaveLength(1);
+      expect(await factTexts(service)).not.toContain("Should never be written");
+    }, 60_000);
+  }
 
   it("shows a mid-stream error event without the key", async () => {
     const { service, notices } = await setupAssistant("anthropic", [

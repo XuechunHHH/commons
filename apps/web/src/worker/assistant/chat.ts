@@ -19,6 +19,7 @@ import {
   post,
   providerMessage,
   readJsonEvents,
+  responseBudget,
   type StepStop,
   type ToolCallRequest,
   type ToolResult,
@@ -78,10 +79,11 @@ type Call = { id: string; name: string; arguments: string };
  */
 export const MAX_CALLS = 64;
 
+/** One piece of a tool call. Each field is checked: a server may send null or any other JSON. */
 type ToolCallDelta = {
-  index?: number;
-  id?: string;
-  function?: { name?: string; arguments?: string };
+  index?: unknown;
+  id?: unknown;
+  function?: { name?: unknown; arguments?: unknown };
 };
 
 type Chunk = {
@@ -134,6 +136,8 @@ export function chatConversation(
       );
       let text = "";
       let thought = "";
+      // Thinking, text, and every call's id, name, and arguments share one budget.
+      const spend = responseBudget();
       let finish: string | undefined;
       const calls: Call[] = [];
       // The call last started under each index the provider sent.
@@ -163,10 +167,12 @@ export function chatConversation(
         const delta = choice?.delta;
         const thinking = delta?.[reasoningField];
         if (typeof thinking === "string" && thinking !== "") {
+          spend(thinking);
           thought += thinking;
           onEvent({ type: "thought", text: thinking });
         }
         if (typeof delta?.content === "string" && delta.content !== "") {
+          spend(delta.content);
           text += delta.content;
           onEvent({ type: "text", text: delta.content });
         }
@@ -180,7 +186,7 @@ export function chatConversation(
           const previous = index === undefined ? undefined : byIndex.get(index);
           const reused =
             previous !== undefined &&
-            part.id !== undefined &&
+            typeof part.id === "string" &&
             part.id !== "" &&
             previous.id !== "" &&
             part.id !== previous.id;
@@ -188,9 +194,17 @@ export function chatConversation(
           if (index !== undefined) {
             byIndex.set(index, call);
           }
-          call.id ||= part.id ?? "";
-          call.name += part.function?.name ?? "";
-          call.arguments += part.function?.arguments ?? "";
+          // Only strings are kept: some servers send null for a field a later piece leaves out.
+          if (call.id === "" && typeof part.id === "string") {
+            spend(part.id);
+            call.id = part.id;
+          }
+          const name = typeof part.function?.name === "string" ? part.function.name : "";
+          const json = typeof part.function?.arguments === "string" ? part.function.arguments : "";
+          spend(name);
+          spend(json);
+          call.name += name;
+          call.arguments += json;
         }
         if (typeof choice?.finish_reason === "string") {
           finish = choice.finish_reason;

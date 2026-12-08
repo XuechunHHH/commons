@@ -16,6 +16,7 @@ import {
   post,
   providerMessage,
   readJsonEvents,
+  responseBudget,
   type StepResult,
   type StepStop,
   type StreamEvent,
@@ -112,6 +113,9 @@ async function readResponse(
   key: string,
 ): Promise<{ output: Item[]; result: StepResult }> {
   let final: ResponseEvent["response"] | undefined;
+  // The streamed text and thinking, and the calls' ids, names, and arguments, share one budget.
+  // The last event holds the whole response, and the stream reader caps each event.
+  const spend = responseBudget();
   for await (const { data: event } of readJsonEvents<ResponseEvent>(body)) {
     if (event === "[DONE]") {
       break;
@@ -120,15 +124,18 @@ async function readResponse(
       case "response.output_text.delta":
       case "response.refusal.delta":
         if (typeof event.delta === "string") {
+          spend(event.delta);
           onEvent({ type: "text", text: event.delta });
         }
         break;
       case "response.reasoning_summary_text.delta":
         if (typeof event.delta === "string") {
+          spend(event.delta);
           onEvent({ type: "thought", text: event.delta });
         }
         break;
       case "response.reasoning_summary_part.done":
+        spend("\n\n");
         onEvent({ type: "thought", text: "\n\n" });
         break;
       case "response.completed":
@@ -154,11 +161,17 @@ async function readResponse(
   const output = final.output ?? [];
   const toolCalls: ToolCallRequest[] = output
     .filter((item) => item.type === "function_call")
-    .map((item) => ({
-      id: String(item.call_id),
-      name: String(item.name),
-      input: parseToolInput(typeof item.arguments === "string" ? item.arguments : ""),
-    }));
+    .map((item) => {
+      const call = {
+        id: String(item.call_id),
+        name: String(item.name),
+        arguments: typeof item.arguments === "string" ? item.arguments : "",
+      };
+      spend(call.id);
+      spend(call.name);
+      spend(call.arguments);
+      return { id: call.id, name: call.name, input: parseToolInput(call.arguments) };
+    });
   const refused = output.some(
     (item) =>
       item.type === "message" &&

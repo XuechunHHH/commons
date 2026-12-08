@@ -2,7 +2,7 @@
 // keeps the conversation in its provider's own format, streams one model
 // response per step, and reports the tool calls it asks for.
 
-import { readServerEvents, type ServerEvent, StreamFormatError } from "./sse";
+import { MAX_EVENT_LENGTH, readServerEvents, type ServerEvent, StreamFormatError } from "./sse";
 
 /** A tool, as both providers describe one: a name, what it does, and a JSON Schema for its input. */
 export type ToolSpec = { name: string; description: string; inputSchema: Record<string, unknown> };
@@ -53,6 +53,22 @@ export const MAX_OUTPUT_TOKENS = 16_000;
 export const ENDED_EARLY = "The provider's response ended early. Nothing after that point ran.";
 
 /**
+ * The most one model response may stream, in UTF-8 bytes: its text,
+ * thinking, tool names, ids, and arguments together, and Anthropic's
+ * thinking signatures. The stream reader caps each event at MAX_EVENT_LENGTH;
+ * this caps their sum, so a server can't fill memory with many small events.
+ * It is the same size because OpenAI's last event repeats the whole response.
+ * A real response is far smaller: 64,000 tokens are a few hundred kilobytes.
+ */
+export const MAX_RESPONSE_BYTES = MAX_EVENT_LENGTH;
+
+/** Shown when a response passes MAX_RESPONSE_BYTES. */
+export const RESPONSE_TOO_LARGE = `The provider's response passed ${MAX_RESPONSE_BYTES / (1024 * 1024)} MB, the most one response may send. None of its tool calls ran.`;
+
+/** The most of a failed response's body that is read for its error message. */
+export const MAX_ERROR_BODY_BYTES = 64 * 1024;
+
+/**
  * A request the provider refused or could not answer, or a stream it broke.
  * The message never holds the key. `network` is true when the provider
  * could not be reached at all.
@@ -79,11 +95,65 @@ export function providerMessage(message: string, key: string, status: number | n
   return new ProviderError(status, redact(message, key).slice(0, MAX_ERROR_TEXT));
 }
 
+/** The length of `text` in UTF-8, without encoding it. */
+export function utf8Length(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    // Each half of a surrogate pair counts 2, so the pair counts 4.
+    bytes += code < 0x80 ? 1 : code < 0x800 || (code >= 0xd800 && code < 0xe000) ? 2 : 3;
+  }
+  return bytes;
+}
+
+/**
+ * The byte budget of one model response. Each client passes every piece of
+ * text it keeps or shows to the function this returns, which throws a
+ * ProviderError once the pieces pass MAX_RESPONSE_BYTES. The error ends the
+ * step before it returns any tool call, so none of them run.
+ */
+export function responseBudget(): (text: string) => void {
+  let left = MAX_RESPONSE_BYTES;
+  return (text) => {
+    left -= utf8Length(text);
+    if (left < 0) {
+      throw new ProviderError(null, RESPONSE_TOO_LARGE);
+    }
+  };
+}
+
+/**
+ * Reads a body as text, up to `limit` bytes. Returns null, and cancels the
+ * rest of the download, when the body is longer.
+ */
+export async function readLimited(
+  body: ReadableStream<Uint8Array>,
+  limit: number,
+): Promise<string | null> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      return text + decoder.decode();
+    }
+    size += value.byteLength;
+    if (size > limit) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+}
+
 /**
  * Sends one request to the provider and returns the response body. A
  * failed response becomes a ProviderError with the provider's own message
- * when it sent one (both answer errors with `{ error: { message } }`), and a
- * request that never reached the provider becomes one marked `network`.
+ * when it sent one (both answer errors with `{ error: { message } }`) in at
+ * most MAX_ERROR_BODY_BYTES, and a request that never reached the provider
+ * becomes one marked `network`.
  */
 export async function post(
   options: ConversationOptions,
@@ -110,12 +180,15 @@ export async function post(
   if (!response.ok || response.body === null) {
     let message = `The provider answered ${response.status}.`;
     try {
-      const parsed = (await response.json()) as { error?: { message?: unknown } };
+      const text =
+        response.body === null ? null : await readLimited(response.body, MAX_ERROR_BODY_BYTES);
+      // A longer body, or none, keeps the status line.
+      const parsed = (text === null ? {} : JSON.parse(text)) as { error?: { message?: unknown } };
       if (typeof parsed.error?.message === "string" && parsed.error.message.trim() !== "") {
         message = `The provider answered ${response.status}: ${parsed.error.message}`;
       }
     } catch {
-      // Not JSON: keep the status line.
+      // Not JSON, or the body broke: keep the status line.
     }
     throw providerMessage(message, options.key, response.status);
   }

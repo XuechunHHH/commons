@@ -9,7 +9,7 @@
 // body a size limit, and only model names the settings accept are kept.
 
 import { MODEL_ID_PATTERN } from "../../shared/assistant";
-import { ProviderError } from "./provider";
+import { ProviderError, readLimited } from "./provider";
 
 export const OLLAMA_TAGS_PATH = "/api/tags";
 export const OLLAMA_SHOW_PATH = "/api/show";
@@ -36,26 +36,6 @@ const CLOUD_NAME = /[-:]cloud$/;
 
 const REQUEST = { credentials: "omit", referrerPolicy: "no-referrer" } as const;
 
-/** Reads a body as text, up to `limit` bytes. */
-async function readLimited(body: ReadableStream<Uint8Array>, limit: number): Promise<string> {
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
-  let text = "";
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) {
-      return text + decoder.decode();
-    }
-    size += value.byteLength;
-    if (size > limit) {
-      await reader.cancel();
-      throw new ProviderError(null, "Ollama sent an answer too large to read.");
-    }
-    text += decoder.decode(value, { stream: true });
-  }
-}
-
 async function json(fetcher: typeof fetch, url: string, init?: RequestInit): Promise<unknown> {
   let response: Response;
   try {
@@ -72,14 +52,14 @@ async function json(fetcher: typeof fetch, url: string, init?: RequestInit): Pro
   if (!response.ok || response.body === null) {
     throw new ProviderError(response.status, `Ollama answered ${response.status}.`);
   }
-  let text: string;
+  let text: string | null;
   try {
     text = await readLimited(response.body, MAX_OLLAMA_RESPONSE_BYTES);
-  } catch (error) {
-    if (error instanceof ProviderError) {
-      throw error;
-    }
+  } catch {
     throw new ProviderError(null, "Ollama couldn't be reached.", true);
+  }
+  if (text === null) {
+    throw new ProviderError(null, "Ollama sent an answer too large to read.");
   }
   try {
     return JSON.parse(text);

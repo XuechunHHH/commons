@@ -37,4 +37,26 @@ describe("the production build", () => {
     expect(files.length).toBeGreaterThan(3);
     expect(files.filter((file) => readFileSync(file, "utf8").includes(LOCAL_RELAY))).toEqual([]);
   }, 120_000);
+
+  // DEPLOY.md's checks grep the deployed headers for `connect-src`, and list what they should print.
+  it("writes the connect-src lines DEPLOY.md expects into _headers and the app's meta tag", () => {
+    const connect = /connect-src [^;\n"]*/g;
+    // A leading newline, so every rule, the first included, starts after one.
+    const headers = `\n${readFileSync(join(out, "_headers"), "utf8")}`;
+    const rule = (path: string) => {
+      const start = headers.indexOf(`\n${path}\n`);
+      const end = headers.indexOf("\n/", start + 1);
+      return headers.slice(start, end === -1 ? undefined : end);
+    };
+    const page = rule("/*").match(connect)?.at(-1);
+    const worker = rule("/assets/worker-*").match(connect)?.at(-1);
+    const expected = readFileSync(join(WEB, "DEPLOY.md"), "utf8")
+      .split("\n")
+      .filter((line) => line.startsWith("#   connect-src "))
+      .map((line) => line.slice("#   ".length));
+    expect([page, worker]).toEqual(expected);
+    // The meta tag's attribute writes each quote as `&#39;`.
+    const html = readFileSync(join(out, "app", "index.html"), "utf8").replaceAll("&#39;", "'");
+    expect(html.match(connect)).toEqual([page]);
+  });
 });

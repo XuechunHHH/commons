@@ -16,6 +16,15 @@ export const HAS_MODEL = existsSync(
   ),
 );
 
+/** The sources of a policy's `connect-src` directive, in order, or null when it has none. */
+export function connectSources(policy: string | null | undefined): string[] | null {
+  const directive = (policy ?? "")
+    .split(";")
+    .map((part) => part.trim().split(/\s+/))
+    .find(([name]) => name === "connect-src");
+  return directive === undefined ? null : directive.slice(1);
+}
+
 /** Opens a screen and waits until the worker has answered. */
 export async function open(page: Page, hash: string): Promise<void> {
   await page.goto(`/app/${hash}`);
