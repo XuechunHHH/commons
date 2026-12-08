@@ -1,20 +1,31 @@
 // @vitest-environment happy-dom
-// L1 tests of the landing page: what it shows, its policy, and how old app
-// addresses find their way to /app/.
+// L1 tests of the landing page: what it shows, that its sentences stay short,
+// an axe scan, its policy, and how old app addresses find their way to /app/.
 
 import { INVITE_PATH } from "@commons/core";
 import { render, screen, within } from "@testing-library/react";
+import axe from "axe-core";
 import { describe, expect, it } from "vitest";
 import { parseRoute } from "../app/router";
 import { APP_PATH } from "../shared/routes";
 import { SAMPLE_ID } from "../shared/sample";
-import { HEADLINE, PITCH, README_URL } from "./config";
-import { Landing, START_URL, sampleUrl, TRY_URL, VIDEO_SCENES } from "./Landing";
+import { HEADLINE, HERO_IMAGE, PITCH, README_URL, VIDEO_EMBED_URL } from "./config";
+import {
+  CRITERIA,
+  Landing,
+  PROBLEM,
+  START_URL,
+  STEPS,
+  sampleUrl,
+  TRY_URL,
+  WORKS_WITH,
+} from "./Landing";
 import { landingPolicy, videoOrigin } from "./policy";
 import { appAddress, isAppRoute } from "./redirect";
+import { MAX_SENTENCE_WORDS, sentences, words } from "./sentences";
 
 describe("the landing page", () => {
-  it("leads with the headline and the pitch, one filled button to the sample, and Start a project", () => {
+  it("leads with the headline, one short line, one filled button to the sample, and Start a project", () => {
     render(<Landing />);
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(HEADLINE);
     expect(screen.getByText(PITCH).tagName).toBe("P");
@@ -31,46 +42,106 @@ describe("the landing page", () => {
     expect(within(header).getByRole("link", { name: "Try Commons" }).className).not.toBe(
       within(main).getByRole("link", { name: "Try the sample" }).className,
     );
-    // With no video yet, nothing points at the empty slot.
-    expect(screen.queryByRole("link", { name: "Watch the video" })).toBeNull();
-    const video = screen.getByRole("region", { name: "What the video shows" });
-    expect(within(video).getAllByRole("listitem")).toHaveLength(VIDEO_SCENES.length);
-    expect(video.textContent).toContain("The two-minute video is coming soon.");
-    expect(within(video).getByRole("heading").textContent).toBe("What the video shows");
-    // What a judge with only a browser can do, and what needs a clone.
-    expect(main.textContent).toContain("built-in assistant");
-    expect(main.textContent).toContain("Claude Code and Codex connect from a clone");
+    // A real screen of the sample, from the site itself.
+    const image = within(main).getByRole("img");
+    expect(image.getAttribute("src")).toBe(HERO_IMAGE);
+    expect(image.getAttribute("alt")).toContain("Why did we switch to Stripe invoices?");
   });
 
-  it("explains how it works, and maps each judging criterion to a place to see it", () => {
+  it("shows no video section and no link to one while there is no video", () => {
     render(<Landing />);
+    expect(VIDEO_EMBED_URL).toBeNull();
+    expect(screen.queryByRole("link", { name: "Watch the video" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Commons in two minutes" })).toBeNull();
+    expect(document.querySelector("iframe")).toBeNull();
+    expect(document.body.textContent).not.toMatch(/coming soon/i);
+  });
+
+  it("says the problem, how it works, what it works with, and why it is private, in short blocks", () => {
+    render(<Landing />);
+    const problem = screen.getByRole("region", { name: "The problem" });
+    expect(
+      within(problem)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(PROBLEM);
     const how = screen.getByRole("region", { name: "How it works" });
-    expect(within(how).getAllByRole("heading", { level: 3 })).toHaveLength(4);
+    expect(
+      within(how)
+        .getAllByRole("heading", { level: 3 })
+        .map((h) => h.textContent),
+    ).toEqual(STEPS.map((step) => step.title));
+    expect(how.textContent).toContain("GitHub");
+    expect(how.textContent).toContain("Notion");
+    const works = screen.getByRole("region", { name: "Works with" });
+    expect(
+      within(works)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(WORKS_WITH);
+    expect(within(works).queryAllByRole("img")).toEqual([]);
+    expect(works.textContent).toContain("Relate");
+    expect(works.textContent).toContain("WebAssembly");
+    const privacy = screen.getByRole("region", { name: "Private by design" });
+    expect(
+      within(privacy)
+        .getAllByRole("heading", { level: 3 })
+        .map((h) => h.textContent),
+    ).toEqual(["No account", "End-to-end encrypted", "Works offline"]);
+  });
+
+  it("maps each judging criterion to its points, one short action, and a button", () => {
+    render(<Landing />);
     const judges = screen.getByRole("region", { name: "For judges" });
-    const items = within(judges).getAllByRole("listitem");
-    expect(items.map((item) => within(item).getByRole("heading").textContent)).toEqual([
+    const rows = within(judges).getAllByRole("row").slice(1);
+    expect(rows.map((row) => within(row).getByRole("rowheader").textContent)).toEqual([
       "Relate and connected context",
       "Functionality and completeness",
       "Usefulness",
       "Documentation and reproducibility",
       "Creativity",
     ]);
-    expect(items.map((item) => item.textContent?.match(/(\d+) points/)?.[1])).toEqual([
+    expect(rows.map((row) => within(row).getAllByRole("cell")[0]?.textContent)).toEqual([
       "30",
       "25",
       "20",
       "15",
       "10",
     ]);
-    expect(items.map((item) => within(item).getByRole("link").getAttribute("href"))).toEqual([
+    expect(rows.map((row) => within(row).getByRole("link").getAttribute("href"))).toEqual([
       TRY_URL,
       START_URL,
       sampleUrl("work"),
       README_URL,
       sampleUrl("agent"),
     ]);
-    expect(items[0]?.textContent).toContain("open the Time tab");
-    expect(items[3]?.textContent).toContain("Relate's Node.js build");
+    for (const criterion of CRITERIA) {
+      expect(words(criterion.action)).toBeLessThanOrEqual(12);
+    }
+    expect(rows[0]?.textContent).toContain("Why did we switch to Stripe invoices?");
+  });
+
+  it(`has no sentence over ${MAX_SENTENCE_WORDS} words`, () => {
+    render(<Landing />);
+    const long = sentences(document.body).filter(
+      (sentence) => words(sentence) > MAX_SENTENCE_WORDS,
+    );
+    expect(long).toEqual([]);
+    // The check reads the page: it found the headline and the judges' actions.
+    expect(sentences(document.body)).toContain(HEADLINE);
+    expect(sentences(document.body)).toContain("Play a recorded agent session.");
+  });
+
+  it("passes an axe scan of its structure", async () => {
+    render(<Landing />);
+    // happy-dom has no layout, so color contrast is left to the L3 axe scan in e2e/landing.spec.ts.
+    const results = await axe.run(document.body, {
+      rules: { "color-contrast": { enabled: false } },
+    });
+    expect(results.violations.map((violation) => violation.id)).toEqual([]);
+    expect(results.passes.map((rule) => rule.id)).toEqual(
+      expect.arrayContaining(["image-alt", "link-name", "th-has-data-cells", "region"]),
+    );
   });
 
   it("links to the sample by its one id", () => {
