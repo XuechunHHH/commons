@@ -4,7 +4,7 @@
 // Policy allows exactly these origins and no others.
 
 /** The vendors the assistant can use. */
-export const ASSISTANT_PROVIDERS = ["anthropic", "openai"] as const;
+export const ASSISTANT_PROVIDERS = ["anthropic", "openai", "deepseek", "ollama"] as const;
 
 /** One of ASSISTANT_PROVIDERS. */
 export type AssistantProvider = (typeof ASSISTANT_PROVIDERS)[number];
@@ -21,6 +21,8 @@ export type ProviderInfo = {
   defaultModelName: string;
   /** The API the assistant calls, as the setup text names it. */
   api: string;
+  /** Whether it takes an API key. Ollama runs on this computer and takes none. */
+  needsKey: boolean;
 };
 
 /**
@@ -30,6 +32,15 @@ export type ProviderInfo = {
  *   (Claude Sonnet 5.5 is `claude-sonnet-5-5`).
  * - OpenAI's model ids: https://developers.openai.com/api/docs/models, which
  *   names GPT-6.2 Astra (`gpt-6.2-astra`) as the default starting point.
+ *
+ * Read Dec 8, 2026:
+ * - DeepSeek's model ids: https://api-docs.deepseek.com/quick_start/pricing,
+ *   which says to use `deepseek-flash` (DeepSeek V4.1 Flash; `deepseek-v4-pro`
+ *   is the larger one). The older `deepseek-chat` and `deepseek-reasoner` were
+ *   aliases due to end on 2026-07-24 (https://api-docs.deepseek.com/updates).
+ *   Its API answers a browser's CORS preflight from this site's origin.
+ * - Ollama's model: `mimo-v2.6:9b` (https://ollama.com/library/mimo-v2.6) is
+ *   tagged for tools and is under 9 GB. Settings lists the models Ollama has.
  */
 export const PROVIDER_INFO: Record<AssistantProvider, ProviderInfo> = {
   anthropic: {
@@ -38,6 +49,7 @@ export const PROVIDER_INFO: Record<AssistantProvider, ProviderInfo> = {
     defaultModel: "claude-sonnet-5-5",
     defaultModelName: "Claude Sonnet 5.5",
     api: "Messages API",
+    needsKey: true,
   },
   openai: {
     label: "OpenAI",
@@ -45,13 +57,46 @@ export const PROVIDER_INFO: Record<AssistantProvider, ProviderInfo> = {
     defaultModel: "gpt-6.2-astra",
     defaultModelName: "GPT-6.2 Astra",
     api: "Responses API",
+    needsKey: true,
+  },
+  deepseek: {
+    label: "DeepSeek",
+    origin: "https://api.deepseek.com",
+    defaultModel: "deepseek-flash",
+    defaultModelName: "DeepSeek V4.1 Flash",
+    api: "Chat Completions API",
+    needsKey: true,
+  },
+  ollama: {
+    label: "Ollama",
+    origin: "http://127.0.0.1:11434",
+    defaultModel: "mimo-v2.6:9b",
+    defaultModelName: "MiMo V2.6 9B",
+    api: "OpenAI-compatible Chat Completions API",
+    needsKey: false,
   },
 };
+
+/**
+ * What Ollama must be started with to answer this site. Ollama accepts a
+ * browser page only from the origins in OLLAMA_ORIGINS:
+ * https://docs.ollama.com/faq
+ */
+export function ollamaOriginsSetting(site: string): string {
+  return `OLLAMA_ORIGINS=${site}`;
+}
 
 /** Every origin the assistant may call: what the site's `connect-src` allows. */
 export const ASSISTANT_API_ORIGINS: readonly string[] = Object.values(PROVIDER_INFO).map(
   (info) => info.origin,
 );
+
+/** Whether the assistant can run: a provider is picked, with a key if it takes one. */
+export function assistantOn(settings: { provider: AssistantProvider | null; hasKey: boolean }) {
+  return (
+    settings.provider !== null && (settings.hasKey || !PROVIDER_INFO[settings.provider].needsKey)
+  );
+}
 
 /** The longest model id the settings accept. */
 export const MAX_MODEL_ID_LENGTH = 100;

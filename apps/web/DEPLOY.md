@@ -109,9 +109,10 @@ curl -sI "$SITE/" | grep -i '^content-security-policy' | grep -o "frame-src [^;]
 curl -sI "$SITE/app/" | grep -i '^content-security-policy' | grep -o "connect-src [^;]*"
 #   connect-src 'self' ws://127.0.0.1:*
 
-# The worker's script names the hosted relay and the two assistant providers, and no local relay.
+# The worker's script names the hosted relay, the assistant's four providers (Ollama on this
+# computer's port 11434), and no local relay.
 curl -sI "$SITE/assets/$WORKER" | grep -i '^content-security-policy' | grep -o "connect-src [^;]*"
-#   connect-src 'self' wss://commons-relay.commons-memory.workers.dev ws://127.0.0.1:* https://api.anthropic.com https://api.openai.com
+#   connect-src 'self' wss://commons-relay.commons-memory.workers.dev ws://127.0.0.1:* https://api.anthropic.com https://api.openai.com https://api.deepseek.com http://127.0.0.1:11434
 curl -sI "$SITE/assets/$WORKER" | grep -c '127.0.0.1:8791'   # 0
 
 # The other two headers, on every response.

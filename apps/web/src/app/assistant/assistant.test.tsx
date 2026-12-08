@@ -95,7 +95,7 @@ describe("The assistant on the agent screen", () => {
     expect(setup).toContain("Settings, under Assistant");
     expect(setup).toContain("one key works for every project in this browser");
     expect(setup).toContain("including your private facts, go to that provider");
-    const link = screen.getByRole("link", { name: "Add a key in Settings" });
+    const link = screen.getByRole("link", { name: "Set it up in Settings" });
     expect(link.getAttribute("href")).toBe(`#/p/${SAMPLE_ID}/settings`);
     expect(screen.queryByRole("button", { name: "Ask" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Play a recorded example" }));
@@ -131,7 +131,7 @@ describe("The assistant's settings", () => {
   it("saves a key without ever showing it again, and removes it", async () => {
     const { service } = await startTestService();
     renderWith(serviceClient(service), <AssistantSettings />);
-    expect(await screen.findByText("No key saved")).toBeTruthy();
+    expect(await screen.findByText("No provider set")).toBeTruthy();
     const key = screen.getByLabelText("Anthropic API key") as HTMLInputElement;
     expect(key.type).toBe("password");
     await userEvent.type(key, "sk-ant-component-test-key");
@@ -145,8 +145,73 @@ describe("The assistant's settings", () => {
     expect(screen.getByLabelText("OpenAI API key")).toBeTruthy();
     expect(screen.getByPlaceholderText("gpt-6.2-astra")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Remove the key" }));
-    expect(await screen.findByText("No key saved")).toBeTruthy();
+    expect(await screen.findByText("No provider set")).toBeTruthy();
     expect((await service.handle("assistant", {})).hasKey).toBe(false);
+  });
+});
+
+describe("The assistant's settings with Ollama", () => {
+  /** A worker whose Ollama answers each request with the next reply, or isn't running. */
+  async function withOllama(replies: unknown[] | null) {
+    const asked: string[] = [];
+    const { service } = await startTestService({
+      assistant: {
+        fetch: async (input) => {
+          asked.push(String(input));
+          const reply = replies?.shift();
+          if (reply === undefined) {
+            throw new TypeError("Failed to fetch");
+          }
+          return Response.json(reply);
+        },
+      },
+    });
+    renderWith(serviceClient(service), <AssistantSettings />);
+    await screen.findByText("No provider set");
+    await userEvent.selectOptions(screen.getByLabelText("Provider"), "ollama");
+    return { service, asked };
+  }
+
+  it("lists the models that can call tools, takes no key, and saves", async () => {
+    const { service, asked } = await withOllama([
+      { models: [{ name: "mimo-v2.6:9b" }, { name: "gemma9:2b" }] },
+      { capabilities: ["completion", "tools"] },
+      { capabilities: ["completion"] },
+    ]);
+    expect(
+      await screen.findByText("Ollama is running, with 1 model that can call tools"),
+    ).toBeTruthy();
+    expect(screen.getByText(/Pick one in the model field: mimo-v2.6:9b\./)).toBeTruthy();
+    expect(screen.getByText(/these can't be used: gemma9:2b/)).toBeTruthy();
+    expect(screen.queryByLabelText(/API key/)).toBeNull();
+    expect(screen.getByText("Ollama takes no key.")).toBeTruthy();
+    expect(asked[0]).toBe(`${PROVIDER_INFO.ollama.origin}/api/tags`);
+    await userEvent.type(screen.getByLabelText("Model"), "mimo-v2.6:9b");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(
+      await screen.findByText("The assistant uses Ollama on this computer, with mimo-v2.6:9b"),
+    ).toBeTruthy();
+    expect(await service.handle("assistant", {})).toEqual({
+      provider: "ollama",
+      hasKey: false,
+      model: "mimo-v2.6:9b",
+    });
+  });
+
+  it("says clearly when Ollama isn't running, and how to start it for this site", async () => {
+    await withOllama(null);
+    expect(
+      await screen.findByText(`Ollama isn't answering at ${PROVIDER_INFO.ollama.origin}`),
+    ).toBeTruthy();
+    expect(
+      screen.getAllByText(`OLLAMA_ORIGINS=${window.location.origin}`, { exact: false }).length,
+    ).toBeGreaterThan(0);
+    expect(screen.getByRole("button", { name: "Check again" })).toBeTruthy();
+  });
+
+  it("says another OpenAI-compatible server can't be added", async () => {
+    await withOllama(null);
+    expect(screen.getByText(/Other OpenAI-compatible servers can't be added/)).toBeTruthy();
   });
 });
 

@@ -293,6 +293,9 @@ export type AssistantSettings = {
   model: string | null;
 };
 
+/** What Ollama answered: `reachable` is false when it isn't running or doesn't accept this site. */
+export type OllamaModels = { reachable: boolean; models: { name: string; tools: boolean }[] };
+
 /** A project file the page downloads, and its name. */
 export type ExportedFile = { fileName: string; bytes: Uint8Array; eventCount: number };
 
@@ -421,6 +424,8 @@ export type Api = {
     result: AssistantSettings;
   };
   clearAssistant: { params: Record<string, never>; result: AssistantSettings };
+  /** The models Ollama on this computer has, each with whether it can call tools. */
+  ollamaModels: { params: Record<string, never>; result: OllamaModels };
   /**
    * Starts one assistant turn on a project. The page picks the session id, so
    * it can listen for the session's notices before the turn starts.
@@ -481,6 +486,7 @@ export const METHOD_KINDS = {
   assistant: "read",
   saveAssistant: "write",
   clearAssistant: "write",
+  ollamaModels: "read",
   assistantStart: "write",
   assistantCancel: "write",
   assistantRespond: "write",
@@ -492,7 +498,7 @@ export const METHOD_KINDS = {
  * page asks the person to reload their other windows. Bump it on any change
  * to Api, Reply, or Notice that an older tab could misread.
  */
-export const PROTOCOL_VERSION = 6;
+export const PROTOCOL_VERSION = 7;
 
 /** The params of a method. */
 export type Params<M extends Method> = Api[M]["params"];

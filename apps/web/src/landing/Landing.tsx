@@ -45,7 +45,7 @@ const HOW = [
   },
   {
     title: "Any agent, one memory",
-    text: "On your machine, Claude Code, Codex, and any other MCP agent connect through the commons command, run from a clone until its npm package ships. In the browser, the built-in assistant uses your own Anthropic or OpenAI key, and its plan and memory actions show live.",
+    text: "On your machine, Claude Code, Codex, and any other MCP agent connect through the commons command, run from a clone until its npm package ships. In the browser, the built-in assistant uses your own Anthropic, OpenAI, or DeepSeek key, or a model on your computer through Ollama, and its plan and memory actions show live.",
   },
 ];
 
@@ -174,8 +174,8 @@ export function Landing() {
           </div>
           <p className={styles.actionsNote}>
             Start a project opens a new, empty one in this browser. Ask the built-in assistant to
-            work in it with your own Anthropic or OpenAI key, or invite a teammate. Claude Code and
-            Codex connect from a clone of the repo.
+            work in it with your own Anthropic, OpenAI, or DeepSeek key, or Ollama on your computer,
+            or invite a teammate. Claude Code and Codex connect from a clone of the repo.
           </p>
         </section>
 
