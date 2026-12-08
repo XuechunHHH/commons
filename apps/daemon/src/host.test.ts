@@ -10,7 +10,7 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type CommonsHome, writePrivateJson } from "./home.js";
-import { connectToHost, controlRequest, StoreHost } from "./host.js";
+import { connectToHost, controlRequest, SessionNames, StoreHost } from "./host.js";
 import { runMcpCommand } from "./mcp-command.js";
 import { withOrigin } from "./memory.js";
 import { StoreBusyError } from "./open-project.js";
@@ -191,6 +191,10 @@ describe("StoreHost", () => {
     expect((await second.tasks({ status: "open" })).rows.map((row) => row.title)).toEqual([
       "Parser",
     ]);
+    // The host writes under the session's own name, whatever the call names.
+    const task2 = await running.memory.createTask("Exporter", work.id);
+    const forged = await second.claim("claude", { task: task2.id, until: "1h" });
+    expect(forged.event.agent).toBe("kiro-2");
     await expect(second.claim("kiro-2", { task: "f".repeat(64), until: "1h" })).rejects.toThrow(
       /No task has id/,
     );
@@ -198,12 +202,59 @@ describe("StoreHost", () => {
     while (writes.length < 4 && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
-    expect(writes[0]).toMatch(/^host-origin: Recorded a decision/);
+    // Another session's write arrives without its origin, so no session learns another's.
+    expect(writes[0]).toMatch(/^undefined: Recorded a decision/);
     expect(writes.at(-1)).toMatch(/^second-origin: Claimed a task/);
+    // No other session can take this session's origin.
+    await expect(
+      RemoteMemory.connect({
+        home,
+        settings: TEST_SETTINGS,
+        agent: "codex",
+        origin: "second-origin",
+      }),
+    ).rejects.toThrow(/uses that origin/);
     // Its name is free again once it closes.
     second.close();
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(running.sessions.claim("kiro")).toBe("kiro-2");
+  });
+
+  it("keeps a suffixed session name within 64 characters", () => {
+    const names = new SessionNames();
+    const long = "a".repeat(64);
+    expect(names.claim(long)).toBe(long);
+    expect(names.claim(long)).toBe(`${"a".repeat(62)}-2`);
+  });
+
+  it("says when the process that holds the project is too old for a second session", async () => {
+    // A Commons from before sessions: it answers the session op as an unknown
+    // request, after lines that are not replies, which the client ignores.
+    const old = createServer((socket) => {
+      let lines = 0;
+      socket.on("data", (chunk) => {
+        for (const _ of chunk.toString().matchAll(/\n/g)) {
+          lines += 1;
+          socket.write(
+            lines === 1
+              ? '{"ok":true}\n'
+              : 'null\n"x"\n{"write":null}\n{"ok":false,"error":"Not a control request."}\n',
+          );
+        }
+      });
+    });
+    await new Promise<void>((resolve) => old.listen(home.socketPath(TEST_SETTINGS.id), resolve));
+    try {
+      await writePrivateJson(home.socketTokenFile(TEST_SETTINGS.id), {
+        token: "t",
+        pid: process.pid,
+      });
+      await expect(
+        RemoteMemory.connect({ home, settings: TEST_SETTINGS, agent: "kiro" }),
+      ).rejects.toThrow(/is an older version/);
+    } finally {
+      await new Promise((resolve) => old.close(resolve));
+    }
   });
 
   it("tells a remote session when the host exits, and fails its later calls", async () => {

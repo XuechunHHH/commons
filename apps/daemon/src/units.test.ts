@@ -3,7 +3,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { delimiter, join, relative as relativePath } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { AGENT_ID_PATTERN, deviceIdOf, type Event, formatHlc, memberIdOf } from "@commons/core";
 import { agentDisplayName, findSecret, parseUntil } from "@commons/core/tools";
@@ -13,6 +13,7 @@ import {
   AGENT_ADAPTERS,
   BUNDLED_ADAPTERS_DIR,
   chooseAdapter,
+  findOnPath,
   installAdapter,
   KNOWN_AGENTS,
   MissingAgentError,
@@ -417,6 +418,33 @@ describe("arguments", () => {
     // Only Claude and Codex have a pinned adapter: no third-party agent is installed.
     expect(Object.keys(AGENT_ADAPTERS).sort()).toEqual(["claude", "codex"]);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "find on PATH only a regular file this user may run, in an absolute folder",
+    async () => {
+      const { home, cleanup } = await temporaryHome();
+      try {
+        const [dir, plain, rel, good] = ["dir", "plain", "rel", "good"].map((name) =>
+          join(home.root, name),
+        ) as [string, string, string, string];
+        for (const folder of [dir, plain, rel, good]) {
+          await mkdir(folder);
+        }
+        await mkdir(join(dir, "gemini"));
+        await writeFile(join(plain, "gemini"), "#!/bin/sh\n", { mode: 0o644 });
+        await writeFile(join(rel, "gemini"), "#!/bin/sh\n", { mode: 0o755 });
+        await writeFile(join(good, "gemini"), "#!/bin/sh\n", { mode: 0o755 });
+        const relative = relativePath(process.cwd(), rel);
+        const PATH = [dir, plain, relative, ".", good].join(delimiter);
+        expect(findOnPath("gemini", { PATH })).toBe(join(good, "gemini"));
+        expect(
+          findOnPath("gemini", { PATH: [dir, plain, relative].join(delimiter) }),
+        ).toBeUndefined();
+      } finally {
+        await cleanup();
+      }
+    },
+  );
 
   it("start an agent's own CLI from PATH, and say how to install and log in when it is missing", async () => {
     const { home, cleanup } = await temporaryHome();

@@ -8,6 +8,7 @@
 // through that process.
 
 import type { Socket } from "node:net";
+import { StringDecoder } from "node:string_decoder";
 import type { CommonsHome } from "./home.js";
 import {
   type ControlReply,
@@ -29,7 +30,43 @@ export class RemoteMemoryError extends Error {
   override readonly name = "RemoteMemoryError";
 }
 
+/** How long one memory call waits for the host before the session gives up on it. */
+const CALL_TIMEOUT_MS = 60_000;
+
+/** The longest line the host may send: a write or a reply, with room for long text. */
+const MAX_LINE_CHARS = 16 * 1024 * 1024;
+
+/** What the host says to a request it does not know, which a Commons from before sessions says to `session`. */
+const UNKNOWN_REQUEST = "Not a control request.";
+
 type Pending = { resolve: (reply: ControlReply) => void };
+
+// A reply line: an object with a boolean `ok`, and an error message when it is false.
+function isReply(message: unknown): message is ControlReply {
+  if (typeof message !== "object" || message === null || !("ok" in message)) {
+    return false;
+  }
+  return (
+    message.ok === true ||
+    (message.ok === false && "error" in message && typeof message.error === "string")
+  );
+}
+
+// A write line: the event as memory listeners get it, and its description.
+function isSessionWrite(message: unknown): message is SessionWrite {
+  if (typeof message !== "object" || message === null || !("write" in message)) {
+    return false;
+  }
+  const { write, description, origin } = message as Record<string, unknown>;
+  return (
+    typeof write === "object" &&
+    write !== null &&
+    typeof (write as { event?: unknown }).event === "object" &&
+    (write as { event?: unknown }).event !== null &&
+    typeof description === "string" &&
+    (origin === undefined || typeof origin === "string")
+  );
+}
 
 /** The memory of the process that holds the project, through its local socket. */
 export class RemoteMemory implements SessionMemory {
@@ -61,7 +98,8 @@ export class RemoteMemory implements SessionMemory {
 
   /**
    * Opens a session on the process that holds the project, or resolves
-   * undefined when none runs. `origin` tags this session's writes.
+   * undefined when none runs. The host binds `agent` (as the name it gives)
+   * and `origin` to this connection, and tags the session's writes with them.
    */
   static async connect(options: {
     home: CommonsHome;
@@ -76,8 +114,18 @@ export class RemoteMemory implements SessionMemory {
     const { socket } = connection;
     let memory: RemoteMemory | undefined;
     const first = new Promise<ControlReply>((resolve) => {
-      let buffered = connection.rest.toString("utf8");
+      // One decoder for the whole stream, so a character split across chunks stays whole.
+      const decoder = new StringDecoder("utf8");
+      let buffered = decoder.write(connection.rest);
+      const timer = setTimeout(() => {
+        resolve({
+          ok: false,
+          error: "The Commons process that holds this project did not answer in time.",
+        });
+        socket.destroy();
+      }, CALL_TIMEOUT_MS);
       const fail = () => {
+        clearTimeout(timer);
         if (memory !== undefined) {
           memory.#fail();
         }
@@ -87,24 +135,31 @@ export class RemoteMemory implements SessionMemory {
         });
       };
       socket.on("data", (chunk: Buffer) => {
-        buffered += chunk.toString("utf8");
+        buffered += decoder.write(chunk);
+        if (buffered.length > MAX_LINE_CHARS && !buffered.includes("\n")) {
+          socket.destroy();
+          return;
+        }
         let end = buffered.indexOf("\n");
         while (end !== -1) {
           const line = buffered.slice(0, end);
           buffered = buffered.slice(end + 1);
           end = buffered.indexOf("\n");
-          let message: ControlReply | SessionWrite;
+          let message: unknown;
           try {
-            message = JSON.parse(line) as ControlReply | SessionWrite;
+            message = JSON.parse(line);
           } catch {
             continue;
           }
-          if ("write" in message) {
+          if (isSessionWrite(message)) {
             if (memory !== undefined) {
               memory.#emit(message);
             }
+          } else if (!isReply(message)) {
+            // Neither a write nor a reply: not from a Commons host, so ignore it.
           } else if (memory === undefined) {
-            if (message.ok && "session" in message) {
+            clearTimeout(timer);
+            if (message.ok && "session" in message && typeof message.session === "string") {
               memory = new RemoteMemory(options.settings, message.session, socket, options.origin);
             }
             resolve(message);
@@ -116,7 +171,9 @@ export class RemoteMemory implements SessionMemory {
       socket.once("close", fail);
       socket.on("error", () => socket.destroy());
       socket.resume();
-      socket.write(`${JSON.stringify({ op: "session", agent: options.agent })}\n`);
+      socket.write(
+        `${JSON.stringify({ op: "session", agent: options.agent, ...(options.origin === undefined ? {} : { origin: options.origin }) })}\n`,
+      );
     });
     const reply = await first;
     if (!reply.ok || memory === undefined) {
@@ -124,7 +181,9 @@ export class RemoteMemory implements SessionMemory {
       throw new RemoteMemoryError(
         reply.ok
           ? "The Commons process that holds this project did not open a session."
-          : reply.error,
+          : reply.error === UNKNOWN_REQUEST
+            ? "The Commons process that holds this project is an older version, which runs one agent session. Stop it, or update it and start it again, then try again."
+            : reply.error,
       );
     }
     return memory;
@@ -147,10 +206,12 @@ export class RemoteMemory implements SessionMemory {
     return this.#call("tasks", args) as ReturnType<ProjectMemory["tasks"]>;
   }
 
+  /** The host writes the claim under this session's name, whatever `agent` says. */
   claim(...args: Parameters<ProjectMemory["claim"]>) {
     return this.#call("claim", args) as ReturnType<ProjectMemory["claim"]>;
   }
 
+  /** The host writes the handoff under this session's name, whatever `agent` says. */
   handoff(...args: Parameters<ProjectMemory["handoff"]>) {
     return this.#call("handoff", args) as ReturnType<ProjectMemory["handoff"]>;
   }
@@ -161,13 +222,28 @@ export class RemoteMemory implements SessionMemory {
     this.#socket.destroy();
   }
 
-  // One call on the connection; the host answers in order.
+  // One call on the connection; the host answers in order. A host that does
+  // not answer in time ends the connection, since later replies would no
+  // longer line up with their calls.
   async #call(method: RemoteMemoryMethod, args: unknown[]): Promise<unknown> {
     if (this.#closed) {
       throw new RemoteMemoryError("The Commons process that holds this project is gone.");
     }
     const reply = await new Promise<ControlReply>((resolve) => {
-      this.#pending.push({ resolve });
+      const timer = setTimeout(() => {
+        resolve({
+          ok: false,
+          error: "The Commons process that holds this project did not answer in time.",
+        });
+        this.#socket.destroy();
+      }, CALL_TIMEOUT_MS);
+      this.#pending.push({
+        resolve: (answer) => {
+          clearTimeout(timer);
+          resolve(answer);
+        },
+      });
+      // The origin again, for a holder from before the host bound it at connect.
       this.#socket.write(
         `${JSON.stringify({ op: "memory", method, args, ...(this.#origin === undefined ? {} : { origin: this.#origin }) })}\n`,
       );

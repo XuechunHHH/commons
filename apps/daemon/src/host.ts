@@ -48,8 +48,11 @@ export type ControlRequest =
    * host gives it a session name of its own ("kiro", then "kiro-2") for as
    * long as the connection stays open, and sends it every write as a line
    * `{ write }`. Memory calls (`op: "memory"`) then go on the same connection.
+   * The host binds the name and `origin` to the connection: every memory call
+   * on it writes as them, whatever the call says.
    */
-  | { op: "session"; agent: string }
+  | { op: "session"; agent: string; origin?: string }
+  /** `origin` is for a host from before sessions were bound; this host ignores it. */
   | { op: "memory"; method: RemoteMemoryMethod; args: unknown[]; origin?: string }
   | { op: "rotate" }
   | { op: "remove"; member: string };
@@ -86,12 +89,17 @@ export type RemoteMemoryMethod = (typeof REMOTE_MEMORY_METHODS)[number];
  */
 export class SessionNames {
   readonly #taken = new Set<string>();
+  readonly #origins = new Set<string>();
 
-  /** Takes the first free name for `agent`. */
+  /**
+   * Takes the first free name for `agent`. The name stays within the
+   * 64 characters an agent id may have, so a long one is cut before "-2".
+   */
   claim(agent: string): string {
     let name = agent;
     for (let n = 2; this.#taken.has(name); n += 1) {
-      name = `${agent}-${n}`;
+      const suffix = `-${n}`;
+      name = `${agent.slice(0, MAX_AGENT_ID_LENGTH - suffix.length)}${suffix}`;
     }
     this.#taken.add(name);
     return name;
@@ -100,7 +108,23 @@ export class SessionNames {
   release(name: string): void {
     this.#taken.delete(name);
   }
+
+  /** Takes a session's write origin, or says false when another session has it. */
+  claimOrigin(origin: string): boolean {
+    if (this.#origins.has(origin)) {
+      return false;
+    }
+    this.#origins.add(origin);
+    return true;
+  }
+
+  releaseOrigin(origin: string): void {
+    this.#origins.delete(origin);
+  }
 }
+
+/** The longest agent id, as `AGENT_ID_PATTERN` allows. */
+const MAX_AGENT_ID_LENGTH = 64;
 
 /**
  * How long a control request waits for its answer. Invites and rotations
@@ -111,10 +135,32 @@ const CONTROL_REPLY_TIMEOUT_MS = 60_000;
 /** The longest control request line the host reads: room for a memory call's arguments. */
 const MAX_CONTROL_BYTES = 256 * 1024;
 
+/** The most requests one connection may have waiting for answers. */
+const MAX_QUEUED_REQUESTS = 64;
+
+/**
+ * The most a control connection may leave unread before the host closes it:
+ * a session that stops reading must not make the host hold every write.
+ */
+const MAX_UNREAD_BYTES = 16 * 1024 * 1024;
+
+// Writes a line to a control connection, or closes one that has stopped reading.
+function writeLine(socket: Socket, value: unknown): void {
+  if (socket.destroyed) {
+    return;
+  }
+  if (socket.writableLength > MAX_UNREAD_BYTES) {
+    socket.destroy();
+    return;
+  }
+  socket.write(`${JSON.stringify(value)}\n`);
+}
+
 // Answers control requests, one JSON line each, until the client closes.
 function serveControl(socket: Socket, project: OpenProject, sessions: SessionNames): void {
   let buffered = "";
   let answering: Promise<void> = Promise.resolve();
+  let queued = 0;
   const connection: ControlConnection = { socket, sessions };
   socket.once("close", () => connection.close?.());
   socket.setEncoding("utf8");
@@ -128,21 +174,32 @@ function serveControl(socket: Socket, project: OpenProject, sessions: SessionNam
     while (end !== -1) {
       const line = buffered.slice(0, end);
       buffered = buffered.slice(end + 1);
-      // One request at a time per connection, answered in order.
+      // One request at a time per connection, answered in order, and only
+      // so many waiting: a client that sends faster than it reads is closed.
+      queued += 1;
+      if (queued > MAX_QUEUED_REQUESTS) {
+        socket.destroy();
+        return;
+      }
       answering = answering
         .then(() => answerControl(line, project, connection))
         .then((reply) => {
-          if (!socket.destroyed) {
-            socket.write(`${JSON.stringify(reply)}\n`);
-          }
+          queued -= 1;
+          writeLine(socket, reply);
         });
       end = buffered.indexOf("\n");
     }
   });
 }
 
-// One control connection, and what a session on it holds until it closes.
-type ControlConnection = { socket: Socket; sessions: SessionNames; close?: () => void };
+// One control connection, and the session on it, with the name and origin
+// the host bound to it, until it closes.
+type ControlConnection = {
+  socket: Socket;
+  sessions: SessionNames;
+  session?: { name: string; origin: string | undefined };
+  close?: () => void;
+};
 
 async function answerControl(
   line: string,
@@ -160,25 +217,36 @@ async function answerControl(
     return { ok: true, status: sync?.status() ?? null };
   }
   if (request?.op === "session") {
+    const origin = request.origin;
     if (
-      connection.close !== undefined ||
+      connection.session !== undefined ||
       typeof request.agent !== "string" ||
-      !AGENT_ID_PATTERN.test(request.agent)
+      !AGENT_ID_PATTERN.test(request.agent) ||
+      (origin !== undefined && (typeof origin !== "string" || !AGENT_ID_PATTERN.test(origin)))
     ) {
       return { ok: false, error: "Not a control request." };
     }
+    if (origin !== undefined && !connection.sessions.claimOrigin(origin)) {
+      return { ok: false, error: "Another agent session on this project uses that origin." };
+    }
     const name = connection.sessions.claim(request.agent);
+    connection.session = { name, origin };
     const { socket } = connection;
-    const stop = project.memory.onWrite((written, description, origin) => {
-      if (!socket.destroyed) {
-        socket.write(
-          `${JSON.stringify({ write: written, description, origin } satisfies SessionWrite)}\n`,
-        );
-      }
+    // Every write reaches the session; only its own carry their origin, so
+    // one session never learns another's.
+    const stop = project.memory.onWrite((written, description, writeOrigin) => {
+      writeLine(socket, {
+        write: written,
+        description,
+        origin: origin !== undefined && writeOrigin === origin ? origin : undefined,
+      } satisfies SessionWrite);
     });
     connection.close = () => {
       stop();
       connection.sessions.release(name);
+      if (origin !== undefined) {
+        connection.sessions.releaseOrigin(origin);
+      }
     };
     return { ok: true, session: name };
   }
@@ -190,15 +258,18 @@ async function answerControl(
   }
   try {
     switch (request?.op) {
-      case "share":
-        return {
-          ok: true,
-          shared: await sync.share(
-            Array.isArray(request.ids) && request.ids.every((id) => typeof id === "string")
-              ? request.ids
-              : undefined,
-          ),
-        };
+      case "share": {
+        // No ids shares everything; ids that are not a list of strings are
+        // refused, never read as "everything".
+        const ids: unknown = request.ids;
+        if (
+          ids !== undefined &&
+          !(Array.isArray(ids) && ids.every((id) => typeof id === "string"))
+        ) {
+          break;
+        }
+        return { ok: true, shared: await sync.share(ids) };
+      }
       case "invite":
         if (typeof request.site === "string") {
           return { ok: true, ...(await sync.invite(request.site)) };
@@ -232,8 +303,9 @@ async function answerMemory(
   connection: ControlConnection,
 ): Promise<ControlReply> {
   const method = request.method;
+  const session = connection.session;
   if (
-    connection.close === undefined ||
+    session === undefined ||
     method === undefined ||
     !REMOTE_MEMORY_METHODS.includes(method) ||
     !Array.isArray(request.args)
@@ -244,11 +316,15 @@ async function answerMemory(
     RemoteMemoryMethod,
     (...args: unknown[]) => Promise<unknown>
   >;
-  const origin = typeof request.origin === "string" ? request.origin : undefined;
+  const args = [...request.args];
+  // claim and handoff name their agent first: always the session's own name.
+  if (method === "claim" || method === "handoff") {
+    args[0] = session.name;
+  }
   try {
     return {
       ok: true,
-      result: await withOrigin(origin, () => memory[method](...(request.args as unknown[]))),
+      result: await withOrigin(session.origin, () => memory[method](...args)),
     };
   } catch (error) {
     // A tool error's message tells the person what to do; others stay here.
