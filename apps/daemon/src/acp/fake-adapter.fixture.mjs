@@ -105,6 +105,16 @@ agent({ name: "fake-adapter" })
       arguments: { choice: "Use Stripe invoices", reason: "PDF rendering took 4 days" },
     });
     await send({ sessionUpdate: "tool_call_update", toolCallId: "decide-1", status: "completed" });
+    if (story) {
+      await send({
+        sessionUpdate: "plan",
+        entries: [
+          { content: "Compare invoice vendors", priority: "high", status: "completed" },
+          { content: "Record the decision", priority: "high", status: "completed" },
+          { content: "Set the Stripe key in .env", priority: "medium", status: "in_progress" },
+        ],
+      });
+    }
     await send({
       sessionUpdate: "tool_call",
       toolCallId: "env-1",

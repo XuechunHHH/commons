@@ -742,10 +742,14 @@ describe("two daemons through a local relay", () => {
     sync.client.pause();
     await sync.client.resume();
     await until(() => sync.confirmedDevices === 2, "the relay to hold the admission");
-    // Said only now: by the admission itself if it was still waiting, or by the recheck.
-    expect(
-      notices.some((text) => text.startsWith("Let Bo") || text.includes("The relay now holds")),
-    ).toBe(true);
+    // Said only now: by the admission itself if it was still waiting, or by
+    // the recheck. Either says so after the count moves and the status file
+    // is written, so this waits for the notice rather than reading it at once.
+    await until(
+      () =>
+        notices.some((text) => text.startsWith("Let Bo") || text.includes("The relay now holds")),
+      "the notice that Bo is in",
+    );
     expect(sync.status().pendingManifest).toBeNull();
     // Bo's join gave up waiting, as a joiner does while the relay does not list them.
     expect(joined.admitted).toBe(false);

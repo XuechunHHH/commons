@@ -74,6 +74,7 @@ export function assistantSession(options: {
   const source: SessionSource = {
     label: assistantLabel(options.provider, options.model),
     live: true,
+    running: () => !stopped,
     start(onUpdate) {
       for (const update of updates) {
         onUpdate(update);

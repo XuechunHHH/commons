@@ -30,6 +30,8 @@ export type ToolCall = {
   content: ToolContent[];
   /** Why it never ran: a project rule or the person refused it, or it was withdrawn. */
   refused?: "rule" | "person" | "withdrawn";
+  /** What the rule that refused it says, shown on the row. */
+  note?: string;
 };
 
 /** A call to one of Commons' own tools, linked into the project. */
@@ -58,6 +60,8 @@ export type PermissionRequest = {
   neutral?: true;
   /** The question at the end of a turn whether to share what the agent wrote. */
   share?: true;
+  /** The request was cut short for the page: it can be refused here, but allowed only in the terminal. */
+  truncated?: true;
 };
 
 /** What the agent offers to share when its turn ends. */

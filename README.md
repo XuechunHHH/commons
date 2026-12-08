@@ -65,13 +65,13 @@ npx vitest run packages/core/src/projector.property.test.ts   # merging gives on
 
 ### Terminal agents
 
-The `commons` command connects Claude Code, Codex, and any other MCP agent to a project. It ships as the npm package `@commons-memory/cli`, which is not published yet. Until then, run it from a clone with Node.js 22.12 or later:
+The `commons` command connects Claude Code, Codex, Kiro, Gemini CLI, and any other ACP or MCP agent to a project. It ships as the npm package `@commons-memory/cli`, which is not published yet. Until then, run it from a clone with Node.js 22.12 or later:
 
 ```sh
 npm ci --registry=https://registry.npmjs.org/
 npx tsc -b
 node apps/daemon/dist/cli.js connect --new "Billing rewrite" --goal "Move invoicing to Stripe" --as Ana
-node apps/daemon/dist/cli.js run claude     # or: run codex
+node apps/daemon/dist/cli.js run claude     # or run codex, kiro, gemini; `agents` lists the rest
 node apps/daemon/dist/cli.js invite         # prints a one-time link for a teammate
 ```
 
@@ -85,7 +85,9 @@ Once it is published, the same commands are `npx @commons-memory/cli connect …
 - `rotate` gives the project a new key, sealed to every device in it. `remove <member>` drops a member's devices and rotates without them, so they cannot read what is written after; what they already had stays with them. `remove` asks you to type yes, or takes `--yes` outside a terminal. Both are for admins, and both stop open invite links. A member who joins after a rotation reads what is written from then on. A device removed while offline learns it from the relay refusing it, and `status` then says so.
 - `status` shows each project's sync state (live, connecting, waiting for an admin, removed, or not running), when it was last in sync, what waits to send, and the key epoch after a rotation.
 - `run` starts the agent through its ACP adapter, already connected to the project's memory. It shows the agent's plan, tool calls, and memory actions in the terminal. The project's template rules answer the agent's permission requests where they apply, and you answer the rest. A rule can reject a request or send it to you, never allow it. New projects get the "Feature work" template, which rejects changes to credential files and commands that touch credentials; `connect --template simple` or `research` picks another.
-- The first `run` of an agent installs its adapter into `~/.commons/adapters` with `npm ci`, from a lockfile in this repo, from the public npm registry, with install scripts off. The Claude adapter includes Anthropic's Claude Agent SDK, which comes under Anthropic's own terms.
+- `run claude` and `run codex` start a pinned ACP adapter. The first run installs it into `~/.commons/adapters` with `npm ci`, from a lockfile in this repo, from the public npm registry, with install scripts off. The Claude adapter includes Anthropic's Claude Agent SDK, which comes under Anthropic's own terms.
+- Every other known agent speaks ACP itself, and `run` starts the one you installed, found on PATH: `gemini` (Gemini CLI), `kiro` (Kiro CLI, with its v2 engine, since v3 ignores the project's MCP server), `qwen` (Qwen Code), `opencode`, `goose`, `copilot` (GitHub Copilot CLI), `kimi`, `vibe` (Mistral Vibe), `junie`, `auggie`, and `openhands`. Commons never installs these. When one is missing, `run` says how to install it and how to log in. `commons agents` lists them all and whether each is installed here. `COMMONS_ACP_<NAME>`, such as `COMMONS_ACP_KIRO`, replaces an agent's command, and `--adapter` does the same for one run.
+- Run `commons run` again in another terminal to put another agent on the same project, of the same vendor or another: the second one reaches the project through the first, and gets a name of its own (a second Kiro is `kiro-2`), so each session's writes, brief, and card stay apart.
 - `run` also prints `Live view: ws://127.0.0.1:<port>, pairing code <code>`. Paste that line into the Agent tab in the web app to watch the session there, with its plan, prompts, tool calls, memory actions, and questions, and to answer them. Each code works once, and after you pair the terminal prints a new line for the next tab, along with the site that paired. The page connects only to 127.0.0.1. `commons run` accepts pages from the hosted site, or from the sites `COMMONS_WEB_ORIGIN` names instead, and from pages on 127.0.0.1. A browser may ask before a page reaches your computer, or refuse; the page says when it couldn't connect.
 - During a turn, Ctrl-C stops the turn. Press it again, or type `/exit` at the prompt, to end the session.
 

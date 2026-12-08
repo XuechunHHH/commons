@@ -4,19 +4,32 @@
 // project is not ready or something failed (the message says what to do),
 // 2 when the command line itself is wrong.
 
-import { resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { createInterface, type Interface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { AGENT_ID_PATTERN, MAX_NAME_LENGTH, MAX_TEXT_LENGTH, parseInviteLink } from "@commons/core";
+import { agentDisplayName } from "@commons/core/tools";
 import {
   type AdapterProcess,
+  adapterEnvName,
   chooseAdapter,
+  findOnPath,
+  INSTALLED_MARKER,
   installAdapter,
+  KNOWN_AGENTS,
+  knownAgent,
+  MissingAgentError,
   spawnAdapter,
   UnknownAgentError,
 } from "./acp/launch.js";
-import { type Answerer, type Question, QuestionBroker } from "./acp/questions.js";
+import {
+  type Answerer,
+  PERMISSION_QUESTION_PREFIX,
+  type Question,
+  QuestionBroker,
+} from "./acp/questions.js";
 import { TerminalRenderer, terminalSafe } from "./acp/render.js";
 import { AgentSession, type ShareOutbox } from "./acp/session.js";
 import { COMMONS_HOME_ENV, type CommonsHome, readJsonFile, writePrivateJson } from "./home.js";
@@ -43,6 +56,7 @@ import {
   type ProjectSettings,
   resolveProject,
 } from "./project.js";
+import { RemoteMemory, RemoteMemoryError, type SessionMemory } from "./remote-memory.js";
 import {
   createSyncedProject,
   DEFAULT_JOIN_WAIT_MS,
@@ -95,6 +109,10 @@ const ADAPTER_NOTES: Record<string, string> = {
   codex: "It includes OpenAI's Codex CLI.",
 };
 
+/** What an agent says when it is not logged in. */
+const LOGGED_OUT =
+  /auth(entication)? required|not (logged|signed) in|log ?in (first|required)|unauthori[sz]ed|no credentials|credentials? (not found|expired|missing)|sign in/i;
+
 // Why the agent did not start, in words the person can act on.
 function startFailure(
   agent: string,
@@ -114,7 +132,12 @@ function startFailure(
     ended === undefined
       ? `the session did not start (${(error as Error).message})`
       : `the adapter exited with code ${ended.code} before the session started`;
-  return `Could not start ${agent}: ${reason}.${output === "" ? "" : `\nThe adapter said:\n${output}`}`;
+  // An agent that is not logged in says so in its error or its stderr.
+  const login = knownAgent(agent)?.login;
+  const loggedOut =
+    login !== undefined &&
+    LOGGED_OUT.test(`${(error as Error | undefined)?.message ?? ""}\n${output}`);
+  return `Could not start ${agent}: ${reason}.${loggedOut ? ` ${login}` : ""}${output === "" ? "" : `\nThe adapter said:\n${output}`}`;
 }
 
 /** The name a member gets when `--as` is not given. */
@@ -280,7 +303,7 @@ export async function connectCommand(
       );
     }
     out(`Joined project "${terminalSafe(result.settings.name)}" (${result.settings.id}).`);
-    out("Next: commons run claude   (or: commons run codex)");
+    out("Next: commons run claude   (commons agents lists the others)");
     return 0;
   }
   if (name === undefined) {
@@ -304,7 +327,7 @@ export async function connectCommand(
   out(`Created project "${settings.name}" (${settings.id}) from the "${template.name}" template.`);
   out(`It syncs through ${settings.sync?.relay} while a Commons process for it runs.`);
   out(`Invite a teammate with: commons invite --project=${settings.id}`);
-  out("Next: commons run claude   (or: commons run codex)");
+  out("Next: commons run claude   (commons agents lists the others)");
   out(`Other MCP agents: commons mcp --project=${settings.id}`);
   return 0;
 }
@@ -385,15 +408,52 @@ export type RunOptions = {
   cliPath: string;
 };
 
+/**
+ * `commons agents`: the agents `commons run` knows, and whether each is
+ * ready here: its CLI on PATH, its adapter installed, or a command of the
+ * person's own in COMMONS_ACP_<NAME>.
+ */
+export async function agentsCommand(home: CommonsHome, io: Io): Promise<number> {
+  const out = (text: string) => io.stdout.write(`${text}\n`);
+  out("Agents commons run knows. Any other ACP agent runs with --adapter.");
+  for (const agent of KNOWN_AGENTS) {
+    const env = adapterEnvName(agent.name);
+    const custom = process.env[env];
+    let state: string;
+    if (custom !== undefined && custom.trim() !== "") {
+      state = `runs ${terminalSafe(custom.trim())} (from ${env})`;
+    } else if (agent.adapter !== undefined) {
+      state = existsSync(join(home.adaptersDir, agent.name, INSTALLED_MARKER))
+        ? `adapter installed (${agent.adapter.package}@${agent.adapter.version})`
+        : `adapter installs on the first run (${agent.adapter.package}@${agent.adapter.version})`;
+    } else {
+      const command = agent.command as NonNullable<typeof agent.command>;
+      const path = findOnPath(command.binary);
+      state =
+        path === undefined
+          ? `not installed: ${command.binary} is not on PATH. ${agent.install}`
+          : `installed: ${[path, ...command.args].join(" ")}`;
+    }
+    out(`  ${agent.name.padEnd(10)} ${agentDisplayName(agent.name).padEnd(10)} ${state}`);
+  }
+  return 0;
+}
+
 /** `commons run <agent>`: the agent over ACP, connected to the project's memory, with a live view. */
 export async function runCommand(home: CommonsHome, options: RunOptions, io: Io): Promise<number> {
   if (!AGENT_ID_PATTERN.test(options.agent)) {
     throw new UsageError("The agent name must be 1 to 64 letters, digits, _ or -.");
   }
+  // Checked first, before any socket, token, or adapter exists, so a bad
+  // value leaves nothing behind.
+  const webOrigins = liveWebOrigins();
   let choice: ReturnType<typeof chooseAdapter>;
   try {
     choice = chooseAdapter(options.agent, options.adapter);
   } catch (error) {
+    if (error instanceof MissingAgentError) {
+      throw new NotReadyError(error.message);
+    }
     throw error instanceof UnknownAgentError ? new UsageError(error.message) : error;
   }
   const identity = await requireIdentity(home);
@@ -416,16 +476,39 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
             ),
         });
 
-  let host: StoreHost;
+  // Each session's MCP writes carry this tag, so the session counts only its own.
+  const origin = randomToken().replace(/^-+/, "x").slice(0, 22);
+  // This process holds the project, or another `commons run` (or `commons
+  // sync`) does and this session reaches its memory through the local socket.
+  // Either way the session gets a name of its own: the agent's, or "kiro-2"
+  // while another Kiro session runs, so each one's writes and card are apart.
+  let host: StoreHost | undefined;
+  let remote: RemoteMemory | undefined;
+  let memory: SessionMemory;
+  let agentName: string;
   try {
     host = await StoreHost.start({ home, settings, identity });
+    memory = host.memory;
+    agentName = host.sessions.claim(options.agent);
   } catch (error) {
-    if (error instanceof StoreBusyError) {
+    if (!(error instanceof StoreBusyError)) {
+      throw error;
+    }
+    try {
+      remote = await RemoteMemory.connect({ home, settings, agent: options.agent, origin });
+    } catch (connectError) {
+      throw connectError instanceof RemoteMemoryError
+        ? new NotReadyError(connectError.message)
+        : connectError;
+    }
+    if (remote === undefined) {
       throw new NotReadyError(
-        `Project "${settings.name}" is open in another Commons process. Stop it, or use that session.`,
+        `Project "${settings.name}" is open in another Commons process that does not answer. Stop it, then try again.`,
       );
     }
-    throw error;
+    memory = remote;
+    agentName = remote.session;
+    out(`  Another Commons process holds this project; this session is ${agentName}.`);
   }
   const rl = createInterface({ input: io.stdin, output: io.stdout, terminal: false });
   const lines = new LineReader(rl);
@@ -436,7 +519,7 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
   let session: AgentSession | undefined;
   const server = await LiveServer.start({
     home,
-    webOrigins: liveWebOrigins(),
+    webOrigins,
     onPaired: (origin) => out(`  Live view paired with ${origin ?? "a local tool"}.`),
     onPairingCode: (code, port) =>
       out(`  Live view: ws://${LIVE_HOST}:${port}, pairing code ${code}`),
@@ -462,7 +545,11 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
   // keeps it, so a page that connects later shows the real answer.
   questions.onSettled((question, choice) => {
     server.broadcast({ type: "question_closed", id: question.id, choice: choice ?? null });
-    session?.view.emit({ type: "question", question, choice: choice ?? null });
+    // A permission question's card already records how it ended, and its
+    // text holds the whole command, so the log keeps only the card.
+    if (!question.id.startsWith(PERMISSION_QUESTION_PREFIX)) {
+      session?.view.emit({ type: "question", question, choice: choice ?? null });
+    }
   });
 
   out(`Starting ${options.agent} in ${cwd} for "${settings.name}"...`);
@@ -479,7 +566,9 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
         () => adapter.stop(),
         () => rl.close(),
         () => server.close(),
-        () => host.close(),
+        () => host?.sessions.release(agentName),
+        () => host?.close(),
+        () => remote?.close(),
       ];
       let failure: unknown;
       for (const step of steps) {
@@ -539,12 +628,10 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
     process.off("SIGHUP", onHangup);
     process.off("exit", onExit);
   };
-  // Each session's MCP writes carry this tag, so the session counts only its own.
-  const origin = randomToken().replace(/^-+/, "x").slice(0, 22);
   try {
     const starting = AgentSession.start({
-      agent: options.agent,
-      memory: host.memory,
+      agent: agentName,
+      memory,
       questions,
       cwd,
       origin,
@@ -556,12 +643,33 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
           options.cliPath,
           "mcp",
           `--project=${settings.id}`,
-          `--agent=${options.agent}`,
+          `--agent=${agentName}`,
           `--origin=${origin}`,
         ],
         env: [{ name: COMMONS_HOME_ENV, value: home.root }],
       },
-      outbox: shareOutbox(host, home, settings.id),
+      outbox:
+        host === undefined && settings.sync !== undefined
+          ? {
+              // "Share all" goes to the process that holds the project.
+              add: async (ids) => {
+                const reply = await controlRequest(home, settings.id, {
+                  op: "share",
+                  ids: [...ids],
+                });
+                if (reply?.ok !== true) {
+                  throw new NotReadyError(
+                    reply?.ok === false
+                      ? reply.error
+                      : "The Commons process that holds this project is gone.",
+                  );
+                }
+              },
+            }
+          : host === undefined
+            ? // Without sync, "Share all" goes to the outbox file both processes read.
+              fileOutbox(home, settings.id)
+            : shareOutbox(host, home, settings.id),
       target: adapter.stream,
     });
     const failed = adapter.ended.then(() => {
@@ -598,24 +706,36 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
       turnRunning = false;
     }
   };
+  // A second session ends, with a message, when the process that holds the
+  // project exits, since its memory and its agent's Commons tools go with it.
+  const hostLost = remote?.lost.then(() => {
+    throw new NotReadyError(
+      `The Commons process that holds this project exited, so this session has no memory. Run commons run ${options.agent} again.`,
+    );
+  });
+  hostLost?.catch(() => undefined);
+  const unlessHostLost = <T>(work: Promise<T>): Promise<T> =>
+    hostLost === undefined ? work : Promise.race([work, hostLost]);
   try {
     if (options.prompt !== undefined) {
-      await turn(options.prompt);
+      await unlessHostLost(turn(options.prompt));
     } else {
       out(
         `Type a prompt and press Enter. Ctrl-C stops a turn. Type ${EXIT_COMMAND} or press Ctrl-D to end the session.`,
       );
       for (;;) {
         io.stdout.write("> ");
-        const line = await lines.next();
+        const line = await unlessHostLost(lines.next());
         if (line === undefined || line.trim() === EXIT_COMMAND) {
           break;
         }
         if (line.trim() !== "") {
-          await turn(line);
+          await unlessHostLost(turn(line));
         }
       }
     }
+  } catch (error) {
+    throw error instanceof RemoteMemoryError ? new NotReadyError(error.message) : error;
   } finally {
     await cleanupAndReport();
     removeHandlers();
@@ -855,35 +975,14 @@ export const DEFAULT_SITE_ORIGIN = "https://commons-memory.pages.dev";
  */
 export function liveWebOrigins(env: NodeJS.ProcessEnv = process.env): string[] {
   const named = webOriginsFromEnvironment(env);
-  if (named.length === 0) {
-    return [DEFAULT_SITE_ORIGIN];
-  }
-  // A browser's Origin header is scheme, host, and port only, so a value
-  // with a path or a trailing slash would never match. Each must be https://,
-  // or http:// on this machine, as for invite links; "null" never is.
-  return named.map((value) => {
-    let url: URL;
-    try {
-      url = new URL(value);
-    } catch {
-      throw new UsageError(
-        `${WEB_ORIGIN_ENV} must list https:// origins, such as https://commons.example. "${value}" isn't one.`,
-      );
-    }
-    const local = url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname);
-    if ((url.protocol !== "https:" && !local) || url.pathname !== "/" || url.search !== "") {
-      throw new UsageError(
-        `${WEB_ORIGIN_ENV} must list origins only, https:// (http:// only for this machine), with no path: "${value}" isn't one.`,
-      );
-    }
-    return url.origin;
-  });
+  return named.length === 0
+    ? [DEFAULT_SITE_ORIGIN]
+    : named.map((value) => checkedOrigin(value, WEB_ORIGIN_ENV));
 }
 
 /**
  * The site invite links point at: --site, then COMMONS_WEB_ORIGIN, then the
- * web app. It must be https://, or http:// on this machine, as core's
- * createInvite requires; checked here so a bad --site is a usage error.
+ * web app, checked as an origin; a bad --site is a usage error.
  */
 export function inviteSite(flag: string | undefined, env: NodeJS.ProcessEnv = process.env): string {
   const fromEnv = webOriginsFromEnvironment(env)[0];
@@ -891,17 +990,43 @@ export function inviteSite(flag: string | undefined, env: NodeJS.ProcessEnv = pr
   // The error names where the bad value came from.
   const source =
     flag !== undefined ? "--site" : fromEnv !== undefined ? WEB_ORIGIN_ENV : "The site";
+  return checkedOrigin(site, source);
+}
+
+/**
+ * A site as a browser names it in its Origin header: scheme, host, and port,
+ * nothing else. https://, or http:// only on this machine, as core's
+ * createInvite requires. A user name, password, path, query, or fragment is
+ * refused rather than dropped, so what someone reads in their shell config
+ * is exactly what is allowed: `https://site@evil.example` is refused, never
+ * read as `https://evil.example`. One trailing slash is allowed.
+ */
+export function checkedOrigin(value: string, source: string): string {
+  const refuse = () =>
+    new UsageError(
+      `${source} must be an https:// origin, such as https://commons.example (http:// only for this machine), with nothing after the host and port. "${value}" isn't one.`,
+    );
   let url: URL;
   try {
-    url = new URL(site);
+    url = new URL(value);
   } catch {
-    throw new UsageError(`${source} must be an https:// origin, such as https://commons.example.`);
+    throw refuse();
   }
   const local = url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname);
-  if (url.protocol !== "https:" && !local) {
-    throw new UsageError(`${source} must be an https:// origin (http:// only for this machine).`);
+  const plainHost = /^[a-z0-9.-]+$/i.test(url.hostname) || LOOPBACK_HOSTS.has(url.hostname);
+  if (
+    (url.protocol !== "https:" && !local) ||
+    !plainHost ||
+    url.username !== "" ||
+    url.password !== "" ||
+    value.includes("@") ||
+    value.includes("?") ||
+    value.includes("#") ||
+    url.pathname !== "/"
+  ) {
+    throw refuse();
   }
-  return site;
+  return url.origin;
 }
 
 /**

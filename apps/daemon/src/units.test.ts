@@ -5,8 +5,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
-import { deviceIdOf, type Event, formatHlc, memberIdOf } from "@commons/core";
-import { findSecret, parseUntil } from "@commons/core/tools";
+import { AGENT_ID_PATTERN, deviceIdOf, type Event, formatHlc, memberIdOf } from "@commons/core";
+import { agentDisplayName, findSecret, parseUntil } from "@commons/core/tools";
 import { decidePermission } from "@commons/core/work";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -14,15 +14,19 @@ import {
   BUNDLED_ADAPTERS_DIR,
   chooseAdapter,
   installAdapter,
+  KNOWN_AGENTS,
+  MissingAgentError,
   npmCiArguments,
 } from "./acp/launch.js";
 import { bestTaskMatch, draftHandoff, titleSimilarity } from "./acp/plan.js";
 import { type Answerer, QuestionBroker, YES_NO } from "./acp/questions.js";
 import { terminalSafe } from "./acp/render.js";
-import { MAX_VIEW_LOG, SessionView } from "./acp/view.js";
+import { MAX_CARD_PATHS, MAX_LOGGED_COMMAND_CHARS, MAX_VIEW_LOG, SessionView } from "./acp/view.js";
 import {
+  checkedOrigin,
   confirmRemoval,
   DEFAULT_SITE_ORIGIN,
+  inviteSite,
   LiveAnswerer,
   liveWebOrigins,
   statusLines,
@@ -375,9 +379,90 @@ describe("arguments", () => {
       kind: "command",
       command: ["codex-acp", "--x"],
     });
-    expect(() => chooseAdapter("gemini", undefined, {})).toThrow(
-      'does not know the agent "gemini"',
+    expect(() => chooseAdapter("mistral", undefined, {})).toThrow(
+      'does not know the agent "mistral". Run commons agents for the list, or pass --adapter',
     );
+  });
+
+  it("know each agent once, with a command or a pinned adapter, an install hint, and a login hint", () => {
+    const names = KNOWN_AGENTS.map((agent) => agent.name);
+    expect(new Set(names).size).toBe(names.length);
+    for (const name of [
+      "claude",
+      "codex",
+      "gemini",
+      "kiro",
+      "qwen",
+      "opencode",
+      "goose",
+      "copilot",
+      "kimi",
+      "vibe",
+      "junie",
+      "auggie",
+      "openhands",
+    ]) {
+      expect(names).toContain(name);
+    }
+    for (const agent of KNOWN_AGENTS) {
+      expect(AGENT_ID_PATTERN.test(agent.name), agent.name).toBe(true);
+      // Exactly one way to start it.
+      expect((agent.adapter === undefined) !== (agent.command === undefined), agent.name).toBe(
+        true,
+      );
+      expect(agent.install, agent.name).not.toBe("");
+      expect(agent.login, agent.name).not.toBe("");
+      expect(agentDisplayName(agent.name), agent.name).not.toBe(agent.name);
+    }
+    // Only Claude and Codex have a pinned adapter: no third-party agent is installed.
+    expect(Object.keys(AGENT_ADAPTERS).sort()).toEqual(["claude", "codex"]);
+  });
+
+  it("start an agent's own CLI from PATH, and say how to install and log in when it is missing", async () => {
+    const { home, cleanup } = await temporaryHome();
+    try {
+      const bin = join(home.root, "bin");
+      await mkdir(bin);
+      const env = { PATH: bin };
+      for (const agent of KNOWN_AGENTS) {
+        const command = agent.command;
+        if (command === undefined) {
+          continue;
+        }
+        expect(() => chooseAdapter(agent.name, undefined, env), agent.name).toThrow(
+          MissingAgentError,
+        );
+        expect(() => chooseAdapter(agent.name, undefined, env), agent.name).toThrow(
+          `Commons cannot find ${command.binary} on PATH. ${agent.install} ${agent.login}`,
+        );
+        await writeFile(join(bin, command.binary), "#!/bin/sh\n", { mode: 0o755 });
+        expect(chooseAdapter(agent.name, undefined, env), agent.name).toEqual({
+          kind: "command",
+          command: [join(bin, command.binary), ...command.args],
+        });
+      }
+      expect(chooseAdapter("kiro", undefined, env)).toEqual({
+        kind: "command",
+        command: [join(bin, "kiro-cli"), "acp", "--agent-engine", "v2"],
+      });
+      expect(chooseAdapter("copilot", undefined, env)).toEqual({
+        kind: "command",
+        command: [join(bin, "copilot"), "--acp", "--stdio"],
+      });
+      // The person's own command still wins.
+      expect(chooseAdapter("kiro", undefined, { ...env, COMMONS_ACP_KIRO: "my-kiro acp" })).toEqual(
+        {
+          kind: "command",
+          command: ["my-kiro", "acp"],
+        },
+      );
+      expect(chooseAdapter("gemini", "fake-acp", env)).toEqual({
+        kind: "command",
+        command: ["fake-acp"],
+      });
+    } finally {
+      await cleanup();
+    }
   });
 });
 
@@ -625,7 +710,9 @@ describe("the session view's log, kept small", () => {
     expect(log[1]).toMatchObject({ entries: [{ status: "completed" }] });
     const [, , write, run] = log;
     expect(write?.type === "tool" ? write.row.input : "missing").toBeUndefined();
-    expect(run?.type === "tool" ? JSON.stringify(run.row.input).length : 0).toBeLessThan(2_100);
+    expect(run?.type === "tool" ? JSON.stringify(run.row.input).length : 0).toBeLessThan(
+      MAX_LOGGED_COMMAND_CHARS + 100,
+    );
     // The snapshot sends the log, not the same rows twice.
     expect(Object.keys(view.snapshot()).sort()).toEqual(["agent", "log", "project", "stopReason"]);
     expect(JSON.stringify(view.snapshot()).length).toBeLessThan(5_000);
@@ -642,7 +729,7 @@ describe("the session view's log, kept small", () => {
 });
 
 describe("questions, once settled", () => {
-  it("tell every listener which choice won, or that nobody answered", async () => {
+  it("tell every listener which choice won", async () => {
     const broker = new QuestionBroker();
     const settled: [string, string | undefined][] = [];
     broker.onSettled((question, choice) => settled.push([question.id, choice]));
@@ -652,10 +739,8 @@ describe("questions, once settled", () => {
     const controller = new AbortController();
     controller.abort();
     expect(await broker.ask({ ...question, id: "q-2" }, controller.signal)).toBeUndefined();
-    expect(settled).toEqual([
-      ["q-1", "yes"],
-      ["q-2", undefined],
-    ]);
+    // Nobody was shown q-2, so it isn't settled.
+    expect(settled).toEqual([["q-1", "yes"]]);
   });
 });
 
@@ -672,8 +757,83 @@ describe("the live view's allowed sites, checked", () => {
       "https://ours.example/app",
       "http://ours.example",
       "ours.example",
+      // A user name makes the real host the part after @: refused, never read as evil.example.
+      "https://commons-memory.pages.dev@evil.example",
+      "https://user:pw@ours.example",
+      "https://ours.example#fragment",
+      "https://ours.example/?q=1",
+      "https://*",
     ]) {
       expect(() => liveWebOrigins({ COMMONS_WEB_ORIGIN: value })).toThrow("COMMONS_WEB_ORIGIN");
     }
+  });
+});
+
+describe("one origin check for invite links and the live view", () => {
+  it("words the same rule the same way, and takes a trailing slash", () => {
+    expect(checkedOrigin("https://ours.example/", "--site")).toBe("https://ours.example");
+    expect(inviteSite("https://ours.example/")).toBe("https://ours.example");
+    const message = (run: () => unknown) => {
+      try {
+        run();
+      } catch (error) {
+        return (error as Error).message.replace(/^\S+ /, "");
+      }
+      return "";
+    };
+    expect(message(() => inviteSite("https://x.example/path"))).toBe(
+      message(() => liveWebOrigins({ COMMONS_WEB_ORIGIN: "https://x.example/path" })),
+    );
+    expect(() => inviteSite(undefined, { COMMONS_WEB_ORIGIN: "https://a@b.example" })).toThrow(
+      "COMMONS_WEB_ORIGIN",
+    );
+  });
+});
+
+describe("questions, settled only when asked", () => {
+  it("settles nothing for a question nobody was shown, and a failing listener doesn't change the answer", async () => {
+    const broker = new QuestionBroker();
+    const settled: string[] = [];
+    broker.onSettled(() => {
+      throw new Error("a broken listener");
+    });
+    broker.onSettled((question) => settled.push(question.id));
+    const question = { id: "q-1", text: "Claim it?", choices: YES_NO };
+    // No answerer: nobody saw it.
+    expect(await broker.ask(question)).toBeUndefined();
+    broker.add({ ask: async () => "no" });
+    expect(await broker.ask({ ...question, id: "q-2" })).toBe("no");
+    expect(settled).toEqual(["q-2"]);
+  });
+});
+
+describe("what leaves the session view", () => {
+  it("carries a tool's capped command, never its raw input, live and in the log", () => {
+    const view = new SessionView("claude", "p1");
+    const seen: unknown[] = [];
+    view.subscribe((event) => seen.push(event));
+    view.apply({
+      sessionUpdate: "tool_call",
+      toolCallId: "t1",
+      title: "Write .env",
+      rawInput: { path: ".env", content: "STRIPE_KEY=sk_live_secret" },
+    });
+    view.permission({
+      id: "t1",
+      title: "Run it",
+      command: `curl ${"z".repeat(MAX_LOGGED_COMMAND_CHARS + 50)}`,
+      paths: Array.from({ length: MAX_CARD_PATHS + 5 }, (_, index) => `f${index}`),
+      options: [],
+    });
+    expect(JSON.stringify(seen)).not.toContain("sk_live_secret");
+    expect(JSON.stringify(view.snapshot())).not.toContain("sk_live_secret");
+    const card = seen.at(-1) as {
+      card: { command: string; paths: string[]; truncated?: true; pathsOmitted?: number };
+    };
+    expect(card.card.command).toHaveLength(MAX_LOGGED_COMMAND_CHARS + 1);
+    expect(card.card.command.endsWith("…")).toBe(true);
+    expect(card.card.paths).toHaveLength(MAX_CARD_PATHS);
+    // A card cut short says so, and how much was left out.
+    expect(card.card).toMatchObject({ truncated: true, pathsOmitted: 5 });
   });
 });

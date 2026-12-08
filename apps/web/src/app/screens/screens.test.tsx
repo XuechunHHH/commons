@@ -4,12 +4,12 @@
 
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { SAMPLE_ID } from "../../shared/sample";
 import { failingClient, loadingClient, renderWith, serviceClient } from "../../test/render";
 import { emptyRegistry, memoryRegistry } from "../../worker/registry";
 import { startTestService } from "../../worker/test-support";
-import { connectDaemon, LiveError } from "../agent/live";
+import { connectDaemon, heldLiveSession, LiveError } from "../agent/live";
 import {
   digestOf,
   EMPTY_SESSION,
@@ -19,6 +19,7 @@ import {
   type SessionState,
   type SessionUpdate,
 } from "../agent/session";
+import { assistantSession, forgetAssistantSessions } from "../assistant/source";
 import { forgetJoinLink, heldJoinLink, takeJoinLinkFromAddress } from "../joinLink";
 import { Agent, SessionView } from "./Agent";
 import { Brief } from "./Brief";
@@ -216,7 +217,110 @@ describe("the session view, turn by turn", () => {
   });
 });
 
+describe("the session view's rows", () => {
+  it("says who refused a tool call, quietly, and how each question ended", () => {
+    let state: SessionState = EMPTY_SESSION;
+    const tool = (id: string, refused: "rule" | "person" | "withdrawn", note?: string) => ({
+      kind: "tool_call",
+      call: {
+        id,
+        title: `Tool ${id}`,
+        kind: "edit",
+        status: "failed",
+        locations: [],
+        content: [],
+        refused,
+        ...(note === undefined ? {} : { note }),
+      },
+    });
+    const question = (id: string, title: string, neutral: boolean) => ({
+      kind: "permission",
+      request: {
+        id,
+        title,
+        detail: "",
+        ...(neutral ? { neutral: true } : {}),
+        options: [
+          { id: "ok", name: "Allow once", kind: "allow_once" },
+          { id: "no", name: "Reject once", kind: "reject_once" },
+        ],
+      },
+    });
+    for (const update of [
+      tool("a", "rule", "The credential-files rule rejected: Edit .env."),
+      tool("b", "person"),
+      tool("c", "withdrawn"),
+      question("q-rule", "Run the tests?", false),
+      { kind: "answered", request: "q-rule", option: "ok", by: "rule" },
+      question("q-none", "Claim it?", true),
+      { kind: "answered", request: "q-none", option: "not-answered" },
+      question("q-open", "Share it with the project?", true),
+    ] as SessionUpdate[]) {
+      state = reduceSession(state, update);
+    }
+    renderWith(
+      loadingClient,
+      <SessionView
+        state={state}
+        running={false}
+        live
+        onAnswer={() => undefined}
+        onStop={() => undefined}
+      />,
+    );
+    expect(screen.getByText("Rejected by a rule")).toBeTruthy();
+    expect(screen.getByText("The credential-files rule rejected: Edit .env.")).toBeTruthy();
+    expect(screen.getByText("Rejected")).toBeTruthy();
+    expect(screen.getByText("Not run")).toBeTruthy();
+    expect(screen.queryByText("Failed")).toBeNull();
+    expect(screen.getByText("Allow once, by a rule")).toBeTruthy();
+    expect(screen.getByText("Not answered")).toBeTruthy();
+    // An open question waits quietly, with no primary choice.
+    expect(screen.getByText("Waiting for you")).toBeTruthy();
+    expect(screen.queryByText("Needs you")).toBeNull();
+  });
+});
+
+describe("a permission card cut short for the page", () => {
+  it("offers only refusal, and says to read it whole in the terminal", () => {
+    const state = reduceSession(EMPTY_SESSION, {
+      kind: "permission",
+      request: {
+        id: "t1",
+        title: "Edit 25 files",
+        detail: "a.ts\nand 5 more files",
+        truncated: true,
+        options: [
+          { id: "ok", name: "Allow once", kind: "allow_once" },
+          { id: "always", name: "Allow always", kind: "allow_always" },
+          { id: "no", name: "Reject once", kind: "reject_once" },
+        ],
+      },
+    });
+    renderWith(
+      loadingClient,
+      <SessionView
+        state={state}
+        running
+        live
+        onAnswer={() => undefined}
+        onStop={() => undefined}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Allow always" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Reject once" })).toBeTruthy();
+    expect(screen.getByText(/longer than the page shows/)).toBeTruthy();
+    expect(screen.getByText(/and 5 more files/)).toBeTruthy();
+  });
+});
+
 describe("Agent, with an agent in the terminal", () => {
+  afterEach(() => {
+    heldLiveSession()?.close?.();
+    forgetAssistantSessions();
+  });
+
   const terminalSource = (): SessionSource => {
     let state: SessionState = EMPTY_SESSION;
     for (const update of [
@@ -317,6 +421,10 @@ describe("Agent, with an agent in the terminal", () => {
     expect(screen.getByText("Disconnect from your terminal?")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Disconnect" }));
     expect(screen.queryByText("Disconnect from your terminal?")).toBeNull();
+    // The example plays at once: no stale question from before Disconnect.
+    await userEvent.click(screen.getByRole("button", { name: "Play a recorded example" }));
+    expect(screen.queryByText("Disconnect from your terminal?")).toBeNull();
+    expect(screen.getByText(/Recorded example. Not a live agent/)).toBeTruthy();
   });
 
   it("shows a connected terminal session again when the screen comes back", async () => {
@@ -344,11 +452,57 @@ describe("Agent, with an agent in the terminal", () => {
       type: "state",
       state: { agent: "claude", project: SAMPLE_ID, log: [{ type: "prompt", text: "Still here" }] },
     });
-    const held = await connecting;
+    await connecting;
+    // A stopped assistant turn on the same project doesn't hide the terminal session.
+    assistantSession({
+      client: {
+        call: () => Promise.reject(new Error("no provider")),
+        onNotice: () => () => undefined,
+      } as unknown as Parameters<typeof assistantSession>[0]["client"],
+      project: SAMPLE_ID,
+      prompt: "Earlier",
+      provider: "anthropic",
+      model: "claude-sonnet-5-5",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
     renderWith(loadingClient, <Agent project={SAMPLE_ID} />);
     expect(await screen.findByText("Live: Claude in your terminal.")).toBeTruthy();
     expect(screen.getByText("Still here")).toBeTruthy();
-    held.close?.();
+  });
+
+  it("keeps a running assistant turn in front of a held terminal session", async () => {
+    const sockets: { onmessage: ((event: { data: unknown }) => void) | null }[] = [];
+    const connecting = connectDaemon(
+      { port: 4000, code: "ABCD2345" },
+      {
+        socket: () => {
+          const socket = {
+            send: () => undefined,
+            close: () => undefined,
+            onopen: null as (() => void) | null,
+            onmessage: null as ((event: { data: unknown }) => void) | null,
+            onerror: null,
+            onclose: null,
+          };
+          sockets.push(socket);
+          return socket;
+        },
+      },
+    );
+    sockets[0]?.onmessage?.({ data: JSON.stringify({ type: "welcome", token: "t" }) });
+    await connecting;
+    assistantSession({
+      client: {
+        call: () => new Promise(() => undefined),
+        onNotice: () => () => undefined,
+      } as unknown as Parameters<typeof assistantSession>[0]["client"],
+      project: SAMPLE_ID,
+      prompt: "Still thinking",
+      provider: "anthropic",
+      model: "claude-sonnet-5-5",
+    });
+    renderWith(loadingClient, <Agent project={SAMPLE_ID} />);
+    expect(await screen.findByText(/Live: the built-in assistant/)).toBeTruthy();
   });
 
   it("asks before the recorded example replaces a live session", async () => {

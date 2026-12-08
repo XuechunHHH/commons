@@ -16,10 +16,11 @@ import { connect, createServer, type Server, type Socket } from "node:net";
 import type { Readable, Writable } from "node:stream";
 import { AGENT_ID_PATTERN } from "@commons/core";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import type { WrittenEvent } from "./event-writer.js";
 import { type CommonsHome, PRIVATE_FILE_MODE, readJsonFile, writePrivateJson } from "./home.js";
 import type { DeviceIdentity } from "./identity.js";
 import { createMcpServer } from "./mcp.js";
-import type { ProjectMemory } from "./memory.js";
+import { type ProjectMemory, ToolError, withOrigin } from "./memory.js";
 import { type OpenProject, openProject } from "./open-project.js";
 import type { ProjectSettings } from "./project.js";
 import { type ProjectSync, SyncError, type SyncStatusFile } from "./sync/service.js";
@@ -41,7 +42,15 @@ type Handshake = { token: string; agent?: string; origin?: string; control?: tru
 export type ControlRequest =
   | { op: "invite"; site: string }
   | { op: "status" }
-  | { op: "share" }
+  | { op: "share"; ids?: string[] }
+  /**
+   * Opens an agent session of another `commons run` on this project: the
+   * host gives it a session name of its own ("kiro", then "kiro-2") for as
+   * long as the connection stays open, and sends it every write as a line
+   * `{ write }`. Memory calls (`op: "memory"`) then go on the same connection.
+   */
+  | { op: "session"; agent: string }
+  | { op: "memory"; method: RemoteMemoryMethod; args: unknown[]; origin?: string }
   | { op: "rotate" }
   | { op: "remove"; member: string };
 
@@ -52,7 +61,46 @@ export type ControlReply =
   | { ok: true; shared: number }
   | { ok: true; rotated: Awaited<ReturnType<ProjectSync["rotate"]>> }
   | { ok: true; removed: Awaited<ReturnType<ProjectSync["remove"]>> }
+  | { ok: true; session: string }
+  | { ok: true; result: unknown }
   | { ok: false; error: string };
+
+/** A write the host sends down a session connection, as the session's memory listener gets it. */
+export type SessionWrite = { write: WrittenEvent; description: string; origin: string | undefined };
+
+/** The memory calls a remote agent session may make, the ones `AgentSession` uses. */
+export const REMOTE_MEMORY_METHODS = [
+  "currentDecisions",
+  "work",
+  "tasks",
+  "claim",
+  "handoff",
+] as const;
+
+export type RemoteMemoryMethod = (typeof REMOTE_MEMORY_METHODS)[number];
+
+/**
+ * The agent session names in use on this project: each `commons run` gets
+ * the agent's name, or the name with "-2", "-3" after it while others with
+ * that name run, so each session's writes, brief cursor, and card are its own.
+ */
+export class SessionNames {
+  readonly #taken = new Set<string>();
+
+  /** Takes the first free name for `agent`. */
+  claim(agent: string): string {
+    let name = agent;
+    for (let n = 2; this.#taken.has(name); n += 1) {
+      name = `${agent}-${n}`;
+    }
+    this.#taken.add(name);
+    return name;
+  }
+
+  release(name: string): void {
+    this.#taken.delete(name);
+  }
+}
 
 /**
  * How long a control request waits for its answer. Invites and rotations
@@ -60,13 +108,15 @@ export type ControlReply =
  */
 const CONTROL_REPLY_TIMEOUT_MS = 60_000;
 
-/** The longest control request line the host reads. */
-const MAX_CONTROL_BYTES = 1_024;
+/** The longest control request line the host reads: room for a memory call's arguments. */
+const MAX_CONTROL_BYTES = 256 * 1024;
 
 // Answers control requests, one JSON line each, until the client closes.
-function serveControl(socket: Socket, project: OpenProject): void {
+function serveControl(socket: Socket, project: OpenProject, sessions: SessionNames): void {
   let buffered = "";
   let answering: Promise<void> = Promise.resolve();
+  const connection: ControlConnection = { socket, sessions };
+  socket.once("close", () => connection.close?.());
   socket.setEncoding("utf8");
   socket.on("data", (chunk: string) => {
     buffered += chunk;
@@ -80,7 +130,7 @@ function serveControl(socket: Socket, project: OpenProject): void {
       buffered = buffered.slice(end + 1);
       // One request at a time per connection, answered in order.
       answering = answering
-        .then(() => answerControl(line, project))
+        .then(() => answerControl(line, project, connection))
         .then((reply) => {
           if (!socket.destroyed) {
             socket.write(`${JSON.stringify(reply)}\n`);
@@ -91,7 +141,14 @@ function serveControl(socket: Socket, project: OpenProject): void {
   });
 }
 
-async function answerControl(line: string, project: OpenProject): Promise<ControlReply> {
+// One control connection, and what a session on it holds until it closes.
+type ControlConnection = { socket: Socket; sessions: SessionNames; close?: () => void };
+
+async function answerControl(
+  line: string,
+  project: OpenProject,
+  connection: ControlConnection,
+): Promise<ControlReply> {
   let request: Partial<ControlRequest> | null;
   try {
     request = JSON.parse(line) as Partial<ControlRequest> | null;
@@ -102,13 +159,46 @@ async function answerControl(line: string, project: OpenProject): Promise<Contro
   if (request?.op === "status") {
     return { ok: true, status: sync?.status() ?? null };
   }
+  if (request?.op === "session") {
+    if (
+      connection.close !== undefined ||
+      typeof request.agent !== "string" ||
+      !AGENT_ID_PATTERN.test(request.agent)
+    ) {
+      return { ok: false, error: "Not a control request." };
+    }
+    const name = connection.sessions.claim(request.agent);
+    const { socket } = connection;
+    const stop = project.memory.onWrite((written, description, origin) => {
+      if (!socket.destroyed) {
+        socket.write(
+          `${JSON.stringify({ write: written, description, origin } satisfies SessionWrite)}\n`,
+        );
+      }
+    });
+    connection.close = () => {
+      stop();
+      connection.sessions.release(name);
+    };
+    return { ok: true, session: name };
+  }
+  if (request?.op === "memory") {
+    return answerMemory(request, project, connection);
+  }
   if (sync === undefined) {
     return { ok: false, error: "This project was made without sync." };
   }
   try {
     switch (request?.op) {
       case "share":
-        return { ok: true, shared: await sync.share() };
+        return {
+          ok: true,
+          shared: await sync.share(
+            Array.isArray(request.ids) && request.ids.every((id) => typeof id === "string")
+              ? request.ids
+              : undefined,
+          ),
+        };
       case "invite":
         if (typeof request.site === "string") {
           return { ok: true, ...(await sync.invite(request.site)) };
@@ -133,6 +223,40 @@ async function answerControl(line: string, project: OpenProject): Promise<Contro
     };
   }
   return { ok: false, error: "Not a control request." };
+}
+
+// A memory call from a session connection, with the session's write origin.
+async function answerMemory(
+  request: Partial<Extract<ControlRequest, { op: "memory" }>>,
+  project: OpenProject,
+  connection: ControlConnection,
+): Promise<ControlReply> {
+  const method = request.method;
+  if (
+    connection.close === undefined ||
+    method === undefined ||
+    !REMOTE_MEMORY_METHODS.includes(method) ||
+    !Array.isArray(request.args)
+  ) {
+    return { ok: false, error: "Not a control request." };
+  }
+  const memory = project.memory as unknown as Record<
+    RemoteMemoryMethod,
+    (...args: unknown[]) => Promise<unknown>
+  >;
+  const origin = typeof request.origin === "string" ? request.origin : undefined;
+  try {
+    return {
+      ok: true,
+      result: await withOrigin(origin, () => memory[method](...(request.args as unknown[]))),
+    };
+  } catch (error) {
+    // A tool error's message tells the person what to do; others stay here.
+    return {
+      ok: false,
+      error: error instanceof ToolError ? error.message : `Commons could not finish ${method}.`,
+    };
+  }
 }
 
 /**
@@ -193,6 +317,8 @@ export class StoreHost {
   readonly #sockets: Set<Socket>;
   readonly #socketPath: string;
   readonly #tokenFile: string;
+  /** The agent session names in use, this process's and other `commons run`s'. */
+  readonly sessions: SessionNames;
 
   private constructor(
     project: OpenProject,
@@ -200,7 +326,9 @@ export class StoreHost {
     sockets: Set<Socket>,
     socketPath: string,
     tokenFile: string,
+    sessions: SessionNames,
   ) {
+    this.sessions = sessions;
     this.project = project;
     this.#server = server;
     this.#sockets = sockets;
@@ -244,10 +372,11 @@ export class StoreHost {
       await rm(socketPath, { force: true });
     }
     const sockets = new Set<Socket>();
+    const sessions = new SessionNames();
     const server = createServer((socket) => {
       sockets.add(socket);
       socket.once("close", () => sockets.delete(socket));
-      acceptConnection(socket, token, project);
+      acceptConnection(socket, token, project, sessions);
     });
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
@@ -262,7 +391,7 @@ export class StoreHost {
     await writePrivateJson(tokenFile, { token, pid: process.pid });
     // Sync connects once other local processes can reach this one.
     await project.sync?.start();
-    return new StoreHost(project, server, sockets, socketPath, tokenFile);
+    return new StoreHost(project, server, sockets, socketPath, tokenFile, sessions);
   }
 
   /** Serves MCP for one agent over a pair of streams, such as this process's stdio. */
@@ -302,7 +431,12 @@ export class StoreHost {
 
 // Reads the handshake line, checks the token, then serves MCP on the socket,
 // or the control requests of `commons invite` and `commons status`.
-function acceptConnection(socket: Socket, token: string, project: OpenProject): void {
+function acceptConnection(
+  socket: Socket,
+  token: string,
+  project: OpenProject,
+  sessions: SessionNames,
+): void {
   let buffered = Buffer.alloc(0);
   const timer = setTimeout(() => socket.destroy(), HANDSHAKE_TIMEOUT_MS);
   const onData = (chunk: Buffer) => {
@@ -328,7 +462,7 @@ function acceptConnection(socket: Socket, token: string, project: OpenProject): 
     }
     socket.write(`${JSON.stringify({ ok: true })}\n`);
     if (handshake.control === true) {
-      serveControl(socket, project);
+      serveControl(socket, project, sessions);
       socket.resume();
       return;
     }

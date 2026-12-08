@@ -30,7 +30,13 @@ import type {
   ToolContent,
   ToolKind,
 } from "../../shared/session";
-import { EMPTY_SESSION, reduceSession, type SessionSource, type SessionState } from "./session";
+import {
+  EMPTY_SESSION,
+  NOT_ANSWERED,
+  reduceSession,
+  type SessionSource,
+  type SessionState,
+} from "./session";
 
 /** The port and code a person copies from the terminal. */
 export type LiveTarget = { port: number; code: string };
@@ -364,6 +370,8 @@ type Card = {
   paths?: string[];
   options: { id: string; name: string; kind: string }[];
   answer?: { optionId: string | null; by: string };
+  truncated?: unknown;
+  pathsOmitted?: unknown;
 };
 
 type Question = { id: string; text: string; choices: { id: string; label: string }[] };
@@ -373,6 +381,15 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
 
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+
+// Ends a fragment with a period, so "Done: A. Remaining: B." reads as two sentences.
+const sentence = (fragment: string): string =>
+  fragment === "" || /[.!?]$/.test(fragment) ? fragment : `${fragment}.`;
+
+// The choice that keeps things on this device comes first (tenet 2, private by default).
+function keepFirst(options: PermissionOption[]): PermissionOption[] {
+  return [...options].sort((a, b) => Number(b.id === "keep") - Number(a.id === "keep"));
+}
 
 const PRIORITIES: readonly PlanEntry["priority"][] = ["high", "medium", "low"];
 const PLAN_STATUSES: readonly PlanEntry["status"][] = ["pending", "in_progress", "completed"];
@@ -434,7 +451,12 @@ function toolCall(row: Row): ToolCall {
 }
 
 function cardRequest(card: Card): SessionUpdate {
-  const detail = [text(card.command), ...list(card.paths).map(text)]
+  const omitted = typeof card.pathsOmitted === "number" ? card.pathsOmitted : 0;
+  const detail = [
+    text(card.command),
+    ...list(card.paths).map(text),
+    ...(omitted > 0 ? [`and ${omitted} more ${omitted === 1 ? "file" : "files"}`] : []),
+  ]
     .filter((line) => line !== "")
     .join("\n");
   return {
@@ -443,6 +465,7 @@ function cardRequest(card: Card): SessionUpdate {
       id: card.id,
       title: text(card.title),
       detail,
+      ...(card.truncated === true || omitted > 0 ? { truncated: true as const } : {}),
       options: (list(card.options) as Card["options"]).filter(isObject).map((option) => ({
         id: text(option.id),
         name: text(option.name),
@@ -492,7 +515,14 @@ export class ViewTranslator {
               {
                 kind: "answered",
                 request: message.id,
-                option: typeof message.choice === "string" ? message.choice : null,
+                // A terminal that says how it ended sends the choice, or null
+                // when nobody chose; an older one sends no choice at all.
+                option:
+                  typeof message.choice === "string"
+                    ? message.choice
+                    : "choice" in message
+                      ? NOT_ANSWERED
+                      : null,
               },
             ]
           : [];
@@ -558,19 +588,26 @@ export class ViewTranslator {
         return this.#memory({ id: text(event.id), kind: text(event.kind), text: text(event.text) });
       case "permission":
         return isObject(event.card) ? this.#card(event.card as Card) : [];
-      case "notice":
+      case "notice": {
         // Notices are written for the terminal; on the page, code marks are left out.
-        return [this.#notice(text(event.text).replaceAll("`", ""))];
+        const note = text(event.text).replaceAll("`", "");
+        const about = text(event.about);
+        // A rule's explanation goes on the row of the tool call it refused.
+        if (about !== "" && this.#refused.get(about) === "rule" && this.#tools.has(about)) {
+          return [{ kind: "tool_call_update", id: about, patch: { note } }];
+        }
+        return [this.#notice(note)];
+      }
       case "handoff_draft":
         return event.recorded === true
           ? [
               this.#handoff(
-                `Recorded a handoff. Done: ${text(event.done)} Remaining: ${text(event.remaining)}`,
+                `Recorded a handoff. Done: ${sentence(text(event.done))} Remaining: ${sentence(text(event.remaining))}`,
               ),
             ]
           : [
               this.#notice(
-                `Steps are still pending. Done: ${text(event.done)} Remaining: ${text(event.remaining)}`,
+                `Steps are still pending. Done: ${sentence(text(event.done))} Remaining: ${sentence(text(event.remaining))}`,
               ),
             ];
       case "question": {
@@ -580,7 +617,7 @@ export class ViewTranslator {
         }
         const updates = this.#question(event.question as Question);
         const id = text((event.question as Question).id);
-        const choice = typeof event.choice === "string" ? event.choice : null;
+        const choice = typeof event.choice === "string" ? event.choice : NOT_ANSWERED;
         return this.#cards.has(id) && !id.startsWith(PERMISSION_QUESTION)
           ? [...updates, { kind: "answered", request: id, option: choice }]
           : updates;
@@ -723,9 +760,11 @@ export class ViewTranslator {
           detail: rest.map((line) => line.trim()).join("\n"),
           neutral: true,
           ...(id.startsWith(SHARE_QUESTION) ? { share: true as const } : {}),
-          options: (list(question.choices) as Question["choices"])
-            .filter((choice) => isObject(choice) && text(choice.id) !== "")
-            .map((choice) => ({ id: choice.id, name: text(choice.label), kind: "reject_once" })),
+          options: keepFirst(
+            (list(question.choices) as Question["choices"])
+              .filter((choice) => isObject(choice) && text(choice.id) !== "")
+              .map((choice) => ({ id: choice.id, name: text(choice.label), kind: "reject_once" })),
+          ),
         },
       },
     ];
