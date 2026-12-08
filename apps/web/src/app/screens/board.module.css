@@ -225,7 +225,7 @@
 }
 
 .memory {
-  color: var(--accent-strong);
+  color: var(--ink-2);
   font-weight: 550;
 }
 
@@ -506,6 +506,37 @@
   font-weight: 550;
 }
 
+/* A phone shows one column at a time, picked here. */
+.phoneSwitch {
+  display: none;
+}
+
+.phoneSegment {
+  flex: 1 1 0;
+  min-height: 36px;
+  padding: 0 var(--s-2);
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: var(--t-xs);
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.phoneSegment[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow);
+}
+
+.phoneCount {
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
 @media (max-width: 900px) {
   .columns {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -513,8 +544,21 @@
 }
 
 @media (max-width: 640px) {
+  .phoneSwitch {
+    display: flex;
+    min-width: 0;
+    margin: 0;
+    border: 0;
+    gap: 2px;
+    padding: 3px;
+    background: var(--sunk);
+    border-radius: 999px;
+  }
   .columns {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .column[data-phone-hidden] {
+    display: none;
   }
   .milestone {
     padding: var(--s-5);

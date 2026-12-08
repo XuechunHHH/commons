@@ -322,6 +322,11 @@ export type BoardItemDetail = {
   referredBy: LinkedItem[];
   /** The task, with its claims, for the task actions. Null for an imported item. */
   task: TaskCard | null;
+  /**
+   * For a task in a closed work item: that work item and the open ones the
+   * task can move to, as the Work screen offers. Null otherwise.
+   */
+  closedIn: { workItem: string; targets: { id: string; title: string }[] } | null;
 };
 
 /** An imported item on the home page's "From your sources". */
@@ -701,7 +706,7 @@ export const METHOD_KINDS = {
  * page asks the person to reload their other windows. Bump it on any change
  * to Api, Reply, or Notice that an older tab could misread.
  */
-export const PROTOCOL_VERSION = 8;
+export const PROTOCOL_VERSION = 9;
 
 /** The params of a method. */
 export type Params<M extends Method> = Api[M]["params"];

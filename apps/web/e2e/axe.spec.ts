@@ -5,7 +5,7 @@
 
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
-import { open, SAMPLE } from "./support";
+import { open, openCard, SAMPLE } from "./support";
 
 /** The rule sets the scan runs: WCAG 2.0 to 2.2 A and AA, and axe's best practices. */
 const AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"];
@@ -39,10 +39,7 @@ const SCANS: Scan[] = [
     name: "item panel",
     hash: `#/p/${SAMPLE}/board`,
     prepare: async (page) => {
-      await page
-        .getByRole("link", { name: "Finance needs a PDF attached to each invoice" })
-        .click();
-      await expect(page.getByRole("heading", { name: "What the memory knows" })).toBeVisible();
+      await openCard(page, "Finance needs a PDF attached to each invoice", "Done");
     },
   },
   { name: "milestones", hash: `#/p/${SAMPLE}/milestones` },

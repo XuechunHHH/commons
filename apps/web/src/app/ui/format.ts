@@ -1,6 +1,7 @@
 // How the screens write times, people, and agents.
 
 import type { TaskStatus } from "@commons/core";
+import type { BoardColumn } from "@commons/core/sources";
 import { agentDisplayName } from "@commons/core/tools";
 import type { Person } from "../../shared/protocol";
 
@@ -25,6 +26,14 @@ export const STATUS_LABELS = {
   blocked: "Blocked",
   done: "Done",
 } as const satisfies Record<TaskStatus, string>;
+
+/** The board's column headings (LLD-11). To do and Done read as the task statuses do. */
+export const COLUMN_LABELS = {
+  todo: STATUS_LABELS.todo,
+  doing: "In progress",
+  done: STATUS_LABELS.done,
+  closed: "Closed",
+} as const satisfies Record<BoardColumn, string>;
 
 /** "Dec 4". */
 export function formatDay(ms: number): string {

@@ -15,7 +15,8 @@ import { failingClient, loadingClient, renderWith, serviceClient } from "../../t
 import { startTestService } from "../../worker/test-support";
 import type { Client } from "../client";
 import { boardHref, boardQuery, links } from "../router";
-import { Board, BoardScreen, COLUMN_LABELS, COLUMN_PAGE, Milestones } from "./Board";
+import { COLUMN_LABELS } from "../ui/format";
+import { Board, BoardScreen, COLUMN_PAGE, Milestones } from "./Board";
 import { Home } from "./Home";
 
 /** The sample's time in the worker tests: Dec 4 2026, 10 PM UTC. */
@@ -96,7 +97,7 @@ describe("the board", () => {
     const notion = view.cards.filter((card) => card.origin === "notion");
     expect(
       screen.getByText(
-        `${notion.length} cards of ${view.cards.length}, from Commons, GitHub, Notion`,
+        `${notion.length} cards of ${view.cards.length}, from Commons, GitHub, and Notion`,
       ),
     ).toBeTruthy();
     expect(screen.queryByText("GitHub issue #9")).toBeNull();
@@ -164,6 +165,15 @@ describe("the board", () => {
       ).toBeTruthy(),
     );
     expect(screen.getByRole("status").textContent).toBe("Moved Delete the old cron job to Done.");
+    // Focus follows the card to its new column, so the keyboard user keeps their place.
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("aria-label")).toBe(
+        "Actions for Delete the old cron job",
+      ),
+    );
+    expect(
+      within(column("Done")).getByRole("button", { name: "Actions for Delete the old cron job" }),
+    ).toBe(document.activeElement);
     expect(calls.filter((method) => method === "setTaskStatus")).toHaveLength(1);
     expect((await service.handle("header", { project: SAMPLE_ID })).eventCount).toBe(before + 1);
     const tasks = await service.handle("tasks", { project: SAMPLE_ID, now: SAMPLE_NOW });
@@ -247,7 +257,7 @@ describe("the item panel", () => {
   it("shows a GitHub issue's excerpt, its page, its decision, and its links both ways", async () => {
     const { client, view } = await sampleBoard();
     const issue = view.cards.find((card) => card.number === "#9") as BoardCardView;
-    window.location.hash = boardHref(SAMPLE_ID, { item: issue.id });
+    window.location.hash = boardHref(SAMPLE_ID, { label: "finance", item: issue.id });
     renderWith(client, <Board project={SAMPLE_ID} />);
     const panel = await screen.findByRole("dialog", { name: issue.title });
     await within(panel).findByRole("heading", { name: "What the memory knows" });
@@ -270,6 +280,7 @@ describe("the item panel", () => {
     // Closing takes the item out of the address and keeps the filters.
     await userEvent.click(within(panel).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(boardQuery(window.location.hash).item).toBeNull());
+    expect(boardQuery(window.location.hash).label).toBe("finance");
   });
 
   it("shows a Commons task's facts, decisions, and actions", async () => {
@@ -290,6 +301,18 @@ describe("the item panel", () => {
       ).getAllByRole("listitem").length,
     ).toBeGreaterThanOrEqual(2);
     expect(within(panel).queryByRole("link", { name: /Change it on/ })).toBeNull();
+  });
+
+  it("offers a task in a closed work item the Work screen's Move to, not Claim", async () => {
+    const { client, view } = await sampleBoard();
+    const task = view.cards.find(
+      (card) => card.title === "Delete the old cron job",
+    ) as BoardCardView;
+    window.location.hash = boardHref(SAMPLE_ID, { item: task.id });
+    renderWith(client, <Board project={SAMPLE_ID} />);
+    const panel = await screen.findByRole("dialog", { name: task.title });
+    expect(await within(panel).findByLabelText("Move Delete the old cron job to")).toBeTruthy();
+    expect(within(panel).queryByRole("button", { name: /^Claim / })).toBeNull();
   });
 
   it("says when the item isn't in the project", async () => {
@@ -328,6 +351,29 @@ describe("the milestones", () => {
 });
 
 describe("Home's From your sources", () => {
+  it("lists only what reached the memory since the last visit, once there is one", async () => {
+    const { service, client } = await sampleBoard();
+    const before = await service.handle("overview", { now: SAMPLE_NOW });
+    const newest = before.fromSources[0]?.item;
+    const second = before.fromSources[1]?.item;
+    expect(newest !== undefined && second !== undefined && newest.at > second.at).toBe(true);
+    // A visit between the two newest items leaves only the newest as new.
+    await service.handle("visit", { project: SAMPLE_ID, now: (second?.at ?? 0) + 1 });
+    renderWith(client, <Home />);
+    const strip = await screen.findByRole("region", { name: "From your sources" });
+    expect(within(strip).getByText("New since your last visit")).toBeTruthy();
+    expect(
+      within(strip)
+        .getAllByRole("link")
+        .map((link) => link.textContent),
+    ).toEqual([newest?.title]);
+    // A visit after everything falls back to the latest items, and says so.
+    await service.handle("visit", { project: SAMPLE_ID, now: (newest?.at ?? 0) + 1 });
+    const after = await service.handle("overview", { now: SAMPLE_NOW });
+    expect(after.sourcesWindow).toBe("recent");
+    expect(after.fromSources).toEqual(before.fromSources);
+  });
+
   it("lists the latest imported items, each opening its card on the board", async () => {
     const { client } = await sampleBoard();
     renderWith(client, <Home />);

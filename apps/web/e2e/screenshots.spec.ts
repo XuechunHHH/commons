@@ -5,7 +5,7 @@
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, type Page, test } from "@playwright/test";
-import { open, SAMPLE } from "./support";
+import { open, openCard, SAMPLE } from "./support";
 
 const OUT = join(dirname(fileURLToPath(import.meta.url)), "..", "screenshots");
 
@@ -40,10 +40,7 @@ const SHOTS: Shot[] = [
     name: "item",
     hash: `#/p/${SAMPLE}/board`,
     prepare: async (page) => {
-      await page
-        .getByRole("link", { name: "Finance needs a PDF attached to each invoice" })
-        .click();
-      await expect(page.getByRole("heading", { name: "What the memory knows" })).toBeVisible();
+      await openCard(page, "Finance needs a PDF attached to each invoice", "Done");
     },
   },
   { name: "milestones", hash: `#/p/${SAMPLE}/milestones` },

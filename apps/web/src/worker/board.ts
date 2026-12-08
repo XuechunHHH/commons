@@ -217,6 +217,15 @@ export async function boardItem(
       links: [],
       referredBy: [],
       task,
+      closedIn:
+        workItem?.status === "closed"
+          ? {
+              workItem: workItem.id,
+              targets: [...graph.workItems.values()]
+                .filter((other) => other.status === "open")
+                .map((other) => ({ id: other.id, title: other.title })),
+            }
+          : null,
     };
   }
   const item = await projector.sourceItem(id);
@@ -264,6 +273,7 @@ export async function boardItem(
     links,
     referredBy,
     task: null,
+    closedIn: null,
   };
 }
 

@@ -4,12 +4,12 @@
 // read, never changed: each one links to its page, where it is managed.
 
 import type { TaskStatus } from "@commons/core";
-import { BOARD_COLUMNS, type BoardColumn, type Origin } from "@commons/core/sources";
+import { BOARD_COLUMNS, type BoardColumn, ORIGINS } from "@commons/core/sources";
 import { type DragEvent, useEffect, useId, useRef, useState } from "react";
 import type { BoardCardView, BoardItemDetail, BoardView, LinkedItem } from "../../shared/protocol";
 import { useApi, useClient, useNow } from "../api";
 import { type BoardQuery, boardHref, boardQuery, links, useLocationHash } from "../router";
-import { byline, count, formatDay, formatTime } from "../ui/format";
+import { byline, COLUMN_LABELS, count, formatDay, formatTime, STATUS_LABELS } from "../ui/format";
 import { ORIGIN_NAMES, SourceMark } from "../ui/SourceMark";
 import { Dialog, Empty, isSafeLink, Note, Skeleton, Tag } from "../ui/ui";
 import board from "./board.module.css";
@@ -17,14 +17,6 @@ import { Fact } from "./Chain";
 import chainStyles from "./chain.module.css";
 import styles from "./screens.module.css";
 import { TaskControls } from "./Work";
-
-/** Each column's heading. */
-export const COLUMN_LABELS = {
-  todo: "To do",
-  doing: "In progress",
-  done: "Done",
-  closed: "Closed",
-} as const satisfies Record<BoardColumn, string>;
 
 /** The status a Commons task gets when it moves to a column. Closed is for imported items only. */
 export const COLUMN_STATUSES: Partial<Record<BoardColumn, TaskStatus>> = {
@@ -35,8 +27,6 @@ export const COLUMN_STATUSES: Partial<Record<BoardColumn, TaskStatus>> = {
 
 /** How many cards a column shows before "Show more", and how many more each click shows. */
 export const COLUMN_PAGE = 200;
-
-const ORIGINS: Origin[] = ["commons", "github", "notion"];
 
 /** Whether a card passes the board's filters. */
 export function matches(card: BoardCardView, query: BoardQuery): boolean {
@@ -235,7 +225,7 @@ function CardMenu({
       }
     };
     // Escape closes the menu and puts focus back on its button.
-    const onKey = (event: globalThis.KeyboardEvent) => {
+    const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setOpen(false);
         button.current?.focus();
@@ -253,10 +243,14 @@ function CardMenu({
     button.current?.focus();
   };
   const system = card.origin === "commons" ? null : ORIGIN_NAMES[card.origin];
+  if (card.status === null && (card.url === null || !isSafeLink(card.url))) {
+    return null;
+  }
   return (
     <div className={board.menu}>
       <button
         ref={button}
+        data-card-menu={card.id}
         type="button"
         className={board.menuButton}
         aria-expanded={open}
@@ -310,6 +304,13 @@ function CardMenu({
 
 // The source's own word for an item's state, when it says more than the column does.
 const PLAIN_STATES = new Set(["open", "closed", "done"]);
+
+/** "merged" as "Merged", so states from every source read alike. */
+function sentenceCase(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+const AND_LIST = new Intl.ListFormat("en", { type: "conjunction" });
 
 function telling(card: BoardCardView, column: BoardColumn): boolean {
   if (card.origin === "commons" || card.state === null) {
@@ -379,9 +380,9 @@ function Card({
         {card.title}
       </a>
       {telling(card, column) ? (
-        <span className={board.state}>{card.state}</span>
+        <span className={board.state}>{sentenceCase(card.state ?? "")}</span>
       ) : card.state === "blocked" ? (
-        <span className={board.state}>Blocked</span>
+        <span className={board.state}>{STATUS_LABELS.blocked}</span>
       ) : null}
       {card.labels.length > 0 ? (
         <span className={board.labels}>
@@ -399,6 +400,7 @@ function Card({
 
 function Column({
   project,
+  phoneHidden,
   column,
   cards,
   query,
@@ -407,6 +409,8 @@ function Column({
   onDrag,
 }: {
   project: string;
+  /** Whether a phone, which shows one column at a time, hides this one. */
+  phoneHidden: boolean;
   column: BoardColumn;
   cards: BoardCardView[];
   query: BoardQuery;
@@ -423,6 +427,7 @@ function Column({
     <section
       className={board.column}
       aria-labelledby={titleId}
+      data-phone-hidden={phoneHidden ? "" : undefined}
       data-over={over && accepts ? "" : undefined}
       onDragOver={(event) => {
         if (accepts) {
@@ -509,9 +514,24 @@ export function BoardScreen({ project, view }: { project: string; view: BoardVie
   // A move shows at once, until the board reloads with it.
   const [moved, setMoved] = useState<Record<string, BoardColumn>>({});
   const [said, setSaid] = useState("");
+  // A moved card mounts again in its new column, so focus goes back to its menu button there.
+  const [refocus, setRefocus] = useState<string | null>(null);
+  // On a phone the board shows one column at a time.
+  const [phoneColumn, setPhoneColumn] = useState<BoardColumn>(BOARD_COLUMNS[0]);
   const [error, setError] = useState<string | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new board replaces the moves it now shows
   useEffect(() => setMoved({}), [view]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs after each move re-renders the board
+  useEffect(() => {
+    if (refocus === null) {
+      return;
+    }
+    const target = [...document.querySelectorAll<HTMLElement>("[data-card-menu]")].find(
+      (element) => element.dataset.cardMenu === refocus,
+    );
+    target?.focus();
+    setRefocus(null);
+  }, [refocus, moved]);
   const move = async (card: BoardCardView, to: BoardColumn) => {
     const status = COLUMN_STATUSES[to];
     const from = moved[card.id] ?? card.column;
@@ -520,6 +540,8 @@ export function BoardScreen({ project, view }: { project: string; view: BoardVie
     }
     setError(null);
     setMoved((current) => ({ ...current, [card.id]: to }));
+    setRefocus(card.id);
+    setPhoneColumn(to);
     try {
       await client.call("setTaskStatus", { project, task: card.id, status, note: null });
       setSaid(`Moved ${card.title} to ${COLUMN_LABELS[to]}.`);
@@ -542,9 +564,9 @@ export function BoardScreen({ project, view }: { project: string; view: BoardVie
         <p className={styles.muted}>
           {count(shown.length, "card")}
           {filtered(query) ? ` of ${view.cards.length}` : ""}, from{" "}
-          {ORIGINS.filter((origin) => origins.has(origin))
-            .map((origin) => ORIGIN_NAMES[origin])
-            .join(", ") || "no source yet"}
+          {AND_LIST.format(
+            ORIGINS.filter((origin) => origins.has(origin)).map((origin) => ORIGIN_NAMES[origin]),
+          ) || "no source yet"}
         </p>
       </div>
       {view.cards.length === 0 ? (
@@ -570,11 +592,29 @@ export function BoardScreen({ project, view }: { project: string; view: BoardVie
           {shown.length === 0 ? (
             <p className={styles.muted}>No cards match these filters.</p>
           ) : null}
+          <fieldset className={board.phoneSwitch}>
+            <legend className="visually-hidden">Column to show</legend>
+            {BOARD_COLUMNS.map((column) => (
+              <button
+                key={column}
+                type="button"
+                className={board.phoneSegment}
+                aria-pressed={phoneColumn === column}
+                onClick={() => setPhoneColumn(column)}
+              >
+                {COLUMN_LABELS[column]}{" "}
+                <span className={board.phoneCount}>
+                  {shown.filter((card) => card.column === column).length}
+                </span>
+              </button>
+            ))}
+          </fieldset>
           <div className={board.columns}>
             {BOARD_COLUMNS.map((column) => (
               <Column
                 key={column}
                 project={project}
+                phoneHidden={column !== phoneColumn}
                 column={column}
                 cards={shown.filter((card) => card.column === column)}
                 query={query}
@@ -635,6 +675,7 @@ function MemoryKnows({
   hrefOf: (id: string) => string;
 }) {
   const task = detail.task !== null;
+  const titleId = useId();
   const empty =
     detail.decisions.length === 0 &&
     detail.facts.length === 0 &&
@@ -643,8 +684,8 @@ function MemoryKnows({
     detail.links.length === 0 &&
     detail.referredBy.length === 0;
   return (
-    <section className={board.memorySection} aria-labelledby="memory-knows">
-      <h3 id="memory-knows" className={board.memoryTitle}>
+    <section className={board.memorySection} aria-labelledby={titleId}>
+      <h3 id={titleId} className={board.memoryTitle}>
         What the memory knows
       </h3>
       {empty ? <p className={styles.muted}>Nothing cites it yet.</p> : null}
@@ -733,7 +774,7 @@ function ItemBody({
   const system = card.origin === "commons" ? null : ORIGIN_NAMES[card.origin];
   const facts = [
     COLUMN_LABELS[card.column],
-    telling(card, card.column) ? card.state : "",
+    telling(card, card.column) ? sentenceCase(card.state ?? "") : "",
     detail.containerTitle !== null ? `In ${detail.containerTitle}` : "",
     ...card.assignees,
     detail.updatedAt !== null && !Number.isNaN(Date.parse(detail.updatedAt))
@@ -756,7 +797,11 @@ function ItemBody({
         <p className={board.excerpt}>{detail.excerpt}</p>
       ) : null}
       {detail.task !== null ? (
-        <TaskControls project={project} task={detail.task} />
+        <TaskControls
+          project={project}
+          task={detail.task}
+          closedIn={detail.closedIn ?? undefined}
+        />
       ) : card.url !== null && isSafeLink(card.url) ? (
         <p className={board.external}>
           <a href={card.url} target="_blank" rel="noopener noreferrer">
@@ -863,7 +908,6 @@ export function Milestones({ project }: { project: string }) {
         <ul className={board.milestones}>
           {rows.data.map((row) => {
             const percent = row.total === 0 ? 0 : Math.round((row.done / row.total) * 100);
-            const titleId = `milestone-${row.id}`;
             return (
               <li key={row.id} className={board.milestone}>
                 <div className={board.milestoneHead}>
@@ -872,9 +916,7 @@ export function Milestones({ project }: { project: string }) {
                       origin={row.origin}
                       type={row.origin === "commons" ? "work-item" : "milestone"}
                     />
-                    <h2 id={titleId} className={board.milestoneTitle}>
-                      {row.title}
-                    </h2>
+                    <h2 className={board.milestoneTitle}>{row.title}</h2>
                   </div>
                   <span className={board.milestoneDue}>
                     {row.status === "closed" ? <Tag>Closed</Tag> : null}

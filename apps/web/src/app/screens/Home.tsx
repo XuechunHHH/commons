@@ -8,7 +8,7 @@ import { NEW_PROJECT_HASH } from "../../shared/routes";
 import { useApi, useClient, useHello, useNow } from "../api";
 import { links, navigate, replaceRoute } from "../router";
 import { Shell } from "../Shell";
-import { agentName, byline, count, formatDay, STATUS_LABELS } from "../ui/format";
+import { agentName, byline, COLUMN_LABELS, count, formatDay, STATUS_LABELS } from "../ui/format";
 import { SourceMark } from "../ui/SourceMark";
 import {
   Button,
@@ -20,7 +20,6 @@ import {
   Note,
   Skeleton,
 } from "../ui/ui";
-import { COLUMN_LABELS } from "./Board";
 import { ImportButton } from "./ImportButton";
 import styles from "./screens.module.css";
 
