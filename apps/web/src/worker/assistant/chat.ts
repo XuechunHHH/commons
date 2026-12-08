@@ -79,10 +79,11 @@ type Call = { id: string; name: string; arguments: string };
  */
 export const MAX_CALLS = 64;
 
+/** One piece of a tool call. Each field is checked: a server may send null or any other JSON. */
 type ToolCallDelta = {
-  index?: number;
-  id?: string;
-  function?: { name?: string; arguments?: string };
+  index?: unknown;
+  id?: unknown;
+  function?: { name?: unknown; arguments?: unknown };
 };
 
 type Chunk = {
@@ -185,7 +186,7 @@ export function chatConversation(
           const previous = index === undefined ? undefined : byIndex.get(index);
           const reused =
             previous !== undefined &&
-            part.id !== undefined &&
+            typeof part.id === "string" &&
             part.id !== "" &&
             previous.id !== "" &&
             part.id !== previous.id;
@@ -193,12 +194,13 @@ export function chatConversation(
           if (index !== undefined) {
             byIndex.set(index, call);
           }
-          if (call.id === "" && part.id !== undefined) {
+          // Only strings are kept: some servers send null for a field a later piece leaves out.
+          if (call.id === "" && typeof part.id === "string") {
             spend(part.id);
             call.id = part.id;
           }
-          const name = part.function?.name ?? "";
-          const json = part.function?.arguments ?? "";
+          const name = typeof part.function?.name === "string" ? part.function.name : "";
+          const json = typeof part.function?.arguments === "string" ? part.function.arguments : "";
           spend(name);
           spend(json);
           call.name += name;

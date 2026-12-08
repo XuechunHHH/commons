@@ -140,6 +140,16 @@ describe("the Chat Completions client", () => {
     ]);
   });
 
+  it("takes null, or any other value that isn't a string, in a piece as nothing", async () => {
+    expect(
+      await callsFrom([
+        { tool_calls: [{ index: 0, id: "a", function: { name: "recall", arguments: '{"qu' } }] },
+        { tool_calls: [{ index: 0, id: null, function: { name: null, arguments: 'ery":"x"}' } }] },
+        { tool_calls: [{ index: 0, id: 7, function: { name: {}, arguments: 1e300 } }] },
+      ]),
+    ).toEqual([{ id: "a", name: "recall", input: { query: "x" } }]);
+  });
+
   it("starts a new call when an index comes back with another id", async () => {
     const calls = await callsFrom([
       { tool_calls: [{ index: 0, id: "a", function: { name: "recall", arguments: "{}" } }] },
