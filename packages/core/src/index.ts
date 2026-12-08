@@ -64,6 +64,14 @@ export {
   TEMPLATE_ID_PATTERN,
 } from "./ids.js";
 export {
+  LIVE_AUTH_TIMEOUT_MS,
+  LIVE_CLOSE_CODES,
+  LIVE_HOST,
+  MAX_PAIRING_ATTEMPTS,
+  PAIRING_ALPHABET,
+  PAIRING_LENGTH,
+} from "./live.js";
+export {
   type ApplyResult,
   type ClaimOverlap,
   type Contradiction,

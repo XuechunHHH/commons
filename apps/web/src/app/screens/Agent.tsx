@@ -4,7 +4,7 @@
 // claims, and handoffs, never thinking or transcripts.
 
 import { type FormEvent, useEffect, useReducer, useState } from "react";
-import { connectDaemon, type LiveTarget, parseLiveLine } from "../agent/live";
+import { connectDaemon, heldLiveSession, type LiveTarget, parseLiveLine } from "../agent/live";
 import {
   ANSWERED_ELSEWHERE,
   answerPermission,
@@ -19,10 +19,12 @@ import {
   type StopReason,
   type ToolKind,
 } from "../agent/session";
+import { useApi, useNow } from "../api";
 import { AssistantPanel, SHARE_NOTE } from "../assistant/AssistantPanel";
 import { latestAssistantSession } from "../assistant/source";
-import { count } from "../ui/format";
-import { Button, Field, inputClass, Tag } from "../ui/ui";
+import { links } from "../router";
+import { agentName, count } from "../ui/format";
+import { Button, Field, inputClass, Note, Tag } from "../ui/ui";
 import styles from "./agent.module.css";
 import screens from "./screens.module.css";
 
@@ -67,6 +69,14 @@ function Row({
   item: SessionItem;
   onAnswer: (request: string, option: string) => void;
 }) {
+  if (item.kind === "turn") {
+    return (
+      <li className={styles.turn}>
+        <span className={screens.muted}>You asked</span>
+        <p className={styles.turnText}>{item.text}</p>
+      </li>
+    );
+  }
   if (item.kind === "memory") {
     return (
       <li className={`${styles.row} ${styles.memory}`}>
@@ -84,12 +94,15 @@ function Row({
         ? undefined
         : (item.request.options.find((option) => option.id === item.answer) ?? {
             id: item.answer,
-            name: item.answer === ANSWERED_ELSEWHERE ? "Answered in the terminal" : "Closed",
+            name: item.answer === ANSWERED_ELSEWHERE ? "Answered elsewhere" : "Closed",
           });
     return (
       <li className={`${styles.row} ${answered ? "" : styles.permission}`}>
         <div className={styles.rowHead}>
-          <Icon kind="permission" label="Permission request" />
+          <Icon
+            kind="permission"
+            label={item.request.neutral ? "Question" : "Permission request"}
+          />
           <span className={styles.rowTitle}>{item.request.title}</span>
           {answered ? <Tag>{answered.name}</Tag> : <Tag tone="accent">Needs you</Tag>}
         </div>
@@ -103,7 +116,9 @@ function Row({
               <Button
                 key={option.id}
                 size="small"
-                variant={option.kind === "allow_once" ? "primary" : "secondary"}
+                variant={
+                  !item.request.neutral && option.kind === "allow_once" ? "primary" : "secondary"
+                }
                 onClick={() => onAnswer(item.request.id, option.id)}
               >
                 {option.name}
@@ -174,6 +189,8 @@ export function SessionView({
   shareNote?: string | undefined;
 }) {
   const { digest } = state.stop ?? { digest: null };
+  // A share question card says the digest and asks; the digest isn't shown again.
+  const asksToShare = state.items.some((item) => item.kind === "permission" && item.request.share);
   return (
     <div className={styles.view}>
       {state.plan.length > 0 ? (
@@ -211,26 +228,28 @@ export function SessionView({
       <ol className={styles.timeline} aria-label="Tool calls and memory actions" aria-live="polite">
         {state.items.map((item) => (
           <Row
-            key={
+            key={`${item.kind}:${
               item.kind === "tool"
                 ? item.call.id
                 : item.kind === "memory"
                   ? item.action.id
-                  : item.request.id
-            }
+                  : item.kind === "turn"
+                    ? item.id
+                    : item.request.id
+            }`}
             item={item}
             onAnswer={onAnswer}
           />
         ))}
       </ol>
       {state.message ? <p className={screens.lede}>{state.message}</p> : null}
-      {state.stop && digest ? (
+      {state.stop && digest && !asksToShare ? (
         <section className={styles.digest} aria-labelledby="digest-title">
           <p id="digest-title" className={styles.digestText}>
             {digestSentence(state.stop, digest, shareNote === undefined)}
           </p>
           {shareNote !== undefined ? (
-            digest.learned + digest.decided > 0 ? (
+            shareNote !== "" && digest.learned + digest.decided > 0 ? (
               <p className={screens.muted}>{shareNote}</p>
             ) : null
           ) : state.stop.reason === "end_turn" ? (
@@ -283,10 +302,10 @@ function useSession(source: SessionSource | null) {
   const [state, dispatch] = useReducer(
     (
       current: SessionState,
-      action: { update: SessionUpdate } | { answer: [string, string] } | "reset",
+      action: { update: SessionUpdate } | { answer: [string, string] } | { set: SessionState },
     ) =>
-      action === "reset"
-        ? EMPTY_SESSION
+      "set" in action
+        ? action.set
         : "update" in action
           ? reduceSession(current, action.update)
           : answerPermission(current, action.answer[0], action.answer[1]),
@@ -296,7 +315,8 @@ function useSession(source: SessionSource | null) {
     if (source === null) {
       return;
     }
-    dispatch("reset");
+    // A source that keeps its own view shows it again; the rest start empty.
+    dispatch({ set: source.snapshot?.() ?? EMPTY_SESSION });
     const stop = source.start((update) => dispatch({ update }));
     for (const [request, option] of source.answers?.() ?? []) {
       dispatch({ answer: [request, option] });
@@ -309,10 +329,6 @@ function useSession(source: SessionSource | null) {
   };
 }
 
-/**
- * The agent screen. On a project it offers the built-in assistant (LLD-09),
- * and with no daemon connected, the recorded example.
- */
 /** Connecting to `commons run` in a terminal: the person pastes the line it prints. */
 function DaemonConnect({
   connect,
@@ -352,9 +368,10 @@ function DaemonConnect({
         An agent in your terminal
       </h2>
       <p className={screens.muted}>
-        Run <code>commons run claude</code> (or codex) in your project. It prints a line like{" "}
+        In a terminal, run <code>commons run claude</code> (or codex). It prints a line like{" "}
         <code>Live view: ws://127.0.0.1:53124, pairing code ABCD2345</code>. Paste it here to watch
-        the session and answer its questions. The page talks only to your own computer.
+        that session and answer its questions. The page connects only to 127.0.0.1, on this
+        computer.
       </p>
       <form className={screens.form} onSubmit={submit}>
         <Field label="Live view line" error={state.error}>
@@ -379,6 +396,34 @@ function DaemonConnect({
   );
 }
 
+/** Says which project a terminal session works in, when it isn't the one on screen. */
+function OtherProject({ project }: { project: string }) {
+  // A stable now: a new one each render would make a new request each render.
+  const now = useNow();
+  const overview = useApi("overview", { now });
+  if (overview.state !== "ready") {
+    // Until the project list is read, the note can't say whether it is here.
+    return <Note title="This session works in another project" />;
+  }
+  const known = overview.data.projects.find((candidate) => candidate.id === project);
+  return (
+    <Note title="This session works in another project">
+      {known === undefined ? (
+        "The agent writes to a project that isn't in this browser."
+      ) : (
+        <>
+          The agent writes to {known.name}. <a href={links.tab(project, "agent")}>Watch it there</a>
+          .
+        </>
+      )}
+    </Note>
+  );
+}
+
+/**
+ * The agent screen. On a project it offers the built-in assistant (LLD-09),
+ * a terminal agent through `commons run`, and the recorded example.
+ */
 export function Agent({
   project,
   makeExample = exampleSession,
@@ -386,19 +431,35 @@ export function Agent({
 }: {
   project?: string;
   makeExample?: () => SessionSource;
-  connect?: (
-    target: LiveTarget,
-    options: { onEnded: (message: string) => void },
-  ) => Promise<SessionSource>;
+  connect?: (target: LiveTarget) => Promise<SessionSource>;
 }) {
-  // A turn still running, or finished, in this tab shows again when the person comes back.
-  const [source, setSource] = useState<SessionSource | null>(() =>
-    project === undefined ? null : latestAssistantSession(project),
+  // A turn still running, or finished, in this tab shows again when the
+  // person comes back, and so does a terminal session.
+  const [source, setSource] = useState<SessionSource | null>(
+    () => (project === undefined ? null : latestAssistantSession(project)) ?? heldLiveSession(),
   );
   const { state, answer } = useSession(source);
-  // Whether the terminal session's connection closed for good.
-  const [ended, setEnded] = useState(false);
-  const running = source !== null && state.stop === null;
+  const terminal = source?.daemon === true;
+  const ended = state.session?.ended === true;
+  // Before a terminal session's first prompt, nothing is running yet.
+  const running =
+    source !== null &&
+    state.stop === null &&
+    (!terminal || state.items.some((item) => item.kind === "turn"));
+  const [confirming, setConfirming] = useState(false);
+  const playExample = () => {
+    if (terminal && !ended) {
+      setConfirming(true);
+      return;
+    }
+    setSource(makeExample());
+  };
+  const label =
+    terminal && state.session !== undefined
+      ? ended
+        ? `${agentName(state.session.agent)} in your terminal: the connection closed.`
+        : `Live: ${agentName(state.session.agent)} in your terminal.`
+      : (source?.label ?? "");
   return (
     <div className={`${screens.stack} ${screens.column}`} style={{ gap: "var(--s-6)" }}>
       <section className={screens.section} style={{ gap: "var(--s-3)" }}>
@@ -416,11 +477,11 @@ export function Agent({
           onStart={setSource}
         />
       )}
-      {source?.daemon === true && !ended ? null : (
+      {terminal && !ended ? null : (
         <DaemonConnect
-          connect={(target) => connect(target, { onEnded: () => setEnded(true) })}
+          connect={connect}
           onConnected={(next) => {
-            setEnded(false);
+            setConfirming(false);
             setSource(next);
           }}
         />
@@ -432,18 +493,56 @@ export function Agent({
       ) : (
         <>
           <div className={styles.banner}>
-            <span>{source.label}</span>
+            <span>{label}</span>
             {running && source.live ? (
               <Button size="small" onClick={() => source.cancel()}>
                 Stop
               </Button>
             ) : null}
-            {!running ? (
-              <Button size="small" variant="quiet" onClick={() => setSource(makeExample())}>
+            {terminal && !ended ? (
+              <Button
+                size="small"
+                onClick={() => {
+                  source.close?.();
+                  setSource(null);
+                }}
+              >
+                Disconnect
+              </Button>
+            ) : null}
+            {!running && !confirming ? (
+              <Button size="small" variant="quiet" onClick={playExample}>
                 {source.live ? "Play a recorded example" : "Play again"}
               </Button>
             ) : null}
           </div>
+          {confirming ? (
+            <Note title="Disconnect from your terminal?" announce>
+              The example replaces this session on the page. The agent keeps running in your
+              terminal, and you can connect again with its newest Live view line.
+              <div className={styles.options}>
+                <Button
+                  size="small"
+                  onClick={() => {
+                    source.close?.();
+                    setConfirming(false);
+                    setSource(makeExample());
+                  }}
+                >
+                  Disconnect and play the example
+                </Button>
+                <Button size="small" variant="quiet" onClick={() => setConfirming(false)}>
+                  Keep watching
+                </Button>
+              </div>
+            </Note>
+          ) : null}
+          {terminal &&
+          state.session !== undefined &&
+          project !== undefined &&
+          state.session.project !== project ? (
+            <OtherProject project={state.session.project} />
+          ) : null}
           <SessionView
             state={state}
             running={running}

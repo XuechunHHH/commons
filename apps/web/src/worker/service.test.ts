@@ -456,6 +456,42 @@ describe("the project list", () => {
     expect(overview.projects.map((p) => p.name)).not.toContain("Orphan");
   });
 
+  it("opens a project whose sync can't start to read, and refuses its writes", async () => {
+    const first = await startTestService();
+    const { id: project } = await first.service.handle("createProject", {
+      name: "Locked",
+      goal: "",
+      template: "",
+    });
+    first.service.stop();
+    const real = first.deps.secrets;
+    // The project's keys can't be read now, so its sync can't open.
+    const failing = {
+      get: (name: string) =>
+        name.startsWith("epoch-key/") ? Promise.reject(new Error("locked")) : real.get(name),
+      put: (name: string, value: Uint8Array) => real.put(name, value),
+      delete: (name: string) => real.delete(name),
+    } as unknown as InMemorySecretStore;
+    const { service } = await startTestService({
+      stores: first.stores,
+      registry: first.registry,
+      secrets: failing,
+      syncPlaces: first.syncPlaces,
+    });
+    expect((await service.handle("header", { project })).sync?.state).toBe("stopped");
+    await expect(
+      service.handle("recordDecision", {
+        project,
+        choice: "Never sealed",
+        reason: "Sync is off.",
+        supersedes: [],
+        basedOn: [],
+        workItem: null,
+      }),
+    ).rejects.toThrow("couldn't start");
+    service.stop();
+  });
+
   it("forgets a failed project's keys too", async () => {
     // Records which secrets the project wrote, so the test can check each is gone.
     class Watched extends InMemorySecretStore {
