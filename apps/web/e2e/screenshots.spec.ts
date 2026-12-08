@@ -5,7 +5,7 @@
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, type Page, test } from "@playwright/test";
-import { JUDGING_DAY, open, SAMPLE } from "./support";
+import { JUDGING_DAY, open, openCard, SAMPLE } from "./support";
 
 const OUT = join(dirname(fileURLToPath(import.meta.url)), "..", "screenshots");
 
@@ -28,6 +28,15 @@ const SHOTS: Shot[] = [
     },
   },
   { name: "work", hash: `#/p/${SAMPLE}/work` },
+  { name: "board", hash: `#/p/${SAMPLE}/board` },
+  {
+    name: "item",
+    hash: `#/p/${SAMPLE}/board`,
+    prepare: async (page) => {
+      await openCard(page, "Finance needs a PDF attached to each invoice", "Done");
+    },
+  },
+  { name: "milestones", hash: `#/p/${SAMPLE}/milestones` },
   { name: "decisions", hash: `#/p/${SAMPLE}/decisions` },
   {
     name: "decision",
@@ -92,7 +101,7 @@ for (const size of WIDTHS) {
       await page.waitForTimeout(400);
       await page.screenshot({
         path: join(OUT, `${shot.name}-${size.name}.png`),
-        fullPage: shot.name !== "new-project",
+        fullPage: shot.name !== "new-project" && shot.name !== "item",
         animations: "disabled",
       });
       await context.close();

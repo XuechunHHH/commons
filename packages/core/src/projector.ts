@@ -25,7 +25,7 @@ import {
 } from "./events.js";
 import { parseSourceRef, sourceEntityId } from "./sources/ids.js";
 import { type ProjectedSourceItem, sourceContentHash } from "./sources/item.js";
-import type { GraphRun, GraphStore } from "./store.js";
+import type { GraphParams, GraphRun, GraphStore } from "./store.js";
 
 /** Graph labels the Projector writes. */
 export const GRAPH_LABELS = {
@@ -897,8 +897,22 @@ export class Projector {
 
   /** Every visible source item, sorted by ID. */
   async sourceItems(): Promise<SourceItemView[]> {
+    const rows = await this.#sourceItemRows("", {});
+    return rows.sort((a, b) => compareCodeUnits(a.id, b.id));
+  }
+
+  /**
+   * One visible source item, by its entity ID, or null when it isn't here
+   * or is retracted. It reads through the SourceItem id index, so an item
+   * panel or a citation check doesn't read every item.
+   */
+  async sourceItem(id: string): Promise<SourceItemView | null> {
+    return (await this.#sourceItemRows("{id: $id}", { id }))[0] ?? null;
+  }
+
+  async #sourceItemRows(match: string, params: GraphParams): Promise<SourceItemView[]> {
     const rows = await this.#store.run(
-      `MATCH (n:${L.sourceItem}) WHERE ${visibleNode("n")} ` +
+      `MATCH (n:${L.sourceItem} ${match}) WHERE ${visibleNode("n")} ` +
         "RETURN n.id AS id, n.system AS system, n.externalId AS externalId, n.type AS type, " +
         "n.url AS url, n.title AS title, n.status AS status, n.state AS state, " +
         "n.updatedAt AS updatedAt, n.excerpt AS excerpt, n.fields AS fields, " +
@@ -909,32 +923,31 @@ export class Projector {
         `[(o:${L.sourceItem})-[:${R.refersTo}]->(n) WHERE ${visibleNode("o")} | o.id] AS referredBy, ` +
         `[(d:${L.decision})-[:${R.basedOn}]->(n) WHERE ${visibleNode("d")} | d.id] AS decisions, ` +
         `[(f:${L.fact})-[:${R.cites}]->(n) WHERE ${visibleNode("f")} | f.id] AS facts`,
+      params,
     );
-    return rows
-      .map((row) => ({
-        id: String(row.id),
-        system: String(row.system) as SourceSystem,
-        externalId: String(row.externalId),
-        type: String(row.type) as SourceItemType,
-        url: String(row.url),
-        title: String(row.title),
-        status: String(row.status) as SourceItemStatus,
-        state: nullableString(row.state),
-        updatedAt: String(row.updatedAt),
-        excerpt: nullableString(row.excerpt),
-        fields: parseFields(row.fields),
-        parent: nullableString(strings(row.parents)[0]),
-        parentExternalId: nullableString(row.parentExternalId),
-        links: strings(row.links).sort(compareCodeUnits),
-        referredBy: strings(row.referredBy).sort(compareCodeUnits),
-        decisions: strings(row.decisions).sort(compareCodeUnits),
-        facts: strings(row.facts).sort(compareCodeUnits),
-        author: String(row.author),
-        via: row.via === "browser" ? ("browser" as const) : ("daemon" as const),
-        at: Number(row.at),
-        versionEvent: String(row.versionEvent),
-      }))
-      .sort((a, b) => compareCodeUnits(a.id, b.id));
+    return rows.map((row) => ({
+      id: String(row.id),
+      system: String(row.system) as SourceSystem,
+      externalId: String(row.externalId),
+      type: String(row.type) as SourceItemType,
+      url: String(row.url),
+      title: String(row.title),
+      status: String(row.status) as SourceItemStatus,
+      state: nullableString(row.state),
+      updatedAt: String(row.updatedAt),
+      excerpt: nullableString(row.excerpt),
+      fields: parseFields(row.fields),
+      parent: nullableString(strings(row.parents)[0]),
+      parentExternalId: nullableString(row.parentExternalId),
+      links: strings(row.links).sort(compareCodeUnits),
+      referredBy: strings(row.referredBy).sort(compareCodeUnits),
+      decisions: strings(row.decisions).sort(compareCodeUnits),
+      facts: strings(row.facts).sort(compareCodeUnits),
+      author: String(row.author),
+      via: row.via === "browser" ? ("browser" as const) : ("daemon" as const),
+      at: Number(row.at),
+      versionEvent: String(row.versionEvent),
+    }));
   }
 
   /** The entity ID of the item `externalId` in `system`, in this project (`sourceEntityId`). */

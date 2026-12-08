@@ -2,7 +2,8 @@
 // project store. Requests and replies are plain structured-clone data, so
 // they cross a worker boundary or a BroadcastChannel unchanged.
 
-import type { TaskStatus } from "@commons/core";
+import type { SourceItemType, SourceSystem, TaskStatus } from "@commons/core";
+import type { BoardColumn, Origin } from "@commons/core/sources";
 import type { AssistantProvider } from "./assistant";
 import type { SessionUpdate } from "./session";
 
@@ -203,6 +204,13 @@ export type Overview = {
    * anyone works (tenet 4).
    */
   agents: { member: Person; agent: string; project: string; projectName: string }[];
+  /**
+   * Imported items whose new version reached the memory since the last
+   * visit of their project, newest first. When there are none, the latest
+   * ones instead, and `sourcesWindow` says which.
+   */
+  fromSources: SourceUpdate[];
+  sourcesWindow: "since" | "recent";
 };
 
 /** How "ask the project" found its answer. */
@@ -235,6 +243,109 @@ export type SourceItemHit = {
   status: string;
   url: string;
   score: number;
+};
+
+/** One card on the board (LLD-11): a Commons task, or an item imported from GitHub or Notion. */
+export type BoardCardView = {
+  id: string;
+  origin: Origin;
+  /** "task" for a Commons task, otherwise the source item's type. */
+  type: "task" | SourceItemType;
+  title: string;
+  column: BoardColumn;
+  /** A task's status, or the source system's own word for its state, such as "merged". */
+  state: string | null;
+  /** The item's page in its system. Null for a Commons task. */
+  url: string | null;
+  /** The number its system shows, such as "#12", if it has one. */
+  number: string | null;
+  /** The milestone, work item, or database it is in, if that is visible. */
+  container: string | null;
+  labels: string[];
+  /** The people the source system assigns it to. */
+  assignees: string[];
+  /** The live claims on a Commons task. */
+  claims: { member: Person; agent: string | null }[];
+  decisions: number;
+  facts: number;
+  /** A task's status, which only a Commons task has. Only a Commons task can be moved. */
+  status: TaskStatus | null;
+};
+
+/** A milestone, work item, or database that board cards are in. */
+export type BoardContainer = { id: string; title: string; origin: Origin };
+
+/** The board: every card, and the containers its filter offers. */
+export type BoardView = { cards: BoardCardView[]; containers: BoardContainer[] };
+
+/** An item another one links to, as the item panel lists it. */
+export type LinkedItem = {
+  id: string;
+  title: string;
+  origin: Origin;
+  type: "task" | SourceItemType;
+  number: string | null;
+  column: BoardColumn;
+};
+
+/** One milestone or work item with its progress, and the open items under it. */
+export type MilestoneRow = {
+  id: string;
+  origin: Origin;
+  title: string;
+  url: string | null;
+  due: string | null;
+  status: "open" | "closed";
+  done: number;
+  total: number;
+  open: LinkedItem[];
+};
+
+/** What the item panel shows: the item, and what the memory knows about it. */
+export type BoardItemDetail = {
+  card: BoardCardView;
+  excerpt: string | null;
+  /** The source system's own updated time, as an ISO string. Null for a Commons task. */
+  updatedAt: string | null;
+  containerTitle: string | null;
+  /** The decisions based on it, or on facts learned while doing it, newest first. */
+  decisions: DecisionCard[];
+  /** The facts that cite it, or were learned while doing it, newest first. */
+  facts: FactCard[];
+  /** The claims on a Commons task, newest first. */
+  claims: ClaimView[];
+  /** The handoffs left on a Commons task, newest first. */
+  handoffs: HandoffView[];
+  /** The items it refers to. */
+  links: LinkedItem[];
+  /** The items that refer to it. */
+  referredBy: LinkedItem[];
+  /** The task, with its claims, for the task actions. Null for an imported item. */
+  task: TaskCard | null;
+  /**
+   * For a task in a closed work item: that work item and the open ones the
+   * task can move to, as the Work screen offers. Null otherwise.
+   */
+  closedIn: { workItem: string; targets: { id: string; title: string }[] } | null;
+};
+
+/** An imported item on the home page's "From your sources". */
+export type SourceUpdate = {
+  project: string;
+  projectName: string;
+  item: {
+    id: string;
+    title: string;
+    system: SourceSystem;
+    type: SourceItemType;
+    number: string | null;
+    column: BoardColumn;
+    state: string | null;
+    /** The source system's own updated time, as an ISO string. */
+    updatedAt: string;
+    /** When this version reached the memory, in epoch milliseconds. */
+    at: number;
+  };
 };
 
 /** The project as of one hour. */
@@ -447,6 +558,9 @@ export type Api = {
     result: { id: string };
   };
   workItems: { params: { project: string; now: number }; result: WorkItemDetail[] };
+  board: { params: { project: string; now: number }; result: BoardView };
+  milestones: { params: { project: string }; result: MilestoneRow[] };
+  boardItem: { params: { project: string; id: string; now: number }; result: BoardItemDetail };
   openWorkItem: {
     params: {
       project: string;
@@ -553,6 +667,9 @@ export const METHOD_KINDS = {
   recordDecision: "write",
   remember: "write",
   workItems: "read",
+  board: "read",
+  milestones: "read",
+  boardItem: "read",
   openWorkItem: "write",
   closeWorkItem: "write",
   createTask: "write",
@@ -589,7 +706,7 @@ export const METHOD_KINDS = {
  * page asks the person to reload their other windows. Bump it on any change
  * to Api, Reply, or Notice that an older tab could misread.
  */
-export const PROTOCOL_VERSION = 8;
+export const PROTOCOL_VERSION = 9;
 
 /** The params of a method. */
 export type Params<M extends Method> = Api[M]["params"];

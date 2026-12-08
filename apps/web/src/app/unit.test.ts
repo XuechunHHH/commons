@@ -6,7 +6,7 @@ import { MAX_EMBED_TOKENS, truncateTokens } from "../worker/embedder";
 import { plainProjectFile, projectFileName } from "../worker/projectFile";
 import { answerPermission, EMPTY_SESSION, reduceSession } from "./agent/session";
 import { forgetJoinLink, heldJoinLink, onJoinLink, takeJoinLinkFromAddress } from "./joinLink";
-import { href, parseRoute } from "./router";
+import { boardHref, boardQuery, href, parseRoute } from "./router";
 import { agentName } from "./ui/format";
 import { isSafeLink } from "./ui/ui";
 
@@ -18,9 +18,27 @@ describe("routes", () => {
       { name: "project", project: "p1", tab: "brief" },
       { name: "project", project: "p1", tab: "time" },
       { name: "decision", project: "p1", id: "a".repeat(64) },
+      { name: "project", project: "p1", tab: "board" },
+      { name: "milestones", project: "p1" },
     ] as const) {
       expect(parseRoute(href(route))).toEqual(route);
     }
+  });
+
+  it("keep the board's filters and open item in a query the route ignores", () => {
+    const link = boardHref("p1", { source: "github", label: "bug & money", item: "x" });
+    expect(link).toBe("#/p/p1/board?source=github&label=bug+%26+money&item=x");
+    expect(parseRoute(link)).toEqual({ name: "project", project: "p1", tab: "board" });
+    expect(boardQuery(link)).toEqual({
+      source: "github",
+      in: null,
+      assignee: null,
+      label: "bug & money",
+      item: "x",
+    });
+    expect(boardHref("p1", { source: null, item: "" })).toBe("#/p/p1/board");
+    expect(boardQuery("#/p/p1/board?source=&other=1").source).toBeNull();
+    expect(parseRoute("#/p/p1/milestones/x")).toEqual({ name: "missing" });
   });
 
   it("treat an invite fragment as the join screen and unknown paths as missing", () => {

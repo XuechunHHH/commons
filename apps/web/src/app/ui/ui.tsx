@@ -166,17 +166,26 @@ export function Skeleton({ lines = 4, label = "Loading" }: { lines?: number; lab
   );
 }
 
-/** A modal dialog on the native <dialog> element, which traps focus and closes on Escape. */
+/**
+ * A modal dialog on the native <dialog> element, which traps focus and
+ * closes on Escape. The side placement is a panel along the right edge,
+ * such as the board's item panel.
+ */
 export function Dialog({
   open,
   title,
   onClose,
   children,
+  placement = "center",
+  eyebrow,
 }: {
   open: boolean;
   title: string;
   onClose: () => void;
   children: ReactNode;
+  placement?: "center" | "side";
+  /** A short line above the title, such as where the item comes from. */
+  eyebrow?: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -201,7 +210,7 @@ export function Dialog({
   return (
     <dialog
       ref={ref}
-      className={styles.dialog}
+      className={`${styles.dialog} ${placement === "side" ? styles.side : ""}`}
       aria-labelledby={titleId}
       // A `close` event can arrive after the dialog was opened again (Escape,
       // then a quick `#/new`): only a dialog that is really closed reports it.
@@ -215,7 +224,10 @@ export function Dialog({
       {open ? (
         <div className={styles.dialogBody}>
           <div className={styles.dialogHead}>
-            <h2 id={titleId}>{title}</h2>
+            <div className={styles.dialogTitle}>
+              {eyebrow}
+              <h2 id={titleId}>{title}</h2>
+            </div>
             <Button variant="quiet" size="small" onClick={onClose} aria-label="Close">
               Close
             </Button>

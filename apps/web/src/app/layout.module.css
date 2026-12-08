@@ -173,10 +173,11 @@
   .tabs {
     flex-wrap: wrap;
     justify-content: space-between;
+    gap: 0;
     overflow-x: visible;
   }
   .tab {
-    padding: var(--s-3) 5px;
+    padding: var(--s-3) 3px;
     font-size: 0.8125rem;
   }
   .goal {

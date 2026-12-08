@@ -56,3 +56,18 @@ export async function recordDecision(
   await form.getByRole("button", { name: "Record decision" }).click();
   await expect(page.getByRole("heading", { name: options.choice, level: 2 })).toBeVisible();
 }
+
+/**
+ * Opens a card's item panel on the board. A phone shows one column at a
+ * time, so it picks the card's column first.
+ */
+export async function openCard(page: Page, title: string, column: string): Promise<void> {
+  const pick = page.getByRole("group", { name: "Column to show" });
+  if (await pick.isVisible()) {
+    await pick.getByRole("button", { name: new RegExp(`^${column} `) }).click();
+  }
+  await page.getByRole("link", { name: title }).click();
+  await expect(page.getByRole("heading", { name: "What the memory knows" })).toBeVisible();
+  // The panel slides in and fades up; a scan mid-animation reads faded text.
+  await page.waitForFunction(() => document.getAnimations().length === 0);
+}
