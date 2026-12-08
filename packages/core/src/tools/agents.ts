@@ -25,11 +25,16 @@ export const AGENT_DISPLAY_NAMES: Readonly<Record<string, string>> = {
  * so), shown as "Kiro 2".
  */
 export function agentDisplayName(agent: string): string {
-  const known = AGENT_DISPLAY_NAMES[agent];
+  const known = displayName(agent);
   if (known !== undefined) {
     return known;
   }
   const session = /^(.+)-(\d+)$/.exec(agent);
-  const base = session === null ? undefined : AGENT_DISPLAY_NAMES[session[1] as string];
+  const base = session === null ? undefined : displayName(session[1] as string);
   return base === undefined ? agent : `${base} ${session?.[2]}`;
+}
+
+// Own keys only, so an id like "constructor" or "__proto__" shows as written.
+function displayName(agent: string): string | undefined {
+  return Object.hasOwn(AGENT_DISPLAY_NAMES, agent) ? AGENT_DISPLAY_NAMES[agent] : undefined;
 }

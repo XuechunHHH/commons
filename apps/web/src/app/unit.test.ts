@@ -162,4 +162,10 @@ describe("agent names", () => {
     expect(agentName("my-agent-3")).toBe("my-agent-3");
     expect(agentName("assistant")).toBe("Assistant");
   });
+
+  it("shows an id that names an object property as written", () => {
+    for (const id of ["__proto__", "constructor", "toString", "constructor-2"]) {
+      expect(agentName(id)).toBe(id);
+    }
+  });
 });

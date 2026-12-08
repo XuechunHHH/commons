@@ -637,7 +637,7 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
         env: [{ name: COMMONS_HOME_ENV, value: home.root }],
       },
       outbox:
-        host === undefined
+        host === undefined && settings.sync !== undefined
           ? {
               // "Share all" goes to the process that holds the project.
               add: async (ids) => {
@@ -654,7 +654,10 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
                 }
               },
             }
-          : shareOutbox(host, home, settings.id),
+          : host === undefined
+            ? // Without sync, "Share all" goes to the outbox file both processes read.
+              fileOutbox(home, settings.id)
+            : shareOutbox(host, home, settings.id),
       target: adapter.stream,
     });
     const failed = adapter.ended.then(() => {
@@ -691,24 +694,36 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
       turnRunning = false;
     }
   };
+  // A second session ends, with a message, when the process that holds the
+  // project exits, since its memory and its agent's Commons tools go with it.
+  const hostLost = remote?.lost.then(() => {
+    throw new NotReadyError(
+      `The Commons process that holds this project exited, so this session has no memory. Run commons run ${options.agent} again.`,
+    );
+  });
+  hostLost?.catch(() => undefined);
+  const unlessHostLost = <T>(work: Promise<T>): Promise<T> =>
+    hostLost === undefined ? work : Promise.race([work, hostLost]);
   try {
     if (options.prompt !== undefined) {
-      await turn(options.prompt);
+      await unlessHostLost(turn(options.prompt));
     } else {
       out(
         `Type a prompt and press Enter. Ctrl-C stops a turn. Type ${EXIT_COMMAND} or press Ctrl-D to end the session.`,
       );
       for (;;) {
         io.stdout.write("> ");
-        const line = await lines.next();
+        const line = await unlessHostLost(lines.next());
         if (line === undefined || line.trim() === EXIT_COMMAND) {
           break;
         }
         if (line.trim() !== "") {
-          await turn(line);
+          await unlessHostLost(turn(line));
         }
       }
     }
+  } catch (error) {
+    throw error instanceof RemoteMemoryError ? new NotReadyError(error.message) : error;
   } finally {
     await cleanupAndReport();
     removeHandlers();

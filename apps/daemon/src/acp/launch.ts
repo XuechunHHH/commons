@@ -164,13 +164,16 @@ export class MissingAgentError extends Error {
   override readonly name = "MissingAgentError";
 }
 
-/** The full path of `binary` on PATH, or undefined. Windows also tries .cmd and .exe. */
+/**
+ * The full path of `binary` on PATH, or undefined. Windows tries .cmd and .exe
+ * first, since an npm install puts a shell script with the bare name beside them.
+ */
 export function findOnPath(
   binary: string,
   env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
   const windows = process.platform === "win32";
-  const names = windows ? [binary, `${binary}.cmd`, `${binary}.exe`] : [binary];
+  const names = windows ? [`${binary}.cmd`, `${binary}.exe`, binary] : [binary];
   for (const dir of (env.PATH ?? env.Path ?? "").split(delimiter)) {
     if (dir === "") {
       continue;

@@ -41,6 +41,11 @@ export class RemoteMemory implements SessionMemory {
   readonly #listeners = new Set<WriteListener>();
   readonly #pending: Pending[] = [];
   #closed = false;
+  #lost!: () => void;
+  /** Resolves when the holding process goes away, not when this session closes itself. */
+  readonly lost: Promise<void> = new Promise((resolve) => {
+    this.#lost = resolve;
+  });
 
   private constructor(
     settings: ProjectSettings,
@@ -181,6 +186,9 @@ export class RemoteMemory implements SessionMemory {
 
   // The host went away: every call waiting gets an error, and later ones fail at once.
   #fail(): void {
+    if (!this.#closed) {
+      this.#lost();
+    }
     this.#closed = true;
     for (const pending of this.#pending.splice(0)) {
       pending.resolve({

@@ -206,6 +206,23 @@ describe("StoreHost", () => {
     expect(running.sessions.claim("kiro")).toBe("kiro-2");
   });
 
+  it("tells a remote session when the host exits, and fails its later calls", async () => {
+    const running = await startHost();
+    const second = await RemoteMemory.connect({ home, settings: TEST_SETTINGS, agent: "kiro" });
+    if (second === undefined) {
+      throw new Error("no host");
+    }
+    let lost = false;
+    void second.lost.then(() => {
+      lost = true;
+    });
+    await running.close();
+    host = undefined;
+    await second.lost;
+    expect(lost).toBe(true);
+    await expect(second.tasks({ status: "open" })).rejects.toThrow(/is gone/);
+  });
+
   it("connectToHost finds no host when none is running", async () => {
     expect(await connectToHost(home, TEST_SETTINGS.id, { agent: "claude" })).toBeUndefined();
   });
