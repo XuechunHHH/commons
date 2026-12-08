@@ -6,14 +6,15 @@ import { INVITE_PATH } from "@commons/core";
 import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { parseRoute } from "../app/router";
+import { APP_PATH } from "../shared/routes";
 import { SAMPLE_ID } from "../shared/sample";
-import { APP_PATH, HEADLINE, PITCH, README_URL, sampleUrl, TRY_URL } from "./config";
-import { Landing, START_URL, VIDEO_SCENES } from "./Landing";
+import { HEADLINE, PITCH, README_URL } from "./config";
+import { Landing, START_URL, sampleUrl, TRY_URL, VIDEO_SCENES } from "./Landing";
 import { landingPolicy, videoOrigin } from "./policy";
 import { appAddress, isAppRoute } from "./redirect";
 
 describe("the landing page", () => {
-  it("leads with the headline and the pitch, one filled button to the sample, and Start alone", () => {
+  it("leads with the headline and the pitch, one filled button to the sample, and Start a project", () => {
     render(<Landing />);
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(HEADLINE);
     expect(screen.getByText(PITCH).tagName).toBe("P");
@@ -21,7 +22,8 @@ describe("the landing page", () => {
     expect(within(main).getByRole("link", { name: "Try the sample" }).getAttribute("href")).toBe(
       TRY_URL,
     );
-    const start = within(main).getByRole("link", { name: "Start alone" });
+    const hero = screen.getByRole("region", { name: HEADLINE });
+    const start = within(hero).getByRole("link", { name: "Start a project" });
     expect(start.getAttribute("href")).toBe(START_URL);
     expect(parseRoute(START_URL.slice(APP_PATH.length))).toEqual({ name: "home", create: true });
     // The header's link to the app is outlined, not a second filled button.
@@ -31,9 +33,13 @@ describe("the landing page", () => {
     );
     // With no video yet, nothing points at the empty slot.
     expect(screen.queryByRole("link", { name: "Watch the video" })).toBeNull();
-    const video = screen.getByRole("region", { name: "Commons in two minutes" });
+    const video = screen.getByRole("region", { name: "What the video shows" });
     expect(within(video).getAllByRole("listitem")).toHaveLength(VIDEO_SCENES.length);
-    expect(video.textContent).toContain("The video is coming soon.");
+    expect(video.textContent).toContain("The two-minute video is coming soon.");
+    expect(within(video).getByRole("heading").textContent).toBe("What the video shows");
+    // What a judge with only a browser can do, and what needs a clone.
+    expect(main.textContent).toContain("built-in assistant");
+    expect(main.textContent).toContain("Claude Code and Codex connect from a clone");
   });
 
   it("explains how it works, and maps each judging criterion to a place to see it", () => {
@@ -68,8 +74,17 @@ describe("the landing page", () => {
   });
 
   it("links to the sample by its one id", () => {
-    expect(TRY_URL).toBe(`${APP_PATH}#/p/${SAMPLE_ID}`);
-    expect(sampleUrl("time")).toBe(`${APP_PATH}#/p/${SAMPLE_ID}/time`);
+    // Through the app's own router, so a change to its links can't leave these stale.
+    expect(parseRoute(TRY_URL.slice(APP_PATH.length))).toEqual({
+      name: "project",
+      project: SAMPLE_ID,
+      tab: "brief",
+    });
+    expect(parseRoute(sampleUrl("time").slice(APP_PATH.length))).toEqual({
+      name: "project",
+      project: SAMPLE_ID,
+      tab: "time",
+    });
   });
 });
 

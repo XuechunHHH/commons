@@ -79,8 +79,9 @@ export type RejectReason = (typeof REJECT_REASONS)[number];
 /** What the app shows for each reject reason: what happened, and what to do. */
 export const REJECT_MESSAGES: Readonly<Record<RejectReason, string>> = {
   malformed:
-    "The relay could not read what this device sent, so it was refused. Your changes are still saved on this device.",
-  "another project": "The relay refused something this device sent for the wrong project.",
+    "The relay could not read this change, so it will not sync. It is still saved on this device.",
+  "another project":
+    "The relay refused this change because it was sent for another project, so it will not sync. It is still saved on this device.",
   "signer is not in the manifest":
     "The relay does not accept the device or member that signed this change, so it will not sync. It is still saved on this device. If this device is still in the project, ask an admin to check its membership.",
   "invite already used": "This invite was already used. Ask for a new one.",
@@ -103,13 +104,14 @@ export const REJECT_MESSAGES: Readonly<Record<RejectReason, string>> = {
   "manifest refused": "The relay refused a membership update this device sent.",
   "manifest gap": "The relay is missing a membership update. Commons will send it.",
   "bundle refused": "The relay refused this invite. Create a new one.",
-  "invite key may not do this": "An invite can only add its new member, so the relay refused this.",
+  "invite key may not do this":
+    "An invite can only add its new member, so the relay refused this change and it will not sync. It is still saved on this device.",
   "too many connections":
     "This project has too many connections to the relay right now. Commons will try again.",
   "relay project limit reached":
     "The relay is full and cannot take this project yet. Your changes are saved on this device. Commons will keep trying, but they will not sync until the relay has room.",
   "relay busy":
-    "The relay is busy. Your changes are saved on this device, and Commons will try again when the relay allows, which may be later today.",
+    "The relay is busy. Your changes are saved on this device, and Commons will try again when the relay allows, which can take up to a day.",
   "relay error": "The relay had an error. Commons will try again.",
 };
 

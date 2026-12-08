@@ -1,13 +1,13 @@
-// Before LLD-09 the app lived at `/`, so links to its screens look like
-// `/#/p/<project>`. Invite links still look like `/#join=<project>.<secret>`:
-// core builds them from the site's origin (packages/core/src/crypto/invite.ts),
-// so every invite arrives here first. Any address at `/` whose fragment names
-// an app route goes to the same route under /app/. `location.replace` adds no
+// Before LLD-09 the app lived at `/`, so saved links to its screens look like
+// `/#/p/<project>`, and invite links made before core's INVITE_PATH look like
+// `/#join=<project>.<secret>`. Any address at `/` whose fragment names an app
+// route goes to the same route under /app/. `location.replace` adds no
 // history entry, and the app then takes an invite's secret out of the
-// address bar first thing (app/joinLink.ts).
+// address bar first thing (app/joinLink.ts). This module imports only
+// shared/routes.ts, which imports nothing, so it can run first
+// (redirectFirst.ts).
 
-import { isJoinHash } from "../app/joinLink";
-import { APP_PATH } from "./config";
+import { APP_PATH, isJoinHash } from "../shared/routes";
 
 /** Whether a fragment names an app route: a screen (`#/…`, `#p/…`), or an invite link. */
 export function isAppRoute(hash: string): boolean {

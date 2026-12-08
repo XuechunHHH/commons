@@ -29,6 +29,7 @@ import {
   signHello,
 } from "@commons/core/sync";
 import type { RelayProject, Session } from "./project.js";
+import type { ProjectStorage } from "./storage.js";
 
 export interface TestDevice {
   readonly name: string;
@@ -266,4 +267,30 @@ export async function rawClient(relay: RelayProject): Promise<RawClient> {
     },
   });
   return raw;
+}
+
+/**
+ * Wraps a storage so the second write of the first upload, envelope or key
+ * record, throws, as a crash between the two would leave it.
+ */
+export function failSecondUploadWrite<T extends ProjectStorage>(storage: T): T {
+  let writes = 0;
+  return new Proxy(storage, {
+    get(target, key) {
+      const value = Reflect.get(target, key, target);
+      if (typeof value !== "function") {
+        return value;
+      }
+      if (key !== "putEnvelope" && key !== "putKeyRecord") {
+        return value.bind(target);
+      }
+      return (...args: unknown[]) => {
+        writes += 1;
+        if (writes === 2) {
+          return Promise.reject(new Error("torn write"));
+        }
+        return value.apply(target, args);
+      };
+    },
+  });
 }

@@ -3,7 +3,8 @@
 // in it never leaves the browser, because browsers don't send fragments.
 
 import { useEffect, useState } from "react";
-import { isJoinHash, takeJoinLinkFromAddress } from "./joinLink";
+import { isJoinHash, NEW_PROJECT_HASH, NEW_PROJECT_PATH } from "../shared/routes";
+import { takeJoinLinkFromAddress } from "./joinLink";
 
 /** A project screen's tab. */
 export const PROJECT_TABS = ["brief", "work", "decisions", "time", "agent", "settings"] as const;
@@ -19,9 +20,6 @@ export type Route =
   | { name: "join" }
   | { name: "missing" };
 
-/** The address that opens the home screen with the new-project dialog open. */
-export const NEW_PROJECT_HASH = "#/new";
-
 /** Reads a route from a location hash. */
 export function parseRoute(hash: string): Route {
   if (isJoinHash(hash)) {
@@ -31,7 +29,7 @@ export function parseRoute(hash: string): Route {
   if (path === "") {
     return { name: "home" };
   }
-  if (`#/${path}` === NEW_PROJECT_HASH) {
+  if (path === NEW_PROJECT_PATH && hash.startsWith("#/")) {
     return { name: "home", create: true };
   }
   const parts = path.split("/").map((part) => {
@@ -100,4 +98,12 @@ export function useRoute(): Route {
 /** Goes to a route. */
 export function navigate(route: Route): void {
   window.location.hash = href(route);
+}
+
+/**
+ * Goes to a route in place of the current history entry. A fragment-only
+ * `location.replace` still fires `hashchange`, so `useRoute` sees it.
+ */
+export function replaceRoute(route: Route): void {
+  window.location.replace(href(route));
 }

@@ -5,6 +5,13 @@
     "types": ["node", "vitest"],
     "tsBuildInfoFile": "dist/.tsbuildinfo.test"
   },
-  "include": ["src/**/*.test.ts"],
-  "references": [{ "path": "../../packages/core" }, { "path": "../../packages/relay-core" }]
+  "include": ["src/**/*.test.ts", "src/wake.ts"],
+  "references": [
+    {
+      "path": "../../packages/core"
+    },
+    {
+      "path": "../../packages/relay-core"
+    }
+  ]
 }

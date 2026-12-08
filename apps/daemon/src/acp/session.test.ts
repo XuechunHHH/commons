@@ -14,7 +14,7 @@ import {
 } from "@agentclientprotocol/sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createMcpServer } from "../mcp.js";
 import type { ProjectMemory } from "../memory.js";
 import { openTestProject } from "../test-support.js";
@@ -34,6 +34,8 @@ type FakeRecord = {
   sessionNew?: NewSessionRequest;
   prompts: PromptRequest[];
   permissions: Record<string, RequestPermissionResponse>;
+  /** The tool call whose permission request is waiting for an answer. */
+  asking?: string;
 };
 
 // The fake agent's one turn. `mcp` is its MCP client for the Commons server.
@@ -52,6 +54,7 @@ function fakeAgent(record: FakeRecord, mcp: () => Client): AgentApp {
       const send = (update: SessionUpdate) =>
         client.notify(methods.client.session.update, { sessionId: params.sessionId, update });
       const ask = async (toolCallId: string) => {
+        record.asking = toolCallId;
         record.permissions[toolCallId] = await client.request(
           methods.client.session.requestPermission,
           { sessionId: params.sessionId, toolCall: { toolCallId }, options: PERMISSION_OPTIONS },
@@ -159,8 +162,15 @@ function fakeAgent(record: FakeRecord, mcp: () => Client): AgentApp {
 // Answers every question from a script and remembers what was asked.
 class ScriptedAnswerer implements Answerer {
   readonly asked: Question[] = [];
-  async ask(question: Question): Promise<string> {
+  /** Until set, a claim offer stays open until its question closes. */
+  holdClaims = false;
+  async ask(question: Question, signal: AbortSignal): Promise<string> {
     this.asked.push(question);
+    if (this.holdClaims && question.id.startsWith("claim")) {
+      return new Promise((_, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+    }
     const kind = question.id.split("-")[0];
     if (kind === "permission") {
       return "allow";
@@ -176,26 +186,14 @@ let shared: string[];
 let session: AgentSession;
 let output: string;
 let parserTask: string;
+let mcpClient: Client;
 
-beforeEach(async () => {
-  memory = (await openTestProject()).memory;
-  await memory.decide(undefined, { choice: "Use Stripe invoices", reason: "PDFs took 4 days" });
-  const workItem = await memory.openWorkItem("Performance");
-  parserTask = (await memory.createTask("Parser speed", workItem.id)).id;
-  await memory.createTask("Webhook retries", workItem.id);
-  const server = createMcpServer(memory, { agent: "claude" });
-  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-  await server.connect(serverSide);
-  const mcpClient = new Client({ name: "fake-agent", version: "0.0.0" });
-  await mcpClient.connect(clientSide);
-  record = { prompts: [], permissions: {} };
-  answerer = new ScriptedAnswerer();
+async function startSession(sessionMemory: ProjectMemory): Promise<AgentSession> {
   const questions = new QuestionBroker();
   questions.add(answerer);
-  shared = [];
-  session = await AgentSession.start({
+  return AgentSession.start({
     agent: "claude",
-    memory,
+    memory: sessionMemory,
     questions,
     cwd: "/repo",
     mcpServer: { name: "commons", command: "/usr/bin/node", args: ["cli.js", "mcp"], env: [] },
@@ -206,6 +204,23 @@ beforeEach(async () => {
     },
     target: fakeAgent(record, () => mcpClient),
   });
+}
+
+beforeEach(async () => {
+  memory = (await openTestProject()).memory;
+  await memory.decide(undefined, { choice: "Use Stripe invoices", reason: "PDFs took 4 days" });
+  const workItem = await memory.openWorkItem("Performance");
+  parserTask = (await memory.createTask("Parser speed", workItem.id)).id;
+  await memory.createTask("Webhook retries", workItem.id);
+  const server = createMcpServer(memory, { agent: "claude" });
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverSide);
+  mcpClient = new Client({ name: "fake-agent", version: "0.0.0" });
+  await mcpClient.connect(clientSide);
+  record = { prompts: [], permissions: {} };
+  answerer = new ScriptedAnswerer();
+  shared = [];
+  session = await startSession(memory);
   output = "";
   const renderer = new TerminalRenderer((text) => {
     output += text;
@@ -256,6 +271,46 @@ describe("AgentSession", () => {
       "Handed off: done Speed up the parser",
     ]);
     expect(state.stopReason).toBe("end_turn");
+  });
+
+  it("records a slow claim before the agent's writes after its next permission request", async () => {
+    // The claim write takes longer than the agent's next steps, so without
+    // the wait the decision row would come first every time.
+    const slow = new Proxy(memory, {
+      get(target, key) {
+        const value = Reflect.get(target, key, target);
+        if (key === "claim" && typeof value === "function") {
+          return async (...args: unknown[]) => {
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            return value.apply(target, args);
+          };
+        }
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const slowSession = await startSession(slow);
+    await slowSession.prompt("Make the parser faster");
+    expect(slowSession.view.state.memory.map((row) => row.text)).toEqual([
+      "Claimed a task until 2026-12-04 14:00 UTC",
+      "Recorded a decision: Cache parsed tokens",
+      "Handed off: done Speed up the parser",
+    ]);
+  });
+
+  it("answers a rule's permission at once while a claim offer is open, and cancels a waiting one", async () => {
+    answerer.holdClaims = true;
+    const turn = session.prompt("Make the parser faster");
+    await vi.waitFor(() => expect(record.asking).toBe("edit-1"));
+    expect(record.permissions["env-1"]).toEqual({
+      outcome: { outcome: "selected", optionId: "reject" },
+    });
+    await session.cancel();
+    await turn;
+    expect(record.permissions["edit-1"]).toEqual({ outcome: { outcome: "cancelled" } });
+    const asked = answerer.asked.filter((question) => question.id.startsWith("permission"));
+    expect(asked).toEqual([]);
+    const cards = Object.fromEntries(session.view.state.permissions.map((card) => [card.id, card]));
+    expect(cards["edit-1"]?.answer).toEqual({ optionId: null, by: "cancelled" });
   });
 
   it("answers a credential change from the template rule, and asks the person otherwise", async () => {

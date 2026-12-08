@@ -395,9 +395,7 @@ export class ProjectSync {
           }
           return;
         }
-        this.#notice?.(
-          `The relay refused ${id === null ? "the connection" : "a write"}: ${terminalSafe(rejectMessage(reason))}`,
-        );
+        this.#notice?.(terminalSafe(rejectMessage(reason)));
       },
     });
   }

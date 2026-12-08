@@ -43,6 +43,7 @@ export interface ProjectStorage {
 
   /** The key record in an envelope's slot. */
   getKeyRecord(envelopeHash: string): Promise<KeyRecord | undefined>;
+  /** Replaces any record in the slot: one a torn upload left with no envelope. */
   putKeyRecord(envelopeHash: string, record: KeyRecord, length: number): Promise<void>;
   /** Deletes the event's key records and keeps a tombstone, so a record is never stored again. */
   retract(eventId: string): Promise<void>;

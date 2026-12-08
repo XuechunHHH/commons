@@ -46,6 +46,7 @@ export {
   type InviteContents,
   type InviteLink,
   inviteBundleId,
+  JOIN_FRAGMENT_KEY,
   type OpenInviteInput,
   openInviteBundle,
   parseInviteLink,
