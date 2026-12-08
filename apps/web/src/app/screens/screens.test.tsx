@@ -489,8 +489,21 @@ describe("Agent, with an agent in the terminal", () => {
         },
       },
     );
-    sockets[0]?.onmessage?.({ data: JSON.stringify({ type: "welcome", token: "t" }) });
+    const daemon = (message: unknown) => sockets[0]?.onmessage?.({ data: JSON.stringify(message) });
+    daemon({ type: "welcome", token: "t" });
     await connecting;
+    // A card waits in the terminal session.
+    daemon({
+      type: "question",
+      question: {
+        id: "claim-1",
+        text: "Claim the task?",
+        choices: [
+          { id: "yes", label: "Yes" },
+          { id: "no", label: "No" },
+        ],
+      },
+    });
     assistantSession({
       client: {
         call: () => new Promise(() => undefined),
@@ -503,6 +516,11 @@ describe("Agent, with an agent in the terminal", () => {
     });
     renderWith(loadingClient, <Agent project={SAMPLE_ID} />);
     expect(await screen.findByText(/Live: the built-in assistant/)).toBeTruthy();
+    // The held terminal session isn't hidden: what waits there is counted, one click away.
+    expect(screen.getByText("1 question waiting in your terminal")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Show it" }));
+    expect(screen.getAllByText("Claim the task?").length).toBeGreaterThan(0);
+    expect(screen.getByText("Live: an agent in your terminal.")).toBeTruthy();
   });
 
   it("asks before the recorded example replaces a live session", async () => {

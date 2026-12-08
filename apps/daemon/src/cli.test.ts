@@ -286,8 +286,8 @@ describe("commons CLI", () => {
 
   it("connect, run, and mcp work together", async () => {
     const project = await connect();
-    // The answer to the share digest: 1, share all.
-    const run = await cli(["run", "fake", ...FAKE, "--prompt", "Pick an invoice vendor"], "1\n");
+    // The answer to the share digest: 2, share all (keeping comes first).
+    const run = await cli(["run", "fake", ...FAKE, "--prompt", "Pick an invoice vendor"], "2\n");
     expect(run.code, run.stderr).toBe(0);
     expect(run.stdout).toMatch(/Live view: ws:\/\/127\.0\.0\.1:\d+, pairing code [A-Z2-9]{8}/);
     expect(run.stdout).toContain("  Memory: Recorded a decision: Use Stripe invoices\n");

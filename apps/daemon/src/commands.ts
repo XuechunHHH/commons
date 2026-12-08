@@ -9,7 +9,13 @@ import { join, resolve } from "node:path";
 import { createInterface, type Interface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
-import { AGENT_ID_PATTERN, MAX_NAME_LENGTH, MAX_TEXT_LENGTH, parseInviteLink } from "@commons/core";
+import {
+  AGENT_ID_PATTERN,
+  MAX_NAME_LENGTH,
+  MAX_TEXT_LENGTH,
+  parseInviteLink,
+  siteOrigin,
+} from "@commons/core";
 import { agentDisplayName } from "@commons/core/tools";
 import {
   type AdapterProcess,
@@ -880,7 +886,7 @@ export class LiveAnswerer implements Answerer {
 
   /** The questions still waiting for an answer, for a web app that just connected. */
   openQuestions(): Question[] {
-    return [...this.#open.values()].map((open) => open.question);
+    return [...this.#open.values()].map((open) => forPage(open.question));
   }
 
   /** Called when terminal input ends: with no web app paired, open questions give up. */
@@ -897,7 +903,7 @@ export class LiveAnswerer implements Answerer {
     if (this.#terminalEnded() && (this.#server?.clientCount ?? 0) === 0) {
       return Promise.reject(new Error("nobody can answer"));
     }
-    this.#server?.broadcast({ type: "question", question });
+    this.#server?.broadcast({ type: "question", question: forPage(question) });
     return new Promise((done, fail) => {
       // The broker says how a question was settled, with the choice, once
       // every answerer has stopped (commands.ts, `questions.onSettled`).
@@ -969,6 +975,17 @@ export const DEFAULT_INVITE_WAIT_MS = 10 * 60 * 1000;
 export const DEFAULT_SITE_ORIGIN = "https://commons-memory.pages.dev";
 
 /**
+ * A question as a paired page gets it: only what the page renders. A
+ * permission question's page shows its card, which the view already capped,
+ * so the page gets the choices only, never the text with the whole command.
+ */
+export function forPage(question: Question): Question {
+  return question.id.startsWith(PERMISSION_QUESTION_PREFIX)
+    ? { id: question.id, text: "", choices: question.choices }
+    : question;
+}
+
+/**
  * The sites whose pages may pair with the live view, besides 127.0.0.1:
  * COMMONS_WEB_ORIGIN if it names any, which replaces the hosted site, as it
  * does for invite links; else the hosted site.
@@ -1002,31 +1019,15 @@ export function inviteSite(flag: string | undefined, env: NodeJS.ProcessEnv = pr
  * read as `https://evil.example`. One trailing slash is allowed.
  */
 export function checkedOrigin(value: string, source: string): string {
-  const refuse = () =>
-    new UsageError(
-      `${source} must be an https:// origin, such as https://commons.example (http:// only for this machine), with nothing after the host and port. "${value}" isn't one.`,
+  // One strict reading for every site (core's siteOrigin): exactly an
+  // origin, as typed, with nothing the URL parser would decode or change.
+  const origin = siteOrigin(value);
+  if (origin === null) {
+    throw new UsageError(
+      `${source} must be an https:// origin, such as https://commons.example (http:// only for this machine), in plain ASCII with nothing after the host and port. "${value}" isn't one.`,
     );
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    throw refuse();
   }
-  const local = url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname);
-  const plainHost = /^[a-z0-9.-]+$/i.test(url.hostname) || LOOPBACK_HOSTS.has(url.hostname);
-  if (
-    (url.protocol !== "https:" && !local) ||
-    !plainHost ||
-    url.username !== "" ||
-    url.password !== "" ||
-    value.includes("@") ||
-    value.includes("?") ||
-    value.includes("#") ||
-    url.pathname !== "/"
-  ) {
-    throw refuse();
-  }
-  return url.origin;
+  return origin;
 }
 
 /**
