@@ -39,7 +39,8 @@ npm run assets -w apps/web             # the embedding model, checked by SHA-256
 unset VITE_COMMONS_RELAY_URL VITE_COMMONS_SITE_URL
 npm run build -w apps/web              # writes apps/web/dist, with dist/_headers and dist/404.html
 
-# The built code has no local relay or site in it. This prints nothing.
+# The built code has no local relay or site in it. This prints nothing. The app's copy writes a
+# local relay as ws://127.0.0.1:<port>, so any match is a real leak.
 grep -l '127.0.0.1:8791' apps/web/dist/assets/*.js apps/web/dist/*.html || true
 test -z "$(grep -l '127.0.0.1:8791' apps/web/dist/assets/*.js apps/web/dist/*.html || true)"
 
@@ -61,11 +62,19 @@ export CLOUDFLARE_ACCOUNT_ID='<the account ID>'   # paste yours between the quot
 WORKER=$(basename apps/web/dist/assets/worker-*.js)
 ```
 
-Once, create the Pages project. It must print the project's address as exactly `https://commons-memory.pages.dev`. If Cloudflare gives another name (the name is taken), stop: the app's invite links and the README point at that address.
+The Pages project `commons-memory` already exists, so skip this step. It was created once, before the first deploy, from `apps/web` with this command:
 
 ```sh
-deploy/wrangler.sh pages project create commons-memory --production-branch main
+cd apps/web
+../../deploy/wrangler.sh pages project create commons-memory --production-branch main --force
+cd -
 ```
+
+Two things about it, for the record:
+- It runs from `apps/web`. From the repo root, Wrangler refuses with "run in the root of a workspace".
+- Wrangler 4.171 hands `pages project create` to Pages on Workers, which fails. `--force` creates a classic Pages project instead. It is needed only for create: never pass `--force` to a deploy.
+
+It printed the project's address as exactly `https://commons-memory.pages.dev`. If you ever create the project again and Cloudflare gives another name (the name is taken), stop: the app's invite links and the README point at that address.
 
 Deploy what the build wrote, tagged with the commit. `apps/web/wrangler.toml` names the project and the folder. Deploy only to `main`: any other branch makes a public preview address.
 
