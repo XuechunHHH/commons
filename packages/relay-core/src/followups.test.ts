@@ -61,6 +61,30 @@ function filler(length: number): string {
   return `${head}${"x".repeat(length - head.length - 2)}"}`;
 }
 
+/** Holds the project's queue: the first read of each listed event waits until released. */
+function holding(inner: MemoryProjectStorage) {
+  const held: (() => void)[] = [];
+  const holdOnce = new Set<string>();
+  const slow = new Proxy(inner, {
+    get(target, key) {
+      const value = Reflect.get(target, key, target);
+      if (typeof value !== "function") {
+        return value;
+      }
+      if (key !== "getEnvelope") {
+        return value.bind(target);
+      }
+      return async (...args: unknown[]) => {
+        if (holdOnce.delete(args[0] as string)) {
+          await new Promise<void>((resolve) => held.push(resolve));
+        }
+        return value.apply(target, args);
+      };
+    },
+  });
+  return { slow, held, holdOnce };
+}
+
 function rejects(client: RawClient): string[] {
   return client.of("reject").map((message) => message.reason);
 }
@@ -307,27 +331,36 @@ describe("relay follow-ups", () => {
     expect(rejects(greedy)).toContain("not joined");
   });
 
-  it("strikes a connection that keeps sending into a full share before its hello", async () => {
-    // Holds the project's queue: the first read of each listed event waits until released.
-    const held: (() => void)[] = [];
-    const holdOnce = new Set<string>();
-    const slow = new Proxy(storage, {
-      get(target, key) {
-        const value = Reflect.get(target, key, target);
-        if (typeof value !== "function") {
-          return value;
-        }
-        if (key !== "getEnvelope") {
-          return value.bind(target);
-        }
-        return async (...args: unknown[]) => {
-          if (holdOnce.delete(args[0] as string)) {
-            await new Promise<void>((resolve) => held.push(resolve));
-          }
-          return value.apply(target, args);
-        };
-      },
+  it("never closes a connection whose hello waits in the queue to make room for newer ones", async () => {
+    const { slow, held, holdOnce } = holding(storage);
+    const relay = await RelayProject.open(team.project, slow);
+    const ana = await joined(relay);
+    const sealed = await sealFor(team, team.devices[0], factEvent(team, team.devices[0], "a"));
+    holdOnce.add(sealed.envelope.eventId);
+    void ana.send({
+      type: "put",
+      envelopes: [{ ...sealed.envelope }],
+      keyRecords: [{ ...sealed.keyRecord }],
     });
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    // The device answers its challenge; its hello waits behind the put.
+    const bo = await rawClient(relay);
+    const helloSent = bo.hello(team.devices[1]);
+    await vi.waitFor(() => expect(bo.session.hellosQueued).toBe(1));
+    // More new connections than there are places: the oldest silent ones go, never bo.
+    const silent = [];
+    for (let i = 0; i < 2 * DEFAULT_LIMITS.maxUnjoinedPerProject; i += 1) {
+      silent.push(await rawClient(relay));
+    }
+    expect(bo.closed).toBeUndefined();
+    expect(silent[0]?.closed?.reason).toBe("no hello");
+    held.shift()?.();
+    await helloSent;
+    expect(bo.of("need")).toHaveLength(1);
+  });
+
+  it("strikes a connection that keeps sending into a full share before its hello", async () => {
+    const { slow, held, holdOnce } = holding(storage);
     const relay = await RelayProject.open(team.project, slow);
     const ana = await joined(relay);
     const [first, second] = [

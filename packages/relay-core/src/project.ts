@@ -74,6 +74,8 @@ export class Session {
   unjoinedMessages = 0;
   /** Times this connection was refused because the share before hello was full. */
   shareFullRefusals = 0;
+  /** Hellos of this connection waiting in the project's queue. */
+  hellosQueued = 0;
   readonly bucket: TokenBucket;
   /** Envelopes the relay may still send this connection in answer to `want`. */
   readonly served: TokenBucket;
@@ -130,7 +132,10 @@ export interface RelayProjectOptions {
   readonly budget?: RelayBudget;
   /** Counters for operators. Never receives keys, IDs, or envelope contents. */
   readonly onReject?: (reason: RejectReason) => void;
-  /** Called when a connection's hello is accepted, before the relay answers it. */
+  /**
+   * Called when a connection's hello is accepted. The relay does not wait for
+   * it, and a failure never affects the connection.
+   */
   readonly onJoin?: (session: Session) => void | Promise<void>;
 }
 
@@ -323,7 +328,9 @@ export class RelayProject {
 
   /**
    * Closes unjoined connections past the hello timeout, then the oldest
-   * unjoined ones until at most `keep` remain.
+   * unjoined ones until at most `keep` remain. A connection whose hello waits
+   * in the queue keeps its place until the timeout, so newer connections can
+   * never close a device that already answered its challenge.
    */
   #pruneUnjoined(now: number, keep: number): void {
     const unjoined = [...this.#sessions]
@@ -331,7 +338,8 @@ export class RelayProject {
       .sort((a, b) => a.openedAt - b.openedAt);
     let remaining = unjoined.length;
     for (const session of unjoined) {
-      if (now - session.openedAt >= this.limits.helloTimeoutMs || remaining > keep) {
+      const expired = now - session.openedAt >= this.limits.helloTimeoutMs;
+      if (expired || (remaining > keep && session.hellosQueued === 0)) {
         session.close(CLOSE_CODES.helloTimeout, "no hello");
         this.#sessions.delete(session);
         remaining -= 1;
@@ -381,6 +389,7 @@ export class RelayProject {
     // never take the share from another one.
     const unjoined = !session.joined;
     let manifest = false;
+    let hello = false;
     if (unjoined) {
       // One connection may hold only its own part of the share, so it can
       // never take the whole share from the others: refused as its own fault.
@@ -388,6 +397,7 @@ export class RelayProject {
       // a long chain on a relay that expired the project sends them all
       // before its hello.
       manifest = typeof data === "string" && data.startsWith(MANIFEST_MESSAGE_PREFIX);
+      hello = typeof data === "string" && data.startsWith(HELLO_MESSAGE_PREFIX);
       if (
         (!manifest && session.unjoinedMessages >= UNJOINED_QUEUED_MESSAGES) ||
         session.queuedLength + length > UNJOINED_QUEUED_LENGTH / this.limits.maxUnjoinedPerProject
@@ -424,6 +434,9 @@ export class RelayProject {
     if (unjoined) {
       this.#unjoinedQueuedLength += length;
     }
+    if (hello) {
+      session.hellosQueued += 1;
+    }
     const run = this.#queue.then(() => this.#handle(session, data, unjoined && manifest));
     this.#queue = run.catch(() => undefined);
     return run
@@ -436,6 +449,9 @@ export class RelayProject {
         this.#queuedLength -= length;
         if (unjoined) {
           this.#unjoinedQueuedLength -= length;
+        }
+        if (hello) {
+          session.hellosQueued -= 1;
         }
       });
   }
@@ -809,7 +825,11 @@ export class RelayProject {
     }
     session.state = { nonce: session.state.nonce, device: hello.device, via };
     session.transport.save?.(session.state);
-    await this.#options.onJoin?.(session);
+    try {
+      void Promise.resolve(this.#options.onJoin?.(session)).catch(() => undefined);
+    } catch {
+      // An adapter's hook must not break a join.
+    }
     await this.#touch(now);
     for (const manifest of this.#chainAfter(hello.manifestVersion)) {
       session.send({ type: "manifest", signed: { ...manifest } });
@@ -1297,6 +1317,8 @@ const UNJOINED_QUEUED_MESSAGES = 8;
  * code units. Each holds at most this divided by `maxUnjoinedPerProject`.
  */
 export const UNJOINED_QUEUED_LENGTH = 2 * 1024 * 1024;
+/** How a hello message starts, as `encodeMessage` writes it. */
+const HELLO_MESSAGE_PREFIX = '{"type":"hello"';
 /** How a manifest message starts, as `encodeMessage` writes it. */
 const MANIFEST_MESSAGE_PREFIX = '{"type":"manifest"';
 

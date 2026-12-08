@@ -86,7 +86,7 @@ export class RelayRegistry implements DurableObject {
         await this.#persist(now);
         break;
       case "joined":
-        this.#unjoined.get(String(body.ip ?? UNKNOWN_IP))?.shift();
+        this.#joined(String(body.ip ?? UNKNOWN_IP), now);
         answer = { ok: true };
         break;
       case "reserve":
@@ -137,8 +137,7 @@ export class RelayRegistry implements DurableObject {
         }
       }
     }
-    const unjoined = (this.#unjoined.get(ip) ?? []).filter((end) => end > now);
-    this.#unjoined.set(ip, unjoined);
+    const unjoined = this.#liveUnjoined(ip, now);
     const [oldest] = unjoined;
     if (oldest !== undefined && unjoined.length >= this.#config.unjoinedConnectionsPerIp) {
       return { ok: false, retryAfterMs: oldest - now };
@@ -154,7 +153,28 @@ export class RelayRegistry implements DurableObject {
     window.count += 1;
     counters.connections += 1;
     unjoined.push(now + DEFAULT_LIMITS.helloTimeoutMs);
+    this.#unjoined.set(ip, unjoined);
     return { ok: true };
+  }
+
+  /** This IP address's connections without a hello that still count. */
+  #liveUnjoined(ip: string, now: number): number[] {
+    const live = (this.#unjoined.get(ip) ?? []).filter((end) => end > now);
+    if (live.length === 0) {
+      this.#unjoined.delete(ip);
+    }
+    return live;
+  }
+
+  /** A connection from this IP address sent its hello: one fewer counts. */
+  #joined(ip: string, now: number): void {
+    const live = this.#liveUnjoined(ip, now);
+    live.shift();
+    if (live.length > 0) {
+      this.#unjoined.set(ip, live);
+    } else {
+      this.#unjoined.delete(ip);
+    }
   }
 
   /** Grants a chunk of the daily message and envelope budgets, or says when they reset. */

@@ -61,8 +61,7 @@ export class RelayProjectObject implements DurableObject {
         releaseProject: async () => {
           await askRegistry(registry, "release");
         },
-        // Before the relay answers the hello, so the registry has freed the
-        // place by the time the device knows it joined.
+        // The registry counts this IP address's connections without a hello.
         onJoin: async (session) => {
           await askRegistry(registry, "joined", { ip: this.#ips.get(session) ?? UNKNOWN_IP });
         },
