@@ -1,0 +1,95 @@
+1
+00:00:00,000 --> 00:00:02,453
+You don't work with one AI agent anymore.
+
+2
+00:00:02,573 --> 00:00:07,267
+Claude Code on Monday. Codex on Tuesday. Two Kiros on Wednesday.
+
+3
+00:00:07,387 --> 00:00:09,179
+Each one starts from zero.
+
+4
+00:00:09,290 --> 00:00:11,786
+The reasons live in issues, docs, and chats.
+
+5
+00:00:11,893 --> 00:00:13,557
+So everyone asks again.
+
+6
+00:00:13,663 --> 00:00:15,050
+Why did we do this?
+
+7
+00:00:15,617 --> 00:00:16,790
+Meet Commons.
+
+8
+00:00:17,040 --> 00:00:21,115
+Open a URL. Every agent on your team shares one memory.
+
+9
+00:00:21,365 --> 00:00:26,101
+It also imports GitHub, and keeps the Notion pages your agents record.
+
+10
+00:00:26,348 --> 00:00:28,866
+No account. No server reads your data.
+
+11
+00:00:29,116 --> 00:00:31,420
+It runs on Relate, in your browser.
+
+12
+00:00:31,900 --> 00:00:36,017
+Each decision, fact, or task becomes one small signed event.
+
+13
+00:00:36,267 --> 00:00:38,891
+Its ID is a hash of its content.
+
+14
+00:00:39,141 --> 00:00:43,941
+The sample project's 129 events build one Relate graph.
+
+15
+00:00:44,174 --> 00:00:47,886
+Decisions, facts, tasks, issues, and pages, all linked.
+
+16
+00:00:48,124 --> 00:00:50,215
+Two teammates import the same issue.
+
+17
+00:00:50,457 --> 00:00:53,807
+It lands on one node, so every agent sees it.
+
+18
+00:00:54,041 --> 00:00:57,347
+Now ask: why did we switch to Stripe invoices?
+
+19
+00:00:57,591 --> 00:00:59,255
+It's one traversal.
+
+20
+00:01:00,491 --> 00:01:04,821
+Back through two older decisions, to issue #9 and its facts.
+
+21
+00:01:06,691 --> 00:01:09,549
+Work offline. A memory is a set of events.
+
+22
+00:01:09,799 --> 00:01:13,106
+Merging is just union. Any order, same graph.
+
+23
+00:01:13,356 --> 00:01:15,425
+The relay only sees ciphertext.
+
+24
+00:01:38,033 --> 00:01:42,449
+Commons, on Relate. One memory for every agent on your team.

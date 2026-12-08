@@ -133,6 +133,24 @@ On your machine, the `commons` command keeps everything in `~/.commons`. The fol
 - **Third-party tools:** listed with their licenses in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - **AI use:** Commons is built with AI coding agents, which a person directs and reviews. A full statement ships with the launch.
 
+## The video
+
+The presentation video is built from `video/`. [video/presentation.md](video/presentation.md) has the script and what each shot shows. Every number and name on screen comes from the committed sample. `video/facts.mjs` reads `data/billing-rewrite.rl` through Relate's Node.js build and times the "why" traversal. The render stops if the narration disagrees with what it found. Part 4, the live site, is a 22-second slot until it is recorded.
+
+The steps need Node.js 22.12 or later, [uv](https://docs.astral.sh/uv/), and ffmpeg, cairo, and pango (macOS: `brew install ffmpeg cairo pango pkgconf`). Run them from the repo root:
+
+```sh
+npm ci --registry=https://registry.npmjs.org/
+npx tsc -b packages/core                                                   # @commons/core's dist, for video/facts.mjs
+uv run --no-project --with fonttools --with brotli python video/fonts.py   # Newsreader as TTF, from the web app's copy
+uv run --no-project --with kokoro-onnx --with soundfile python video/narration.py   # the voice, local Kokoro TTS
+uv run --with manim manim -qh --media_dir video/media video/presentation.py Part1 Part2 Part3 Part4Slot EndCard
+uv run --no-project python video/assemble.py          # ~/Downloads/commons-video/commons-video.mp4 and video/presentation.srt
+uv run --no-project --with faster-whisper python video/transcript_check.py   # the audio says what the captions say
+```
+
+`presentation.py` runs `facts.mjs` with the `node` on PATH, or with `$NODE`. The renders, the voice clips, and `facts.json` are not committed.
+
 ## Prior work
 
 Commons is a new project, started on Dec 4, 2026. It reuses no earlier code.
