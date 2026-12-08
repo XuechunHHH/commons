@@ -231,7 +231,7 @@ export class FileSyncStore implements SyncStore {
     try {
       await this.#saveState();
     } catch (error) {
-      // Memory goes back to what the disk holds, so a retry retracts again
+      // Memory goes back to before the retract, so a retry retracts again
       // instead of finding the key record already gone.
       if (!tombstoned) {
         this.#tombstones.delete(eventId);

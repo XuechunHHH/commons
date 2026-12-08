@@ -41,6 +41,7 @@ import {
   type SigningKeyPair,
 } from "@commons/core";
 import {
+  type DeferredRetraction,
   EventIntake,
   failReplay,
   isSyncable,
@@ -233,6 +234,10 @@ class RecordingSink {
   async apply(input: unknown): Promise<ApplyResult> {
     this.last = await this.#projector.apply(input);
     return this.last;
+  }
+
+  retractionsOf(target: string): Promise<DeferredRetraction[]> {
+    return this.#projector.retractionsOf(target);
   }
 }
 
@@ -439,37 +444,56 @@ export class ProjectSync {
         projectKeys.set(epoch, key);
       }
     }
-    const membership = await SyncMembership.open({
-      project: settings.id,
-      chain: manifests,
-      deviceKeys: identity.keys,
-      projectKeys,
-    });
     const ledger = await store.ledger();
     // Rebuild membership from what this device already holds, through the
     // real projector: it answers "duplicate" for every event the graph has,
     // and applies any the graph is missing, such as one stored just before
     // a crash that came before the store's checkpoint. An event from a newer
     // version of Commons is kept and applied the same way, never refused.
-    const replay = new EventIntake({
-      project: settings.id,
-      creator: settings.creator,
-      sink: options.projector,
-      store: new MemorySyncStore(),
-      membership,
-      ledger,
-      // A failure here would leave membership missing an event: stop with
-      // an error that names only the event, and open with sync off.
-      onError: failReplay,
-    });
+    const rebuild = async () => {
+      const rebuilt = await SyncMembership.open({
+        project: settings.id,
+        chain: manifests,
+        deviceKeys: identity.keys,
+        projectKeys,
+      });
+      await new EventIntake({
+        project: settings.id,
+        creator: settings.creator,
+        sink: options.projector,
+        store: new MemorySyncStore(),
+        membership: rebuilt,
+        ledger,
+        // A failure here would leave membership missing an event: stop with
+        // an error that names only the event, and open with sync off.
+        onError: failReplay,
+      }).receive(await store.list());
+      return rebuilt;
+    };
+    let membership: SyncMembership;
     let failure: string | undefined;
     try {
-      await replay.receive(await store.list());
-    } catch (error) {
-      if (!(error instanceof ReplayError)) {
-        throw error;
+      membership = await rebuild();
+    } catch (first) {
+      if (!(first instanceof ReplayError)) {
+        throw first;
       }
-      failure = error.message;
+      // Once more, for a failure that passes, such as a full disk; a second
+      // failure on stored data turns sync off until Commons opens it again.
+      try {
+        membership = await rebuild();
+      } catch (second) {
+        if (!(second instanceof ReplayError)) {
+          throw second;
+        }
+        failure = second.message;
+        membership = await SyncMembership.open({
+          project: settings.id,
+          chain: manifests,
+          deviceKeys: identity.keys,
+          projectKeys,
+        });
+      }
     }
     const sink = new RecordingSink(options.projector);
     // A device not yet in the manifest signs with the invite key it joined with.
@@ -741,12 +765,15 @@ export class ProjectSync {
    * shares it (tenet 2, HLD section 7). Returns the projector's result.
    */
   async write(event: Event): Promise<ApplyResult> {
-    if (this.#failure !== undefined) {
-      // Never applied here unsealed: teammates would never get it.
-      throw new EventRejectedError(`sync is off for this project (${this.#failure})`);
-    }
+    // A private fact, or its retraction, never leaves this device: it works with sync off.
     if (!isSyncable(event) || (await this.#retractsPrivateFact(event))) {
       return this.#options.projector.apply(event);
+    }
+    if (this.#failure !== undefined) {
+      // Never applied here unsealed: teammates would never get it.
+      throw new EventRejectedError(
+        `sync is off for this project. ${this.#failure.replace(/\.$/, "")}`,
+      );
     }
     if (event.agent !== undefined) {
       const result = await this.#options.projector.apply(event);

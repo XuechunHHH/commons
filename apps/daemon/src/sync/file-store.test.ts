@@ -69,24 +69,30 @@ describe("FileSyncStore", () => {
     expect(await (await FileSyncStore.open(dir)).pendingRetracts()).toEqual([]);
   });
 
-  it("keeps memory as the disk has it when saving a retraction fails, so a retry retracts", async () => {
-    const store = await FileSyncStore.open(dir);
-    await store.put({ envelope: envelope("a"), keyRecord: keyRecord("a") });
-    // A folder this process cannot write to, as a full or failing disk would be.
-    await chmod(dir, 0o500);
-    try {
-      await expect(store.retract("a")).rejects.toThrow();
-    } finally {
-      await chmod(dir, 0o700);
-    }
-    expect(await store.get("a")).toEqual({ envelope: envelope("a"), keyRecord: keyRecord("a") });
-    expect(await store.isRetracted("a")).toBe(false);
-    expect(await store.pendingRetracts()).toEqual([]);
-    await store.retract("a");
-    const reopened = await FileSyncStore.open(dir);
-    expect(await reopened.isRetracted("a")).toBe(true);
-    expect(await reopened.get("a")).toEqual({ envelope: envelope("a") });
-  });
+  // A read-only folder stops neither root nor Windows, so the test needs neither.
+  const canMakeReadOnly = process.platform !== "win32" && process.getuid?.() !== 0;
+
+  it.runIf(canMakeReadOnly)(
+    "keeps memory as before the retract when saving it fails, so a retry retracts",
+    async () => {
+      const store = await FileSyncStore.open(dir);
+      await store.put({ envelope: envelope("a"), keyRecord: keyRecord("a") });
+      // A folder this process cannot write to, as a full or failing disk would be.
+      await chmod(dir, 0o500);
+      try {
+        await expect(store.retract("a")).rejects.toThrow();
+      } finally {
+        await chmod(dir, 0o700);
+      }
+      expect(await store.get("a")).toEqual({ envelope: envelope("a"), keyRecord: keyRecord("a") });
+      expect(await store.isRetracted("a")).toBe(false);
+      expect(await store.pendingRetracts()).toEqual([]);
+      await store.retract("a");
+      const reopened = await FileSyncStore.open(dir);
+      expect(await reopened.isRetracted("a")).toBe(true);
+      expect(await reopened.get("a")).toEqual({ envelope: envelope("a") });
+    },
+  );
 
   it("keeps the invite ledger, so the lowest event ID still wins after a restart", async () => {
     const store = await FileSyncStore.open(dir);

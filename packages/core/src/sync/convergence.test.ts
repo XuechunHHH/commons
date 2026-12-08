@@ -318,7 +318,7 @@ describe("sync convergence", () => {
       event(admin, "Retracted", { target, targetKind: "TaskCreated", reason: "r" }, counter),
     );
 
-  it("keeps one entry per author and kind, and tombstones at once past an author's cap", async () => {
+  it("keeps one entry per author and kind, and none in the store past an author's cap", async () => {
     const missing = "f".repeat(64);
     const store = new MemorySyncStore();
     const p = await peer({ store });
@@ -339,9 +339,10 @@ describe("sync convergence", () => {
       waiting: 1,
       tombstoned: false,
     });
+    // At the cap it waits only as the graph's Retraction node.
     expect(await atCap(MAX_DEFERRED_RETRACTIONS_PER_AUTHOR)).toEqual({
       waiting: 0,
-      tombstoned: true,
+      tombstoned: false,
     });
   });
 
@@ -507,26 +508,53 @@ describe("sync convergence", () => {
     expect((await forger.store.get(rejected.envelope.eventId))?.keyRecord).toBeUndefined();
   });
 
-  it("never drops a member's retraction past the cap: it fails, and is decided once the target is here", async () => {
-    const target = sealed[2] as SealedEnvelope;
-    const retraction = sealed[4] as SealedEnvelope;
-    const reported: unknown[] = [];
+  // A store whose author counts are all at the cap.
+  const fullStore = () => {
     const store = new MemorySyncStore();
     Object.assign(store, {
       deferredRetractionCount: async () => MAX_DEFERRED_RETRACTIONS_PER_AUTHOR,
     });
-    const p = await peer({ store, onError: (error) => reported.push(error) });
-    expect((await p.intake.receive([retraction]))[0]).toMatchObject({
-      status: "failed",
-      reason: "the retraction cannot wait here yet",
+    return store;
+  };
+
+  for (const order of [
+    [4, 2],
+    [2, 4],
+  ]) {
+    it(`decides a member's retraction past the cap from the graph, with its target in one batch (${order.join(", ")})`, async () => {
+      const target = sealed[2] as SealedEnvelope;
+      const retraction = sealed[4] as SealedEnvelope;
+      const store = fullStore();
+      const p = await peer({ store });
+      const outcomes = await p.intake.receive(
+        order.map((index) => sealed[index] as SealedEnvelope),
+      );
+      expect(outcomes.map((outcome) => outcome.status)).toEqual(["applied", "applied"]);
+      expect((await store.get(target.envelope.eventId))?.keyRecord).toBeUndefined();
+      expect(await store.get(retraction.envelope.eventId)).toBeDefined();
+      expect(await store.deferredRetractions(target.envelope.eventId)).toEqual([]);
     });
-    expect(reported).toEqual([]);
-    expect(await store.isRetracted(target.envelope.eventId)).toBe(false);
-    await p.intake.receive([target]);
-    // Sync asks for the retraction again; now the target is here to check.
-    expect((await p.intake.receive([retraction]))[0]?.status).toBe("duplicate");
-    expect((await store.get(target.envelope.eventId))?.keyRecord).toBeUndefined();
-  });
+  }
+
+  it("takes in past-cap retractions of targets that never arrive once each, with no retry", async () => {
+    const store = fullStore();
+    const p = await peer({ store });
+    const made = await Promise.all(
+      Array.from({ length: 1000 }, (_, index) =>
+        retractMissing(1000 + index, index.toString(16).padStart(64, "0")),
+      ),
+    );
+    const outcomes = await p.intake.receive(made);
+    expect(new Set(outcomes.map((outcome) => outcome.status))).toEqual(new Set(["applied"]));
+    expect(outcomes).toHaveLength(1000);
+    // Stored and counted like any event: sync never asks for them again.
+    expect(await store.list()).toHaveLength(1000);
+    expect(await store.held()).toEqual([]);
+    expect(await p.intake.retryHeld()).toEqual([]);
+    expect(
+      (await p.intake.receive([made[0] as SealedEnvelope])).map((outcome) => outcome.status),
+    ).toEqual(["duplicate"]);
+  }, 120_000);
 
   it("keeps each held event's outcome when the store fails on one of them", async () => {
     const store = new MemorySyncStore();
@@ -578,6 +606,58 @@ describe("sync convergence", () => {
     expect(await store.deferredRetractions(id)).toEqual([]);
     await p.intake.receive([target]);
     expect((await store.get(id))?.keyRecord).toBeUndefined();
+  });
+
+  it("never tombstones a keyless envelope without a retraction that may take it back", async () => {
+    // The creator's task, with a retraction waiting from a member who did
+    // not write it, which the graph never counts.
+    const target = sealed[0] as SealedEnvelope;
+    const id = target.envelope.eventId;
+    const store = new MemorySyncStore();
+    const p = await peer({ store });
+    // sealed[5]: the other member retracting the creator's task.
+    await p.intake.receive([sealed[5] as SealedEnvelope]);
+    // A relay that lost or withheld the key record.
+    expect((await p.intake.receive([{ envelope: target.envelope }]))[0]).toMatchObject({
+      status: "refused",
+      reason: "no key record",
+    });
+    expect(await store.isRetracted(id)).toBe(false);
+    // A forged keyless copy with an allowed retraction waiting: not verified, not tombstoned.
+    await p.intake.receive([sealed[7] as SealedEnvelope]);
+    const forged = { ...target.envelope, sig: "A".repeat(86) };
+    expect((await p.intake.receive([{ envelope: forged }]))[0]?.status).toBe("refused");
+    expect(await store.isRetracted(id)).toBe(false);
+    // The real event with its key record still arrives, and the creator's retraction decides it.
+    expect((await p.intake.receive([target]))[0]?.status).toBe("applied");
+    expect((await store.get(id))?.keyRecord).toBeUndefined();
+  });
+
+  it("names the held event in a replay that fails through retryHeld", async () => {
+    let throwing = false;
+    const gates = { key: false, signer: true };
+    const p = await peer({
+      gates,
+      onError: failReplay,
+      sink: (projector) => ({
+        apply: async (input) => {
+          if (throwing) {
+            throw new TypeError("could not read: SECRET TEXT");
+          }
+          return projector.apply(input);
+        },
+      }),
+    });
+    const target = sealed[0] as SealedEnvelope;
+    await p.intake.receive([target]);
+    gates.key = true;
+    throwing = true;
+    const failure = await p.intake.retryHeld().catch((error: unknown) => error);
+    expect((failure as ReplayError).message).toBe(
+      `Commons could not rebuild this project's members from stored event ${target.envelope.eventId} (TypeError).`,
+    );
+    // Rethrown unchanged when it passes `onError` again on its way out of `receive`.
+    expect(() => failReplay(failure, null)).toThrow((failure as ReplayError).message);
   });
 
   it("stops a startup replay with an error that names only the event and the error's name", async () => {

@@ -5,6 +5,7 @@
 
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
+import { parseHlc } from "./clock.js";
 import type { Event } from "./events.js";
 import {
   makeEventWithId,
@@ -19,7 +20,7 @@ const CREATOR = TEST_CREATOR;
 interface Fixture {
   events: { id: string; event: Event }[];
   // Each rename: its item's create, its author, and the retraction that names it, if any.
-  renames: { id: string; item: string; author: string; retractedBy?: string }[];
+  renames: { id: string; item: string; author: string; ms: number; retractedBy?: string }[];
   // Each item's create, with its author and the retraction of it, if any.
   items: Map<string, { author: string; retractedBy?: string }>;
 }
@@ -56,6 +57,18 @@ async function fixture(): Promise<Fixture> {
     { target: retractedRename.id, targetKind: "WorkItemRenamed", reason: "r" },
     at("bob"),
   );
+  // Neither of these counts: cy may not take back bob's rename, and the
+  // second names the wrong kind for its target.
+  const disallowed = await makeEventWithId(
+    "Retracted",
+    { target: own.id, targetKind: "WorkItemRenamed", reason: "r" },
+    at("cy"),
+  );
+  const wrongKind = await makeEventWithId(
+    "Retracted",
+    { target: taskRename.id, targetKind: "WorkItemRenamed", reason: "r" },
+    at("bob"),
+  );
   const retractGone = await makeEventWithId(
     "Retracted",
     { target: gone.id, targetKind: "WorkItemOpened", reason: "r" },
@@ -73,18 +86,27 @@ async function fixture(): Promise<Fixture> {
     taskRename,
     taskOutsider,
     retractRename,
+    disallowed,
+    wrongKind,
     retractGone,
   ];
+  const msOf = (made: { event: { hlc: string } }) => parseHlc(made.event.hlc).ms;
   return {
     events: all.map(({ id, event }) => ({ id, event: event as Event })),
     renames: [
-      { id: own.id, item: work.id, author: "bob" },
-      { id: outsider.id, item: work.id, author: "cy" },
-      { id: byCreator.id, item: work.id, author: CREATOR },
-      { id: retractedRename.id, item: work.id, author: "bob", retractedBy: retractRename.id },
-      { id: ofGone.id, item: gone.id, author: "bob" },
-      { id: taskRename.id, item: task.id, author: "bob" },
-      { id: taskOutsider.id, item: task.id, author: "cy" },
+      { id: own.id, item: work.id, author: "bob", ms: msOf(own) },
+      { id: outsider.id, item: work.id, author: "cy", ms: msOf(outsider) },
+      { id: byCreator.id, item: work.id, author: CREATOR, ms: msOf(byCreator) },
+      {
+        id: retractedRename.id,
+        item: work.id,
+        author: "bob",
+        ms: msOf(retractedRename),
+        retractedBy: retractRename.id,
+      },
+      { id: ofGone.id, item: gone.id, author: "bob", ms: msOf(ofGone) },
+      { id: taskRename.id, item: task.id, author: "bob", ms: msOf(taskRename) },
+      { id: taskOutsider.id, item: task.id, author: "cy", ms: msOf(taskOutsider) },
     ],
     items: new Map([
       [work.id, { author: "bob" }],
@@ -107,20 +129,18 @@ describe("Projector.renames", () => {
         // The rule, from the events alone: the item was created and not
         // retracted, the rename is not retracted, and its author wrote the
         // item or created the project.
-        const expected = renames
-          .filter((rename) => {
-            const item = items.get(rename.item);
-            return (
-              here.has(rename.id) &&
-              here.has(rename.item) &&
-              item !== undefined &&
-              (item.retractedBy === undefined || !here.has(item.retractedBy)) &&
-              (rename.retractedBy === undefined || !here.has(rename.retractedBy)) &&
-              (rename.author === item.author || rename.author === CREATOR)
-            );
-          })
-          .map((rename) => rename.id)
-          .sort();
+        const counted = renames.filter((rename) => {
+          const item = items.get(rename.item);
+          return (
+            here.has(rename.id) &&
+            here.has(rename.item) &&
+            item !== undefined &&
+            (item.retractedBy === undefined || !here.has(item.retractedBy)) &&
+            (rename.retractedBy === undefined || !here.has(rename.retractedBy)) &&
+            (rename.author === item.author || rename.author === CREATOR)
+          );
+        });
+        const expected = counted.map((rename) => rename.id).sort();
         const found = await projector.renames();
         expect([...found.keys()].sort()).toEqual(expected);
         // Current: exactly the renames that hold an item's title in the views.
@@ -133,6 +153,14 @@ describe("Projector.renames", () => {
           .map(([id]) => id)
           .sort();
         expect(current).toEqual(titleEvents);
+        // Each visible item's title is its latest counted rename, or its create.
+        for (const view of [...(await projector.workItems()), ...(await projector.tasks())]) {
+          const latest = counted
+            .filter((rename) => rename.item === view.id)
+            .sort((a, b) => a.ms - b.ms)
+            .at(-1);
+          expect(view.titleEvent).toBe(latest?.id ?? view.id);
+        }
         // Asking for some IDs gives the same answers for those.
         const some = expected.slice(0, 2);
         expect([...(await projector.renames(some))].sort()).toEqual(
