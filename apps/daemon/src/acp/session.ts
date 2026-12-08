@@ -23,7 +23,13 @@ import { MCP_SERVER_VERSION } from "../mcp.js";
 import { type ProjectMemory, withOrigin } from "../memory.js";
 import { commandOf, pathsOf, ruleCoversTool } from "../template.js";
 import { bestTaskMatch, draftHandoff } from "./plan.js";
-import { PERMISSION_QUESTION_PREFIX, type QuestionBroker, YES_NO } from "./questions.js";
+import {
+  PERMISSION_QUESTION_PREFIX,
+  type QuestionBroker,
+  SHARE_ALL,
+  SHARE_KEEP,
+  YES_NO,
+} from "./questions.js";
 import { SessionView } from "./view.js";
 
 /** How long a claim offered from a plan step lasts. */
@@ -485,12 +491,13 @@ export class AgentSession {
     const answer = await questions.ask({
       id: questions.nextId("share"),
       text,
+      // Keeping comes first, here and on the page (tenet 2, private by default).
       choices: [
-        { id: "share", label: "Share all" },
-        { id: "keep", label: "Keep on this device" },
+        { id: SHARE_KEEP, label: "Keep on this device" },
+        { id: SHARE_ALL, label: "Share all" },
       ],
     });
-    if (answer === "share") {
+    if (answer === SHARE_ALL) {
       await outbox.add(written.map((item) => item.id));
       this.view.notice("Shared with the project. Private facts stay on this device.");
     } else {

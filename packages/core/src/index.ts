@@ -71,6 +71,7 @@ export {
   PAIRING_ALPHABET,
   PAIRING_LENGTH,
 } from "./live.js";
+export { exactOrigin, LOOPBACK_HOSTS, relayOrigin, siteOrigin } from "./origin.js";
 export {
   type ApplyResult,
   type ClaimOverlap,

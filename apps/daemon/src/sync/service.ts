@@ -31,12 +31,14 @@ import {
   eventId,
   GRAPH_LABELS,
   type GraphStore,
+  LOOPBACK_HOSTS,
   type Projector,
   parseEvent,
   parseHlc,
   proveDeviceKeys,
   type RelayManifest,
   type RotationRecipient,
+  relayOrigin,
   rotateProjectKey,
   type SigningKeyPair,
 } from "@commons/core";
@@ -114,28 +116,25 @@ const REMOVED_AFTER_REFUSALS = 3;
 const STATUS_INTERVAL_MS = 1_000;
 
 /** Hosts a `ws://` relay may use: this machine only. Any other host needs `wss://`. */
-export const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(["127.0.0.1", "localhost", "[::1]"]);
+export { LOOPBACK_HOSTS } from "@commons/core";
 
 /**
  * What is wrong with a relay URL, or undefined if nothing: it must be
  * `wss://`, or `ws://` to this machine.
  */
 export function relayUrlProblem(value: string): string | undefined {
-  let url: URL;
+  if (relayOrigin(value) !== null) {
+    return undefined;
+  }
+  let url: URL | undefined;
   try {
     url = new URL(value);
   } catch {
-    return "must be a ws:// or wss:// URL";
+    url = undefined;
   }
-  if (url.protocol === "wss:") {
-    return undefined;
-  }
-  if (url.protocol === "ws:") {
-    return LOOPBACK_HOSTS.has(url.hostname)
-      ? undefined
-      : "may use ws:// only for this machine (127.0.0.1, localhost, or [::1]); use wss:// for any other host";
-  }
-  return "must be a ws:// or wss:// URL";
+  return url?.protocol === "ws:" && !LOOPBACK_HOSTS.has(url.hostname)
+    ? "may use ws:// only for this machine (127.0.0.1, localhost, or [::1]); use wss:// for any other host"
+    : "must be a ws:// or wss:// origin, in plain ASCII with nothing after the host and port";
 }
 
 /** The relay named by COMMONS_RELAY, checked, or undefined when it is not set. */

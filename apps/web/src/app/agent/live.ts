@@ -382,6 +382,9 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 
+// The id of a rule's note shown on its own, until its tool's row arrives.
+const ruleNoteId = (tool: string) => `rule-note-${tool}`;
+
 // Ends a fragment with a period, so "Done: A. Remaining: B." reads as two sentences.
 const sentence = (fragment: string): string =>
   fragment === "" || /[.!?]$/.test(fragment) ? fragment : `${fragment}.`;
@@ -486,6 +489,9 @@ export class ViewTranslator {
   readonly #tools = new Set<string>();
   readonly #cards = new Map<string, string>();
   readonly #refused = new Map<string, NonNullable<ToolCall["refused"]>>();
+  // What a rule answered, and what it said, by tool call, to fold into its row.
+  readonly #ruleAnswers = new Map<string, string>();
+  readonly #ruleNotes = new Map<string, string>();
   #digest: ShareDigest | null = null;
   #counted: ShareDigest = { learned: 0, decided: 0, finished: 0 };
   // The current turn's stop reason, once it stopped.
@@ -593,8 +599,13 @@ export class ViewTranslator {
         const note = text(event.text).replaceAll("`", "");
         const about = text(event.about);
         // A rule's explanation goes on the row of the tool call it refused.
-        if (about !== "" && this.#refused.get(about) === "rule" && this.#tools.has(about)) {
-          return [{ kind: "tool_call_update", id: about, patch: { note } }];
+        if (about !== "" && this.#refused.get(about) === "rule") {
+          this.#ruleNotes.set(about, note);
+          if (this.#tools.has(about)) {
+            return [{ kind: "tool_call_update", id: about, patch: { note } }];
+          }
+          // No row yet: the note shows on its own until the row arrives.
+          return [{ kind: "notice", id: ruleNoteId(about), text: note }];
         }
         return [this.#notice(note)];
       }
@@ -653,16 +664,29 @@ export class ViewTranslator {
     if (row.memory) {
       return [];
     }
-    const refused = this.#refused.get(text(row.id));
+    const id = text(row.id);
+    const refused = this.#refused.get(id);
+    const note = this.#ruleNotes.get(id);
     // A refused call never runs, whatever later updates to its row say.
     const call: ToolCall =
-      refused === undefined ? toolCall(row) : { ...toolCall(row), status: "failed", refused };
+      refused === undefined
+        ? toolCall(row)
+        : { ...toolCall(row), status: "failed", refused, ...(note === undefined ? {} : { note }) };
     if (this.#tools.has(row.id)) {
       const { id: _id, ...patch } = call;
       return [{ kind: "tool_call_update", id: row.id, patch }];
     }
     this.#tools.add(row.id);
-    return [{ kind: "tool_call", call }];
+    const updates: SessionUpdate[] = [{ kind: "tool_call", call }];
+    // The card and the note came first: now that the row is here, they fold into it.
+    const ruled = this.#ruleAnswers.get(id);
+    if (ruled !== undefined) {
+      updates.push({ kind: "answered", request: id, option: ruled, by: "rule" });
+    }
+    if (note !== undefined) {
+      updates.push({ kind: "drop", id: ruleNoteId(id) });
+    }
+    return updates;
   }
 
   #memory(row: { id: string; kind: string; text: string }): SessionUpdate[] {
@@ -708,6 +732,9 @@ export class ViewTranslator {
     if (isObject(card.answer)) {
       const optionId = typeof card.answer.optionId === "string" ? card.answer.optionId : null;
       const byRule = card.answer.by === "rule";
+      if (byRule && optionId !== null) {
+        this.#ruleAnswers.set(card.id, optionId);
+      }
       updates.push({
         kind: "answered",
         request: card.id,

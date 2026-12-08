@@ -355,7 +355,8 @@ function outgoingRow(row: ToolRow): ToolRow {
     typeof input === "object" && input !== null && "command" in input
       ? (input as { command?: unknown }).command
       : undefined;
-  return typeof command === "string" ? { ...rest, input: { command: capped(command) } } : rest;
+  const titled = { ...rest, title: capped(rest.title) };
+  return typeof command === "string" ? { ...titled, input: { command: capped(command) } } : titled;
 }
 
 function outgoing(event: ViewEvent): ViewEvent {
@@ -376,12 +377,17 @@ function outgoing(event: ViewEvent): ViewEvent {
       ...event,
       card: {
         ...card,
+        title: capped(card.title),
         ...(card.command === undefined ? {} : { command: capped(card.command) }),
         ...(card.paths === undefined ? {} : { paths: paths.slice(0, MAX_CARD_PATHS).map(capped) }),
         ...(truncated ? { truncated: true as const } : {}),
         ...(omitted > 0 ? { pathsOmitted: omitted } : {}),
       },
     };
+  }
+  if (event.type === "notice") {
+    // A notice can quote a title, such as a rule's refusal.
+    return { ...event, text: capped(event.text) };
   }
   return event;
 }

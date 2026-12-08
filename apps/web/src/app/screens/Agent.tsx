@@ -509,6 +509,23 @@ export function Agent({
     state.stop === null &&
     (!terminal || state.items.some((item) => item.kind === "turn"));
   const [confirming, setConfirming] = useState(false);
+  // A terminal session held while another source shows: say so, and count
+  // what waits for an answer there, so nothing waits unseen.
+  const held = heldLiveSession();
+  const [heldWaiting, setHeldWaiting] = useState(0);
+  useEffect(() => {
+    if (held === null || held === source) {
+      return;
+    }
+    const count = () =>
+      setHeldWaiting(
+        (held.snapshot?.().items ?? []).filter(
+          (item) => item.kind === "permission" && item.answer === null,
+        ).length,
+      );
+    count();
+    return held.start(count);
+  }, [held, source]);
   const playExample = () => {
     if (terminal && !ended) {
       setConfirming(true);
@@ -551,6 +568,26 @@ export function Agent({
         </p>
       </section>
       {project === undefined || (terminal && !ended) ? null : assistant}
+      {held !== null && held !== source ? (
+        <Note
+          title={
+            heldWaiting > 0
+              ? `${count(heldWaiting, "question")} waiting in your terminal`
+              : "Your terminal session is still connected"
+          }
+          announce
+        >
+          <Button
+            size="small"
+            onClick={() => {
+              setConfirming(false);
+              setSource(held);
+            }}
+          >
+            Show it
+          </Button>
+        </Note>
+      ) : null}
       {terminal && !ended ? null : (
         <DaemonConnect
           connect={connect}

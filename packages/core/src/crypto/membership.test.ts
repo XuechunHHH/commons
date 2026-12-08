@@ -547,7 +547,7 @@ describe("invites", () => {
     );
   });
 
-  it("accepts HTTPS or local HTTP sites, and uses only the origin", async () => {
+  it("accepts HTTPS or local HTTP origins, and refuses anything after the host and port", async () => {
     const p = await newProject();
     const make = (site: string) =>
       createInvite({
@@ -558,13 +558,17 @@ describe("invites", () => {
         members: [],
         now: NOW,
       });
-    await expect(make("http://commons.example")).rejects.toThrow("site must use https");
+    await expect(make("http://commons.example")).rejects.toThrow("site must be an https:// origin");
     expect(new URL((await make("http://localhost:5173")).link).origin).toBe(
       "http://localhost:5173",
     );
     expect(new URL((await make("http://[::1]:8080")).link).origin).toBe("http://[::1]:8080");
-    const withPath = await make("https://commons.example/some/path?x=1");
-    expect(withPath.link.startsWith("https://commons.example/app/#join=")).toBe(true);
+    // A path or query is refused, not dropped: the site must be exactly an origin.
+    await expect(make("https://commons.example/some/path?x=1")).rejects.toThrow(
+      "site must be an https:// origin",
+    );
+    const plain = await make("https://commons.example/");
+    expect(plain.link.startsWith("https://commons.example/app/#join=")).toBe(true);
   });
 });
 

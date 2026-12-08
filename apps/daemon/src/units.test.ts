@@ -17,13 +17,21 @@ import {
   npmCiArguments,
 } from "./acp/launch.js";
 import { bestTaskMatch, draftHandoff, titleSimilarity } from "./acp/plan.js";
-import { type Answerer, QuestionBroker, YES_NO } from "./acp/questions.js";
+import {
+  type Answerer,
+  PERMISSION_QUESTION_PREFIX,
+  QuestionBroker,
+  SHARE_ALL,
+  SHARE_KEEP,
+  YES_NO,
+} from "./acp/questions.js";
 import { terminalSafe } from "./acp/render.js";
 import { MAX_CARD_PATHS, MAX_LOGGED_COMMAND_CHARS, MAX_VIEW_LOG, SessionView } from "./acp/view.js";
 import {
   checkedOrigin,
   confirmRemoval,
   DEFAULT_SITE_ORIGIN,
+  forPage,
   inviteSite,
   LiveAnswerer,
   liveWebOrigins,
@@ -752,5 +760,39 @@ describe("what leaves the session view", () => {
     expect(card.card.paths).toHaveLength(MAX_CARD_PATHS);
     // A card cut short says so, and how much was left out.
     expect(card.card).toMatchObject({ truncated: true, pathsOmitted: 5 });
+  });
+});
+
+describe("what a paired page gets", () => {
+  it("a permission question's choices only, never its text with the whole command", () => {
+    const permission = {
+      id: `${PERMISSION_QUESTION_PREFIX}t1`,
+      text: `claude asks to run: Run it\n  Command: curl ${"z".repeat(10_000)}`,
+      choices: [{ id: "ok", label: "Allow once" }],
+    };
+    expect(forPage(permission)).toEqual({
+      id: permission.id,
+      text: "",
+      choices: permission.choices,
+    });
+    const share = { id: "share-1", text: "Share it?", choices: YES_NO };
+    expect(forPage(share)).toBe(share);
+  });
+
+  it("titles and notices capped, like commands", () => {
+    const view = new SessionView("claude", "p1");
+    const seen: unknown[] = [];
+    view.subscribe((event) => seen.push(event));
+    const long = "t".repeat(MAX_LOGGED_COMMAND_CHARS * 3);
+    view.apply({ sessionUpdate: "tool_call", toolCallId: "t1", title: long });
+    view.permission({ id: "t1", title: long, options: [] });
+    view.notice(`The rule rejected: ${long}`, "t1");
+    for (const event of seen) {
+      expect(JSON.stringify(event).length).toBeLessThan(MAX_LOGGED_COMMAND_CHARS + 500);
+    }
+  });
+
+  it("the share question lists keeping first, in the terminal too", () => {
+    expect([SHARE_KEEP, SHARE_ALL]).toEqual(["keep", "share"]);
   });
 });

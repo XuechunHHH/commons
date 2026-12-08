@@ -17,6 +17,7 @@ import {
   memberIdOf,
   type Projector,
   parseHlc,
+  relayOrigin,
   type SecretStore,
   SOURCE_KINDS,
   saveDeviceKeys,
@@ -626,10 +627,11 @@ export class CommonsService {
         );
       }
       // Stored as the URL parser writes it; the build's own relay is stored as "default".
+      // isRelayUrl has checked it is exactly an origin, so this is the same value.
       const next =
-        trimmed === "" || new URL(trimmed).href === new URL(this.#defaultRelayUrl()).href
+        trimmed === "" || relayOrigin(trimmed) === relayOrigin(this.#defaultRelayUrl())
           ? null
-          : new URL(trimmed).href;
+          : relayOrigin(trimmed);
       const changed = next !== (this.#registry.relayUrl ?? null);
       this.#registry = { ...this.#registry, relayUrl: next };
       await this.#saveRegistry();
@@ -1664,19 +1666,16 @@ export async function recoverRegistry(deps: ServiceDeps): Promise<RegistryData> 
  * other relay would be blocked by the browser, so it is refused here.
  */
 export function isRelayUrl(url: string, buildRelay: string): boolean {
-  try {
-    const parsed = new URL(url);
-    // A WebSocket URL can't have a fragment, even an empty one ("#").
-    if (parsed.username !== "" || parsed.password !== "" || url.includes("#")) {
-      return false;
-    }
-    return (
-      (parsed.protocol === "ws:" && parsed.hostname === "127.0.0.1") ||
-      parsed.href === new URL(buildRelay).href
-    );
-  } catch {
+  // Read strictly (core's relayOrigin): exactly an origin, as typed.
+  const origin = relayOrigin(url);
+  if (origin === null) {
     return false;
   }
+  const parsed = new URL(origin);
+  return (
+    (parsed.protocol === "ws:" && parsed.hostname === "127.0.0.1") ||
+    origin === relayOrigin(buildRelay)
+  );
 }
 
 /**

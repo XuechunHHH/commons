@@ -270,7 +270,7 @@ describe("a new project", () => {
     }
     // Stored as the URL parser writes it.
     expect((await service.handle("setRelayUrl", { url: "ws://127.0.0.1:8791" })).relayUrl).toBe(
-      "ws://127.0.0.1:8791/",
+      "ws://127.0.0.1:8791",
     );
     expect((await service.handle("setRelayUrl", { url: UNREACHABLE_RELAY })).relayUrl).toBe(
       UNREACHABLE_RELAY,
