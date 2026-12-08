@@ -244,7 +244,7 @@ describe("mappers", () => {
   });
 });
 
-function fullRepo(): FakeGitHub {
+function fullRepo(boardTime = "2026-11-28T10:00:00Z"): FakeGitHub {
   return new FakeGitHub()
     .repo({
       milestones: [milestone(1)],
@@ -267,7 +267,7 @@ function fullRepo(): FakeGitHub {
     .graphql(/repository\(/, () => repoBoards())
     .graphql(/items\(/, () =>
       boardItems([
-        linkedItem("PVTI_1", 3, "In progress"),
+        linkedItem("PVTI_1", 3, "In progress", { updatedAt: boardTime }),
         draftItem("PVTI_2", "Try a PDF library"),
       ]),
     );
@@ -328,6 +328,25 @@ describe("an import", () => {
     expect(other.unchanged).toBeGreaterThanOrEqual(7);
   });
 
+  it("adds the board's fields to issues imported before without a token, once", async () => {
+    // The board item changed before the issue did, so both imports map the issue's own time.
+    const fake = fullRepo("2026-11-01T10:00:00Z");
+    const tokenless = await setup(fake);
+    expect((await tokenless.run()).written).toBe(6);
+    const three = async () =>
+      (await tokenless.projector.sourceItems()).find((item) => item.externalId === `${FULL}#3`);
+    expect((await three())?.fields.project).toBeUndefined();
+    // The same device adds a token: every issue is read again, and issue 3 gets its board.
+    const withToken = { ...tokenless.options, token: TOKEN };
+    const second = await importGitHub(withToken);
+    expect(second.writtenByType).toMatchObject({ issue: 1, "project-item": 1 });
+    expect(await three()).toMatchObject({ status: "doing", fields: { project: "Billing board" } });
+    // Neither import writes again: the tokenless one has fewer fields at the same time.
+    expect((await tokenless.run()).written).toBe(0);
+    expect((await importGitHub(withToken)).written).toBe(0);
+    expect((await importGitHub({ ...withToken, cursor: memoryCursor() })).written).toBe(0);
+  });
+
   it("writes a newer version of an item, and never one a retraction names", async () => {
     const fake = new FakeGitHub().repo({ issues: [issue(1), issue(2)] });
     const { projector, run, cursor } = await setup(fake);
@@ -383,32 +402,48 @@ describe("budgets and limits", () => {
         milestone: null,
         labels: [],
         assignees: [],
-        updated_at: new Date(Date.UTC(2026, 10, 1) + index * 60_000)
+        // Five issues a minute, so pages end in the middle of a second's issues.
+        updated_at: new Date(Date.UTC(2026, 10, 1) + Math.floor(index / 5) * 60_000)
           .toISOString()
           .replace(".000Z", "Z"),
       }),
     );
-    const fake = new FakeGitHub().repo({});
-    const pages = Array.from({ length: 25 }, (_, page) =>
-      issues.slice(page * 100, page * 100 + 100),
-    );
-    const base = `/repos/${FULL}/issues?state=all&sort=updated&direction=asc&per_page=100`;
-    pages.forEach((items, page) => {
-      const path = page === 0 ? base : `${base}&page=${page + 1}`;
-      const next =
-        page + 1 < pages.length
-          ? `<https://api.github.com${base}&page=${page + 2}>; rel="next"`
-          : "";
-      fake.route(path, { body: items, headers: next === "" ? {} : { link: next } });
-    });
-    const { run, cursor } = await setup(fake);
+    const fake = new FakeGitHub().repo({}).issueList(issues);
+    const { run, cursor, sink } = await setup(fake);
     const result = await run();
     expect(result.written).toBe(MAX_IMPORT_ITEMS);
     expect(result.stopped).toMatchObject({ reason: "items" });
     expect(result.stopped?.message).toContain("2,000 items");
     // The cursor is at the last item written, so the next import asks from there.
     expect(cursor.current?.issuesSince).toBe(issues[MAX_IMPORT_ITEMS - 1]?.updated_at);
+    const next = await run();
+    expect(next.stopped).toBeNull();
+    expect(next.written).toBe(500);
+    expect(new Set(sink.written.map((body) => body.externalId)).size).toBe(2_500);
   }, 120_000);
+
+  it("misses no issue when one changes during the import", async () => {
+    const issues = Array.from({ length: 250 }, (_, index) =>
+      issue(index + 1, {
+        milestone: null,
+        updated_at: new Date(Date.UTC(2026, 10, 1) + index * 60_000)
+          .toISOString()
+          .replace(".000Z", "Z"),
+      }),
+    );
+    // After the first page, issue 1 changes, so it moves to the end of the list.
+    const fake = new FakeGitHub().repo({}).issueList(issues, (request) => {
+      if (request === 1) {
+        (issues[0] as Record<string, unknown>).updated_at = "2026-11-30T00:00:00Z";
+      }
+    });
+    const { run, sink } = await setup(fake);
+    expect((await run()).stopped).toBeNull();
+    const written = new Set(sink.written.map((body) => body.externalId));
+    expect(written.size).toBe(250);
+    // Issue 1 is written twice: its first version, then its change.
+    expect(sink.written.filter((body) => body.externalId === `${FULL}#1`)).toHaveLength(2);
+  });
 
   it("waits out a 429 with Retry-After, and says so while it waits", async () => {
     const fake = new FakeGitHub().repo({ issues: [issue(1)] });

@@ -148,7 +148,10 @@ export type RepoInfo = { fullName: string; defaultBranch: string };
 export function mapRepo(answer: unknown): RepoInfo {
   const repo = object(answer);
   const fullName = string(repo.full_name);
-  parseGitHubRepo(fullName);
+  // Exactly `owner/name`, so every path and ID built from it is one repo's.
+  if (repoFullName(parseGitHubRepo(fullName)) !== fullName) {
+    throw invalidAnswer();
+  }
   return { fullName, defaultBranch: string(repo.default_branch) };
 }
 
@@ -455,6 +458,11 @@ export function latestCommitTime(answer: unknown): string | null {
   return githubTime(committer.date);
 }
 
+/** A repo doc's page on github.com, on the default branch. */
+export function docUrl(info: RepoInfo, path: string): string {
+  return `https://github.com/${info.fullName}/blob/${info.defaultBranch}/${path}`;
+}
+
 /** A repo doc as one item: its first heading as the title, its text as the excerpt. */
 export function mapDoc(
   info: RepoInfo,
@@ -468,7 +476,7 @@ export function mapDoc(
     system: "github",
     externalId: docExternalId(info.fullName, path),
     type: "doc",
-    url: `https://github.com/${info.fullName}/blob/${info.defaultBranch}/${path}`,
+    url: docUrl(info, path),
     title: titleOf(heading ?? null, path.split("/").at(-1) ?? path),
     status: "open",
     updatedAt,

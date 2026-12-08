@@ -57,7 +57,19 @@ describe("Settings, Sources", () => {
     await user.type(await screen.findByLabelText("GitHub repo"), REPO);
     await user.type(screen.getByLabelText("Token (optional)"), `ghp_${"a".repeat(36)}`);
     await user.click(screen.getByRole("button", { name: "Add and import" }));
-    expect(await screen.findByText(/classic GitHub token/)).toBeTruthy();
+    const message = await screen.findByText(/classic GitHub token/);
+    // It is the token field's error, and the repo field has none.
+    expect(screen.getByLabelText("Token (optional)").getAttribute("aria-describedby")).toContain(
+      message.id,
+    );
+    await user.clear(screen.getByLabelText("Token (optional)"));
+    await user.clear(screen.getByLabelText("GitHub repo"));
+    await user.type(screen.getByLabelText("GitHub repo"), "https://gitlab.com/a/b");
+    await user.click(screen.getByRole("button", { name: "Add and import" }));
+    const repoMessage = await screen.findByText(/Enter a GitHub repo/);
+    expect(screen.getByLabelText("GitHub repo").getAttribute("aria-describedby")).toContain(
+      repoMessage.id,
+    );
     service.stop();
   });
 });

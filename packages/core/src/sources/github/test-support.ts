@@ -75,6 +75,7 @@ export function blob(text: string): Json {
 export class FakeGitHub {
   readonly requests: SeenRequest[] = [];
   readonly #routes = new Map<string, Answer[]>();
+  readonly #lists = new Map<string, (url: URL) => Answer>();
   // GraphQL answers by the query's first word after "query(...)": the first field it reads.
   readonly #graphql: { match: RegExp; answer: (variables: Json) => Answer }[] = [];
 
@@ -83,6 +84,34 @@ export class FakeGitHub {
   /** Answers `GET <path>` (the path and its query, exactly) with `answers`, the last one repeating. */
   route(path: string, ...answers: Answer[]): this {
     this.#routes.set(`GET ${path}`, answers);
+    return this;
+  }
+
+  /**
+   * Serves `items` as GitHub serves the issues list: sorted by updated time,
+   * oldest first, from `since`, 100 a page with `page=N` and a `Link` to the
+   * next. `beforeEach` runs before each answer, so a test can change an issue
+   * during the import.
+   */
+  issueList(items: Json[], beforeEach: (request: number) => void = () => undefined): this {
+    let requests = 0;
+    this.#lists.set(`/repos/${FULL}/issues`, (url) => {
+      beforeEach(requests++);
+      const since = url.searchParams.get("since");
+      const page = Number(url.searchParams.get("page") ?? "1");
+      const sorted = items
+        .filter(
+          (item) => since === null || Date.parse(String(item.updated_at)) >= Date.parse(since),
+        )
+        .sort((a, b) => Date.parse(String(a.updated_at)) - Date.parse(String(b.updated_at)));
+      const shown = sorted.slice((page - 1) * 100, page * 100);
+      const next = new URL(url.href);
+      next.searchParams.set("page", String(page + 1));
+      return {
+        body: shown,
+        headers: sorted.length > page * 100 ? { link: `<${next.href}>; rel="next"` } : {},
+      };
+    });
     return this;
   }
 
@@ -159,6 +188,10 @@ export class FakeGitHub {
           ? { body: { data: null, errors: [{ type: "NOT_FOUND" }] } }
           : route.answer(request.variables),
       );
+    }
+    const served = this.#lists.get(parsed.pathname);
+    if (method === "GET" && served !== undefined) {
+      return json(served(parsed));
     }
     // `since` filters a list by updated time, as GitHub does.
     const since = parsed.searchParams.get("since");

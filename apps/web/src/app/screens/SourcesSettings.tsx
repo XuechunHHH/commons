@@ -3,6 +3,7 @@
 // remove it. Imports only read GitHub. What they write reaches teammates;
 // the connection and the token stay in this browser.
 
+import { checkGitHubToken } from "@commons/core/sources/github";
 import { type FormEvent, useState } from "react";
 import type { SourceConnection, SourceImportSummary, SourceProgress } from "../../shared/protocol";
 import { useApi, useClient, useNotices } from "../api";
@@ -140,7 +141,9 @@ export function SourcesSettings({ project }: { project: string }) {
   const [repoUrl, setRepoUrl] = useState("");
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // A token the connector refuses shows under the token; anything else under the repo.
+  const [repoError, setRepoError] = useState<string | null>(null);
+  const [tokenError, setTokenError] = useState<string | null>(null);
   const [progress, setProgress] = useState<Record<string, SourceProgress>>({});
   useNotices((notice) => {
     if (notice.kind !== "source" || notice.project !== project) {
@@ -163,8 +166,17 @@ export function SourcesSettings({ project }: { project: string }) {
   });
   const add = async (event: FormEvent) => {
     event.preventDefault();
+    setRepoError(null);
+    setTokenError(null);
+    if (token !== "") {
+      try {
+        checkGitHubToken(token.trim());
+      } catch (failure) {
+        setTokenError(failure instanceof Error ? failure.message : String(failure));
+        return;
+      }
+    }
     setBusy(true);
-    setError(null);
     try {
       // The import's reply comes when it ends; its progress shows on the repo's row meanwhile.
       const adding = client.call("importGitHub", {
@@ -176,7 +188,7 @@ export function SourcesSettings({ project }: { project: string }) {
       await adding;
       setRepoUrl("");
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure));
+      setRepoError(failure instanceof Error ? failure.message : String(failure));
     } finally {
       setBusy(false);
       sources.reload();
@@ -187,7 +199,8 @@ export function SourcesSettings({ project }: { project: string }) {
       <p className={styles.muted}>
         Import a GitHub repo's issues, pull requests, milestones, docs, and Projects boards into
         this project's memory, so teammates and their agents see them without a token. Commons only
-        reads GitHub. The repo and its token stay in this browser.
+        reads GitHub. Imported items sync to teammates like any other change. The connection and its
+        token stay in this browser.
       </p>
       {sources.state === "loading" ? (
         <Skeleton lines={2} label="Loading the sources" />
@@ -209,7 +222,7 @@ export function SourcesSettings({ project }: { project: string }) {
         </ul>
       )}
       <form className={styles.form} onSubmit={add}>
-        <Field label="GitHub repo" hint="Such as https://github.com/owner/repo.">
+        <Field label="GitHub repo" hint="Such as https://github.com/owner/repo." error={repoError}>
           {(props) => (
             <input
               {...props}
@@ -226,7 +239,7 @@ export function SourcesSettings({ project }: { project: string }) {
         <Field
           label="Token (optional)"
           hint="Needed for a private repo and for Projects boards. Use a fine-grained token with read-only access to Metadata, Issues, Pull requests, Contents, and Projects; a classic token is refused. It is sent only to https://api.github.com."
-          error={error}
+          error={tokenError}
         >
           {(props) => (
             <input

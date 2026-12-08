@@ -753,6 +753,10 @@ export class CommonsService {
     let source = (record.sources ?? []).find((known) => sameRepo(known.repo, repo));
     try {
       const store = await this.#project(project);
+      // Removed while the project opened: nothing comes back.
+      if (controller.signal.aborted) {
+        throw new ServiceError("conflict", "The repo was removed.");
+      }
       const secret = githubTokenSecret(project, repo);
       if (typed !== "") {
         const bytes = new TextEncoder().encode(typed);

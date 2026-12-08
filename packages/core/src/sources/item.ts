@@ -124,31 +124,48 @@ export function sourceContentHash(body: SourceItemBody): Promise<string> {
 /** What the project already has of an item, as `Projector.projectedSourceItem` reads it. */
 export type ProjectedSourceItem =
   | { retracted: true }
-  | { retracted: false; updatedAt: string; contentHash: string };
+  | {
+      retracted: false;
+      updatedAt: string;
+      contentHash: string;
+      fields: Readonly<Record<string, string>>;
+    };
 
 /**
- * Whether a connector should write `candidate`: only when the project has
- * no version of the item, or one with an earlier `updatedAt`. Not when the
+ * Whether a connector should write `candidate`: when the project has no
+ * version of the item, or one with an earlier `updatedAt`. Not when the
  * item was retracted (it stays out), and not when it is older (it would
- * change nothing). Not at an equal `updatedAt` either, even when the
- * content differs: two importers that read the same version differently,
- * such as one with a token that sees an item's Projects fields and one
- * without, would otherwise each write theirs over the other's on every
- * import. The first version written at that time stays until the item
- * changes in its system. So a re-import, or a teammate importing the same
- * repo, costs no events.
+ * change nothing).
+ *
+ * At an equal `updatedAt`, only when the candidate has more fields than the
+ * version the project has. Two importers can read one version differently:
+ * one with a token sees an issue's Projects fields, one without doesn't.
+ * Writing whichever differs would make them take turns writing theirs on
+ * every import. Writing only the one with more fields lets the richer
+ * version land once, after which neither writes again, since the count
+ * only goes up. `extraFields` lets a caller check before it has fetched
+ * fields it will add, such as a pull request's reviews. So a re-import, or
+ * a teammate importing the same repo, costs no events.
  */
-export async function needsWrite(
+export function needsWrite(
   projected: ProjectedSourceItem | null,
-  candidate: SourceItemBody,
-): Promise<boolean> {
+  candidate: Pick<SourceItemBody, "updatedAt" | "fields">,
+  extraFields = 0,
+): boolean {
   if (projected === null) {
     return true;
   }
   if (projected.retracted) {
     return false;
   }
-  return Date.parse(candidate.updatedAt) > Date.parse(projected.updatedAt);
+  const candidateMs = Date.parse(candidate.updatedAt);
+  const projectedMs = Date.parse(projected.updatedAt);
+  if (candidateMs !== projectedMs) {
+    return candidateMs > projectedMs;
+  }
+  return (
+    Object.keys(candidate.fields ?? {}).length + extraFields > Object.keys(projected.fields).length
+  );
 }
 
 /** The text a source item is embedded and searched by: its title, then its excerpt. */

@@ -4,6 +4,7 @@
 // that version. It reads only; the caller passes the fetch, where the
 // cursor is kept, and how items are read and written.
 
+import { MAX_EXTERNAL_ID_LENGTH, MAX_SOURCE_URL_LENGTH } from "../../events.js";
 import {
   type ImportBudget,
   type ImportUsage,
@@ -17,6 +18,7 @@ import {
 import {
   needsWrite,
   type ProjectedSourceItem,
+  SOURCE_FIELDS,
   type SourceItemBody,
   scrubSourceItem,
 } from "../item.js";
@@ -36,6 +38,7 @@ import {
   blobText,
   boardUrl,
   docExternalId,
+  docUrl,
   type GitHubProjectRef,
   type ImportPlace,
   isPlainPath,
@@ -59,6 +62,14 @@ import {
 
 /** What a device remembers between imports of one repo. It stays on the device, never in events. */
 export type GitHubCursor = {
+  /** The cursor's shape. A cursor of another shape is read as none. */
+  v: 1;
+  /**
+   * Whether the issues since `issuesSince` were read with a token, so with
+   * their Projects fields. An import with a token reads every issue again
+   * when the last one had none, so the fields reach issues it read before.
+   */
+  boards: boolean;
   /** The updated time of the newest issue or PR read, so the next import asks only for newer ones. */
   issuesSince: string | null;
   /** Each doc's blob SHA at the last import, by path, so an unchanged doc costs no request. */
@@ -209,7 +220,7 @@ class Run {
     doc: 0,
     "project-item": 0,
   };
-  #cursor: GitHubCursor = { issuesSince: null, docs: {} };
+  #cursor: GitHubCursor = emptyCursor();
   #cursorLoaded = false;
 
   constructor(
@@ -255,7 +266,8 @@ class Run {
   async go(owner: string, name: string): Promise<GitHubImportStop | null> {
     try {
       this.#usage.projectEvents = await this.#options.sink.projectEvents();
-      this.#cursor = (await this.#options.cursor.load()) ?? { issuesSince: null, docs: {} };
+      const loaded = await this.#options.cursor.load();
+      this.#cursor = loaded?.v === 1 ? loaded : emptyCursor();
       this.#cursorLoaded = true;
       const info = mapRepo((await this.#get(`/repos/${owner}/${name}`)).body);
       this.#repo = info.fullName;
@@ -348,7 +360,7 @@ class Run {
     }
     // Scrub before the event exists, and before cutting the body to its limit.
     const { body: clean, removed } = scrubSourceItem(body);
-    if (!(await needsWrite(projected, clean))) {
+    if (!needsWrite(projected, clean)) {
       this.#unchanged += 1;
       this.#progress();
       return;
@@ -367,9 +379,14 @@ class Run {
     this.#progress();
   }
 
-  // Whether the project lacks this version of the item: checked before the
-  // requests that only a write needs.
-  async #lacks(externalId: string, updatedAt: string): Promise<ProjectedSourceItem | null | false> {
+  // Whether the project lacks this version of the item (needsWrite),
+  // checked before the requests that only a write needs. `extraFields`
+  // counts fields those requests may add.
+  async #lacks(
+    externalId: string,
+    candidate: Pick<SourceItemBody, "updatedAt" | "fields">,
+    extraFields = 0,
+  ): Promise<ProjectedSourceItem | null | false> {
     const { sink } = this.#options;
     if (await sink.skips(externalId)) {
       this.#skipped += 1;
@@ -380,7 +397,7 @@ class Run {
       this.#skipped += 1;
       return false;
     }
-    if (projected !== null && !(Date.parse(updatedAt) > Date.parse(projected.updatedAt))) {
+    if (!needsWrite(projected, candidate, extraFields)) {
       this.#unchanged += 1;
       this.#progress();
       return false;
@@ -519,29 +536,63 @@ class Run {
   }
 
   async #issues(info: RepoInfo, linked: Map<string, ProjectFields>): Promise<void> {
-    const since = this.#cursor.issuesSince;
+    // The first import with a token reads every issue again, for its board fields.
+    if (this.#client.hasToken && !this.#cursor.boards) {
+      this.#cursor.issuesSince = null;
+    }
+    this.#cursor.boards = this.#client.hasToken;
     const seen = new Set<string>();
-    // Oldest change first, so the cursor can move past each item read, and
-    // an import that stops goes on from there next time.
-    const path =
-      `/repos/${info.fullName}/issues?state=all&sort=updated&direction=asc&per_page=${PAGE}` +
-      (since === null ? "" : `&since=${encodeURIComponent(since)}`);
-    for await (const page of this.#pages(path)) {
-      for (const answer of page) {
-        const header = issueHeader(info.fullName, answer);
+    // Oldest change first, asking again from the last time read after each
+    // page rather than by page number: an issue that changes during the
+    // import moves to the end of the list, and page numbers would then skip
+    // one. GitHub's `since` includes its own second, so the IDs already read
+    // at that second are skipped.
+    const base = `/repos/${info.fullName}/issues?state=all&sort=updated&direction=asc&per_page=${PAGE}`;
+    let since = this.#cursor.issuesSince;
+    let atSince = new Set<string>();
+    let next: string | null = null;
+    for (;;) {
+      const answer = await this.#get(
+        next ?? (since === null ? base : `${base}&since=${encodeURIComponent(since)}`),
+      );
+      const page = list(answer.body);
+      let fresh = 0;
+      for (const item of page) {
+        const header = issueHeader(info.fullName, item);
+        if (header.updatedAt === since && atSince.has(header.externalId)) {
+          continue;
+        }
+        fresh += 1;
         seen.add(header.externalId);
-        await this.#issue(info, answer, linked.get(header.externalId) ?? null);
-        this.#cursor.issuesSince = header.updatedAt;
+        await this.#issue(info, item, linked.get(header.externalId) ?? null);
+        if (header.updatedAt !== since) {
+          since = header.updatedAt;
+          atSince = new Set();
+        }
+        atSince.add(header.externalId);
+        this.#cursor.issuesSince = since;
       }
       await this.#options.cursor.save(this.#cursor);
+      if (page.length < PAGE || answer.next === null) {
+        break;
+      }
+      // A whole page at one second, all read already: only its next page goes on.
+      next = fresh === 0 ? answer.next : null;
     }
-    // An issue whose board fields changed since its own last change isn't
-    // in the list above, which asks by the issue's own time.
+    // An issue whose board fields changed since its own last change, or that
+    // the project has without board fields, isn't in the list above, which
+    // asks by the issue's own time.
     for (const [externalId, project] of [...linked].sort(([a], [b]) => (a < b ? -1 : 1))) {
       if (seen.has(externalId)) {
         continue;
       }
-      if ((await this.#lacks(externalId, project.updatedAt)) === false) {
+      const projected = await this.#options.sink.projected(externalId);
+      const stale =
+        projected === null ||
+        (!projected.retracted &&
+          (Date.parse(project.updatedAt) > Date.parse(projected.updatedAt) ||
+            projected.fields[SOURCE_FIELDS.project] === undefined));
+      if (!stale) {
         continue;
       }
       const number = externalId.slice(info.fullName.length + 1);
@@ -553,7 +604,8 @@ class Run {
   async #issue(info: RepoInfo, answer: unknown, project: ProjectFields | null): Promise<void> {
     const via = this.#options.via;
     const first = mapIssue(info.fullName, answer, { reviews: null, project, via });
-    const projected = await this.#lacks(first.externalId, first.updatedAt);
+    // A pull request's reviews may add a field.
+    const projected = await this.#lacks(first.externalId, first, first.type === "pull" ? 1 : 0);
     if (projected === false) {
       return;
     }
@@ -614,7 +666,13 @@ class Run {
         this.#skipped += 1;
         continue;
       }
-      if (!isPlainPath(doc.path)) {
+      // A path that can't be part of the item's link or ID as it is, or that
+      // would pass their limits, is left out rather than stopping the import.
+      if (
+        !isPlainPath(doc.path) ||
+        docExternalId(info.fullName, doc.path).length > MAX_EXTERNAL_ID_LENGTH ||
+        docUrl(info, doc.path).length > MAX_SOURCE_URL_LENGTH
+      ) {
         unlinkable += 1;
         this.#skipped += 1;
         continue;
@@ -631,7 +689,7 @@ class Run {
       if (updatedAt === null) {
         continue;
       }
-      const projected = await this.#lacks(docExternalId(info.fullName, doc.path), updatedAt);
+      const projected = await this.#lacks(docExternalId(info.fullName, doc.path), { updatedAt });
       if (projected !== false) {
         const blob = await this.#get(`/repos/${info.fullName}/git/blobs/${doc.sha}`);
         await this.#offer(
@@ -650,6 +708,10 @@ class Run {
       );
     }
   }
+}
+
+function emptyCursor(): GitHubCursor {
+  return { v: 1, boards: false, issuesSince: null, docs: {} };
 }
 
 // Two boards' fields for one issue: the first board's column and fields

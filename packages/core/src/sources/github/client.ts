@@ -260,7 +260,18 @@ export class GitHubClient {
       if (response.headers.get("x-ratelimit-remaining") === "0") {
         this.#pausedUntil = resetTime(response, now());
       }
-      const body = await readJson(response);
+      let body: unknown;
+      try {
+        body = await readJson(response);
+      } catch (error) {
+        // A cancel or a dropped connection while the body arrives.
+        if (isAborted(signal)) {
+          throw new ImportStopped("cancelled");
+        }
+        throw error instanceof GitHubImportError
+          ? error
+          : new GitHubImportError("network", "The connection to GitHub dropped. Import again.");
+      }
       return { body, next: nextLink(response.headers.get("link")) };
     }
   }
