@@ -71,8 +71,8 @@ All of these are `[vars]` in `wrangler.toml`, read by `src/config.ts`. A missing
 |---|---|---|
 | `MAX_PROJECTS` | 200 | Projects the relay holds at once. A new project past it gets "relay project limit reached". |
 | `MAX_PROJECT_BYTES` | 20 MB | Storage per project. 200 × 20 MB = 4 GB, inside the free plan's 5 GB. To allow 50 MB per project, lower `MAX_PROJECTS` to 90. |
-| `CONNECTIONS_PER_MINUTE_PER_IP` | 30 | New connections per IP address (`CF-Connecting-IP`) per minute. |
-| `UNJOINED_CONNECTIONS_PER_IP` | 8 | Connections per IP address that have not sent a valid `hello` yet. One stops counting at its `hello`, or after the 10-second hello timeout. Each `hello` costs one registry request. |
+| `CONNECTIONS_PER_MINUTE_PER_IP` | 30 | New connections per IP address (`CF-Connecting-IP`) per minute. IPv6 addresses count by their /64 prefix. |
+| `UNJOINED_CONNECTIONS_PER_IP` | 8 | Connections per IP address (IPv6 by /64) that have not sent a valid `hello` yet. One stops counting at its `hello`, or after the 10-second hello timeout. Each `hello` costs one registry request. |
 | `MESSAGES_PER_MINUTE_PER_CONNECTION` | 600 | Messages per connection, after a burst of 200. A device catching up gets extra allowance for what its own `need` asks for. |
 | `DAILY_CONNECTIONS` | 10,000 | Connections the whole relay accepts per UTC day. |
 | `DAILY_MESSAGES` | 600,000 | Messages the whole relay accepts per UTC day. |

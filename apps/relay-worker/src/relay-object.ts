@@ -11,6 +11,7 @@
 import { CLOSE_CODES, RelayProject, type Session, type SessionState } from "@commons/relay-core";
 import { WorkerBudget } from "./budget.js";
 import { projectLimits, type RelayWorkerConfig, readConfig } from "./config.js";
+import { ipKey } from "./ip.js";
 import { askRegistry, UNKNOWN_IP } from "./registry.js";
 import { CLIENT_IP_HEADER, PROJECT_HEADER, type RelayEnv } from "./routes.js";
 import { releaseSodium } from "./sodium-shim.js";
@@ -107,7 +108,7 @@ export class RelayProjectObject implements DurableObject {
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
     this.#ctx.acceptWebSocket(server);
-    const ip = request.headers.get(CLIENT_IP_HEADER) ?? UNKNOWN_IP;
+    const ip = ipKey(request.headers.get(CLIENT_IP_HEADER) ?? UNKNOWN_IP);
     const session = await relay.connect(transportFor(server, project, ip, Date.now()));
     if (session !== undefined) {
       this.#sessions.set(server, session);

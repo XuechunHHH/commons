@@ -23,10 +23,8 @@ export interface RelayLimits {
   /** Joined connections per project. */
   readonly maxConnectionsPerProject: number;
   /**
-   * Connections per project that have not sent a valid hello yet. The oldest
-   * is closed first. Each may have the share before hello divided by this
-   * waiting, so keep that part above the largest hello, about 400,000
-   * characters for a project at the author cap.
+   * Connections per project that have not sent a valid hello yet. Past it,
+   * a new connection is refused with a short wait; none is closed for it.
    */
   readonly maxUnjoinedPerProject: number;
   /** Messages one connection may have waiting in the project's queue. */
@@ -57,7 +55,7 @@ export const DEFAULT_LIMITS: RelayLimits = {
   maxStrikes: 50,
   maxAuthorsPerProject: MAX_BUCKETS / BUCKETS_PER_AUTHOR,
   maxConnectionsPerProject: 64,
-  maxUnjoinedPerProject: 4,
+  maxUnjoinedPerProject: 16,
   maxQueuedPerSession: 1_024,
   maxQueuedLength: 4 * 1024 * 1024,
   helloTimeoutMs: 10_000,
