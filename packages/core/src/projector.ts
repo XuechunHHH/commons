@@ -5,7 +5,7 @@
 // twice changes nothing. The Projector never reads local time.
 
 import { canonicalJson, compareCodeUnits } from "./canonical.js";
-import { parseHlc } from "./clock.js";
+import { compareHlc, parseHlc } from "./clock.js";
 import { verifyDeviceProof } from "./crypto/device-proof.js";
 import {
   compareEventOrder,
@@ -18,8 +18,13 @@ import {
   type ReadEvent,
   type RetractableKind,
   readEvent,
+  type SourceItemStatus,
+  type SourceItemType,
+  type SourceSystem,
   type TaskStatus,
 } from "./events.js";
+import { parseSourceRef, sourceEntityId } from "./sources/ids.js";
+import { type ProjectedSourceItem, sourceContentHash } from "./sources/item.js";
 import type { GraphRun, GraphStore } from "./store.js";
 
 /** Graph labels the Projector writes. */
@@ -46,6 +51,8 @@ export const GRAPH_LABELS = {
   inviteSpend: "InviteSpend",
   removalClaim: "RemovalClaim",
   titleClaim: "TitleClaim",
+  sourceItem: "SourceItem",
+  sourceVersion: "SourceVersion",
 } as const;
 
 /** Relationship types the Projector writes. */
@@ -64,6 +71,9 @@ export const RELATIONSHIPS = {
   for: "FOR",
   to: "TO",
   partOf: "PART_OF",
+  in: "IN",
+  refersTo: "REFERS_TO",
+  cites: "SOURCE",
 } as const;
 
 /**
@@ -142,6 +152,9 @@ const INDEXES = [
   [L.titleClaim, "node"],
   [L.nameClaim, "invite"],
   [L.deviceClaim, "invite"],
+  [L.sourceItem, "id"],
+  [L.sourceVersion, "id"],
+  [L.sourceVersion, "item"],
 ] as const;
 
 /**
@@ -152,9 +165,10 @@ const INDEXES = [
  * version 3 added RemovalClaim and each epoch's admins; version 4 added
  * TitleClaim (renames by the item's author or the creator, retractable)
  * and each work item's opening title; version 5 purges the text of
- * retracted renames, which version 4 kept.
+ * retracted renames, which version 4 kept; version 6 added source items
+ * (LLD-10), with the facts and decisions that cite them.
  */
-export const GRAPH_VERSION = 5;
+export const GRAPH_VERSION = 6;
 
 /**
  * Thrown by `Projector.open` when a newer version of Commons built the
@@ -264,6 +278,8 @@ export type FactView = {
   section: string | null;
   /** The clock of its event, to order facts written in one millisecond. */
   hlc: string;
+  /** The visible source items it cites (SOURCE), sorted. */
+  sourceItems: string[];
 };
 
 /** A visible decision. */
@@ -279,6 +295,8 @@ export type DecisionView = {
   workItem: string | null;
   /** The visible facts it is based on, sorted. */
   basedOn: string[];
+  /** The visible source items it is based on, sorted. */
+  basedOnSources: string[];
   source: SourceView | null;
   /** The clock of its event. */
   hlc: string;
@@ -327,6 +345,45 @@ export type MemberView = { id: string; name: string | null };
 
 /** The project's template, as the creator's latest TemplateChosen names it. */
 export type TemplateChoiceView = { template: string; version: number; at: number };
+
+/**
+ * A visible source item (LLD-10): the winning version of an item from
+ * GitHub or Notion, with what the memory links to it.
+ */
+export type SourceItemView = {
+  id: string;
+  system: SourceSystem;
+  externalId: string;
+  type: SourceItemType;
+  url: string;
+  title: string;
+  status: SourceItemStatus;
+  /** The system's own word for its state, such as "merged". */
+  state: string | null;
+  /** The system's own updated time, as the winning version says. */
+  updatedAt: string;
+  excerpt: string | null;
+  fields: Record<string, string>;
+  /** The visible item it is in (IN), such as its milestone. */
+  parent: string | null;
+  /** The externalId of its parent, whether or not that is imported. */
+  parentExternalId: string | null;
+  /** The visible items it refers to (REFERS_TO), sorted. */
+  links: string[];
+  /** The visible items that refer to it, sorted. */
+  referredBy: string[];
+  /** The visible decisions based on it, sorted. */
+  decisions: string[];
+  /** The visible facts that cite it, sorted. */
+  facts: string[];
+  /** The member whose import wrote the winning version. */
+  author: string;
+  via: "browser" | "daemon";
+  /** When the winning version was written, in epoch milliseconds. */
+  at: number;
+  /** The winning version's event. */
+  versionEvent: string;
+};
 
 /** Options for `Projector.open`. */
 export type ProjectorOptions = {
@@ -671,7 +728,8 @@ export class Projector {
         `[(f)-[:${R.about}]->(e:${L.entity}) | e.name] AS about, ` +
         `[(f)-[:${R.learnedWhile}]->(t:${L.task}) WHERE ${visibleNode("t")} | t.id] AS tasks, ` +
         `[(f)-[:${R.contradicts}]->(o:${L.fact}) WHERE ${visibleNode("o")} | o.id] AS contradicts, ` +
-        `[(f)-[:${R.partOf}]->(w:${L.workItem}) WHERE ${visibleNode("w")} | w.id] AS workItems`,
+        `[(f)-[:${R.partOf}]->(w:${L.workItem}) WHERE ${visibleNode("w")} | w.id] AS workItems, ` +
+        `[(f)-[:${R.cites}]->(s:${L.sourceItem}) WHERE ${visibleNode("s")} | s.id] AS sourceItems`,
     );
     return rows
       .map((row) => {
@@ -692,6 +750,7 @@ export class Projector {
           task: nullableString(strings(row.tasks)[0]),
           contradicts: strings(row.contradicts).sort(compareCodeUnits),
           hlc: String(row.hlc),
+          sourceItems: strings(row.sourceItems).sort(compareCodeUnits),
           workItem: workItem ?? (legacySection === null ? null : legacyWorkItem),
           section:
             workItem === null
@@ -714,6 +773,7 @@ export class Projector {
         `${NOT_SUPERSEDED("d")} AS current, ` +
         `[(w:${L.workItem})-[:${R.decided}]->(d) WHERE ${visibleNode("w")} | w.id] AS workItems, ` +
         `[(d)-[:${R.basedOn}]->(f:${L.fact}) WHERE ${visibleNode("f")} | f.id] AS basedOn, ` +
+        `[(d)-[:${R.basedOn}]->(i:${L.sourceItem}) WHERE ${visibleNode("i")} | i.id] AS basedOnSources, ` +
         `[(d)-[:${R.sourcedFrom}]->(s:${L.source}) | {kind: s.kind, ref: s.ref}] AS sources`,
     );
     return rows
@@ -727,6 +787,7 @@ export class Projector {
         current: row.current === true,
         workItem: nullableString(strings(row.workItems).sort(compareCodeUnits)[0]),
         basedOn: strings(row.basedOn).sort(compareCodeUnits),
+        basedOnSources: strings(row.basedOnSources).sort(compareCodeUnits),
         source: sourcesOf(row.sources)[0] ?? null,
         hlc: String(row.hlc),
       }))
@@ -810,6 +871,117 @@ export class Projector {
     return row === undefined
       ? null
       : { template: String(row.template), version: Number(row.version), at: Number(row.at) };
+  }
+
+  /**
+   * The live claims at `now` (epoch milliseconds) on visible tasks, with the
+   * agent that made each, sorted by task and then claim.
+   */
+  async liveClaims(now: number): Promise<(LiveClaim & { task: string; agent: string | null })[]> {
+    const rows = await this.#store.run(
+      `MATCH (t:${L.task})-[c:${R.claimedBy}]->(m:${L.member}) ` +
+        `WHERE ${visibleNode("t")} AND ${liveClaim("c")} ` +
+        "RETURN t.id AS task, c.id AS claim, m.key AS member, c.until AS until, c.agent AS agent",
+      { now },
+    );
+    return rows
+      .map((row) => ({
+        task: String(row.task),
+        claim: String(row.claim),
+        member: String(row.member),
+        until: Number(row.until),
+        agent: nullableString(row.agent),
+      }))
+      .sort((a, b) => compareCodeUnits(a.task, b.task) || compareCodeUnits(a.claim, b.claim));
+  }
+
+  /** Every visible source item, sorted by ID. */
+  async sourceItems(): Promise<SourceItemView[]> {
+    const rows = await this.#store.run(
+      `MATCH (n:${L.sourceItem}) WHERE ${visibleNode("n")} ` +
+        "RETURN n.id AS id, n.system AS system, n.externalId AS externalId, n.type AS type, " +
+        "n.url AS url, n.title AS title, n.status AS status, n.state AS state, " +
+        "n.updatedAt AS updatedAt, n.excerpt AS excerpt, n.fields AS fields, " +
+        "n.parentExternalId AS parentExternalId, n.author AS author, n.via AS via, n.at AS at, " +
+        "n.versionEvent AS versionEvent, " +
+        `[(n)-[:${R.in}]->(p:${L.sourceItem}) WHERE ${visibleNode("p")} | p.id] AS parents, ` +
+        `[(n)-[:${R.refersTo}]->(o:${L.sourceItem}) WHERE ${visibleNode("o")} | o.id] AS links, ` +
+        `[(o:${L.sourceItem})-[:${R.refersTo}]->(n) WHERE ${visibleNode("o")} | o.id] AS referredBy, ` +
+        `[(d:${L.decision})-[:${R.basedOn}]->(n) WHERE ${visibleNode("d")} | d.id] AS decisions, ` +
+        `[(f:${L.fact})-[:${R.cites}]->(n) WHERE ${visibleNode("f")} | f.id] AS facts`,
+    );
+    return rows
+      .map((row) => ({
+        id: String(row.id),
+        system: String(row.system) as SourceSystem,
+        externalId: String(row.externalId),
+        type: String(row.type) as SourceItemType,
+        url: String(row.url),
+        title: String(row.title),
+        status: String(row.status) as SourceItemStatus,
+        state: nullableString(row.state),
+        updatedAt: String(row.updatedAt),
+        excerpt: nullableString(row.excerpt),
+        fields: parseFields(row.fields),
+        parent: nullableString(strings(row.parents)[0]),
+        parentExternalId: nullableString(row.parentExternalId),
+        links: strings(row.links).sort(compareCodeUnits),
+        referredBy: strings(row.referredBy).sort(compareCodeUnits),
+        decisions: strings(row.decisions).sort(compareCodeUnits),
+        facts: strings(row.facts).sort(compareCodeUnits),
+        author: String(row.author),
+        via: row.via === "browser" ? ("browser" as const) : ("daemon" as const),
+        at: Number(row.at),
+        versionEvent: String(row.versionEvent),
+      }))
+      .sort((a, b) => compareCodeUnits(a.id, b.id));
+  }
+
+  /** The entity ID of the item `externalId` in `system`, in this project (`sourceEntityId`). */
+  sourceItemId(system: SourceSystem, externalId: string): Promise<string> {
+    return sourceEntityId(this.#project, system, externalId);
+  }
+
+  /**
+   * What the project has of one item, for a connector's `needsWrite`: null
+   * when no version of it is here, `retracted` when a retraction hid it.
+   */
+  async projectedSourceItem(
+    system: SourceSystem,
+    externalId: string,
+  ): Promise<ProjectedSourceItem | null> {
+    const id = await this.sourceItemId(system, externalId);
+    const rows = await this.#store.run(
+      `MATCH (n:${L.sourceItem} {id: $id}) WHERE n.retracted = true OR n.versionEvent IS NOT NULL ` +
+        "RETURN n.retracted AS retracted, n.updatedAt AS updatedAt, n.contentHash AS contentHash",
+      { id },
+    );
+    const row = rows[0];
+    if (row === undefined) {
+      return null;
+    }
+    return row.retracted === true
+      ? { retracted: true }
+      : {
+          retracted: false,
+          updatedAt: String(row.updatedAt),
+          contentHash: String(row.contentHash),
+        };
+  }
+
+  /**
+   * Whether a connector must skip the item `externalId` in `system`: a
+   * Retracted names it, so an item shared by mistake never comes back. Any
+   * retraction counts here, even one that has not taken effect, because
+   * skipping only writes less.
+   */
+  async skipsExternalId(system: SourceSystem, externalId: string): Promise<boolean> {
+    const id = await this.sourceItemId(system, externalId);
+    const rows = await this.#store.run(
+      `MATCH (r:${L.retraction}) WHERE r.target = $id AND r.targetKind = $kind RETURN count(r) AS n`,
+      { id, kind: SOURCE_ITEM_KIND },
+    );
+    return Number(rows[0]?.n ?? 0) > 0;
   }
 
   /**
@@ -939,6 +1111,15 @@ function nullableString(value: unknown): string | null {
   return value === null || value === undefined ? null : String(value);
 }
 
+// A source item's fields, which the graph keeps as canonical JSON text.
+function parseFields(value: unknown): Record<string, string> {
+  if (typeof value !== "string") {
+    return {};
+  }
+  const parsed = JSON.parse(value) as Record<string, unknown>;
+  return Object.fromEntries(Object.entries(parsed).map(([name, item]) => [name, String(item)]));
+}
+
 function sortedLabels(labels: unknown): string[] {
   return strings(labels).sort(compareCodeUnits);
 }
@@ -1015,6 +1196,8 @@ async function project(run: GraphRun, event: Event, base: Base): Promise<void> {
       return renamed(run, L.task, event.body.task, event.body.title, base);
     case "TemplateChosen":
       return templateChosen(run, event, base);
+    case "SourceItemSeen":
+      return sourceItemSeen(run, event, base);
     default: {
       const unhandled: never = event;
       throw new Error(`no projection for event kind ${(unhandled as Event).kind}`);
@@ -1431,6 +1614,17 @@ async function factAdded(run: GraphRun, event: EventOf<"FactAdded">, base: Base)
     },
   );
   await linkSources(run, L.fact, base.id, body.sources);
+  // A source whose ref is a source reference, such as github:owner/repo#12,
+  // cites that item, imported yet or not.
+  const cited = await citedSourceItems(event.project, body.sources);
+  if (cited.length > 0) {
+    await run(
+      `MATCH (f:${L.fact} {id: $id}) UNWIND $items AS item ` +
+        `MERGE (s:${L.sourceItem} {id: item}) MERGE (f)-[:${R.cites}]->(s)`,
+      { id: base.id, items: cited },
+    );
+    await adoptFactStubs(run, cited);
+  }
   if (body.workItem !== undefined) {
     await run(
       `MATCH (f:${L.fact} {id: $id}) SET f.section = $section ` +
@@ -1479,10 +1673,26 @@ async function decisionMade(run: GraphRun, event: EventOf<"DecisionMade">, base:
     );
   }
   if (body.basedOn !== undefined) {
+    // An ID may name a source item (LLD-10): its ID is derived, so a node of
+    // it may be here before its import is. An ID no SourceItem node has yet
+    // is taken as a fact; `adoptFactStubs` moves the link if it turns out
+    // to be a source item, so the graph does not depend on arrival order.
+    const items = new Set(
+      (
+        await run(`MATCH (s:${L.sourceItem}) WHERE s.id IN $ids RETURN s.id AS id`, {
+          ids: body.basedOn,
+        })
+      ).map((row) => String(row.id)),
+    );
     await run(
       `MATCH (d:${L.decision} {id: $id}) UNWIND $facts AS fact ` +
         `MERGE (f:${L.fact} {id: fact}) MERGE (d)-[:${R.basedOn}]->(f)`,
-      { id: base.id, facts: body.basedOn },
+      { id: base.id, facts: body.basedOn.filter((id) => !items.has(id)) },
+    );
+    await run(
+      `MATCH (d:${L.decision} {id: $id}) UNWIND $items AS item ` +
+        `MATCH (s:${L.sourceItem} {id: item}) MERGE (d)-[:${R.basedOn}]->(s)`,
+      { id: base.id, items: [...items] },
     );
   }
   if (body.workItem !== undefined) {
@@ -1703,6 +1913,10 @@ async function retracted(run: GraphRun, event: EventOf<"Retracted">, base: Base)
     }
     return;
   }
+  if (targetKind === SOURCE_ITEM_KIND) {
+    await placeSourceRetraction(run, target, base.creator);
+    return;
+  }
   const label = RETRACTABLE_NODE_LABELS[targetKind];
   await run(
     `MATCH (n:${label} {id: $target}) WHERE n.author IS NOT NULL ` +
@@ -1710,4 +1924,208 @@ async function retracted(run: GraphRun, event: EventOf<"Retracted">, base: Base)
       `SET n.retracted = true${purgeClause("n", label)}`,
     params,
   );
+}
+
+// The kind a source item's events and retractions name.
+const SOURCE_ITEM_KIND = "SourceItemSeen" satisfies RetractableKind;
+
+// What a source item node holds besides its ID and `retracted`. A retraction
+// removes all of it, so the node is the same whether the retraction arrived
+// before or after any version.
+const SOURCE_ITEM_CONTENT = [
+  "system",
+  "externalId",
+  "type",
+  "url",
+  "title",
+  "status",
+  "state",
+  "updatedAt",
+  "updatedAtMs",
+  "excerpt",
+  "fields",
+  "parentExternalId",
+  "via",
+  "author",
+  "at",
+  "contentHash",
+  "versionHlc",
+  "versionEvent",
+  "embedding",
+  "embeddingFailed",
+] as const;
+
+// The entity IDs of the source items that `sources` cite by reference.
+async function citedSourceItems(
+  project: string,
+  sources: readonly { ref: string }[],
+): Promise<string[]> {
+  const ids = new Set<string>();
+  for (const source of sources) {
+    const ref = parseSourceRef(source.ref);
+    if (ref !== null) {
+      ids.add(await sourceEntityId(project, ref.system, ref.externalId));
+    }
+  }
+  return [...ids].sort(compareCodeUnits);
+}
+
+// Version `a` beats version `b`: the later `updatedAt`, then the later
+// clock, then the lower event ID.
+function sourceVersionWins(
+  a: { ms: number; hlc: string; id: string },
+  b: { ms: number; hlc: string; id: string },
+): boolean {
+  if (a.ms !== b.ms) {
+    return a.ms > b.ms;
+  }
+  const byClock = compareHlc(a.hlc, b.hlc);
+  return byClock !== 0 ? byClock > 0 : compareCodeUnits(a.id, b.id) < 0;
+}
+
+// A decision's basedOn ID that had no SourceItem node yet was linked to a
+// Fact stub. Once a SourceItem node of that ID exists, the link moves to it,
+// and a stub with nothing else on it goes. Run wherever a SourceItem node
+// may be created, so the result is the same in any order.
+async function adoptFactStubs(run: GraphRun, ids: readonly string[]): Promise<void> {
+  if (ids.length === 0) {
+    return;
+  }
+  await run(
+    `MATCH (d:${L.decision})-[r:${R.basedOn}]->(f:${L.fact}) WHERE f.id IN $ids AND f.author IS NULL ` +
+      `MATCH (s:${L.sourceItem} {id: f.id}) MERGE (d)-[:${R.basedOn}]->(s) DELETE r`,
+    { ids: [...ids] },
+  );
+  await run(
+    `MATCH (f:${L.fact}) WHERE f.id IN $ids AND f.author IS NULL ` +
+      `AND EXISTS { MATCH (s:${L.sourceItem}) WHERE s.id = f.id } ` +
+      "AND NOT EXISTS { MATCH (f)--() } DELETE f",
+    { ids: [...ids] },
+  );
+}
+
+// Hides a source item and every version of it, when a retraction of it
+// counts: by the project creator, or by a member who imported a version of
+// it, once a version is here. Returns whether the item is retracted.
+async function placeSourceRetraction(
+  run: GraphRun,
+  item: string,
+  creator: string,
+): Promise<boolean> {
+  const rows = await run(
+    `MATCH (r:${L.retraction}) WHERE r.target = $item AND r.targetKind = $kind ` +
+      `AND EXISTS { MATCH (v:${L.sourceVersion}) WHERE v.item = $item } ` +
+      `AND (r.author = $creator OR EXISTS { MATCH (v:${L.sourceVersion}) WHERE v.item = $item AND v.author = r.author }) ` +
+      "RETURN count(r) AS n",
+    { item, kind: SOURCE_ITEM_KIND, creator },
+  );
+  if (Number(rows[0]?.n ?? 0) === 0) {
+    return false;
+  }
+  await run(
+    `MATCH (n:${L.sourceItem} {id: $item}) SET n.retracted = true ` +
+      `REMOVE ${SOURCE_ITEM_CONTENT.map((property) => `n.${property}`).join(", ")}`,
+    { item },
+  );
+  await clearSourceEdges(run, item);
+  await run(`MATCH (v:${L.sourceVersion}) WHERE v.item = $item SET v.retracted = true`, { item });
+  return true;
+}
+
+// Removes the IN and REFERS_TO links out of a source item.
+async function clearSourceEdges(run: GraphRun, item: string): Promise<void> {
+  for (const type of [R.in, R.refersTo]) {
+    await run(`MATCH (n:${L.sourceItem} {id: $item})-[r:${type}]->() DELETE r`, { item });
+  }
+}
+
+// One version of a source item. Every version is kept as a SourceVersion
+// (its event ID, item, and author); the item node holds the winner's
+// content, its IN link to its parent, and its REFERS_TO links. Winning is a
+// maximum, so the item is the same whatever order versions arrive in.
+async function sourceItemSeen(run: GraphRun, event: EventOf<"SourceItemSeen">, base: Base) {
+  const { body } = event;
+  const item = await sourceEntityId(event.project, body.system, body.externalId);
+  const updatedAtMs = Date.parse(body.updatedAt);
+  await run(
+    `MERGE (v:${L.sourceVersion} {id: $id}) ` +
+      "SET v.item = $item, v.author = $author, v.hlc = $hlc, v.at = $at, v.updatedAtMs = $updatedAtMs",
+    { ...base, item, updatedAtMs },
+  );
+  const parent =
+    body.parent === undefined
+      ? null
+      : await sourceEntityId(event.project, body.system, body.parent);
+  const links = new Set<string>();
+  for (const link of body.links ?? []) {
+    links.add(await sourceEntityId(event.project, body.system, link));
+  }
+  // Every version's parent and links get a node, winning or not, so which
+  // nodes exist does not depend on which version arrived first.
+  const nodes = [item, ...(parent === null ? [] : [parent]), ...links];
+  await run(`UNWIND $nodes AS node MERGE (:${L.sourceItem} {id: node})`, { nodes });
+  await adoptFactStubs(run, nodes);
+  if (await placeSourceRetraction(run, item, base.creator)) {
+    return;
+  }
+  const current = (
+    await run(
+      `MATCH (n:${L.sourceItem} {id: $item}) ` +
+        "RETURN n.updatedAtMs AS ms, n.versionHlc AS hlc, n.versionEvent AS event",
+      { item },
+    )
+  )[0];
+  if (
+    current?.event !== null &&
+    current?.event !== undefined &&
+    !sourceVersionWins(
+      { ms: updatedAtMs, hlc: base.hlc, id: base.id },
+      { ms: Number(current.ms), hlc: String(current.hlc), id: String(current.event) },
+    )
+  ) {
+    return;
+  }
+  // A new winner is embedded again (LLD-10), so its old embedding goes.
+  await run(
+    `MATCH (n:${L.sourceItem} {id: $item}) ` +
+      "SET n.system = $system, n.externalId = $externalId, n.type = $type, n.url = $url, " +
+      "n.title = $title, n.status = $status, n.state = $state, n.updatedAt = $updatedAt, " +
+      "n.updatedAtMs = $updatedAtMs, n.excerpt = $excerpt, n.fields = $fields, " +
+      "n.parentExternalId = $parentExternalId, n.via = $via, n.author = $author, n.at = $at, " +
+      "n.contentHash = $contentHash, n.versionHlc = $hlc, n.versionEvent = $id " +
+      "REMOVE n.embedding, n.embeddingFailed",
+    {
+      ...base,
+      item,
+      system: body.system,
+      externalId: body.externalId,
+      type: body.type,
+      url: body.url,
+      title: body.title,
+      status: body.status,
+      state: body.state ?? null,
+      updatedAt: body.updatedAt,
+      updatedAtMs,
+      excerpt: body.excerpt ?? null,
+      fields: body.fields === undefined ? null : canonicalJson(body.fields),
+      parentExternalId: body.parent ?? null,
+      via: body.via,
+      contentHash: await sourceContentHash(body),
+    },
+  );
+  await clearSourceEdges(run, item);
+  if (parent !== null) {
+    await run(
+      `MATCH (n:${L.sourceItem} {id: $item}) MATCH (p:${L.sourceItem} {id: $parent}) ` +
+        `MERGE (n)-[:${R.in}]->(p)`,
+      { item, parent },
+    );
+  }
+  if (links.size > 0) {
+    await run(
+      `MATCH (n:${L.sourceItem} {id: $item}) UNWIND $links AS link ` +
+        `MATCH (o:${L.sourceItem} {id: link}) MERGE (n)-[:${R.refersTo}]->(o)`,
+      { item, links: [...links].sort(compareCodeUnits) },
+    );
+  }
 }

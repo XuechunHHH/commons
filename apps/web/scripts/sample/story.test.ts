@@ -3,9 +3,11 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseEvent } from "@commons/core";
+import { Projector, parseEvent, relateNodeStore } from "@commons/core";
+import { boardCards, milestones } from "@commons/core/sources";
+import { Database } from "@relate/relate";
 import { describe, expect, it } from "vitest";
-import { buildSampleFile, SAMPLE_PROJECT_ID } from "./story";
+import { buildSampleFile, SAMPLE_CREATOR, SAMPLE_PROJECT_ID } from "./story";
 
 const committed = JSON.parse(
   readFileSync(
@@ -28,5 +30,35 @@ describe("data/sample-events.json", () => {
     expect([...ms].sort((a, b) => a - b)).toEqual(ms);
     expect(new Date(ms[0]).toISOString().slice(0, 10)).toBe("2026-11-20");
     expect(new Date(ms.at(-1)).toISOString().slice(0, 10)).toBe("2026-12-04");
+  });
+});
+
+describe("the sample's sources", () => {
+  it("put Commons tasks, GitHub items, and Notion rows on one board, linked to decisions", async () => {
+    const projector = await Projector.open(relateNodeStore(Database.open(":memory:").connect()), {
+      project: SAMPLE_PROJECT_ID,
+      creator: SAMPLE_CREATOR,
+    });
+    const outcomes = (await projector.apply(committed.events)).outcomes;
+    expect(outcomes.every((outcome) => outcome.status === "applied")).toBe(true);
+    const items = await projector.sourceItems();
+    expect(items.filter((item) => item.system === "github")).toHaveLength(32);
+    expect(items.filter((item) => item.system === "notion")).toHaveLength(6);
+    const cards = await boardCards(projector, Date.parse("2026-12-04T22:00:00Z"));
+    expect(new Set(cards.map((card) => card.origin))).toEqual(
+      new Set(["commons", "github", "notion"]),
+    );
+    // The PDF issue is closed by the Stripe decision that cites it.
+    const decisions = await projector.decisions();
+    const pdf = items.find((item) => item.title === "Finance needs a PDF attached to each invoice");
+    expect(pdf?.decisions.map((id) => decisions.find((d) => d.id === id)?.choice)).toEqual([
+      "Use Stripe invoices, not our own PDFs",
+    ]);
+    // A PR's closing refs link it to the issues it closes.
+    const cents = items.find((item) => item.title === "Switch money columns to integer cents");
+    expect(cents?.links).toHaveLength(2);
+    const invoices = (await milestones(projector)).find((row) => row.title === "Invoices v1");
+    expect(invoices?.status).toBe("open");
+    expect(invoices?.total).toBeGreaterThan(invoices?.done ?? 0);
   });
 });

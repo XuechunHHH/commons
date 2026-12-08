@@ -135,6 +135,8 @@ export function changeLines(
       case "KeyRotated":
       case "Released":
       case "Retracted":
+      // Imports reach the change feed with the Sources screen (LLD-11).
+      case "SourceItemSeen":
         break;
       default: {
         const unhandled: never = known;

@@ -14,5 +14,5 @@ export {
   type ToolName,
 } from "./arguments.js";
 export { describeEvent, isRename, nameOf } from "./describe.js";
-export { findSecret } from "./secrets.js";
+export { findSecret, SECRET_PLACEHOLDER, scrubSecrets } from "./secrets.js";
 export { parseTime, parseUntil, showDate, showTime, TimeArgumentError } from "./time.js";

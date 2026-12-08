@@ -34,6 +34,12 @@ import {
   visibleNode,
 } from "@commons/core";
 import {
+  briefSourceItems,
+  recallSourceItems,
+  resolveBasedOn,
+  sourceCitationProblem,
+} from "@commons/core/sources";
+import {
   DEFAULT_ROW_LIMIT,
   describeEvent,
   findSecret,
@@ -315,6 +321,11 @@ class BrowserMemory {
     if (input.task !== undefined) {
       await this.#requireTask(input.task);
     }
+    // A ref such as github:owner/repo#12 cites an imported item (LLD-10).
+    const problem = await sourceCitationProblem(this.#projector, input.source.ref);
+    if (problem !== null) {
+      throw new ToolError(problem);
+    }
     if (
       input.scope === "project" &&
       !(await this.#context.confirm({
@@ -365,18 +376,12 @@ class BrowserMemory {
         );
       }
     }
-    const basedOn = input.basedOn;
-    if (basedOn.length > 0) {
-      const facts = new Set((await this.#projector.facts()).map((fact) => fact.id));
-      for (const fact of new Set(basedOn)) {
-        requireId(fact, "based_on", "recall");
-        if (!facts.has(fact)) {
-          throw new ToolError(
-            `No fact has id "${fact}". Call recall with words from that fact to find its id.`,
-          );
-        }
-      }
+    // Facts by ID, and imported items by reference such as github:owner/repo#12 (LLD-10).
+    const resolved = await resolveBasedOn(this.#projector, [...new Set(input.basedOn)]);
+    if (!resolved.ok) {
+      throw new ToolError(resolved.message);
     }
+    const basedOn = resolved.ids;
     const tainted = this.#context.turn.readPrivate;
     if (
       (supersedes.length > 0 || tainted) &&
@@ -537,6 +542,8 @@ class BrowserMemory {
       changes: { rows: changes, truncated },
       ...(truncated ? { next: "More changes are waiting: call brief again." } : {}),
       disagreements,
+      // The open GitHub and Notion items in current milestones (LLD-10).
+      open_items: limitRows(await briefSourceItems(this.#projector), limit),
     };
   }
 
@@ -597,6 +604,7 @@ class BrowserMemory {
       as_of: showTime(at),
       facts: limitRows(facts, limit),
       decisions: limitRows(decisions, limit),
+      items: limitRows(await recallSourceItems(this.#projector, words, at), limit),
     };
   }
 
