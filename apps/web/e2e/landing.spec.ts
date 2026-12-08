@@ -1,5 +1,6 @@
 // L3: the landing page (LLD-09 section 3) in Chromium against the production
-// build. It loads with no errors, shows the pitch and the video slot, "Try
+// build. It loads with no errors, shows the pitch and its product image,
+// shows a video only once there is one, keeps every sentence short, "Try
 // the sample" opens the sample project, "Start a project" opens a new project,
 // old app addresses go on to /app/, unknown paths get the 404 page, and axe
 // finds no serious or critical violation at desktop or phone width.
@@ -10,8 +11,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
-import { HEADLINE, PITCH, REPO_URL, VIDEO_EMBED_URL } from "../src/landing/config";
+import { HEADLINE, HERO_IMAGE, PITCH, REPO_URL, VIDEO_EMBED_URL } from "../src/landing/config";
 import { videoOrigin } from "../src/landing/policy";
+import { MAX_SENTENCE_WORDS, splitSentences, words } from "../src/landing/sentences";
 import { APP_PATH, NEW_PROJECT_HASH } from "../src/shared/routes";
 import { LICENSES_PATH } from "../src/shared/site";
 import { SAMPLE } from "./support";
@@ -39,7 +41,7 @@ async function openLanding(page: Page) {
   return { problems, response };
 }
 
-test("the landing page loads with no errors, and shows the pitch, the video slot, and the links", async ({
+test("the landing page loads with no errors, and shows the pitch, the product image, and the links", async ({
   page,
 }) => {
   const { problems, response } = await openLanding(page);
@@ -51,15 +53,25 @@ test("the landing page loads with no errors, and shows the pitch, the video slot
   expect(policy).toContain("worker-src 'none'");
   expect(policy).toContain(`frame-src ${videoOrigin(VIDEO_EMBED_URL) ?? "'none'"};`);
   expect(page.workers()).toHaveLength(0);
-  // The meta description is the pitch, word for word.
-  await expect(page.locator('meta[name="description"]')).toHaveAttribute("content", PITCH);
-  const video = page.getByRole("region", {
-    name: VIDEO_EMBED_URL === null ? "What the video shows" : "Commons in two minutes",
-  });
+  // The meta description is the headline, then the pitch.
+  await expect(page.locator('meta[name="description"]')).toHaveAttribute(
+    "content",
+    `${HEADLINE} ${PITCH}`,
+  );
+  // The product image loads from the site itself.
+  const image = page.getByRole("main").getByRole("img");
+  await expect(image).toHaveAttribute("src", HERO_IMAGE);
+  expect(await image.evaluate((node) => (node as HTMLImageElement).naturalWidth)).toBeGreaterThan(
+    0,
+  );
+  // With no video, there is no video section; with one, its frame.
   if (VIDEO_EMBED_URL === null) {
-    await expect(video.getByText(/The two-minute video is coming soon\./)).toBeVisible();
+    await expect(page.locator("iframe")).toHaveCount(0);
+    await expect(page.getByText(/coming soon/i)).toHaveCount(0);
   } else {
-    await expect(video.locator("iframe")).toHaveAttribute("src", VIDEO_EMBED_URL);
+    await expect(
+      page.getByRole("region", { name: "Commons in two minutes" }).locator("iframe"),
+    ).toHaveAttribute("src", VIDEO_EMBED_URL);
   }
   await expect(page.getByRole("link", { name: "Source on GitHub" })).toHaveAttribute(
     "href",
@@ -70,9 +82,21 @@ test("the landing page loads with no errors, and shows the pitch, the video slot
     LICENSES_PATH,
   );
   const judges = page.getByRole("region", { name: "For judges" });
-  await expect(judges.getByRole("listitem")).toHaveCount(5);
+  await expect(judges.getByRole("rowheader")).toHaveCount(5);
   const licenses = await page.request.get(LICENSES_PATH);
   expect(licenses.status()).toBe(200);
+});
+
+test(`no sentence the page shows is over ${MAX_SENTENCE_WORDS} words`, async ({ page }) => {
+  for (const size of WIDTHS) {
+    await page.setViewportSize({ width: size.width, height: size.height });
+    await openLanding(page);
+    // biome-ignore lint/performance/useDomNodeTextContent: the rendered text, with a line break between blocks, is what a reader sees.
+    const text = await page.locator("body").innerText();
+    const all = splitSentences(text);
+    expect(all).toContain(HEADLINE);
+    expect(all.filter((sentence) => words(sentence) > MAX_SENTENCE_WORDS)).toEqual([]);
+  }
 });
 
 test("Try the sample opens the sample project", async ({ page }) => {

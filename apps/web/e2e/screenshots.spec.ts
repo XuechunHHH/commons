@@ -5,16 +5,9 @@
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, type Page, test } from "@playwright/test";
-import { open, SAMPLE } from "./support";
+import { JUDGING_DAY, open, SAMPLE } from "./support";
 
 const OUT = join(dirname(fileURLToPath(import.meta.url)), "..", "screenshots");
-
-/**
- * The day the screenshots show: Dec 15 2026, 10 AM in California, inside the
- * judging window. The sample's history ends Dec 4, so this is what judges see:
- * no decisions this week, and every claim ended.
- */
-const JUDGING_DAY = new Date("2026-12-15T18:00:00Z");
 
 const WIDTHS = [
   { name: "desktop", width: 1280, height: 860, scale: 1 },

@@ -1,6 +1,7 @@
 /*
  * The landing page, on the app's design tokens: warm paper, one clay accent,
- * the serif for display, generous whitespace, and calm motion.
+ * the serif for display, generous whitespace, and calm motion. Short blocks,
+ * each with room around it.
  */
 
 .page {
@@ -46,7 +47,7 @@
 }
 
 .hero {
-  padding: var(--s-9) 0 var(--s-8);
+  padding: var(--s-9) 0 var(--s-7);
   max-width: 860px;
 }
 
@@ -58,19 +59,11 @@
   max-width: 14ch;
 }
 
-/* The pitch, under the headline: the full sentence, in the reading face. */
 .pitch {
   margin: var(--s-5) 0 0;
   max-width: 34rem;
   font-size: var(--t-xl);
   line-height: 1.45;
-  color: var(--ink);
-}
-
-.lede {
-  margin: var(--s-4) 0 0;
-  max-width: 620px;
-  font-size: var(--t-lg);
   color: var(--ink-2);
 }
 
@@ -118,12 +111,6 @@
   border-color: var(--ink-3);
 }
 
-.actionsNote {
-  margin: var(--s-4) 0 0;
-  font-size: var(--t-sm);
-  color: var(--ink-3);
-}
-
 .quiet {
   color: var(--ink);
   font-weight: 600;
@@ -136,20 +123,64 @@
   text-decoration-color: var(--ink);
 }
 
+/* The product image: a real screen of the sample, on a sunk panel. */
+.shot {
+  margin: 0;
+  padding: var(--s-7) var(--s-5) 0;
+  border-radius: var(--radius-lg);
+  background: var(--sunk);
+  border: 1px solid var(--line);
+  overflow: hidden;
+  display: grid;
+  justify-items: center;
+}
+
+/* The img's width and height attributes give its size; it shrinks to fit a phone. */
+.shotImage {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius) var(--radius) 0 0;
+  box-shadow: var(--shadow-lift);
+}
+
+.caption {
+  justify-self: stretch;
+  margin: 0 calc(var(--s-5) * -1);
+  padding: var(--s-3) var(--s-5);
+  background: var(--paper);
+  border-top: 1px solid var(--line);
+  color: var(--ink-3);
+  font-size: var(--t-sm);
+  text-align: center;
+}
+
 .section {
-  padding: var(--s-8) 0 0;
+  padding: var(--s-9) 0 0;
   scroll-margin-top: var(--s-5);
 }
 
 .heading {
-  font-size: var(--t-2xl);
+  font-size: var(--t-3xl);
+  letter-spacing: -0.015em;
+  margin-bottom: var(--s-6);
+}
+
+/* A small label over content that is itself display type. */
+.label {
+  font-family: var(--font-text);
+  font-size: var(--t-sm);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--accent-strong);
   margin-bottom: var(--s-5);
 }
 
 .sectionLede {
-  margin: calc(var(--s-3) * -1) 0 var(--s-5);
+  margin: calc(var(--s-4) * -1) 0 var(--s-6);
   color: var(--ink-2);
-  max-width: 620px;
+  font-size: var(--t-lg);
 }
 
 .frame {
@@ -169,109 +200,176 @@
   border: 0;
 }
 
-/* Until there is a video, the slot is a centered card only as tall as its text. */
-.placeholder {
-  display: flex;
-  justify-content: center;
-  aspect-ratio: auto;
-  background: linear-gradient(160deg, var(--surface), var(--sunk));
-}
-
-.placeholderInner {
-  width: 100%;
-  max-width: 620px;
-  padding: var(--s-7) var(--s-6);
-}
-
-.placeholderTitle {
-  margin: 0 0 var(--s-4);
-  font-family: var(--font-display);
-  font-size: var(--t-xl);
-}
-
-.scenes {
-  margin: 0;
-  padding-left: 1.25em;
-  color: var(--ink-2);
-  font-size: var(--t-sm);
-  display: grid;
-  gap: var(--s-2);
-}
-
-.placeholderNote {
-  margin: var(--s-4) 0 0;
-  font-size: var(--t-sm);
-  color: var(--ink-3);
-}
-
-.how {
+.problem {
   list-style: none;
   margin: 0;
   padding: 0;
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--s-6) var(--s-7);
+  gap: var(--s-3);
+  font-family: var(--font-display);
+  font-size: clamp(1.75rem, 3.6vw, var(--t-4xl));
+  line-height: var(--leading-tight);
+  letter-spacing: -0.015em;
 }
 
-.howItem {
-  border-top: 1px solid var(--line);
-  padding-top: var(--s-4);
+.problem li:last-child {
+  color: var(--ink-3);
 }
 
-.howTitle {
+.steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--s-6);
+}
+
+.step {
+  border-top: 1px solid var(--line-strong);
+  padding-top: var(--s-5);
+}
+
+.stepNumber {
+  display: block;
+  font-family: var(--font-display);
+  font-size: var(--t-2xl);
+  color: var(--accent);
+  margin-bottom: var(--s-3);
+}
+
+.stepTitle {
   font-size: var(--t-xl);
   margin-bottom: var(--s-2);
 }
 
-.howText {
+.stepText {
+  margin: 0;
+  color: var(--ink-2);
+}
+
+.chips {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-3);
+}
+
+.chip {
+  padding: var(--s-2) var(--s-4);
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--t-md);
+}
+
+.note {
+  margin: var(--s-4) 0 0;
+  color: var(--ink-3);
+  font-size: var(--t-sm);
+}
+
+.note + .note {
+  margin-top: var(--s-1);
+}
+
+.facts {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--s-6);
+}
+
+.fact {
+  border-top: 1px solid var(--line-strong);
+  padding-top: var(--s-5);
+}
+
+.factTitle {
+  font-size: var(--t-xl);
+  margin-bottom: var(--s-2);
+}
+
+.factText {
   margin: 0;
   color: var(--ink-2);
 }
 
 .criteria {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  border-top: 1px solid var(--line);
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
 }
 
-.criterion {
-  display: grid;
-  /* Fixed outer columns, so every row's text starts at the same line. */
-  grid-template-columns: 15rem minmax(0, 1fr) 11rem;
-  gap: var(--s-2) var(--s-6);
-  align-items: baseline;
-  padding: var(--s-5) 0;
+.criteria thead th {
+  padding: 0 var(--s-4) var(--s-3) 0;
+  border-bottom: 1px solid var(--line-strong);
+  color: var(--ink-3);
+  font-size: var(--t-xs);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.criteria tbody th,
+.criteria tbody td {
+  padding: var(--s-5) var(--s-4) var(--s-5) 0;
   border-bottom: 1px solid var(--line);
-}
-
-.criterionHead {
-  display: grid;
-  gap: var(--s-1);
+  vertical-align: middle;
 }
 
 .criterionName {
+  width: 30%;
+  font-family: var(--font-display);
   font-size: var(--t-lg);
+  font-weight: 450;
 }
 
 .points {
-  font-size: var(--t-xs);
-  color: var(--ink-3);
+  width: 4.5rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
 }
 
-.criterionText {
-  margin: 0;
+.criterionAction {
   color: var(--ink);
-  font-size: var(--t-md);
-  line-height: var(--leading);
+}
+
+.criteria .criterionCell {
+  padding-right: 0;
+  text-align: right;
+  white-space: nowrap;
 }
 
 .criterionLink {
-  justify-self: end;
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 0 var(--s-4);
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
   color: var(--accent-strong);
-  font-weight: 600;
   font-size: var(--t-sm);
-  text-underline-offset: 3px;
+  font-weight: 600;
+  text-decoration: none;
+  transition: border-color var(--fast) var(--ease);
+}
+
+.criterionLink:hover {
+  border-color: var(--accent);
+}
+
+.hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
   white-space: nowrap;
 }
 
@@ -289,7 +387,6 @@
 
 .footer p {
   margin: 0;
-  max-width: 520px;
 }
 
 .footerLinks {
@@ -311,20 +408,55 @@
     padding: var(--s-7) 0 var(--s-6);
   }
 
-  .how {
+  .shot {
+    padding: var(--s-5) var(--s-4) 0;
+  }
+
+  .caption {
+    margin: 0 calc(var(--s-4) * -1);
+  }
+
+  .section {
+    padding-top: var(--s-8);
+  }
+
+  .steps,
+  .facts {
     grid-template-columns: 1fr;
+    gap: var(--s-5);
   }
 
-  .criterion {
-    grid-template-columns: 1fr;
+  /* On a phone, each criterion is a short card: name, points, action, button. */
+  .criteria thead {
+    display: none;
   }
 
-  .criterionLink {
-    justify-self: start;
-    white-space: normal;
+  .criteria tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--s-2) var(--s-4);
+    padding: var(--s-5) 0;
+    border-bottom: 1px solid var(--line);
   }
 
-  .placeholderInner {
-    padding: var(--s-4);
+  .criteria tbody th,
+  .criteria tbody td {
+    display: block;
+    width: auto;
+    padding: 0;
+    border: 0;
+  }
+
+  .criterionAction {
+    grid-column: 1 / -1;
+  }
+
+  .criteria .criterionCell {
+    grid-column: 1 / -1;
+    text-align: left;
+  }
+
+  .points::after {
+    content: " points";
   }
 }
