@@ -172,13 +172,13 @@ describe("commons CLI", () => {
     const unknown = await cli(["run", "mistral"]);
     expect(unknown.code).toBe(2);
     expect(unknown.stderr).toBe(
-      'Commons does not know the agent "mistral". Use claude, codex, gemini, kiro, or pass --adapter with an ACP command.\n',
+      'Commons does not know the agent "mistral". Run commons agents for the list, or pass --adapter with an ACP command.\n',
     );
     expect((await cli(["mcp", "--agent", "bad name"])).code).toBe(2);
     expect((await cli(["--version"])).stdout).toBe("0.0.0\n");
     const help = await cli(["run", "--help"]);
     expect(help.code).toBe(0);
-    expect(help.stdout).toContain("commons run <claude|codex|kiro|gemini>");
+    expect(help.stdout).toContain("commons run <agent>");
   }, 30_000);
 
   it("connect names the device, and --as renames it in every project", async () => {
@@ -304,6 +304,27 @@ describe("commons CLI", () => {
     ]);
     await client.close();
   }, 30_000);
+
+  it.skipIf(process.platform === "win32")(
+    "commons agents lists every known agent and whether it is installed",
+    async () => {
+      const bin = join(home.root, "agents-bin");
+      mkdirSync(bin);
+      writeFileSync(join(bin, "kiro-cli"), "#!/bin/sh\n", { mode: 0o755 });
+      const child = start(["agents"], { PATH: bin, COMMONS_ACP_GOOSE: "my-goose acp" });
+      const done = collect(child);
+      child.stdin.end();
+      const listed = await done;
+      expect(listed.code, listed.stderr).toBe(0);
+      const line = (name: string) =>
+        listed.stdout.split("\n").find((text) => text.trimStart().startsWith(`${name} `)) ?? "";
+      expect(line("kiro")).toContain(`installed: ${join(bin, "kiro-cli")} acp --agent-engine v2`);
+      expect(line("qwen")).toContain("not installed: qwen is not on PATH. Install Qwen Code");
+      expect(line("goose")).toContain("runs my-goose acp (from COMMONS_ACP_GOOSE)");
+      expect(line("claude")).toContain("adapter installs on the first run");
+      expect(line("copilot")).toContain("Copilot");
+    },
+  );
 
   it.skipIf(process.platform === "win32")(
     "two Kiro sessions and a Gemini share one project, each under its own name",

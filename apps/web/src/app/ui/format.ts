@@ -1,29 +1,12 @@
 // How the screens write times, people, and agents.
 
 import type { TaskStatus } from "@commons/core";
+import { agentDisplayName } from "@commons/core/tools";
 import type { Person } from "../../shared/protocol";
 
-const AGENT_NAMES: Record<string, string> = {
-  claude: "Claude",
-  codex: "Codex",
-  gemini: "Gemini",
-  kiro: "Kiro",
-  assistant: "Assistant",
-};
-
-/**
- * An agent's display name: known agents by brand, others as written. A
- * second session of one agent on a device is "kiro-2" (the daemon names it
- * so), shown as "Kiro 2".
- */
+/** An agent's display name: known agents by brand, a second session as "Kiro 2", others as written. */
 export function agentName(agent: string): string {
-  const known = AGENT_NAMES[agent];
-  if (known !== undefined) {
-    return known;
-  }
-  const session = /^(.+)-(\d+)$/.exec(agent);
-  const base = session === null ? undefined : AGENT_NAMES[session[1] as string];
-  return base === undefined ? agent : `${base} ${session?.[2]}`;
+  return agentDisplayName(agent);
 }
 
 /** "Ana Ruiz", or "Ana Ruiz's Claude" when an agent wrote it. */

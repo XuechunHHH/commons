@@ -4,16 +4,22 @@
 // project is not ready or something failed (the message says what to do),
 // 2 when the command line itself is wrong.
 
-import { resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { createInterface, type Interface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { AGENT_ID_PATTERN, MAX_NAME_LENGTH, MAX_TEXT_LENGTH, parseInviteLink } from "@commons/core";
+import { agentDisplayName } from "@commons/core/tools";
 import {
   type AdapterProcess,
-  AGENT_LOGINS,
+  adapterEnvName,
   chooseAdapter,
+  findOnPath,
+  INSTALLED_MARKER,
   installAdapter,
+  KNOWN_AGENTS,
+  knownAgent,
   MissingAgentError,
   spawnAdapter,
   UnknownAgentError,
@@ -96,8 +102,6 @@ const SIGNAL_EXIT_CODES = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 } as const;
 const ADAPTER_NOTES: Record<string, string> = {
   claude: "It includes Anthropic's Claude Agent SDK, which comes under Anthropic's own terms.",
   codex: "It includes OpenAI's Codex CLI.",
-  gemini:
-    "It is Google's Gemini CLI, which comes under Google's own terms. No gemini was found on PATH.",
 };
 
 /** What an agent says when it is not logged in. */
@@ -124,7 +128,7 @@ function startFailure(
       ? `the session did not start (${(error as Error).message})`
       : `the adapter exited with code ${ended.code} before the session started`;
   // An agent that is not logged in says so in its error or its stderr.
-  const login = AGENT_LOGINS[agent];
+  const login = knownAgent(agent)?.login;
   const loggedOut =
     login !== undefined &&
     LOGGED_OUT.test(`${(error as Error | undefined)?.message ?? ""}\n${output}`);
@@ -294,7 +298,7 @@ export async function connectCommand(
       );
     }
     out(`Joined project "${terminalSafe(result.settings.name)}" (${result.settings.id}).`);
-    out("Next: commons run claude   (or: commons run codex, kiro, or gemini)");
+    out("Next: commons run claude   (commons agents lists the others)");
     return 0;
   }
   if (name === undefined) {
@@ -318,7 +322,7 @@ export async function connectCommand(
   out(`Created project "${settings.name}" (${settings.id}) from the "${template.name}" template.`);
   out(`It syncs through ${settings.sync?.relay} while a Commons process for it runs.`);
   out(`Invite a teammate with: commons invite --project=${settings.id}`);
-  out("Next: commons run claude   (or: commons run codex, kiro, or gemini)");
+  out("Next: commons run claude   (commons agents lists the others)");
   out(`Other MCP agents: commons mcp --project=${settings.id}`);
   return 0;
 }
@@ -398,6 +402,37 @@ export type RunOptions = {
   /** The absolute path of the CLI script, so the agent can start `commons mcp`. */
   cliPath: string;
 };
+
+/**
+ * `commons agents`: the agents `commons run` knows, and whether each is
+ * ready here: its CLI on PATH, its adapter installed, or a command of the
+ * person's own in COMMONS_ACP_<NAME>.
+ */
+export async function agentsCommand(home: CommonsHome, io: Io): Promise<number> {
+  const out = (text: string) => io.stdout.write(`${text}\n`);
+  out("Agents commons run knows. Any other ACP agent runs with --adapter.");
+  for (const agent of KNOWN_AGENTS) {
+    const env = adapterEnvName(agent.name);
+    const custom = process.env[env];
+    let state: string;
+    if (custom !== undefined && custom.trim() !== "") {
+      state = `runs ${terminalSafe(custom.trim())} (from ${env})`;
+    } else if (agent.adapter !== undefined) {
+      state = existsSync(join(home.adaptersDir, agent.name, INSTALLED_MARKER))
+        ? `adapter installed (${agent.adapter.package}@${agent.adapter.version})`
+        : `adapter installs on the first run (${agent.adapter.package}@${agent.adapter.version})`;
+    } else {
+      const command = agent.command as NonNullable<typeof agent.command>;
+      const path = findOnPath(command.binary);
+      state =
+        path === undefined
+          ? `not installed: ${command.binary} is not on PATH. ${agent.install}`
+          : `installed: ${[path, ...command.args].join(" ")}`;
+    }
+    out(`  ${agent.name.padEnd(10)} ${agentDisplayName(agent.name).padEnd(10)} ${state}`);
+  }
+  return 0;
+}
 
 /** `commons run <agent>`: the agent over ACP, connected to the project's memory, with a live view. */
 export async function runCommand(home: CommonsHome, options: RunOptions, io: Io): Promise<number> {
