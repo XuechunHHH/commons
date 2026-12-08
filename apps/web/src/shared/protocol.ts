@@ -315,6 +315,59 @@ export type OllamaModels = {
   models: { name: string; tools: boolean; cloud: boolean }[];
 };
 
+/** The kinds of item a GitHub import writes, with how many of each. */
+export type SourceItemCounts = {
+  issue: number;
+  pull: number;
+  milestone: number;
+  doc: number;
+  "project-item": number;
+};
+
+/** What one import of a source did (LLD-10). */
+export type SourceImportSummary = {
+  /** When it ended, in ms since the epoch. */
+  at: number;
+  written: number;
+  writtenByType: SourceItemCounts;
+  /** Items the project already had in this version. */
+  unchanged: number;
+  /** Retracted items, and docs too large or with paths a link can't hold. */
+  skipped: number;
+  /** Secrets the scrub replaced before the events were written. */
+  removedSecrets: number;
+  /** Why it ended early, or null when it finished. */
+  stopped: { reason: string; message: string } | null;
+  /** What it left out and why. */
+  notes: string[];
+};
+
+/** How far a running import is. */
+export type SourceProgress = {
+  phase: "repo" | "milestones" | "projects" | "issues" | "docs";
+  written: number;
+  unchanged: number;
+  requests: number;
+  /** When a rate-limit wait ends, in ms since the epoch, or null. */
+  waitingUntil: number | null;
+};
+
+/**
+ * A GitHub repo connected to a project on this device. The connection and
+ * its token stay on this device; what it imports reaches every teammate.
+ * The token itself never leaves the worker.
+ */
+export type SourceConnection = {
+  system: "github";
+  /** `owner/repo`, as GitHub names it once it has answered. */
+  repo: string;
+  url: string;
+  hasToken: boolean;
+  /** Whether an import of it runs now. */
+  running: boolean;
+  lastImport: SourceImportSummary | null;
+};
+
 /** A project file the page downloads, and its name. */
 export type ExportedFile = { fileName: string; bytes: Uint8Array; eventCount: number };
 
@@ -460,6 +513,21 @@ export type Api = {
     params: { session: string; request: string; option: string };
     result: { answered: boolean };
   };
+  /** The sources connected to a project on this device. */
+  sources: { params: { project: string }; result: SourceConnection[] };
+  /**
+   * Connects a GitHub repo if it isn't yet, saves the token when one is given
+   * (null or empty keeps the saved one), and imports it now. The reply comes
+   * when the import ends; `source` notices say how far it is.
+   */
+  importGitHub: {
+    params: { project: string; repoUrl: string; token: string | null };
+    result: SourceConnection;
+  };
+  /** Stops a running import. What it wrote stays. */
+  cancelSourceImport: { params: { project: string; repo: string }; result: { cancelled: boolean } };
+  /** Disconnects a source and forgets its token. The items it imported stay. */
+  removeSource: { params: { project: string; repo: string }; result: SourceConnection[] };
 };
 
 /** A method name. */
@@ -509,6 +577,10 @@ export const METHOD_KINDS = {
   assistantStart: "write",
   assistantCancel: "write",
   assistantRespond: "write",
+  sources: "read",
+  importGitHub: "write",
+  cancelSourceImport: "write",
+  removeSource: "write",
 } as const satisfies Record<Method, "read" | "write">;
 
 /**
@@ -517,7 +589,7 @@ export const METHOD_KINDS = {
  * page asks the person to reload their other windows. Bump it on any change
  * to Api, Reply, or Notice that an older tab could misread.
  */
-export const PROTOCOL_VERSION = 7;
+export const PROTOCOL_VERSION = 8;
 
 /** The params of a method. */
 export type Params<M extends Method> = Api[M]["params"];
@@ -554,7 +626,9 @@ export type Notice =
   | { kind: "settings"; settings: SyncSettings }
   | { kind: "loading"; project: string; phase: "opening" | "building" | "ready" }
   /** One update of a built-in assistant session, in the agent view's shape. */
-  | { kind: "assistant"; session: string; update: SessionUpdate };
+  | { kind: "assistant"; session: string; update: SessionUpdate }
+  /** How far a source's import is, or null when it has ended. */
+  | { kind: "source"; project: string; repo: string; progress: SourceProgress | null };
 
 /** Any message from the worker. */
 export type WorkerMessage = { type: "reply"; reply: Reply } | { type: "notice"; notice: Notice };

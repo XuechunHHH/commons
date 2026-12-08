@@ -135,6 +135,8 @@ async function boot(): Promise<CommonsService> {
       : {}),
     // The assistant calls only the provider origins in PROVIDER_INFO, which the CSP allows.
     assistant: { fetch: (input, init) => fetch(input, init) },
+    // GitHub imports call only https://api.github.com, which the worker's CSP allows.
+    github: { fetch: (input, init) => fetch(input, init) },
   });
 }
 

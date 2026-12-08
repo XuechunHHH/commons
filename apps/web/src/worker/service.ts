@@ -26,6 +26,13 @@ import {
   type TaskStatus,
 } from "@commons/core";
 import { EVENT_LOG_EXTENSION, HOUR_MS, readEventLog } from "@commons/core/snapshots";
+import {
+  checkGitHubToken,
+  GitHubImportError,
+  importGitHub,
+  parseGitHubRepo,
+  repoFullName,
+} from "@commons/core/sources/github";
 import type { SocketFactory } from "@commons/core/sync";
 import {
   BUILT_IN_TEMPLATES,
@@ -55,6 +62,7 @@ import type {
   ProjectAt,
   ProjectHeader,
   Result,
+  SourceConnection,
   TaskCard,
   TemplateSummary,
   Timeline,
@@ -97,6 +105,14 @@ import {
   type RegistryData,
   type RegistryStorage,
 } from "./registry";
+import {
+  connectionOf,
+  type GitHubDeps,
+  githubTokenSecret,
+  importKey,
+  sameRepo,
+  summaryOf,
+} from "./sources";
 import type { SummarySource } from "./stubs";
 import { DEFAULT_RELAY_URL, InviteError, SyncHub, type SyncPlace } from "./sync/syncHub";
 
@@ -159,6 +175,8 @@ export type ServiceDeps = {
   summaries: SummarySource;
   /** How the built-in assistant reaches its providers (LLD-09). */
   assistant: AssistantDeps;
+  /** How a GitHub import reaches https://api.github.com (LLD-10). */
+  github: GitHubDeps;
   /** The most events one project may hold. EVENT_WINDOW unless a test sets a smaller one. */
   eventWindow?: number;
 };
@@ -253,6 +271,8 @@ export class CommonsService {
   #inFlight = 0;
   #persistence: Persistence;
   readonly #sessions: AssistantSessions;
+  // The GitHub imports running now, by project and repo, so Cancel can stop one.
+  readonly #imports = new Map<string, AbortController>();
   // Loads the model and embeds what has no embedding yet. Ask waits for it.
   #modelTask: Promise<void> = Promise.resolve();
   #model: { available: boolean; note: string | null } = {
@@ -669,7 +689,127 @@ export class CommonsService {
     assistantRespond: async ({ session, request, option }) => ({
       answered: this.#sessions.respond(String(session), String(request), String(option)),
     }),
+    sources: async ({ project }) => this.#sources(project),
+    importGitHub: async ({ project, repoUrl, token }) =>
+      this.#importGitHub(project, repoUrl, token),
+    cancelSourceImport: async ({ project, repo }) => {
+      const running = this.#imports.get(importKey(project, String(repo)));
+      running?.abort();
+      return { cancelled: running !== undefined };
+    },
+    removeSource: async ({ project, repo }) => {
+      const record = this.#record(project);
+      const name = String(repo);
+      // A running import stops first; what it wrote stays, like everything imported.
+      this.#imports.get(importKey(project, name))?.abort();
+      await this.#deps.secrets.delete(githubTokenSecret(project, name));
+      record.sources = (record.sources ?? []).filter((source) => !sameRepo(source.repo, name));
+      await this.#saveRegistry();
+      return this.#sources(project);
+    },
   };
+
+  async #sources(project: string): Promise<SourceConnection[]> {
+    const record = this.#record(project);
+    const connections: SourceConnection[] = [];
+    for (const source of record.sources ?? []) {
+      const token = await this.#deps.secrets.get(githubTokenSecret(project, source.repo));
+      token?.fill(0);
+      connections.push(
+        connectionOf(
+          source,
+          token !== undefined,
+          this.#imports.has(importKey(project, source.repo)),
+        ),
+      );
+    }
+    return connections;
+  }
+
+  // Connects the repo if it isn't yet, and imports it. Only the worker sees
+  // the token: it goes into the secret store and to https://api.github.com.
+  async #importGitHub(
+    project: string,
+    repoUrl: string,
+    token: string | null,
+  ): Promise<SourceConnection> {
+    const record = this.#record(project);
+    let repo: string;
+    const typed = typeof token === "string" ? token.trim() : "";
+    try {
+      repo = repoFullName(parseGitHubRepo(String(repoUrl)));
+      if (typed !== "") {
+        checkGitHubToken(typed);
+      }
+    } catch (error) {
+      throw githubFailure(error);
+    }
+    const key = importKey(project, repo);
+    if (this.#imports.has(key)) {
+      throw new ServiceError("conflict", "This repo is importing now. Wait for it, or cancel it.");
+    }
+    const controller = new AbortController();
+    this.#imports.set(key, controller);
+    let source = (record.sources ?? []).find((known) => sameRepo(known.repo, repo));
+    try {
+      const store = await this.#project(project);
+      // Removed while the project opened: nothing comes back.
+      if (controller.signal.aborted) {
+        throw new ServiceError("conflict", "The repo was removed.");
+      }
+      const secret = githubTokenSecret(project, repo);
+      if (typed !== "") {
+        const bytes = new TextEncoder().encode(typed);
+        await this.#deps.secrets.put(secret, bytes);
+        bytes.fill(0);
+      }
+      if (source === undefined) {
+        source = { system: "github", repo, cursor: null, lastImport: null };
+        record.sources = [...(record.sources ?? []), source];
+        await this.#saveRegistry();
+      }
+      const connected = source;
+      const saved = await this.#deps.secrets.get(secret);
+      const savedToken = saved === undefined ? null : new TextDecoder().decode(saved);
+      saved?.fill(0);
+      const result = await importGitHub({
+        repo,
+        token: savedToken,
+        via: "browser",
+        fetch: this.#deps.github.fetch,
+        signal: controller.signal,
+        sink: {
+          projected: (externalId) => store.projector.projectedSourceItem("github", externalId),
+          skips: (externalId) => store.projector.skipsExternalId("github", externalId),
+          write: async (body) => {
+            await this.#write(store, "SourceItemSeen", body);
+          },
+          projectEvents: async () => (await store.counts()).events,
+        },
+        cursor: {
+          load: async () => connected.cursor,
+          save: async (cursor) => {
+            connected.cursor = cursor;
+            await this.#saveRegistry();
+          },
+        },
+        onProgress: (progress) =>
+          this.#deps.notify({ kind: "source", project, repo: connected.repo, progress }),
+      });
+      // GitHub's own case for the name, once it has answered.
+      connected.repo = result.repo;
+      connected.lastImport = summaryOf(result, this.#deps.now());
+      await this.#saveRegistry();
+    } catch (error) {
+      throw githubFailure(error);
+    } finally {
+      this.#imports.delete(key);
+      this.#deps.notify({ kind: "source", project, repo: source?.repo ?? repo, progress: null });
+    }
+    const stored = await this.#deps.secrets.get(githubTokenSecret(project, source.repo));
+    stored?.fill(0);
+    return connectionOf(source, stored !== undefined, false);
+  }
 
   async #hello(): Promise<Hello> {
     return {
@@ -1702,6 +1842,11 @@ function inviteFailure(error: unknown, fallback: string): ServiceError {
     return error;
   }
   return new ServiceError("internal", fallback);
+}
+
+// A connector's refusal, such as a classic token, as an error the page shows.
+function githubFailure(error: unknown): unknown {
+  return error instanceof GitHubImportError ? new ServiceError("invalid", error.message) : error;
 }
 
 /**

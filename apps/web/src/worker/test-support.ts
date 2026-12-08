@@ -16,6 +16,7 @@ import { EMBEDDING_DIMENSIONS, type Embedder } from "./embedder";
 import { plainProjectFile } from "./projectFile";
 import { memoryRegistry, type RegistryStorage } from "./registry";
 import { CommonsService, type SampleData, type ServiceDeps } from "./service";
+import type { GitHubDeps } from "./sources";
 import { noSummaries } from "./stubs";
 import type { SyncPlace } from "./sync/syncHub";
 
@@ -88,6 +89,7 @@ export async function startTestService(
     registry?: RegistryStorage;
     secrets?: InMemorySecretStore;
     assistant?: AssistantDeps;
+    github?: GitHubDeps;
     eventWindow?: number;
     realTime?: boolean;
     /** A relay to sync through: `memoryLink(relay).factory` from relay-core's test support. */
@@ -158,6 +160,12 @@ export async function startTestService(
     assistant: options.assistant ?? {
       fetch: async () => {
         throw new TypeError("No provider in tests.");
+      },
+    },
+    // No test reaches GitHub: without a fake API, every request fails here.
+    github: options.github ?? {
+      fetch: async () => {
+        throw new TypeError("No GitHub in tests.");
       },
     },
     ...(options.eventWindow === undefined ? {} : { eventWindow: options.eventWindow }),

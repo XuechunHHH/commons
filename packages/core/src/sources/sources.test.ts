@@ -410,20 +410,25 @@ describe("dedupe", () => {
   it("writes nothing for a version the project already has", async () => {
     const projector = await openTestProjector();
     const body = issue(1, { excerpt: "Body" });
-    expect(await needsWrite(await projector.projectedSourceItem("github", `${REPO}#1`), body)).toBe(
-      true,
-    );
+    expect(needsWrite(await projector.projectedSourceItem("github", `${REPO}#1`), body)).toBe(true);
     await projector.apply(seen(body));
     const projected = await projector.projectedSourceItem("github", `${REPO}#1`);
     // The same version from the browser instead of the daemon is the same content.
-    expect(await needsWrite(projected, { ...body, via: "browser" })).toBe(false);
-    expect(await needsWrite(projected, { ...body, updatedAt: "2026-11-01T00:00:00Z" })).toBe(false);
-    expect(await needsWrite(projected, { ...body, title: "Edited" })).toBe(true);
-    expect(await needsWrite(projected, { ...body, updatedAt: "2026-12-09T00:00:00Z" })).toBe(true);
+    const fromBrowser: SourceItemBody = { ...body, via: "browser" };
+    expect(needsWrite(projected, fromBrowser)).toBe(false);
+    expect(needsWrite(projected, { ...body, updatedAt: "2026-11-01T00:00:00Z" })).toBe(false);
+    // Other content at the same updatedAt is not written, so two importers that read one
+    // version differently never take turns writing theirs, unless it has more fields.
+    const edited: SourceItemBody = { ...body, title: "Edited" };
+    expect(needsWrite(projected, edited)).toBe(false);
+    expect(needsWrite(projected, { ...body, fields: { iteration: "Sprint 4" } })).toBe(true);
+    expect(needsWrite(projected, body, 1)).toBe(true);
+    expect(needsWrite(projected, { ...body, updatedAt: "2026-12-09T00:00:00Z" })).toBe(true);
     expect(projected).toEqual({
       retracted: false,
       updatedAt: body.updatedAt,
       contentHash: await sourceContentHash(body),
+      fields: {},
     });
   });
 });

@@ -953,7 +953,8 @@ export class Projector {
     const id = await this.sourceItemId(system, externalId);
     const rows = await this.#store.run(
       `MATCH (n:${L.sourceItem} {id: $id}) WHERE n.retracted = true OR n.versionEvent IS NOT NULL ` +
-        "RETURN n.retracted AS retracted, n.updatedAt AS updatedAt, n.contentHash AS contentHash",
+        "RETURN n.retracted AS retracted, n.updatedAt AS updatedAt, n.contentHash AS contentHash, " +
+        "n.fields AS fields",
       { id },
     );
     const row = rows[0];
@@ -966,6 +967,7 @@ export class Projector {
           retracted: false,
           updatedAt: String(row.updatedAt),
           contentHash: String(row.contentHash),
+          fields: parseFields(row.fields),
         };
   }
 

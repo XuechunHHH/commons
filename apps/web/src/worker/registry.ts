@@ -2,7 +2,20 @@
 // names and goals, never project content: that lives in each project's
 // Relate store. The worker keeps it as one JSON file in OPFS.
 
-import type { AssistantProvider } from "../shared/protocol";
+import type { GitHubCursor } from "@commons/core/sources/github";
+import type { AssistantProvider, SourceImportSummary } from "../shared/protocol";
+
+/**
+ * A GitHub repo connected to a project on this device (LLD-10). Its cursor
+ * stays here, never in events; its token is in the secret store.
+ */
+export type SourceRecord = {
+  system: "github";
+  /** `owner/repo`: as entered, then as GitHub names it. */
+  repo: string;
+  cursor: GitHubCursor | null;
+  lastImport: SourceImportSummary | null;
+};
 
 /** One project on this device. */
 export type ProjectRecord = {
@@ -24,6 +37,8 @@ export type ProjectRecord = {
   createdAt: number;
   /** When this device last opened the brief, so the next brief shows what changed since. */
   lastVisit: number | null;
+  /** The sources connected on this device. Absent in registries from before them. */
+  sources?: SourceRecord[];
 };
 
 /** Everything the registry holds. */
