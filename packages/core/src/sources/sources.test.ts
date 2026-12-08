@@ -418,7 +418,9 @@ describe("dedupe", () => {
     // The same version from the browser instead of the daemon is the same content.
     expect(await needsWrite(projected, { ...body, via: "browser" })).toBe(false);
     expect(await needsWrite(projected, { ...body, updatedAt: "2026-11-01T00:00:00Z" })).toBe(false);
-    expect(await needsWrite(projected, { ...body, title: "Edited" })).toBe(true);
+    // Other content at the same updatedAt is not written, so two importers that read one
+    // version differently never take turns writing theirs.
+    expect(await needsWrite(projected, { ...body, title: "Edited" })).toBe(false);
     expect(await needsWrite(projected, { ...body, updatedAt: "2026-12-09T00:00:00Z" })).toBe(true);
     expect(projected).toEqual({
       retracted: false,

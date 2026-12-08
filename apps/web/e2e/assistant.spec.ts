@@ -8,6 +8,7 @@
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import AxeBuilder from "@axe-core/playwright";
+import { GITHUB_API_ORIGIN } from "@commons/core/sources/github";
 import { type BrowserContext, expect, type Page, test } from "@playwright/test";
 import { RELAY_PORT } from "../playwright.config";
 import {
@@ -221,13 +222,14 @@ test("only the worker's script lets the browser reach the providers", async ({ p
   const script = page.workers()[0]?.url();
   expect(script).toBeDefined();
   const worker = await page.request.get(script ?? "");
-  // The worker adds the L3 build's relay and the providers. Ollama's one port is the only http
-  // source, in the worker only: other local services stay out.
+  // The worker adds the L3 build's relay, the providers, and GitHub's API (LLD-10). Ollama's
+  // one port is the only http source, in the worker only: other local services stay out.
   expect(connectSources(worker.headers()["content-security-policy"])).toEqual([
     "'self'",
     `ws://127.0.0.1:${RELAY_PORT}`,
     "ws://127.0.0.1:*",
     ...ASSISTANT_API_ORIGINS,
+    GITHUB_API_ORIGIN,
   ]);
   expect(ASSISTANT_API_ORIGINS.filter((origin) => origin.startsWith("http:"))).toEqual([
     PROVIDER_INFO.ollama.origin,

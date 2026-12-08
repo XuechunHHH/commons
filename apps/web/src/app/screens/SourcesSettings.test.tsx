@@ -1,0 +1,63 @@
+// @vitest-environment happy-dom
+// Settings, Sources (LLD-10): add a repo with a token in a password field,
+// import it, see the counts, and remove it, against a real service whose
+// GitHub is a fake.
+
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import { SAMPLE_ID } from "../../shared/sample";
+import { fakeGitHub, REPO } from "../../test/github";
+import { renderWith, serviceClient } from "../../test/render";
+import { startTestService } from "../../worker/test-support";
+import { SourcesSettings } from "./SourcesSettings";
+
+const TOKEN = "github_pat_11FAKE0123456789_ui";
+
+describe("Settings, Sources", () => {
+  it("adds a repo, imports it, shows the counts, and removes it", async () => {
+    const github = fakeGitHub();
+    const { service } = await startTestService({ github });
+    renderWith(serviceClient(service), <SourcesSettings project={SAMPLE_ID} />);
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText("GitHub repo"), `https://github.com/${REPO}`);
+    const token = screen.getByLabelText("Token (optional)");
+    expect(token.getAttribute("type")).toBe("password");
+    await user.type(token, TOKEN);
+    await user.click(screen.getByRole("button", { name: "Add and import" }));
+
+    const list = await screen.findByRole("list", { name: "Connected sources" });
+    await waitFor(() =>
+      expect(
+        within(list).getByText(/2 new versions \(1 issue, 0 pull requests, 1 milestone/),
+      ).toBeTruthy(),
+    );
+    expect(within(list).getByRole("link", { name: REPO }).getAttribute("href")).toBe(
+      `https://github.com/${REPO}`,
+    );
+    expect(within(list).getByText("With a token")).toBeTruthy();
+    // The field is cleared, and the token is never shown again.
+    expect((token as HTMLInputElement).value).toBe("");
+    expect(document.body.textContent).not.toContain(TOKEN);
+
+    await user.click(within(list).getByRole("button", { name: "Import now" }));
+    await waitFor(() => expect(within(list).getByText(/0 new versions/)).toBeTruthy());
+
+    await user.click(within(list).getByRole("button", { name: "Remove" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("list", { name: "Connected sources" })).toBeNull(),
+    );
+    service.stop();
+  });
+
+  it("shows why a classic token is refused", async () => {
+    const { service } = await startTestService({ github: fakeGitHub() });
+    renderWith(serviceClient(service), <SourcesSettings project={SAMPLE_ID} />);
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText("GitHub repo"), REPO);
+    await user.type(screen.getByLabelText("Token (optional)"), `ghp_${"a".repeat(36)}`);
+    await user.click(screen.getByRole("button", { name: "Add and import" }));
+    expect(await screen.findByText(/classic GitHub token/)).toBeTruthy();
+    service.stop();
+  });
+});

@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { GITHUB_API_ORIGIN } from "@commons/core/sources/github";
 import react from "@vitejs/plugin-react";
 import { defaultClientConditions, defineConfig, type Plugin } from "vite";
 import { APP_FOLDER, VIDEO_EMBED_URL } from "./src/landing/config";
@@ -58,8 +59,9 @@ const RELAY_ORIGIN = process.env.VITE_COMMONS_RELAY_URL || DEFAULT_RELAY_URL;
  * The policy of the worker's script. A dedicated worker takes its policy
  * from its own script's response, not from the page, so only the worker may
  * reach the relay (LLD-04), a relay on this computer (`ws://127.0.0.1:*`),
- * and the built-in assistant's two provider APIs (LLD-09), which get only
- * the visitor's own key and requests. Sync runs in the worker, so the page
+ * the built-in assistant's provider APIs (LLD-09), which get only the
+ * visitor's own key and requests, and GitHub's API (LLD-10), which gets only
+ * the visitor's own read-only token and the requests of an import. Sync runs in the worker, so the page
  * needs none of them. A relay the person names in Settings elsewhere needs a
  * build with that relay here. On a host that can't set headers, the worker
  * has no policy and its code calls only these origins. Ollama's
@@ -67,7 +69,7 @@ const RELAY_ORIGIN = process.env.VITE_COMMONS_RELAY_URL || DEFAULT_RELAY_URL;
  * match more than WebSockets, as CONTENT_SECURITY_POLICY says.
  */
 export const WORKER_CONTENT_SECURITY_POLICY = policy(
-  `'self' ${RELAY_ORIGIN} ws://127.0.0.1:* ${ASSISTANT_API_ORIGINS.join(" ")}`,
+  `'self' ${RELAY_ORIGIN} ws://127.0.0.1:* ${ASSISTANT_API_ORIGINS.join(" ")} ${GITHUB_API_ORIGIN}`,
 );
 
 /**

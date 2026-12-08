@@ -44,6 +44,13 @@ export const SOURCE_FIELDS = {
   assignees: "assignees",
   due: "due",
   iteration: "iteration",
+  /** A pull request's reviews, such as "approved by ana; changes requested by bo". */
+  reviews: "reviews",
+  /** A milestone's open and closed item counts. */
+  open: "open",
+  closed: "closed",
+  /** The Projects board an item is on, by its title. */
+  project: "project",
 } as const;
 
 /** How a list field joins its values. */
@@ -120,11 +127,16 @@ export type ProjectedSourceItem =
   | { retracted: false; updatedAt: string; contentHash: string };
 
 /**
- * Whether a connector should write `candidate`. Not when the item was
- * retracted (it stays out), not when it is older than the version the
- * project has (it would change nothing), and not when its `updatedAt` and
- * content match it. So a re-import, or a teammate importing the same repo,
- * costs no events.
+ * Whether a connector should write `candidate`: only when the project has
+ * no version of the item, or one with an earlier `updatedAt`. Not when the
+ * item was retracted (it stays out), and not when it is older (it would
+ * change nothing). Not at an equal `updatedAt` either, even when the
+ * content differs: two importers that read the same version differently,
+ * such as one with a token that sees an item's Projects fields and one
+ * without, would otherwise each write theirs over the other's on every
+ * import. The first version written at that time stays until the item
+ * changes in its system. So a re-import, or a teammate importing the same
+ * repo, costs no events.
  */
 export async function needsWrite(
   projected: ProjectedSourceItem | null,
@@ -136,12 +148,7 @@ export async function needsWrite(
   if (projected.retracted) {
     return false;
   }
-  const candidateMs = Date.parse(candidate.updatedAt);
-  const projectedMs = Date.parse(projected.updatedAt);
-  if (candidateMs !== projectedMs) {
-    return candidateMs > projectedMs;
-  }
-  return (await sourceContentHash(candidate)) !== projected.contentHash;
+  return Date.parse(candidate.updatedAt) > Date.parse(projected.updatedAt);
 }
 
 /** The text a source item is embedded and searched by: its title, then its excerpt. */
