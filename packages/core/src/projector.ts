@@ -833,9 +833,11 @@ export class Projector {
   async renames(ids?: readonly string[]): Promise<Map<string, "current" | "counted">> {
     const found = new Map<string, "current" | "counted">();
     for (const label of [L.workItem, L.task]) {
+      // Two texts, not `$ids IS NULL OR ...`, so the planner may use the
+      // TitleClaim.id index when asked by ID.
       const rows = await this.#store.run(
-        `MATCH (c:${L.titleClaim}) WHERE c.rename = true AND c.label = $label ` +
-          "AND c.retracted IS NULL AND ($ids IS NULL OR c.id IN $ids) " +
+        `MATCH (c:${L.titleClaim}) WHERE ${ids === undefined ? "" : "c.id IN $ids AND "}` +
+          "c.rename = true AND c.label = $label AND c.retracted IS NULL " +
           `MATCH (n:${label}) WHERE n.id = c.node AND ${visibleNode("n")} ` +
           "AND (c.author = n.author OR c.author = $creator) " +
           "RETURN c.id AS id, n.titleEvent = c.id AS current",
@@ -846,6 +848,20 @@ export class Projector {
       }
     }
     return found;
+  }
+
+  /**
+   * The retractions that name `target`, with the kind each names and its
+   * author, whether or not the target is in the graph. Sync's intake asks
+   * this when the target arrives (`EventSink.retractionsOf`).
+   */
+  async retractionsOf(target: string): Promise<{ kind: string; author: string }[]> {
+    const rows = await this.#store.run(
+      `MATCH (r:${L.retraction}) WHERE r.target = $target AND r.author IS NOT NULL ` +
+        "RETURN r.targetKind AS kind, r.author AS author",
+      { target },
+    );
+    return rows.map((row) => ({ kind: String(row.kind), author: String(row.author) }));
   }
 
   async #prepare(input: unknown): Promise<Prepared | { id: string | null; reason: string }> {

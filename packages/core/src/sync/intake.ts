@@ -19,6 +19,7 @@ import {
   type SealedEnvelope,
   type SignerKind,
   sealEnvelope,
+  verifyEnvelopeSignature,
 } from "../crypto/envelope.js";
 import type { SigningKeyPair } from "../crypto/keys.js";
 import { claimsInviteSpend, isInviteMemberAdded } from "../crypto/membership-log.js";
@@ -32,7 +33,7 @@ import {
 import { sha256Hex } from "../hash.js";
 import type { ApplyResult } from "../projector.js";
 import { InviteLedger, MEMBERSHIP_EVENT_KINDS, type SyncMembership } from "./membership.js";
-import type { StoredEnvelope, SyncStore } from "./store.js";
+import type { DeferredRetraction, StoredEnvelope, SyncStore } from "./store.js";
 
 type DeferralMethod =
   | "deferRetraction"
@@ -41,15 +42,23 @@ type DeferralMethod =
   | "deferredRetractionCount";
 
 /**
- * The most retractions one author may have waiting for targets this device
- * has not applied. Past it, an allowed retraction tombstones its target at
- * once, as on a store without deferrals: it fails closed.
+ * The most retractions one author may have waiting in the store for targets
+ * this device has not applied. Past it a retraction is taken in as usual and
+ * kept only as the graph's Retraction node, which decides it when its target
+ * arrives (`EventSink.retractionsOf`): never dropped, never asked for again.
  */
 export const MAX_DEFERRED_RETRACTIONS_PER_AUTHOR = 1000;
 
 /** The part of `Projector` the intake needs. */
 export interface EventSink {
   apply(input: unknown): Promise<ApplyResult>;
+  /**
+   * The retractions the graph holds that name `target`, whether or not the
+   * target is there. The Projector has it. With it, a retraction this device
+   * could not keep waiting (past an author's cap, or on a store without
+   * deferrals) is still decided when its target arrives.
+   */
+  retractionsOf?(target: string): Promise<DeferredRetraction[]>;
 }
 
 export interface IntakeOptions {
@@ -80,7 +89,8 @@ export interface IntakeOptions {
    * Gets an error thrown while taking in one envelope: a bug in Commons or a
    * store that failed, not bad data, which fails a check instead. That
    * envelope's outcome is "failed" (or "held", from `retryHeld`) and the
-   * others go on. Called at most once per event ID. By default it logs the
+   * others go on. Called once per event ID while it keeps failing (the last
+   * 1000 IDs are remembered; one taken in is forgotten). By default it logs the
    * error's name and the event ID only: an error's message may hold event text.
    */
   readonly onError?: (error: unknown, eventId: string | null) => void;
@@ -245,29 +255,52 @@ export class EventIntake {
   async receive(items: readonly Incoming[]): Promise<IntakeOutcome[]> {
     const outcomes: IntakeOutcome[] = [];
     for (const item of items) {
+      const id = claimedEventId(item.envelope);
       try {
-        outcomes.push(await this.#receiveOne(item));
+        const outcome = await this.#receiveOne(item);
+        this.#settled(id);
+        outcomes.push(outcome);
       } catch (error) {
-        const id = claimedEventId(item.envelope);
-        this.#report(id, error);
-        outcomes.push({ eventId: id, status: "failed", reason: FAILED });
+        outcomes.push({ eventId: id, status: "failed", reason: this.#report(id, error) });
       }
     }
     // A membership event or a new key may let held events through now.
     if (this.#changed) {
-      outcomes.push(...(await this.retryHeld()));
+      try {
+        outcomes.push(...(await this.retryHeld()));
+      } catch (error) {
+        // `store.held()` failed, or `onError` threw (`failReplay` does). A
+        // `ReplayError` already names its event; anything else is reported
+        // here, and the outcomes so far stand.
+        this.#report(null, error);
+      }
     }
     return outcomes;
   }
 
-  #report(eventId: string | null, error: unknown): void {
+  // Passes an error to `onError`, once per event ID while it keeps failing,
+  // and returns the outcome's reason.
+  #report(eventId: string | null, error: unknown): string {
     if (eventId !== null) {
       if (this.#reported.has(eventId)) {
-        return;
+        return FAILED;
+      }
+      // ponytail: forgets the oldest past MAX_REPORTED, so a long run of
+      // failures may report one ID twice.
+      if (this.#reported.size >= MAX_REPORTED) {
+        this.#reported.delete(this.#reported.values().next().value as string);
       }
       this.#reported.add(eventId);
     }
     (this.#options.onError ?? logFailure)(error, eventId);
+    return FAILED;
+  }
+
+  // An event taken in, or decided, is reported again if it ever fails later.
+  #settled(eventId: string | null): void {
+    if (eventId !== null) {
+      this.#reported.delete(eventId);
+    }
   }
 
   /** Tries the held events again, such as after the clock moved on or a key arrived. */
@@ -277,24 +310,22 @@ export class EventIntake {
     do {
       this.#changed = false;
       for (const id of await this.#options.store.held()) {
-        const item = await this.#options.store.get(id);
-        if (item === undefined) {
-          await this.#options.store.release(id);
-          continue;
-        }
-        let outcome: IntakeOutcome;
         try {
-          outcome = await this.#open(item, true);
+          const item = await this.#options.store.get(id);
+          if (item === undefined) {
+            await this.#options.store.release(id);
+            continue;
+          }
+          const outcome = await this.#open(item, true);
+          if (outcome.status !== "held") {
+            await this.#options.store.release(id);
+          }
+          this.#settled(id);
+          outcomes.push(outcome);
         } catch (error) {
-          // Stays held, so a fixed Commons takes it in later.
-          this.#report(id, error);
-          outcomes.push({ eventId: id, status: "held", reason: FAILED });
-          continue;
+          // Stays held, so a fixed Commons, or a store that works again, takes it in later.
+          outcomes.push({ eventId: id, status: "held", reason: this.#report(id, error) });
         }
-        if (outcome.status !== "held") {
-          await this.#options.store.release(id);
-        }
-        outcomes.push(outcome);
       }
     } while (this.#changed);
     return outcomes;
@@ -330,19 +361,27 @@ export class EventIntake {
     }
     if (await store.isRetracted(envelope.eventId)) {
       await store.put({ envelope });
+      // Decided already: nothing waiting for it can change that.
+      await this.#dropDeferred(envelope.eventId);
       return { eventId: envelope.eventId, status: "stored", reason: "retracted" };
     }
     if (keyRecord === undefined) {
-      // The target of a retraction waiting here, sent without its key record
-      // because its author already retracted it: hold it as retracted, as a
-      // peer that had it first does. The retraction keeps waiting, for a key
-      // record that may still arrive.
-      const deferral = this.#deferral();
+      // The target of a retraction waiting here, sent without its key record,
+      // as the relay does once a device retracted it. Tombstone it, so a key
+      // record arriving later is refused as on a peer that had it first, but
+      // only if its author really signed it and a waiting retraction may
+      // take it back: a relay that lost or withheld the key record must not
+      // make this device delete an event. Otherwise it is refused as before,
+      // and the retractions keep waiting for the event with its key record.
+      const waiting = await this.#waitingFor(envelope.eventId);
       if (
-        deferral !== undefined &&
-        (await deferral.deferredRetractions(envelope.eventId)).length > 0
+        waiting.some((entry) => this.#mayRetract(entry.author, envelope.author)) &&
+        (await verifyEnvelopeSignature(envelope)) &&
+        (await this.#signerKind(envelope.author, envelope.device, envelope.epoch)) !== false
       ) {
+        await store.retract(envelope.eventId);
         await store.put({ envelope });
+        await this.#dropDeferred(envelope.eventId);
         return { eventId: envelope.eventId, status: "stored", reason: "retracted" };
       }
       return { eventId: envelope.eventId, status: "refused", reason: "no key record" };
@@ -510,10 +549,16 @@ export class EventIntake {
           return;
         }
       }
-      // ponytail: without a deferral kept across restarts (a store without
-      // the four methods, or an author past the cap), an allowed retraction
-      // tombstones at once, as before #33: it may delete a target a
-      // wrong-kind retraction names, but never keeps one a right one names.
+      // Past the cap, or on a store without deferrals: the graph keeps the
+      // Retraction node, and `#settleDeferred` reads it when the target is
+      // applied.
+      if (this.#options.sink.retractionsOf !== undefined) {
+        return;
+      }
+      // ponytail: with no graph to ask either, the creator's retraction, or a
+      // known target's author's, tombstones at once, as before #33: it may
+      // delete a target a wrong-kind retraction names, but never keeps one a
+      // right one names. Anyone else's waits for nothing.
       if (event.author === this.#options.creator || target?.envelope.author === event.author) {
         await this.#options.store.retract(id);
       }
@@ -534,19 +579,21 @@ export class EventIntake {
   // so the store keeps only the envelope; from `retryHeld` or a late key
   // record, `retract` drops the stored key record.
   async #settleDeferred(id: string, kind: string, author: string): Promise<void> {
-    const deferral = this.#deferral();
-    if (deferral === undefined) {
-      return;
-    }
-    const waiting = await deferral.deferredRetractions(id);
-    if (waiting.length === 0) {
-      return;
-    }
+    const waiting = await this.#waitingFor(id);
     if (waiting.some((entry) => entry.kind === kind && this.#mayRetract(entry.author, author))) {
       await this.#options.store.retract(id);
     }
     // Last, so a failed `retract` leaves them for the next try.
-    await deferral.clearDeferredRetractions(id);
+    await this.#dropDeferred(id);
+  }
+
+  // The retractions that name `id`: those waiting in the store, and those
+  // the graph holds (one indexed lookup), which covers any the store could
+  // not keep.
+  async #waitingFor(id: string): Promise<DeferredRetraction[]> {
+    const waiting = (await this.#deferral()?.deferredRetractions(id)) ?? [];
+    const recorded = (await this.#options.sink.retractionsOf?.(id)) ?? [];
+    return [...waiting, ...recorded];
   }
 
   // The store's deferral methods, only when it has all four, so deferrals
@@ -571,9 +618,12 @@ export class EventIntake {
     };
   }
 
-  // Drops the retractions that waited for `id`: the target itself was refused.
+  // Drops the retractions that waited in the store for `id`.
   async #dropDeferred(id: string): Promise<void> {
-    await this.#deferral()?.clearDeferredRetractions(id);
+    const deferral = this.#deferral();
+    if (deferral !== undefined && (await deferral.deferredRetractions(id)).length > 0) {
+      await deferral.clearDeferredRetractions(id);
+    }
   }
 
   // A stored target's kind, or undefined when this device cannot open it
@@ -621,6 +671,34 @@ function claimedEventId(envelope: unknown): string | null {
 }
 
 const FAILED = "Commons failed on it";
+/** How many event IDs `onError` remembers, so it is called once per ID. */
+const MAX_REPORTED = 1000;
+
+/**
+ * Thrown by `failReplay`: rebuilding membership from stored events failed
+ * on one. The message holds only the event ID and the error's name, never
+ * the error's own message, which may quote event text.
+ */
+export class ReplayError extends Error {
+  override readonly name = "ReplayError";
+  constructor(
+    readonly eventId: string | null,
+    readonly errorName: string,
+  ) {
+    super(
+      `Commons could not rebuild this project's members from stored event ${eventId ?? "(no ID)"} (${errorName}).`,
+    );
+  }
+}
+
+/** The `onError` of a startup replay: stop it with a `ReplayError`. */
+export function failReplay(error: unknown, eventId: string | null): never {
+  // From `retryHeld`, inside `receive`: already named its event.
+  if (error instanceof ReplayError) {
+    throw error;
+  }
+  throw new ReplayError(eventId, error instanceof Error ? error.name : typeof error);
+}
 
 // The default `onError`: the error's name and the event ID, never its
 // message, which may quote event text.
