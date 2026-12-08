@@ -35,6 +35,18 @@ const SHOTS: Shot[] = [
     },
   },
   { name: "work", hash: `#/p/${SAMPLE}/work` },
+  { name: "board", hash: `#/p/${SAMPLE}/board` },
+  {
+    name: "item",
+    hash: `#/p/${SAMPLE}/board`,
+    prepare: async (page) => {
+      await page
+        .getByRole("link", { name: "Finance needs a PDF attached to each invoice" })
+        .click();
+      await expect(page.getByRole("heading", { name: "What the memory knows" })).toBeVisible();
+    },
+  },
+  { name: "milestones", hash: `#/p/${SAMPLE}/milestones` },
   { name: "decisions", hash: `#/p/${SAMPLE}/decisions` },
   {
     name: "decision",
@@ -99,7 +111,7 @@ for (const size of WIDTHS) {
       await page.waitForTimeout(400);
       await page.screenshot({
         path: join(OUT, `${shot.name}-${size.name}.png`),
-        fullPage: shot.name !== "new-project",
+        fullPage: shot.name !== "new-project" && shot.name !== "item",
         animations: "disabled",
       });
       await context.close();

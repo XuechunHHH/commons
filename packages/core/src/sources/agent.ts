@@ -99,8 +99,7 @@ export async function sourceCitationProblem(
     return null;
   }
   const id = await projector.sourceItemId(ref.system, ref.externalId);
-  const imported = (await projector.sourceItems()).some((item) => item.id === id);
-  return imported ? null : notImported(sourceRef);
+  return (await projector.sourceItem(id)) === null ? notImported(sourceRef) : null;
 }
 
 /** An item as the tools return it. */

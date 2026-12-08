@@ -241,6 +241,44 @@ textarea.input {
   gap: var(--s-4);
 }
 
+.dialogTitle {
+  display: grid;
+  gap: var(--s-2);
+  min-width: 0;
+}
+
+/* The side panel: full height along the right edge, sliding in. */
+.side {
+  width: min(520px, 100vw);
+  max-width: 100vw;
+  height: 100dvh;
+  max-height: 100dvh;
+  margin: 0 0 0 auto;
+  border-radius: var(--radius-lg) 0 0 var(--radius-lg);
+  overflow-y: auto;
+}
+
+.side[open] {
+  animation: slide var(--calm) var(--ease);
+}
+
+@keyframes slide {
+  from {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .side {
+    border-radius: 0;
+  }
+}
+
 .dialogActions {
   display: flex;
   justify-content: flex-end;

@@ -26,6 +26,26 @@ const SCANS: Scan[] = [
     },
   },
   { name: "work", hash: `#/p/${SAMPLE}/work` },
+  { name: "board", hash: `#/p/${SAMPLE}/board` },
+  {
+    name: "board, a card's menu open",
+    hash: `#/p/${SAMPLE}/board`,
+    prepare: async (page) => {
+      await page.getByRole("button", { name: "Actions for Handle failed payments" }).click();
+      await expect(page.getByRole("button", { name: /^Move to / }).first()).toBeVisible();
+    },
+  },
+  {
+    name: "item panel",
+    hash: `#/p/${SAMPLE}/board`,
+    prepare: async (page) => {
+      await page
+        .getByRole("link", { name: "Finance needs a PDF attached to each invoice" })
+        .click();
+      await expect(page.getByRole("heading", { name: "What the memory knows" })).toBeVisible();
+    },
+  },
+  { name: "milestones", hash: `#/p/${SAMPLE}/milestones` },
   { name: "decisions", hash: `#/p/${SAMPLE}/decisions` },
   {
     name: "one decision",

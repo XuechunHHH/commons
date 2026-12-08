@@ -46,11 +46,12 @@ function useAction() {
 }
 
 /**
- * One task. In a closed work item, an open task gets a "Move to" select
- * instead of Claim: the move is recorded as another close of that work item,
- * which core accepts, so the task goes on in open work.
+ * A task's actions: its status, and Claim or Release. In a closed work
+ * item, an open task gets a "Move to" select instead of Claim: the move is
+ * recorded as another close of that work item, which core accepts, so the
+ * task goes on in open work. The board's item panel shows the same actions.
  */
-function TaskRow({
+export function TaskControls({
   project,
   task,
   closedIn,
@@ -72,108 +73,94 @@ function TaskRow({
   const setStatus = (status: TaskStatus, note: string | null) =>
     run(() => client.call("setTaskStatus", { project, task: task.id, status, note }));
   return (
-    <li className={work.task}>
-      <span className={`${work.status} ${work[`status_${task.status}`]}`} aria-hidden="true" />
-      <div className={work.taskBody}>
-        <span className={work.taskTitle}>{task.title}</span>
-        <span className={styles.muted}>
-          {task.statusNote ? `${task.statusNote} ` : ""}
-          {live.map(
-            (claim) =>
-              `Claimed by ${byline(claim.member, claim.agent)} until ${formatTime(claim.until)}. `,
-          )}
-          {task.factsLearned > 0 ? `${count(task.factsLearned, "fact")} learned.` : ""}
-        </span>
-        {error ? (
-          <span className={styles.muted} role="alert">
-            {error}
-          </span>
-        ) : null}
-      </div>
-      <div className={work.taskActions}>
-        <label className="visually-hidden" htmlFor={`status-${task.id}`}>
-          Status of {task.title}
-        </label>
-        <select
-          id={`status-${task.id}`}
-          className={`${inputClass} ${work.select}`}
-          value={task.status}
-          disabled={busy}
-          onChange={(event) => {
-            const status = event.target.value as TaskStatus;
-            if (status === "blocked") {
-              setBlocking(true);
-            } else {
-              void setStatus(status, null);
-            }
-          }}
-        >
-          {STATUSES.map((status) => (
-            <option key={status} value={status}>
-              {STATUS_LABELS[status]}
-            </option>
-          ))}
-        </select>
-        {task.status !== "done" && closedIn !== undefined ? (
-          closedIn.targets.length > 0 ? (
-            <>
-              <label className="visually-hidden" htmlFor={`move-${task.id}`}>
-                Move {task.title} to
-              </label>
-              <select
-                id={`move-${task.id}`}
-                className={`${inputClass} ${work.select}`}
-                value=""
-                disabled={busy}
-                onChange={(event) => {
-                  const to = event.target.value;
-                  if (to !== "") {
-                    void run(() =>
-                      client.call("closeWorkItem", {
-                        project,
-                        workItem: closedIn.workItem,
-                        moves: [{ task: task.id, to }],
-                      }),
-                    );
-                  }
-                }}
-              >
-                <option value="">Move to…</option>
-                {closedIn.targets.map((target) => (
-                  <option key={target.id} value={target.id}>
-                    {target.title}
-                  </option>
-                ))}
-              </select>
-            </>
-          ) : null
-        ) : task.status !== "done" ? (
-          mine ? (
-            <Button
-              size="small"
-              variant="quiet"
+    <div className={work.taskActions}>
+      <label className="visually-hidden" htmlFor={`status-${task.id}`}>
+        Status of {task.title}
+      </label>
+      <select
+        id={`status-${task.id}`}
+        className={`${inputClass} ${work.select}`}
+        value={task.status}
+        disabled={busy}
+        onChange={(event) => {
+          const status = event.target.value as TaskStatus;
+          if (status === "blocked") {
+            setBlocking(true);
+          } else {
+            void setStatus(status, null);
+          }
+        }}
+      >
+        {STATUSES.map((status) => (
+          <option key={status} value={status}>
+            {STATUS_LABELS[status]}
+          </option>
+        ))}
+      </select>
+      {task.status !== "done" && closedIn !== undefined ? (
+        closedIn.targets.length > 0 ? (
+          <>
+            <label className="visually-hidden" htmlFor={`move-${task.id}`}>
+              Move {task.title} to
+            </label>
+            <select
+              id={`move-${task.id}`}
+              className={`${inputClass} ${work.select}`}
+              value=""
               disabled={busy}
-              onClick={() => run(() => client.call("release", { project, claim: mine.id }))}
+              onChange={(event) => {
+                const to = event.target.value;
+                if (to !== "") {
+                  void run(() =>
+                    client.call("closeWorkItem", {
+                      project,
+                      workItem: closedIn.workItem,
+                      moves: [{ task: task.id, to }],
+                    }),
+                  );
+                }
+              }}
             >
-              Release
-            </Button>
-          ) : theirs ? null : (
-            <Button
-              size="small"
-              variant="quiet"
-              disabled={busy || claimMs === 0}
-              aria-label={`Claim ${task.title} for ${CLAIM_HOURS} hours`}
-              onClick={() =>
-                run(() =>
-                  client.call("claim", { project, task: task.id, until: Date.now() + claimMs }),
-                )
-              }
-            >
-              Claim
-            </Button>
-          )
-        ) : null}
-      </div>
+              <option value="">Move to…</option>
+              {closedIn.targets.map((target) => (
+                <option key={target.id} value={target.id}>
+                  {target.title}
+                </option>
+              ))}
+            </select>
+          </>
+        ) : null
+      ) : task.status !== "done" ? (
+        mine ? (
+          <Button
+            size="small"
+            variant="quiet"
+            disabled={busy}
+            onClick={() => run(() => client.call("release", { project, claim: mine.id }))}
+          >
+            Release
+          </Button>
+        ) : theirs ? null : (
+          <Button
+            size="small"
+            variant="quiet"
+            disabled={busy || claimMs === 0}
+            aria-label={`Claim ${task.title} for ${CLAIM_HOURS} hours`}
+            onClick={() =>
+              run(() =>
+                client.call("claim", { project, task: task.id, until: Date.now() + claimMs }),
+              )
+            }
+          >
+            Claim
+          </Button>
+        )
+      ) : null}
+      {error ? (
+        <span className={`${styles.muted} ${work.actionError}`} role="alert">
+          {error}
+        </span>
+      ) : null}
       <Dialog open={blocking} title="Why is it blocked?" onClose={() => setBlocking(false)}>
         <form
           className={styles.form}
@@ -204,6 +191,36 @@ function TaskRow({
           </div>
         </form>
       </Dialog>
+    </div>
+  );
+}
+
+/** One task: its status, what it says, its claims, and its actions. */
+function TaskRow({
+  project,
+  task,
+  closedIn,
+}: {
+  project: string;
+  task: TaskCard;
+  closedIn?: { workItem: string; targets: { id: string; title: string }[] } | undefined;
+}) {
+  const live = task.claims.filter((claim) => claim.live);
+  return (
+    <li className={work.task}>
+      <span className={`${work.status} ${work[`status_${task.status}`]}`} aria-hidden="true" />
+      <div className={work.taskBody}>
+        <span className={work.taskTitle}>{task.title}</span>
+        <span className={styles.muted}>
+          {task.statusNote ? `${task.statusNote} ` : ""}
+          {live.map(
+            (claim) =>
+              `Claimed by ${byline(claim.member, claim.agent)} until ${formatTime(claim.until)}. `,
+          )}
+          {task.factsLearned > 0 ? `${count(task.factsLearned, "fact")} learned.` : ""}
+        </span>
+      </div>
+      <TaskControls project={project} task={task} closedIn={closedIn} />
     </li>
   );
 }

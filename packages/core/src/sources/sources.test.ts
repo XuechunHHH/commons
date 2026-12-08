@@ -208,6 +208,9 @@ describe("the Projector's source items", () => {
     rows = await projector.sourceItems();
     found = rows.find((row) => row.type === "pull");
     expect(found?.links).toEqual([one]);
+    // The lookup by ID reads the same view as the full list.
+    expect(await projector.sourceItem(found?.id ?? "")).toEqual(found);
+    expect(await projector.sourceItem("0".repeat(64))).toBeNull();
     expect(rows.find((row) => row.id === one)?.referredBy).toEqual([found?.id]);
     // A newer version without the parent or links drops them.
     await projector.apply(
@@ -231,6 +234,7 @@ describe("the Projector's source items", () => {
     );
     await projector.apply([v1.event, v2.event]);
     expect(await projector.skipsExternalId("github", `${REPO}#1`)).toBe(false);
+    expect((await projector.sourceItem(item))?.excerpt).toBe("Body two");
     await projector.apply(
       makeEvent(
         "Retracted",
@@ -239,6 +243,7 @@ describe("the Projector's source items", () => {
       ),
     );
     expect(await projector.sourceItems()).toEqual([]);
+    expect(await projector.sourceItem(item)).toBeNull();
     expect(await projector.skipsExternalId("github", `${REPO}#1`)).toBe(true);
     expect(await projector.projectedSourceItem("github", `${REPO}#1`)).toEqual({
       retracted: true,

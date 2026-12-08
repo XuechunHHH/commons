@@ -1,0 +1,526 @@
+/* The board, the milestones, and the item panel (LLD-11). */
+
+.page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s-6);
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-4);
+  flex-wrap: wrap;
+}
+
+/* Board and Milestones: two quiet segments. */
+.switch {
+  display: inline-flex;
+  gap: 2px;
+  margin: 0;
+  padding: 3px;
+  list-style: none;
+  background: var(--sunk);
+  border-radius: 999px;
+}
+
+.switchLink {
+  display: inline-block;
+  padding: 6px var(--s-4);
+  border-radius: 999px;
+  color: var(--ink-2);
+  font-size: var(--t-sm);
+  font-weight: 550;
+  text-decoration: none;
+}
+
+.switchLink:hover {
+  color: var(--ink);
+}
+
+.switchLink[aria-current="page"] {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow);
+}
+
+.filterBar {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: var(--s-4);
+  flex-wrap: wrap;
+}
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-3) var(--s-4);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.filter {
+  display: grid;
+  gap: 2px;
+}
+
+.filterLabel {
+  color: var(--ink-3);
+  font-size: var(--t-xs);
+  font-weight: 550;
+}
+
+.filterSelect {
+  min-height: 34px;
+  max-width: 220px;
+  padding: 2px var(--s-6) 2px var(--s-3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--t-sm);
+}
+
+.clear {
+  min-height: 34px;
+  padding: 0 var(--s-3);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--accent-strong);
+  font: inherit;
+  font-size: var(--t-sm);
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.clear:hover {
+  background: var(--sunk);
+}
+
+.columns {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--s-4);
+  align-items: start;
+}
+
+.column {
+  display: grid;
+  gap: var(--s-3);
+  min-width: 0;
+  padding: var(--s-3);
+  border-radius: var(--radius-lg);
+  background: var(--sunk);
+  transition: box-shadow var(--fast) var(--ease);
+}
+
+.column[data-over] {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.columnHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s-2);
+  padding: var(--s-1) var(--s-2) 0;
+}
+
+.columnTitle {
+  font-family: var(--font-text);
+  font-size: var(--t-sm);
+  font-weight: 600;
+  letter-spacing: 0;
+  color: var(--ink);
+}
+
+.columnCount {
+  color: var(--ink-3);
+  font-size: var(--t-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.none {
+  padding: 0 var(--s-2);
+  color: var(--ink-3);
+  font-size: var(--t-sm);
+}
+
+.cards {
+  display: grid;
+  gap: var(--s-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.card {
+  display: grid;
+  gap: var(--s-2);
+  padding: var(--s-3) var(--s-4) var(--s-4);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: 0 1px 2px rgb(29 28 26 / 4%);
+}
+
+.card[data-movable] {
+  cursor: grab;
+}
+
+.card:focus-within {
+  border-color: var(--line-strong);
+}
+
+.cardHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+  min-height: 28px;
+}
+
+.cardHead > :first-child {
+  flex: 1 1 0;
+}
+
+.cardTitle {
+  color: var(--ink);
+  font-weight: 550;
+  line-height: 1.4;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.cardTitle:hover {
+  color: var(--accent-strong);
+  text-decoration: underline;
+}
+
+.state {
+  color: var(--ink-2);
+  font-size: var(--t-xs);
+}
+
+.labels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-1);
+}
+
+.cardMeta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--s-1) var(--s-3);
+  color: var(--ink-3);
+  font-size: var(--t-xs);
+}
+
+.memory {
+  color: var(--accent-strong);
+  font-weight: 550;
+}
+
+/* The menu opens inside the card, below its head, so it covers no other card. */
+.menu {
+  display: contents;
+}
+
+.menuButton {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin: -2px -6px -2px 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+}
+
+.menuButton:hover,
+.menuButton[aria-expanded="true"] {
+  background: var(--sunk);
+  color: var(--ink);
+}
+
+.menuIcon {
+  width: 16px;
+  height: 16px;
+}
+
+.menuList {
+  display: grid;
+  flex-basis: 100%;
+  margin: 0;
+  padding: var(--s-1);
+  list-style: none;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  animation: rise var(--fast) var(--ease);
+}
+
+.menuItem {
+  display: block;
+  width: 100%;
+  padding: var(--s-2) var(--s-3);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--t-sm);
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.menuItem:hover,
+.menuItem:focus-visible {
+  background: var(--sunk);
+  color: var(--ink);
+}
+
+.unfold,
+.fold {
+  min-height: 40px;
+  padding: var(--s-2) var(--s-3);
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: var(--t-sm);
+  cursor: pointer;
+}
+
+.fold {
+  border: 0;
+  min-height: 32px;
+  color: var(--ink-3);
+}
+
+.unfold:hover,
+.fold:hover {
+  background: var(--surface);
+  color: var(--ink);
+}
+
+/* The item panel. */
+
+.panelMeta {
+  color: var(--ink-2);
+  font-size: var(--t-sm);
+}
+
+.excerpt {
+  padding-left: var(--s-4);
+  border-left: 2px solid var(--line-strong);
+  color: var(--ink);
+  max-width: 60ch;
+}
+
+.external {
+  display: grid;
+  gap: var(--s-1);
+  font-size: var(--t-sm);
+}
+
+.external a {
+  font-weight: 550;
+}
+
+.memorySection {
+  display: grid;
+  gap: var(--s-5);
+  padding-top: var(--s-5);
+  border-top: 1px solid var(--line);
+}
+
+.memoryTitle {
+  font-size: var(--t-xl);
+}
+
+.knows {
+  display: grid;
+  gap: var(--s-3);
+}
+
+.knowsTitle {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--t-sm);
+  font-weight: 550;
+}
+
+.decisions,
+.linked,
+.handoffs,
+.openItems {
+  display: grid;
+  gap: var(--s-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.decision {
+  display: grid;
+  gap: 2px;
+}
+
+.decisionChoice {
+  font-family: var(--font-display);
+  font-size: var(--t-lg);
+  line-height: var(--leading-tight);
+  color: var(--ink);
+}
+
+.decisionChoice:hover {
+  color: var(--accent-strong);
+}
+
+.linkedItem {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px var(--s-3);
+  align-items: baseline;
+}
+
+.linkedItem > :first-child {
+  grid-column: 1 / -1;
+}
+
+.linkedColumn {
+  color: var(--ink-3);
+  font-size: var(--t-xs);
+  white-space: nowrap;
+}
+
+.handoff {
+  display: grid;
+  gap: 2px;
+  font-size: var(--t-sm);
+}
+
+/* Milestones. */
+
+.milestones {
+  display: grid;
+  gap: var(--s-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.milestone {
+  display: grid;
+  gap: var(--s-4);
+  padding: var(--s-5) var(--s-6);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+}
+
+.milestoneHead {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: var(--s-4);
+  flex-wrap: wrap;
+}
+
+.milestoneName {
+  display: grid;
+  gap: var(--s-1);
+}
+
+.milestoneTitle {
+  font-size: var(--t-xl);
+}
+
+.milestoneDue {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  color: var(--ink-2);
+  font-size: var(--t-sm);
+  white-space: nowrap;
+}
+
+.progress {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--s-4);
+  align-items: center;
+}
+
+.bar {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--sunk);
+  overflow: hidden;
+}
+
+.barFill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+}
+
+.progressText {
+  color: var(--ink-2);
+  font-size: var(--t-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.openItem {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--s-3);
+  align-items: baseline;
+  font-size: var(--t-sm);
+}
+
+.openItem a {
+  color: var(--ink);
+}
+
+.milestoneLinks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2) var(--s-5);
+  font-size: var(--t-sm);
+  font-weight: 550;
+}
+
+@media (max-width: 900px) {
+  .columns {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .milestone {
+    padding: var(--s-5);
+  }
+  .progress {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s-2);
+  }
+}

@@ -14,6 +14,7 @@ import { Note, Skeleton } from "../ui/ui";
 const TAB_LABELS: Record<ProjectTab, string> = {
   brief: "Brief",
   work: "Work",
+  board: "Board",
   decisions: "Decisions",
   time: "Time",
   agent: "Agent",

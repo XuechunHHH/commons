@@ -4,9 +4,10 @@ import { useEffect, useState } from "react";
 import type { Hello } from "../shared/protocol";
 import { ClientProvider, useNotices } from "./api";
 import type { Client } from "./client";
-import { links, useRoute } from "./router";
+import { href, links, useRoute } from "./router";
 import { Shell } from "./Shell";
 import { Agent } from "./screens/Agent";
+import { Board, Milestones } from "./screens/Board";
 import { Brief } from "./screens/Brief";
 import { Decision, Decisions } from "./screens/Decisions";
 import { Home } from "./screens/Home";
@@ -19,10 +20,13 @@ import { ButtonLink, Empty, Note, Skeleton } from "./ui/ui";
 
 function Screens() {
   const route = useRoute();
-  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll to the top whenever the route changes
+  // A query, such as the board's filters or its open item, is not a new
+  // screen, so only a change of screen scrolls back to the top.
+  const screen = href(route);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll to the top whenever the screen changes
   useEffect(() => {
     window.scrollTo?.({ top: 0 });
-  }, [route]);
+  }, [screen]);
   switch (route.name) {
     case "home":
       return <Home startCreating={route.create === true} />;
@@ -34,11 +38,18 @@ function Screens() {
           <Decision project={route.project} id={route.id} />
         </ProjectLayout>
       );
+    case "milestones":
+      return (
+        <ProjectLayout project={route.project} tab="board">
+          <Milestones project={route.project} />
+        </ProjectLayout>
+      );
     case "project":
       return (
         <ProjectLayout project={route.project} tab={route.tab}>
           {route.tab === "brief" ? <Brief project={route.project} /> : null}
           {route.tab === "work" ? <Work project={route.project} /> : null}
+          {route.tab === "board" ? <Board project={route.project} /> : null}
           {route.tab === "decisions" ? <Decisions project={route.project} /> : null}
           {route.tab === "time" ? <Time project={route.project} /> : null}
           {route.tab === "agent" ? <Agent project={route.project} /> : null}
