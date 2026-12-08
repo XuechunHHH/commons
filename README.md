@@ -109,6 +109,26 @@ Once it is published, the same commands are `npx @commons-memory/cli connect …
 - `run` also prints `Live view: ws://127.0.0.1:<port>, pairing code <code>`. Paste that line into the Agent tab in the web app to watch the session there, with its plan, prompts, tool calls, memory actions, and questions, and to answer them. Each code works once, and after you pair the terminal prints a new line for the next tab, along with the site that paired. The page connects only to 127.0.0.1. `commons run` accepts pages from the hosted site, or from the sites `COMMONS_WEB_ORIGIN` names instead, and from pages on 127.0.0.1. A browser may ask before a page reaches your computer, or refuse; the page says when it couldn't connect.
 - During a turn, Ctrl-C stops the turn. Press it again, or type `/exit` at the prompt, to end the session.
 
+#### `commons connect notion`
+
+`commons connect notion <page or database url>` imports a Notion page or database, and the pages, databases, and rows under it, into the project's memory once. Pages come in with their title and the text of their first blocks, up to 4,000 characters. Database rows come in with their title, status, select, multi-select, and date properties. People properties come in by name only, never by email, and stay empty when the connection has no user information, as the setup below recommends. Each item is an event like any other, so teammates and their agents see it through sync without a token, and agents find it with `recall` and cite it as `notion:<id>`.
+
+- Commons only reads Notion, and only what you shared with your connection. At https://www.notion.so/profile/integrations, create an Internal connection with only **Read content** checked and **No user information**, then add the page under the connection's **Content access**, or from the page's **...** menu under **Connections**. Without a token, the command prints these steps and exits 1.
+- Pass the Internal Integration Secret (it starts with `ntn_`) on stdin with `--token-stdin`, so it stays out of the shell history, or in `NOTION_TOKEN`. It goes only to `https://api.notion.com`, and is never written to disk, synced, or printed. `~/.commons/projects/<id>.sources.json` keeps the connected pages and how far each import read, without the token.
+- Text that looks like a secret, such as an API key, is replaced with `[removed: looks like a secret]` before the event exists.
+- A re-run reads only what changed and writes only new versions, so it costs no events when nothing changed. One import writes at most 2,000 items and makes at most 20,000 requests, and stops once the project holds 80,000 events. It waits when Notion rate-limits it, and Ctrl-C cancels. An import that stops early keeps what it read, says why, and exits 1.
+- When another Commons process holds the project, such as an agent's `commons mcp`, the import writes through it. The token and the calls to Notion stay in the `connect` process.
+- `commons run` refreshes the connected pages every 10 minutes while it holds the project and `NOTION_TOKEN` is set in its environment, with one line per refresh. It runs while the agent works, and takes `NOTION_TOKEN` out of the environment before it starts the agent, so the agent and its tools never see it.
+- `--project <id>` picks the project when the device has more than one.
+
+#### `commons connect github`
+
+`commons connect github <owner/repo>` imports a repo's issues, pull requests with their reviews, milestones, docs (`README.md`, `docs/`, ADRs), and Projects boards into the project's memory once, with the same connector as the web app's Settings, Sources. `--project-board <url>` adds a board the repo doesn't list, and may be given more than once.
+
+- A public repo needs no token. A private repo or a board needs a fine-grained token with read-only access to Metadata, Issues, Pull requests, Contents, and Projects, from `--token-stdin` or `GITHUB_TOKEN`. A classic token is refused. The token goes only to `https://api.github.com`, and is never written to disk, synced, or printed.
+- The budgets, the secret scrub, the cursor in `~/.commons/projects/<id>.sources.json`, the exit codes, and the import through another Commons process work as for Notion.
+- `commons run` refreshes a connected repo every 10 minutes: a public one always, and one connected with a token while `GITHUB_TOKEN` is set. `commons run` leaves `GITHUB_TOKEN` in the agent's environment, because people set it for their own tools, such as `gh`.
+
 The core product needs no API key. The optional built-in assistant in the web app uses your own key from Anthropic, OpenAI, or DeepSeek, or a model on your computer through Ollama, which needs no key. By default it calls:
 
 - Anthropic's Messages API with `claude-sonnet-5-5` (Claude Sonnet 5.5);
@@ -140,6 +160,7 @@ On your machine, the `commons` command keeps everything in `~/.commons`. The fol
 - `keys.json` holds this device's keys, its name, and the project keys it holds. The member id is derived from the device's signing key.
 - `projects/<id>.rl` is a project's store.
 - `projects/<id>.json` holds the project's name, goal, creator, template, and relay.
+- `projects/<id>.sources.json` holds the Notion pages and GitHub repos connected on this device and each one's cursor, never a token.
 - `projects/<id>/sync/` holds what sync keeps: the sealed envelopes, the outbox, tombstones of retracted events, the verified manifest chain, the invite ledger, and `status.json`.
 - `live.json` holds the token for the local live view.
 - `run/` holds the socket other local Commons processes use to reach a project that is already open.
