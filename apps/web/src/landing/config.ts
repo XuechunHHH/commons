@@ -16,6 +16,12 @@ export const PITCH = "Your agents and your team share it. From any vendor, even 
 /** The product image under the hero: the sample's why chain, from `npm run hero-image`. */
 export const HERO_IMAGE = "/why-chain.png";
 
+/** The product image's size in CSS pixels: the clip e2e/hero-image.spec.ts takes, and the img's size. */
+export const HERO_IMAGE_SIZE = { width: 640, height: 880 } as const;
+
+/** The product image's pixel density: the file is HERO_IMAGE_SIZE times this. */
+export const HERO_IMAGE_SCALE = 2;
+
 /**
  * The 1 to 2 minute video, as an embed URL a judge can watch without a
  * login, such as `https://www.youtube-nocookie.com/embed/<id>`. Null until

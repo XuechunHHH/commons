@@ -135,10 +135,10 @@
   justify-items: center;
 }
 
+/* The img's width and height attributes give its size; it shrinks to fit a phone. */
 .shotImage {
   display: block;
-  width: 100%;
-  max-width: 640px;
+  max-width: 100%;
   height: auto;
   border-radius: var(--radius) var(--radius) 0 0;
   box-shadow: var(--shadow-lift);

@@ -2,6 +2,9 @@
 // L1 tests of the landing page: what it shows, that its sentences stay short,
 // an axe scan, its policy, and how old app addresses find their way to /app/.
 
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { INVITE_PATH } from "@commons/core";
 import { render, screen, within } from "@testing-library/react";
 import axe from "axe-core";
@@ -9,7 +12,15 @@ import { describe, expect, it } from "vitest";
 import { parseRoute } from "../app/router";
 import { APP_PATH } from "../shared/routes";
 import { SAMPLE_ID } from "../shared/sample";
-import { HEADLINE, HERO_IMAGE, PITCH, README_URL, VIDEO_EMBED_URL } from "./config";
+import {
+  HEADLINE,
+  HERO_IMAGE,
+  HERO_IMAGE_SCALE,
+  HERO_IMAGE_SIZE,
+  PITCH,
+  README_URL,
+  VIDEO_EMBED_URL,
+} from "./config";
 import {
   CRITERIA,
   Landing,
@@ -46,6 +57,21 @@ describe("the landing page", () => {
     const image = within(main).getByRole("img");
     expect(image.getAttribute("src")).toBe(HERO_IMAGE);
     expect(image.getAttribute("alt")).toContain("Why did we switch to Stripe invoices?");
+    expect(image.getAttribute("width")).toBe(String(HERO_IMAGE_SIZE.width));
+    expect(image.getAttribute("height")).toBe(String(HERO_IMAGE_SIZE.height));
+  });
+
+  it("commits a product image of the size the page declares", () => {
+    // A PNG's IHDR chunk holds its width and height at bytes 16 and 20.
+    // A path, not a URL: happy-dom replaces the global URL, which node:fs doesn't take.
+    const png = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), "../../public", HERO_IMAGE),
+    );
+    expect(png.subarray(1, 4).toString("latin1")).toBe("PNG");
+    expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([
+      HERO_IMAGE_SIZE.width * HERO_IMAGE_SCALE,
+      HERO_IMAGE_SIZE.height * HERO_IMAGE_SCALE,
+    ]);
   });
 
   it("shows no video section and no link to one while there is no video", () => {

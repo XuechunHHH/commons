@@ -6,23 +6,17 @@
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
-import { HERO_IMAGE } from "../src/landing/config";
-import { open, SAMPLE } from "./support";
+import { HERO_IMAGE, HERO_IMAGE_SCALE, HERO_IMAGE_SIZE } from "../src/landing/config";
+import { JUDGING_DAY, open, SAMPLE } from "./support";
 
 const OUT = join(dirname(fileURLToPath(import.meta.url)), "..", "public", HERO_IMAGE.slice(1));
-
-/** The image's size in CSS pixels. It is written at twice this, which the landing page's img declares. */
-const HERO_IMAGE_SIZE = { width: 640, height: 880 } as const;
-
-/** Inside the judging window, as screenshots.spec.ts shows it. */
-const JUDGING_DAY = new Date("2026-12-15T18:00:00Z");
 
 test.skip(process.env.HERO_IMAGE !== "1", "set HERO_IMAGE=1 to write the landing page's image");
 
 test("the sample's why chain, for the landing page", async ({ browser }) => {
   const context = await browser.newContext({
     viewport: { width: 1280, height: 1400 },
-    deviceScaleFactor: 2,
+    deviceScaleFactor: HERO_IMAGE_SCALE,
   });
   const page = await context.newPage();
   await page.clock.setFixedTime(JUDGING_DAY);

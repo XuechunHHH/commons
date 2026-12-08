@@ -36,12 +36,12 @@ Commons gives a project one shared memory that every agent and every teammate re
 ## How it uses Relate
 
 - **Mode:** single file.
-- **Why this mode:** a project's memory is one Relate store. In Node.js it is a `.rl` file. In the browser, Relate's WebAssembly build keeps its own layout in OPFS. Export downloads a portable `.commons` file of the project's encrypted events, which any Commons device can import. The daemon can also export the `.rl` file itself.
+- **Why this mode:** a project's memory is one Relate store. In Node.js it is a `.rl` file. In the browser, Relate's WebAssembly build keeps its own layout in OPFS. Export downloads a portable `.commons` file of the project's encrypted events, which any Commons device can import, in Node.js or the browser. The daemon can also export the `.rl` file itself.
 - **What the graph models:** members, facts, decisions, work items, tasks, claims, handoffs, and their sources.
 
 ## For judges
 
-Everything below runs at https://commons-memory.pages.dev with nothing to install. Each command shown runs from a clone with Node.js 22.12 or later, after `npm ci --registry=https://registry.npmjs.org/`.
+Everything below runs at https://commons-memory.pages.dev with nothing to install, except the commands. Each command runs from a clone with Node.js 22.12 or later, after `npm ci --registry=https://registry.npmjs.org/`.
 
 **Relate and connected context.** Click "Try the sample" on the website. On the sample's brief, ask "Why did we switch to Stripe invoices?". Vector search over facts and decisions finds the decision. One Cypher traversal then follows `SUPERSEDES` back through the decisions it replaced, and `BASED_ON` to the facts and their sources. All of it runs in the page, through Relate's WebAssembly build. Then open the Time tab and drag the slider to Dec 3 to see what the team knew before the switch. The same chain is in the committed store, through Relate's Node.js build:
 

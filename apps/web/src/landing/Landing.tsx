@@ -9,7 +9,15 @@ import { Mark } from "../app/ui/Mark";
 import { APP_PATH, NEW_PROJECT_HASH } from "../shared/routes";
 import { SAMPLE_ID } from "../shared/sample";
 import { LICENSES_PATH } from "../shared/site";
-import { HEADLINE, HERO_IMAGE, PITCH, README_URL, REPO_URL, VIDEO_EMBED_URL } from "./config";
+import {
+  HEADLINE,
+  HERO_IMAGE,
+  HERO_IMAGE_SIZE,
+  PITCH,
+  README_URL,
+  REPO_URL,
+  VIDEO_EMBED_URL,
+} from "./config";
 import styles from "./landing.module.css";
 
 /** A screen of the sample project in the app, through the app's own links. */
@@ -72,7 +80,7 @@ export const CRITERIA: {
   {
     name: "Functionality and completeness",
     points: 25,
-    action: "Start a project. Invite yourself from a private window.",
+    action: "Start a project. Open its invite link in a private window.",
     link: { href: START_URL, label: "Start a project" },
   },
   {
@@ -164,8 +172,8 @@ export function Landing() {
           <img
             className={styles.shotImage}
             src={HERO_IMAGE}
-            width={1280}
-            height={1760}
+            width={HERO_IMAGE_SIZE.width}
+            height={HERO_IMAGE_SIZE.height}
             alt={'The sample\'s answer to "Why did we switch to Stripe invoices?"'}
           />
           <figcaption className={styles.caption}>The sample project, asked why.</figcaption>
