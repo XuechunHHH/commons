@@ -5,6 +5,7 @@
 
 import { readFile, writeFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
+import { GitHubImportError } from "@commons/core/sources/github";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type ConnectedSource,
@@ -282,11 +283,48 @@ describe("a connected GitHub repo", () => {
       ["issue", "daemon"],
       ["pull", "daemon"],
     ]);
-    const again = await importConnectedSource(saved as ConnectedSource, context);
+    // A token in the environment is not sent for a repo connected without one.
+    const again = await importConnectedSource(saved as ConnectedSource, {
+      ...context,
+      tokens: { github: `ghp_${"a".repeat(36)}` },
+    });
     expect(again.written).toBe(0);
   });
 
-  it("is refreshed without a token when it was connected without one, and not when it needs one", async () => {
+  it("is not saved when GitHub has no such repo", async () => {
+    const github = fakeGitHub();
+    await expect(
+      importConnectedSource(
+        { ...repo, target: "example-org/missing" },
+        {
+          home,
+          sink: projectSink(project),
+          projectId: TEST_PROJECT_ID,
+          tokens: {},
+          fetch: github.fetch,
+        },
+      ),
+    ).rejects.toThrow(GitHubImportError);
+    expect(await loadSources(home, TEST_PROJECT_ID)).toEqual([]);
+  });
+
+  it("counts an item that makes no valid event, and goes on", async () => {
+    const github = fakeGitHub();
+    const sink = projectSink(project);
+    const outcome = await importConnectedSource(repo, {
+      home,
+      sink: {
+        ...sink,
+        write: async (body) => (body.type === "pull" ? "invalid" : sink.write(body)),
+      },
+      projectId: TEST_PROJECT_ID,
+      tokens: {},
+      fetch: github.fetch,
+    });
+    expect(outcome).toMatchObject({ written: 1, skipped: 1, stop: null });
+  });
+
+  it("canRefresh: a repo connected without a token refreshes without one, and one with a token needs it", async () => {
     expect(canRefresh(repo, {})).toBe(true);
     const needsToken: ConnectedSource = { ...repo, system: "github", withToken: true };
     expect(canRefresh(needsToken, {})).toBe(false);

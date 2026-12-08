@@ -37,6 +37,7 @@ function cli(args: string[], env: Record<string, string> = {}, stdin = ""): Prom
     env: {
       ...process.env,
       NOTION_TOKEN: "",
+      GITHUB_TOKEN: "",
       COMMONS_HOME: home.root,
       COMMONS_RELAY: "ws://127.0.0.1:9",
       ...env,

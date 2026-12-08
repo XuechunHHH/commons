@@ -178,14 +178,16 @@ export function projectSink(project: OpenProject): ImportSink {
   };
 }
 
-// The GitHub connector's sink over the shared one.
-function githubSink(sink: ImportSink): SourceSink {
+// The GitHub connector's sink over the shared one. An item that makes no
+// valid event is counted in `invalid` and the import goes on, as Notion's
+// does, so one bad item never stops every later import at the same place.
+function githubSink(sink: ImportSink, counts: { invalid: number }): SourceSink {
   return {
     projected: (externalId) => sink.projected("github", externalId),
     skips: (externalId) => sink.skips("github", externalId),
     write: async (body) => {
       if ((await sink.write(body)) === "invalid") {
-        throw new SourceSetupError("GitHub sent an item Commons cannot store.");
+        counts.invalid += 1;
       }
     },
     projectEvents: () => sink.projectEvents(),
@@ -312,18 +314,21 @@ async function importGitHubSource(
   source: Extract<ConnectedSource, { system: "github" }>,
   context: ImportContext,
 ): Promise<SourceImportOutcome> {
-  const token = context.tokens.github ?? null;
+  // A repo connected without a token is read without one, so a person's
+  // own GITHUB_TOKEN (often broader, sometimes classic) is not sent for it.
+  const token = source.withToken ? (context.tokens.github ?? null) : null;
   if (source.withToken && token === null) {
     throw new SourceSetupError(`${SOURCE_TOKEN_ENV.github} is not set.`);
   }
   let cursor: GitHubCursor | null = source.cursor;
+  const counts = { invalid: 0 };
   const result = await importGitHub({
     repo: source.target,
     token,
     projects: source.boards,
     via: "daemon",
     fetch: (context.fetch ?? fetch) as Fetch,
-    sink: githubSink(context.sink),
+    sink: githubSink(context.sink, counts),
     cursor: {
       load: async () => cursor,
       save: async (next) => {
@@ -334,6 +339,15 @@ async function importGitHubSource(
     ...(context.onProgress === undefined ? {} : { onProgress: context.onProgress }),
   });
   const stopped = result.stopped;
+  // GitHub refused the token or has no such repo, and nothing came in: a
+  // refusal, as Notion's is, so the source is not saved as connected.
+  if (
+    stopped?.reason === "error" &&
+    (stopped.code === "unauthorized" || stopped.code === "not-found") &&
+    result.written === 0
+  ) {
+    throw new GitHubImportError(stopped.code, stopped.message);
+  }
   const stop: SourceStop | null =
     stopped === null
       ? null
@@ -347,9 +361,9 @@ async function importGitHubSource(
           : { kind: stopped.reason, reason: BUDGET_REASONS[stopped.reason] };
   return {
     source: { ...source, title: result.repo.slice(0, 200), cursor },
-    written: result.written,
+    written: result.written - counts.invalid,
     unchanged: result.unchanged,
-    skipped: result.skipped,
+    skipped: result.skipped + counts.invalid,
     secretsRemoved: result.removedSecrets,
     stop,
     notes: result.notes.map(terminalSafe),
@@ -496,7 +510,8 @@ export class SourceRefresher {
           ...(this.#options.fetch === undefined ? {} : { fetch: this.#options.fetch }),
         });
         const stop = outcome.stop;
-        const next = stop?.kind === "projectEvents" ? "" : "; the next refresh reads on";
+        const next =
+          stop?.kind === "items" || stop?.kind === "requests" ? "; the next refresh reads on" : "";
         lines.push(
           `${sourceName(outcome.source)}: ${plural(outcome.written, "item")} new or changed${stop === null ? "" : ` (${stop.reason}${next})`}`,
         );
