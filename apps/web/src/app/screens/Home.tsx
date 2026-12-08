@@ -2,10 +2,11 @@
 // The page asks the worker, which queries each project's own store and
 // combines the answers, so no server is involved.
 
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import type { Overview } from "../../shared/protocol";
+import { NEW_PROJECT_HASH } from "../../shared/routes";
 import { useApi, useClient, useHello, useNow } from "../api";
-import { links, NEW_PROJECT_HASH, navigate } from "../router";
+import { links, navigate, replaceRoute } from "../router";
 import { Shell } from "../Shell";
 import { agentName, byline, count, formatDay, STATUS_LABELS } from "../ui/format";
 import {
@@ -331,13 +332,25 @@ export function HomeView({ overview, onNew }: { overview: Overview; onNew: () =>
 }
 
 /**
- * The home screen. `startCreating` opens the new-project dialog at once, for
- * the landing page's "Start alone" link (`#/new`).
+ * The home screen. `startCreating` opens the new-project dialog, for the
+ * landing page's "Start a project" link (`#/new`): on the first render, and
+ * whenever the address changes to `#/new` while the screen is open.
  */
 export function Home({ startCreating = false }: { startCreating?: boolean }) {
   const now = useNow();
   const overview = useApi("overview", { now });
   const [creating, setCreating] = useState(startCreating);
+  // A later `#/new` in the same tab (a pasted link, or Forward after closing)
+  // changes only the fragment, and this screen stays mounted: open it then too.
+  useEffect(() => {
+    const onChange = () => {
+      if (window.location.hash === NEW_PROJECT_HASH) {
+        setCreating(true);
+      }
+    };
+    window.addEventListener("hashchange", onChange);
+    return () => window.removeEventListener("hashchange", onChange);
+  }, []);
   const lastChange =
     overview.state === "ready"
       ? Math.max(0, ...overview.data.projects.map((project) => project.lastChange ?? 0)) || null
@@ -357,9 +370,10 @@ export function Home({ startCreating = false }: { startCreating?: boolean }) {
         open={creating}
         onClose={() => {
           setCreating(false);
-          // Closing it leaves `#/new`, so a reload doesn't open it again.
+          // Closing it leaves `#/new`, so a reload doesn't open it again,
+          // and the route changes too, so a later `#/new` opens it again.
           if (window.location.hash === NEW_PROJECT_HASH) {
-            window.history.replaceState(null, "", links.home());
+            replaceRoute({ name: "home" });
           }
         }}
       />

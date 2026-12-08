@@ -8,19 +8,7 @@ import { useHello } from "./api";
 import styles from "./layout.module.css";
 import { links } from "./router";
 import { count, formatAgo } from "./ui/format";
-
-/** Where the built site lists every bundled component and its license. */
-export { LICENSES_PATH } from "../shared/site";
-
-/** The Commons mark: two overlapping circles, two minds on one memory. */
-export function Mark() {
-  return (
-    <svg className={styles.mark} viewBox="0 0 24 24" aria-hidden="true">
-      <circle cx="9" cy="12" r="6.5" fill="none" stroke="currentColor" strokeWidth="1.6" />
-      <circle cx="15" cy="12" r="6.5" fill="none" stroke="var(--accent)" strokeWidth="1.6" />
-    </svg>
-  );
-}
+import { Mark } from "./ui/Mark";
 
 /** How the status bar says one project's sync state. `on` lights the dot. */
 export function syncText(

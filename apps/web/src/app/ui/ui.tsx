@@ -200,7 +200,13 @@ export function Dialog({
       ref={ref}
       className={styles.dialog}
       aria-labelledby={titleId}
-      onClose={onClose}
+      // A `close` event can arrive after the dialog was opened again (Escape,
+      // then a quick `#/new`): only a dialog that is really closed reports it.
+      onClose={() => {
+        if (ref.current?.open !== true) {
+          onClose();
+        }
+      }}
       onCancel={onClose}
     >
       {open ? (

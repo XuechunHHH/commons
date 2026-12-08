@@ -1,6 +1,6 @@
 // L3: the landing page (LLD-09 section 3) in Chromium against the production
 // build. It loads with no errors, shows the pitch and the video slot, "Try
-// the sample" opens the sample project, "Start alone" opens a new project,
+// the sample" opens the sample project, "Start a project" opens a new project,
 // old app addresses go on to /app/, unknown paths get the 404 page, and axe
 // finds no serious or critical violation at desktop or phone width.
 // With SCREENSHOTS=1 it writes landing-desktop.png and landing-phone.png.
@@ -10,16 +10,10 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
-import {
-  APP_PATH,
-  HEADLINE,
-  LICENSES_URL,
-  PITCH,
-  REPO_URL,
-  TRY_URL,
-  VIDEO_EMBED_URL,
-} from "../src/landing/config";
+import { HEADLINE, PITCH, REPO_URL, VIDEO_EMBED_URL } from "../src/landing/config";
 import { videoOrigin } from "../src/landing/policy";
+import { APP_PATH, NEW_PROJECT_HASH } from "../src/shared/routes";
+import { LICENSES_PATH } from "../src/shared/site";
 import { SAMPLE } from "./support";
 
 const WIDTHS = [
@@ -59,9 +53,11 @@ test("the landing page loads with no errors, and shows the pitch, the video slot
   expect(page.workers()).toHaveLength(0);
   // The meta description is the pitch, word for word.
   await expect(page.locator('meta[name="description"]')).toHaveAttribute("content", PITCH);
-  const video = page.getByRole("region", { name: "Commons in two minutes" });
+  const video = page.getByRole("region", {
+    name: VIDEO_EMBED_URL === null ? "What the video shows" : "Commons in two minutes",
+  });
   if (VIDEO_EMBED_URL === null) {
-    await expect(video.getByText(/The video is coming soon\./)).toBeVisible();
+    await expect(video.getByText(/The two-minute video is coming soon\./)).toBeVisible();
   } else {
     await expect(video.locator("iframe")).toHaveAttribute("src", VIDEO_EMBED_URL);
   }
@@ -71,11 +67,11 @@ test("the landing page loads with no errors, and shows the pitch, the video slot
   );
   await expect(page.getByRole("link", { name: "Third-party licenses" })).toHaveAttribute(
     "href",
-    LICENSES_URL,
+    LICENSES_PATH,
   );
   const judges = page.getByRole("region", { name: "For judges" });
   await expect(judges.getByRole("listitem")).toHaveCount(5);
-  const licenses = await page.request.get(LICENSES_URL);
+  const licenses = await page.request.get(LICENSES_PATH);
   expect(licenses.status()).toBe(200);
 });
 
@@ -84,19 +80,26 @@ test("Try the sample opens the sample project", async ({ page }) => {
   await page.getByRole("main").getByRole("link", { name: "Try the sample" }).click();
   await expect(page).toHaveURL(new RegExp(`${APP_PATH}#/p/${SAMPLE}$`));
   await expect(page.getByRole("heading", { name: "Billing rewrite", level: 1 })).toBeVisible();
-  expect(TRY_URL).toBe(`${APP_PATH}#/p/${SAMPLE}`);
 });
 
-test("Start alone opens the app with a new project's dialog, and closing it leaves the home screen", async ({
+test("Start a project opens the app with a new project's dialog, closing it leaves the home screen, and #/new opens it again", async ({
   page,
 }) => {
   await openLanding(page);
-  await page.getByRole("main").getByRole("link", { name: "Start alone" }).click();
+  await page
+    .getByRole("region", { name: HEADLINE })
+    .getByRole("link", { name: "Start a project" })
+    .click();
   const dialog = page.getByRole("dialog", { name: "New project" });
   await expect(dialog).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
   await expect(page).toHaveURL(new RegExp(`${APP_PATH}#/$`));
+  // Later, in the same tab, #/new opens the dialog again without a reload.
+  await page.evaluate((hash) => {
+    window.location.hash = hash;
+  }, NEW_PROJECT_HASH);
+  await expect(dialog).toBeVisible();
 });
 
 test("each 'for judges' link opens its screen", async ({ page }) => {
@@ -219,4 +222,27 @@ test("the built _headers gives the landing page and the worker their own policie
   expect(landing.headers()["content-security-policy"]).toBe(
     block("/")[2]?.replace("Content-Security-Policy: ", ""),
   );
+});
+
+test("the landing page's first import is the redirect, which reads only a chunk that imports nothing", () => {
+  const dist = join(dirname(fileURLToPath(import.meta.url)), "../dist");
+  const read = (path: string) => readFileSync(join(dist, path), "utf8");
+  const imports = (code: string) =>
+    [...code.matchAll(/import(?:[^"'`;]*?from)?\s*["'`](\.\/[^"'`]+)["'`]/g)].map(
+      (match) => match[1] ?? "",
+    );
+  const entry = read("index.html").match(/<script type="module"[^>]*src="(\/assets\/[^"]+)"/)?.[1];
+  expect(entry).toBeDefined();
+  const first = imports(read(entry ?? ""))[0] ?? "";
+  expect(first).toMatch(/^\.\/redirect-[\w-]+\.js$/);
+  const redirect = read(`assets/${first.slice(2)}`);
+  for (const dependency of imports(redirect)) {
+    expect(dependency).toMatch(/^\.\/routes-[\w-]+\.js$/);
+    expect(imports(read(`assets/${dependency.slice(2)}`))).toEqual([]);
+  }
+  // The app's page never loads the redirect, which would send /app/#/p/... to /app/ again.
+  const app = read("app/index.html").match(
+    /<script type="module"[^>]*src="(\/assets\/[^"]+)"/,
+  )?.[1];
+  expect(imports(read(app ?? "")).some((path) => path.startsWith("./redirect-"))).toBe(false);
 });
