@@ -44,12 +44,6 @@ import { relayManifestVersion, wsSocketFactory } from "./socket.js";
 /** How long `commons connect <link>` waits for an admin to let the device in, by default. */
 export const DEFAULT_JOIN_WAIT_MS = 2 * 60 * 1000;
 
-/** How long a joined device keeps syncing to catch up before `connect` returns. */
-const CATCH_UP_QUIET_MS = 2_000;
-
-/** The longest catch-up after joining. */
-const MAX_CATCH_UP_MS = 30_000;
-
 /** How long a join waits for the relay to send the manifest that lists its invite. */
 const INVITE_MANIFEST_WAIT_MS = 15_000;
 
@@ -266,34 +260,12 @@ export async function joinProject(options: {
       return { settings, admitted: false, opened };
     }
     options.onProgress?.({ step: "admitted" });
-    await catchUp(opened);
+    await sync.caughtUp();
     options.onProgress?.({ step: "caught-up" });
     return { settings, admitted: true, opened };
   } finally {
     await sync.stop();
     opened.checkpoint();
-  }
-}
-
-// Syncs until nothing new has arrived for a moment, so the new device starts
-// with the project's history.
-async function catchUp(opened: OpenProject): Promise<void> {
-  const sync = opened.sync;
-  if (sync === undefined) {
-    return;
-  }
-  const deadline = Date.now() + MAX_CATCH_UP_MS;
-  let count = (await sync.store.list()).length;
-  let quietSince = Date.now();
-  while (Date.now() < deadline) {
-    await sleep(POLL_MS);
-    const next = (await sync.store.list()).length;
-    if (next !== count || sync.client.status.outbox > 0) {
-      count = next;
-      quietSince = Date.now();
-    } else if (Date.now() - quietSince >= CATCH_UP_QUIET_MS) {
-      return;
-    }
   }
 }
 

@@ -1,12 +1,12 @@
 // The file sync store keeps everything across a reopen, removes a retracted
 // key record from disk, and keeps the invite ledger.
 
-import { appendFile, chmod, readFile, stat } from "node:fs/promises";
+import { appendFile, chmod, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Envelope, KeyRecord } from "@commons/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { temporaryHome } from "../test-support.js";
-import { FileSyncStore } from "./file-store.js";
+import { DEFERRED_MAX_AGE_MS, FileSyncStore } from "./file-store.js";
 
 // The store checks nothing in an envelope but its event ID.
 function envelope(id: string): Envelope {
@@ -170,5 +170,77 @@ describe("FileSyncStore", () => {
     const reopened = await FileSyncStore.open(dir);
     expect(await reopened.deferredRetractionCount("ana")).toBe(2);
     expect(await reopened.deferredRetractionCount("bo")).toBe(1);
+  });
+
+  it("keeps deferred retractions in their own file, one line each, never rewriting state.json", async () => {
+    const store = await FileSyncStore.open(dir);
+    await store.addToOutbox("a");
+    const state = await readFile(join(dir, "state.json"), "utf8");
+    await store.deferRetraction("t1", { kind: "FactAdded", author: "ana" });
+    await store.deferRetraction("t1", { kind: "TaskCreated", author: "bo" });
+    await store.clearDeferredRetractions("t1");
+    await store.deferRetraction("t2", { kind: "TaskCreated", author: "ana" });
+    expect(await readFile(join(dir, "state.json"), "utf8")).toBe(state);
+    expect((await readFile(join(dir, "deferred.jsonl"), "utf8")).trim().split("\n")).toHaveLength(
+      4,
+    );
+    // Opening keeps what still waits, and compacts the ended waits away.
+    const reopened = await FileSyncStore.open(dir);
+    expect(await reopened.deferredRetractions("t1")).toEqual([]);
+    expect(await reopened.deferredRetractions("t2")).toEqual([
+      { kind: "TaskCreated", author: "ana" },
+    ]);
+    expect((await readFile(join(dir, "deferred.jsonl"), "utf8")).trim().split("\n")).toHaveLength(
+      1,
+    );
+    expect((await stat(join(dir, "deferred.jsonl"))).mode & 0o777).toBe(0o600);
+  });
+
+  it("ages out a deferred retraction whose target never arrives", async () => {
+    let now = Date.UTC(2026, 11, 8);
+    const store = await FileSyncStore.open(dir, () => now);
+    await store.deferRetraction("old", { kind: "FactAdded", author: "ana" });
+    now += DEFERRED_MAX_AGE_MS - 1;
+    await store.deferRetraction("new", { kind: "FactAdded", author: "ana" });
+    now += 2;
+    const reopened = await FileSyncStore.open(dir, () => now);
+    expect(await reopened.deferredRetractions("old")).toEqual([]);
+    expect(await reopened.deferredRetractions("new")).toHaveLength(1);
+    expect(await reopened.deferredRetractionCount("ana")).toBe(1);
+  });
+
+  it("moves deferred retractions an earlier version kept in state.json", async () => {
+    await mkdir(dir, { recursive: true });
+    await writeFile(
+      join(dir, "state.json"),
+      JSON.stringify({
+        outbox: [],
+        held: [],
+        pendingRetracts: [],
+        tombstones: [],
+        deferredRetractions: { t1: [{ kind: "FactAdded", author: "ana" }] },
+      }),
+    );
+    const store = await FileSyncStore.open(dir);
+    expect(await store.deferredRetractions("t1")).toEqual([{ kind: "FactAdded", author: "ana" }]);
+    expect(await readFile(join(dir, "state.json"), "utf8")).not.toContain("deferredRetractions");
+    // Once, not again on the next open.
+    expect(await (await FileSyncStore.open(dir)).deferredRetractions("t1")).toHaveLength(1);
+  });
+
+  it("opens past a torn or broken line in deferred.jsonl, and rewrites the file without it", async () => {
+    const store = await FileSyncStore.open(dir);
+    await store.deferRetraction("t1", { kind: "FactAdded", author: "ana" });
+    await appendFile(join(dir, "deferred.jsonl"), `null\n42\n{"t":"t2","k":`);
+    const reopened = await FileSyncStore.open(dir);
+    expect(await reopened.deferredRetractions("t1")).toEqual([
+      { kind: "FactAdded", author: "ana" },
+    ]);
+    expect(await reopened.deferredRetractions("t2")).toEqual([]);
+    // The next deferral starts on its own line, not glued to the fragment.
+    await reopened.deferRetraction("t3", { kind: "TaskCreated", author: "bo" });
+    const again = await FileSyncStore.open(dir);
+    expect(await again.deferredRetractions("t3")).toEqual([{ kind: "TaskCreated", author: "bo" }]);
+    expect(await again.deferredRetractions("t1")).toHaveLength(1);
   });
 });

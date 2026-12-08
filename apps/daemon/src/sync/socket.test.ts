@@ -2,7 +2,7 @@
 // the WebSocket handshake ends a probe with "no answer", never a crash.
 
 import { createServer, type Server, type Socket } from "node:net";
-import { generateDeviceKeys } from "@commons/core";
+import { generateDeviceKeys, type RelayManifest } from "@commons/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { relayHoldsManifest, relayManifestVersion, wsSocketFactory } from "./socket.js";
 
@@ -38,7 +38,14 @@ describe("relay probes against a relay that never answers", () => {
     expect(await relayManifestVersion(relay, PROJECT, wsSocketFactory)).toBeUndefined();
     const keys = await generateDeviceKeys();
     expect(
-      await relayHoldsManifest(relay, PROJECT, wsSocketFactory, keys.sign, { version: 2 }),
+      await relayHoldsManifest(
+        relay,
+        PROJECT,
+        wsSocketFactory,
+        keys.sign,
+        { version: 2 },
+        {} as RelayManifest,
+      ),
     ).toBeUndefined();
   }, 20_000);
 });
