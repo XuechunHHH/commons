@@ -11,8 +11,10 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { AGENT_ID_PATTERN, MAX_NAME_LENGTH, MAX_TEXT_LENGTH, parseInviteLink } from "@commons/core";
 import {
   type AdapterProcess,
+  AGENT_LOGINS,
   chooseAdapter,
   installAdapter,
+  MissingAgentError,
   spawnAdapter,
   UnknownAgentError,
 } from "./acp/launch.js";
@@ -43,6 +45,7 @@ import {
   type ProjectSettings,
   resolveProject,
 } from "./project.js";
+import { RemoteMemory, RemoteMemoryError, type SessionMemory } from "./remote-memory.js";
 import {
   createSyncedProject,
   DEFAULT_JOIN_WAIT_MS,
@@ -93,7 +96,13 @@ const SIGNAL_EXIT_CODES = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 } as const;
 const ADAPTER_NOTES: Record<string, string> = {
   claude: "It includes Anthropic's Claude Agent SDK, which comes under Anthropic's own terms.",
   codex: "It includes OpenAI's Codex CLI.",
+  gemini:
+    "It is Google's Gemini CLI, which comes under Google's own terms. No gemini was found on PATH.",
 };
+
+/** What an agent says when it is not logged in. */
+const LOGGED_OUT =
+  /auth(entication)? required|not (logged|signed) in|log ?in (first|required)|unauthori[sz]ed|no credentials|credentials? (not found|expired|missing)|sign in/i;
 
 // Why the agent did not start, in words the person can act on.
 function startFailure(
@@ -114,7 +123,12 @@ function startFailure(
     ended === undefined
       ? `the session did not start (${(error as Error).message})`
       : `the adapter exited with code ${ended.code} before the session started`;
-  return `Could not start ${agent}: ${reason}.${output === "" ? "" : `\nThe adapter said:\n${output}`}`;
+  // An agent that is not logged in says so in its error or its stderr.
+  const login = AGENT_LOGINS[agent];
+  const loggedOut =
+    login !== undefined &&
+    LOGGED_OUT.test(`${(error as Error | undefined)?.message ?? ""}\n${output}`);
+  return `Could not start ${agent}: ${reason}.${loggedOut ? ` ${login}` : ""}${output === "" ? "" : `\nThe adapter said:\n${output}`}`;
 }
 
 /** The name a member gets when `--as` is not given. */
@@ -280,7 +294,7 @@ export async function connectCommand(
       );
     }
     out(`Joined project "${terminalSafe(result.settings.name)}" (${result.settings.id}).`);
-    out("Next: commons run claude   (or: commons run codex)");
+    out("Next: commons run claude   (or: commons run codex, kiro, or gemini)");
     return 0;
   }
   if (name === undefined) {
@@ -304,7 +318,7 @@ export async function connectCommand(
   out(`Created project "${settings.name}" (${settings.id}) from the "${template.name}" template.`);
   out(`It syncs through ${settings.sync?.relay} while a Commons process for it runs.`);
   out(`Invite a teammate with: commons invite --project=${settings.id}`);
-  out("Next: commons run claude   (or: commons run codex)");
+  out("Next: commons run claude   (or: commons run codex, kiro, or gemini)");
   out(`Other MCP agents: commons mcp --project=${settings.id}`);
   return 0;
 }
@@ -394,6 +408,9 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
   try {
     choice = chooseAdapter(options.agent, options.adapter);
   } catch (error) {
+    if (error instanceof MissingAgentError) {
+      throw new NotReadyError(error.message);
+    }
     throw error instanceof UnknownAgentError ? new UsageError(error.message) : error;
   }
   const identity = await requireIdentity(home);
@@ -416,16 +433,39 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
             ),
         });
 
-  let host: StoreHost;
+  // Each session's MCP writes carry this tag, so the session counts only its own.
+  const origin = randomToken().replace(/^-+/, "x").slice(0, 22);
+  // This process holds the project, or another `commons run` (or `commons
+  // sync`) does and this session reaches its memory through the local socket.
+  // Either way the session gets a name of its own: the agent's, or "kiro-2"
+  // while another Kiro session runs, so each one's writes and card are apart.
+  let host: StoreHost | undefined;
+  let remote: RemoteMemory | undefined;
+  let memory: SessionMemory;
+  let agentName: string;
   try {
     host = await StoreHost.start({ home, settings, identity });
+    memory = host.memory;
+    agentName = host.sessions.claim(options.agent);
   } catch (error) {
-    if (error instanceof StoreBusyError) {
+    if (!(error instanceof StoreBusyError)) {
+      throw error;
+    }
+    try {
+      remote = await RemoteMemory.connect({ home, settings, agent: options.agent, origin });
+    } catch (connectError) {
+      throw connectError instanceof RemoteMemoryError
+        ? new NotReadyError(connectError.message)
+        : connectError;
+    }
+    if (remote === undefined) {
       throw new NotReadyError(
-        `Project "${settings.name}" is open in another Commons process. Stop it, or use that session.`,
+        `Project "${settings.name}" is open in another Commons process that does not answer. Stop it, then try again.`,
       );
     }
-    throw error;
+    memory = remote;
+    agentName = remote.session;
+    out(`  Another Commons process holds this project; this session is ${agentName}.`);
   }
   const rl = createInterface({ input: io.stdin, output: io.stdout, terminal: false });
   const lines = new LineReader(rl);
@@ -470,7 +510,11 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
       await adapter.stop();
       rl.close();
       await server.close();
-      await host.close();
+      if (host !== undefined) {
+        host.sessions.release(agentName);
+        await host.close();
+      }
+      remote?.close();
     })();
     return cleaned;
   };
@@ -509,12 +553,10 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
     process.off("SIGHUP", onHangup);
     process.off("exit", onExit);
   };
-  // Each session's MCP writes carry this tag, so the session counts only its own.
-  const origin = randomToken().replace(/^-+/, "x").slice(0, 22);
   try {
     const starting = AgentSession.start({
-      agent: options.agent,
-      memory: host.memory,
+      agent: agentName,
+      memory,
       questions,
       cwd,
       origin,
@@ -526,12 +568,30 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
           options.cliPath,
           "mcp",
           `--project=${settings.id}`,
-          `--agent=${options.agent}`,
+          `--agent=${agentName}`,
           `--origin=${origin}`,
         ],
         env: [{ name: COMMONS_HOME_ENV, value: home.root }],
       },
-      outbox: shareOutbox(host, home, settings.id),
+      outbox:
+        host === undefined
+          ? {
+              // "Share all" goes to the process that holds the project.
+              add: async (ids) => {
+                const reply = await controlRequest(home, settings.id, {
+                  op: "share",
+                  ids: [...ids],
+                });
+                if (reply?.ok !== true) {
+                  throw new NotReadyError(
+                    reply?.ok === false
+                      ? reply.error
+                      : "The Commons process that holds this project is gone.",
+                  );
+                }
+              },
+            }
+          : shareOutbox(host, home, settings.id),
       target: adapter.stream,
     });
     const failed = adapter.ended.then(() => {

@@ -14,6 +14,7 @@ import {
   BUNDLED_ADAPTERS_DIR,
   chooseAdapter,
   installAdapter,
+  MissingAgentError,
   npmCiArguments,
 } from "./acp/launch.js";
 import { bestTaskMatch, draftHandoff, titleSimilarity } from "./acp/plan.js";
@@ -375,9 +376,58 @@ describe("arguments", () => {
       kind: "command",
       command: ["codex-acp", "--x"],
     });
-    expect(() => chooseAdapter("gemini", undefined, {})).toThrow(
-      'does not know the agent "gemini"',
+    expect(() => chooseAdapter("mistral", undefined, {})).toThrow(
+      'does not know the agent "mistral". Use claude, codex, gemini, kiro, or pass --adapter',
     );
+  });
+
+  it("start Kiro and Gemini from their own CLIs on PATH, Gemini from its pinned CLI otherwise", async () => {
+    const { home, cleanup } = await temporaryHome();
+    try {
+      const bin = join(home.root, "bin");
+      await mkdir(bin);
+      const env = { PATH: bin };
+      // Kiro: only the CLI on PATH; nothing to install.
+      expect(() => chooseAdapter("kiro", undefined, env)).toThrow(
+        "Commons cannot find kiro-cli on PATH. Install the Kiro CLI, log in with kiro-cli login",
+      );
+      expect(() => chooseAdapter("kiro", undefined, env)).toThrow(MissingAgentError);
+      // Gemini: the pinned CLI, with its ACP flag and no optional native modules.
+      expect(chooseAdapter("gemini", undefined, env)).toEqual({
+        kind: "pinned",
+        agent: "gemini",
+        adapter: {
+          package: "@google/gemini-cli",
+          version: "0.72.1",
+          args: ["--acp"],
+          omitOptional: true,
+        },
+      });
+      for (const name of ["kiro-cli", "gemini"]) {
+        await writeFile(join(bin, name), "#!/bin/sh\n", { mode: 0o755 });
+      }
+      expect(chooseAdapter("kiro", undefined, env)).toEqual({
+        kind: "command",
+        command: [join(bin, "kiro-cli"), "acp", "--agent-engine", "v2"],
+      });
+      expect(chooseAdapter("gemini", undefined, env)).toEqual({
+        kind: "command",
+        command: [join(bin, "gemini"), "--acp"],
+      });
+      // The person's own command still wins.
+      expect(chooseAdapter("kiro", undefined, { ...env, COMMONS_ACP_KIRO: "my-kiro acp" })).toEqual(
+        {
+          kind: "command",
+          command: ["my-kiro", "acp"],
+        },
+      );
+      expect(chooseAdapter("gemini", "fake-acp", env)).toEqual({
+        kind: "command",
+        command: ["fake-acp"],
+      });
+    } finally {
+      await cleanup();
+    }
   });
 });
 
@@ -483,6 +533,12 @@ describe("pinned adapters", () => {
       "--no-audit",
       "--no-fund",
       "--workspaces=false",
+    ]);
+    // Gemini's optional native modules (keytar, node-pty) need install scripts, so they stay out.
+    expect(npmCiArguments("/c/user.npmrc", "/c/global.npmrc", true).slice(0, 3)).toEqual([
+      "ci",
+      "--omit=optional",
+      "--ignore-scripts",
     ]);
   });
 

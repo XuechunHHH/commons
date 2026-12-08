@@ -7,6 +7,7 @@ import { plainProjectFile, projectFileName } from "../worker/projectFile";
 import { answerPermission, EMPTY_SESSION, reduceSession } from "./agent/session";
 import { forgetJoinLink, heldJoinLink, onJoinLink, takeJoinLinkFromAddress } from "./joinLink";
 import { href, parseRoute } from "./router";
+import { agentName } from "./ui/format";
 import { isSafeLink } from "./ui/ui";
 
 describe("routes", () => {
@@ -150,5 +151,15 @@ describe("join links", () => {
     expect(heldJoinLink()).toBe("https://site.test/app/#join=p3.s3");
     forgetJoinLink();
     expect(heldJoinLink()).toBeNull();
+  });
+});
+
+describe("agent names", () => {
+  it("shows known agents by brand, and a second session of one as its number", () => {
+    expect(agentName("kiro")).toBe("Kiro");
+    expect(agentName("kiro-2")).toBe("Kiro 2");
+    expect(agentName("gemini")).toBe("Gemini");
+    expect(agentName("my-agent-3")).toBe("my-agent-3");
+    expect(agentName("assistant")).toBe("Assistant");
   });
 });

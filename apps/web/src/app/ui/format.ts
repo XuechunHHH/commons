@@ -7,12 +7,23 @@ const AGENT_NAMES: Record<string, string> = {
   claude: "Claude",
   codex: "Codex",
   gemini: "Gemini",
+  kiro: "Kiro",
   assistant: "Assistant",
 };
 
-/** An agent's display name: known agents by brand, others as written. */
+/**
+ * An agent's display name: known agents by brand, others as written. A
+ * second session of one agent on a device is "kiro-2" (the daemon names it
+ * so), shown as "Kiro 2".
+ */
 export function agentName(agent: string): string {
-  return AGENT_NAMES[agent] ?? agent;
+  const known = AGENT_NAMES[agent];
+  if (known !== undefined) {
+    return known;
+  }
+  const session = /^(.+)-(\d+)$/.exec(agent);
+  const base = session === null ? undefined : AGENT_NAMES[session[1] as string];
+  return base === undefined ? agent : `${base} ${session?.[2]}`;
 }
 
 /** "Ana Ruiz", or "Ana Ruiz's Claude" when an agent wrote it. */

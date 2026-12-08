@@ -61,11 +61,14 @@ export const COMMAND_USAGE = {
       Shares with the project what agents wrote on this device and you kept.`,
   sync: `  commons sync [--project <id>]
       Holds the project and keeps it synced until Ctrl-C. Agents' commons mcp pass through it.`,
-  run: `  commons run <claude|codex> [--project <id>] [--prompt <text>] [--cwd <dir>]
-                             [--adapter <command>] [--show-thinking]
+  run: `  commons run <claude|codex|kiro|gemini> [--project <id>] [--prompt <text>]
+                                         [--cwd <dir>] [--adapter <command>] [--show-thinking]
       Starts an agent already connected to the project's memory, and shows its work.
-      --adapter replaces the agent's ACP adapter. It is split on spaces, so put a
-      path with spaces in COMMONS_ACP_<AGENT> through a wrapper script instead.`,
+      kiro runs kiro-cli acp from PATH. gemini runs gemini --acp from PATH, or else a
+      pinned Gemini CLI. Run it again in another terminal for another agent on the
+      project: a second Kiro session is kiro-2. --adapter replaces the agent's ACP
+      adapter. It is split on spaces, so put a path with spaces in COMMONS_ACP_<AGENT>
+      through a wrapper script instead.`,
   mcp: `  commons mcp [--project <id>] [--agent <name>]
       Serves the project's MCP tools over stdio, for any MCP agent. Agents started
       without --agent share one brief cursor.`,

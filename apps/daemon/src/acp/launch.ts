@@ -14,12 +14,22 @@
 // config nor a repo's .npmrc can change what is installed. Commons then starts
 // the adapter's own script with Node.js, which also works on Windows without a
 // shell. COMMONS_ACP_<AGENT> or --adapter replaces the command.
+//
+// Kiro and Gemini speak ACP themselves. `commons run kiro` starts the Kiro CLI
+// found on PATH as `kiro-cli acp --agent-engine v2`; it is not on npm, so
+// Commons installs nothing for it. Its v3 engine (the default in kiro-cli
+// 3.9.0) ignores the MCP servers that session/new names, so the session
+// would have no Commons tools; the v2 engine connects them. It needs no
+// --agent: the default agent takes the servers. `commons run gemini` starts a `gemini` found on PATH as
+// `gemini --acp`, and otherwise installs the pinned Gemini CLI
+// (@google/gemini-cli, Apache-2.0) like the adapters above, without its
+// optional native modules (keytar, node-pty), whose install scripts never run.
 
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -37,13 +47,88 @@ export class AdapterInstallError extends Error {
 }
 
 /** An ACP adapter on npm. */
-export type AdapterPackage = { package: string; version: string };
+export type AdapterPackage = {
+  package: string;
+  version: string;
+  /** Arguments its command takes to speak ACP. */
+  args?: readonly string[];
+  /** Install without optional dependencies, such as native modules that need install scripts. */
+  omitOptional?: boolean;
+};
 
-/** The adapters `commons run <agent>` knows. Each has a folder in apps/daemon/adapters. */
+/** The adapters `commons run <agent>` installs. Each has a folder in apps/daemon/adapters. */
 export const AGENT_ADAPTERS = {
   claude: { package: "@agentclientprotocol/claude-agent-acp", version: "0.114.0" },
   codex: { package: "@agentclientprotocol/codex-acp", version: "2.13.0" },
+  gemini: { package: "@google/gemini-cli", version: "0.72.1", args: ["--acp"], omitOptional: true },
 } as const satisfies Record<string, AdapterPackage>;
+
+/** An agent CLI that speaks ACP itself, found on PATH. */
+export type AgentCommand = {
+  /** The program to find on PATH. */
+  binary: string;
+  /** Its arguments for ACP mode. */
+  args: readonly string[];
+  /** What to tell the person when it is not on PATH. */
+  missing: string;
+  /** The adapter to install when it is not on PATH, if there is one. */
+  fallback?: keyof typeof AGENT_ADAPTERS;
+};
+
+/** The agents `commons run <agent>` starts from a CLI on PATH. */
+export const AGENT_COMMANDS = {
+  kiro: {
+    binary: "kiro-cli",
+    args: ["acp", "--agent-engine", "v2"],
+    missing:
+      "Commons cannot find kiro-cli on PATH. Install the Kiro CLI, log in with kiro-cli login, then try again.",
+  },
+  gemini: {
+    binary: "gemini",
+    args: ["--acp"],
+    missing: "",
+    fallback: "gemini",
+  },
+} as const satisfies Record<string, AgentCommand>;
+
+/** How to log in to each agent, for a session that fails to start without a login. */
+export const AGENT_LOGINS: Record<string, string> = {
+  claude: "Run claude once in a terminal and log in, then try again.",
+  codex: "Run codex login, then try again.",
+  kiro: "Log in with kiro-cli login, then try again.",
+  gemini: "Run gemini once in a terminal and log in, then try again.",
+};
+
+/** Every agent `commons run` knows by name. */
+export const KNOWN_AGENTS: readonly string[] = [
+  ...new Set([...Object.keys(AGENT_ADAPTERS), ...Object.keys(AGENT_COMMANDS)]),
+].sort();
+
+/** Thrown when an agent's CLI is not on PATH and nothing can be installed for it. */
+export class MissingAgentError extends Error {
+  override readonly name = "MissingAgentError";
+}
+
+/** The full path of `binary` on PATH, or undefined. Windows also tries .cmd and .exe. */
+export function findOnPath(
+  binary: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  const windows = process.platform === "win32";
+  const names = windows ? [binary, `${binary}.cmd`, `${binary}.exe`] : [binary];
+  for (const dir of (env.PATH ?? env.Path ?? "").split(delimiter)) {
+    if (dir === "") {
+      continue;
+    }
+    for (const name of names) {
+      const path = join(dir, name);
+      if (existsSync(path)) {
+        return path;
+      }
+    }
+  }
+  return undefined;
+}
 
 /** The public registry, the only one Commons installs from. */
 export const NPM_REGISTRY = "https://registry.npmjs.org/";
@@ -73,7 +158,10 @@ export type AdapterChoice =
   | { kind: "command"; command: string[] }
   | { kind: "pinned"; agent: string; adapter: AdapterPackage };
 
-/** The person's command for an agent, or its pinned adapter. */
+/**
+ * How to start an agent: the person's command (--adapter or
+ * COMMONS_ACP_<AGENT>), its own CLI on PATH, or its pinned adapter.
+ */
 export function chooseAdapter(
   agent: string,
   override: string | undefined,
@@ -83,10 +171,20 @@ export function chooseAdapter(
   if (custom !== undefined && custom.trim() !== "") {
     return { kind: "command", command: custom.trim().split(/\s+/) };
   }
-  const adapter = (AGENT_ADAPTERS as Record<string, AdapterPackage>)[agent];
+  const cli = (AGENT_COMMANDS as Record<string, AgentCommand>)[agent];
+  if (cli !== undefined) {
+    const path = findOnPath(cli.binary, env);
+    if (path !== undefined) {
+      return { kind: "command", command: [path, ...cli.args] };
+    }
+    if (cli.fallback === undefined) {
+      throw new MissingAgentError(cli.missing);
+    }
+  }
+  const adapter = (AGENT_ADAPTERS as Record<string, AdapterPackage>)[cli?.fallback ?? agent];
   if (adapter === undefined) {
     throw new UnknownAgentError(
-      `Commons does not know the agent "${agent}". Use claude or codex, or pass --adapter with an ACP command.`,
+      `Commons does not know the agent "${agent}". Use ${KNOWN_AGENTS.join(", ")}, or pass --adapter with an ACP command.`,
     );
   }
   return { kind: "pinned", agent, adapter };
@@ -96,9 +194,14 @@ export function chooseAdapter(
  * The npm arguments that install an adapter from its lockfile. The user and
  * global config are two empty files; npm refuses one file for both.
  */
-export function npmCiArguments(emptyUserConfig: string, emptyGlobalConfig: string): string[] {
+export function npmCiArguments(
+  emptyUserConfig: string,
+  emptyGlobalConfig: string,
+  omitOptional = false,
+): string[] {
   return [
     "ci",
+    ...(omitOptional ? ["--omit=optional"] : []),
     "--ignore-scripts",
     `--registry=${NPM_REGISTRY}`,
     `--userconfig=${emptyUserConfig}`,
@@ -143,7 +246,10 @@ export async function installAdapter(options: {
       await writeFile(file, "", { mode: PRIVATE_FILE_MODE });
     }
     try {
-      await (options.runNpm ?? runNpm)(npmCiArguments(emptyUser, emptyGlobal), target);
+      await (options.runNpm ?? runNpm)(
+        npmCiArguments(emptyUser, emptyGlobal, options.adapter.omitOptional === true),
+        target,
+      );
     } catch (error) {
       throw new AdapterInstallError(
         `Could not install ${options.adapter.package}@${options.adapter.version}: ${(error as Error).message}`,
@@ -151,7 +257,11 @@ export async function installAdapter(options: {
     }
     await writeFile(marker, `${digest}\n`, { mode: PRIVATE_FILE_MODE });
   }
-  return [process.execPath, await adapterScript(target, options.adapter.package)];
+  return [
+    process.execPath,
+    await adapterScript(target, options.adapter.package),
+    ...(options.adapter.args ?? []),
+  ];
 }
 
 // The JavaScript file an installed package's bin runs.
