@@ -65,13 +65,13 @@ npx vitest run packages/core/src/projector.property.test.ts   # merging gives on
 
 ### Terminal agents
 
-The `commons` command connects Claude Code, Codex, and any other MCP agent to a project. It ships as the npm package `@commons-memory/cli`, which is not published yet. Until then, run it from a clone with Node.js 22.12 or later:
+The `commons` command connects Claude Code, Codex, Kiro, Gemini CLI, and any other ACP or MCP agent to a project. It ships as the npm package `@commons-memory/cli`, which is not published yet. Until then, run it from a clone with Node.js 22.12 or later:
 
 ```sh
 npm ci --registry=https://registry.npmjs.org/
 npx tsc -b
 node apps/daemon/dist/cli.js connect --new "Billing rewrite" --goal "Move invoicing to Stripe" --as Ana
-node apps/daemon/dist/cli.js run claude     # or: run codex
+node apps/daemon/dist/cli.js run claude     # or run codex, kiro, gemini; `agents` lists the rest
 node apps/daemon/dist/cli.js invite         # prints a one-time link for a teammate
 ```
 
@@ -86,11 +86,24 @@ Once it is published, the same commands are `npx @commons-memory/cli connect …
 - `rotate` gives the project a new key, sealed to every device in it. `remove <member>` drops a member's devices and rotates without them, so they cannot read what is written after; what they already had stays with them. `remove` asks you to type yes, or takes `--yes` outside a terminal. Both are for admins, and both stop open invite links. A member who joins after a rotation reads what is written from then on. A device removed while offline learns it from the relay refusing it, and `status` then says so.
 - `status` shows each project's sync state (live, connecting, waiting for an admin, removed, or not running), when it was last in sync, what waits to send, and the key epoch after a rotation.
 - `run` starts the agent through its ACP adapter, already connected to the project's memory. It shows the agent's plan, tool calls, and memory actions in the terminal. The project's template rules answer the agent's permission requests where they apply, and you answer the rest. A rule can reject a request or send it to you, never allow it. New projects get the "Feature work" template, which rejects changes to credential files and commands that touch credentials; `connect --template simple` or `research` picks another.
-- The first `run` of an agent installs its adapter into `~/.commons/adapters` with `npm ci`, from a lockfile in this repo, from the public npm registry, with install scripts off. The Claude adapter includes Anthropic's Claude Agent SDK, which comes under Anthropic's own terms.
+- `run claude` and `run codex` start a pinned ACP adapter. The first run installs it into `~/.commons/adapters` with `npm ci`, from a lockfile in this repo, from the public npm registry, with install scripts off. The Claude adapter includes Anthropic's Claude Agent SDK, which comes under Anthropic's own terms.
+- Every other known agent speaks ACP itself, and `run` starts the one you installed, found on PATH: `gemini` (Gemini CLI), `kiro` (Kiro CLI, with its v2 engine, since v3 ignores the project's MCP server), `qwen` (Qwen Code), `opencode`, `goose`, `copilot` (GitHub Copilot CLI), `kimi`, `vibe` (Mistral Vibe), `junie`, `auggie`, and `openhands`. Commons never installs these. When one is missing, `run` says how to install it and how to log in. `commons agents` lists them all and whether each is installed here. `COMMONS_ACP_<NAME>`, such as `COMMONS_ACP_KIRO`, replaces an agent's command, and `--adapter` does the same for one run.
+- Run `commons run` again in another terminal to put another agent on the same project, of the same vendor or another: the second one reaches the project through the first, and gets a name of its own (a second Kiro is `kiro-2`), so each session's writes, brief, and card stay apart.
 - `run` also prints `Live view: ws://127.0.0.1:<port>, pairing code <code>`. Paste that line into the Agent tab in the web app to watch the session there, with its plan, prompts, tool calls, memory actions, and questions, and to answer them. Each code works once, and after you pair the terminal prints a new line for the next tab, along with the site that paired. The page connects only to 127.0.0.1. `commons run` accepts pages from the hosted site, or from the sites `COMMONS_WEB_ORIGIN` names instead, and from pages on 127.0.0.1. A browser may ask before a page reaches your computer, or refuse; the page says when it couldn't connect.
 - During a turn, Ctrl-C stops the turn. Press it again, or type `/exit` at the prompt, to end the session.
 
-The core product needs no API key. The optional built-in assistant in the web app uses your own key from Anthropic or OpenAI. With Anthropic it calls the Messages API with `claude-sonnet-5-5` (Claude Sonnet 5.5); with OpenAI, the Responses API with `gpt-6.2-astra` (GPT-6.2 Astra). Enter the key in the app under Settings → Assistant, where you can also pick another model. One key works for every project in that browser. It is stored there encrypted and sent only to the provider you pick, along with your request and the project data the assistant reads.
+The core product needs no API key. The optional built-in assistant in the web app uses your own key from Anthropic, OpenAI, or DeepSeek, or a model on your computer through Ollama, which needs no key. By default it calls:
+
+- Anthropic's Messages API with `claude-sonnet-5-5` (Claude Sonnet 5.5);
+- OpenAI's Responses API with `gpt-6.2-astra` (GPT-6.2 Astra);
+- DeepSeek's Chat Completions API at `https://api.deepseek.com` with `deepseek-flash` (DeepSeek V4.1 Flash);
+- Ollama's OpenAI-compatible API at `http://127.0.0.1:11434` with `mimo-v2.6:9b` (MiMo V2.6 9B).
+
+Enter the key in the app under Settings → Assistant, where you can also pick another model. One key works for every project in that browser. It is stored there encrypted and sent only to the provider you pick, along with your request and the project data the assistant reads. With a local Ollama model, nothing leaves your computer. A cloud model in Ollama sends the same data to Ollama's cloud under its terms.
+
+Ollama answers a website only when the site is in `OLLAMA_ORIGINS`, so start it with `OLLAMA_ORIGINS=https://commons-memory.pages.dev ollama serve` (on a Mac with the Ollama app: `launchctl setenv OLLAMA_ORIGINS https://commons-memory.pages.dev`, then restart the app). Settings lists the models Ollama has and which of them can call tools; the assistant needs a model that can. Your browser may ask whether the site may reach your computer.
+
+The assistant can't use other OpenAI-compatible servers. The site's security policy names each address the assistant may reach, so an address you type in couldn't be allowed.
 
 ## Limits
 
@@ -98,7 +111,7 @@ The core product needs no API key. The optional built-in assistant in the web ap
 - **One browser holds a project's recent history.** The web app keeps up to 100,000 events per project in this browser, in OPFS. A browser that refuses persistent storage may clear it under storage pressure, and the status bar says so; export keeps a copy.
 - **The sample doesn't sync.** It, and projects made before sync, stay in the browser they were made in. Invites, sync, and offline merging work on a project you create.
 - **The browser can't open a `.rl` file.** Relate's WebAssembly build keeps its own layout in OPFS, so the browser moves projects as `.commons` files. `data/billing-rewrite.rl` opens with Relate's Node.js build.
-- **Terminal agents need a clone for now.** `@commons-memory/cli` isn't on npm yet, and the web app's Agent tab shows a recorded example or the built-in assistant, which needs your own Anthropic or OpenAI key.
+- **Terminal agents need a clone for now.** `@commons-memory/cli` isn't on npm yet, and the web app's Agent tab shows a recorded example or the built-in assistant, which needs your own Anthropic, OpenAI, or DeepSeek key, or Ollama on your computer.
 - **Sync needs a relay.** The hosted relay holds only ciphertext, keeps idle projects for 30 days, and has the abuse limits in `apps/relay-worker/DEPLOY.md`.
 
 ## Where the data lives

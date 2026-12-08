@@ -14,12 +14,21 @@
 // config nor a repo's .npmrc can change what is installed. Commons then starts
 // the adapter's own script with Node.js, which also works on Windows without a
 // shell. COMMONS_ACP_<AGENT> or --adapter replaces the command.
+//
+// Every other known agent speaks ACP itself (the ACP registry at
+// agentclientprotocol.com lists them): `commons run <agent>` starts its CLI
+// when it is on PATH, and otherwise says how to install it and log in.
+// Commons never installs a third-party agent. KNOWN_AGENTS is the one table.
+//
+// Kiro runs as `kiro-cli acp --agent-engine v2`: its v3 engine, the default
+// in kiro-cli 3.9.0, ignores the MCP servers session/new names, so the
+// session would have no Commons tools. It needs no --agent.
 
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -36,14 +45,148 @@ export class AdapterInstallError extends Error {
   override readonly name = "AdapterInstallError";
 }
 
-/** An ACP adapter on npm. */
+/** An ACP adapter on npm, pinned with a lockfile in apps/daemon/adapters/<agent>. */
 export type AdapterPackage = { package: string; version: string };
 
-/** The adapters `commons run <agent>` knows. Each has a folder in apps/daemon/adapters. */
-export const AGENT_ADAPTERS = {
-  claude: { package: "@agentclientprotocol/claude-agent-acp", version: "0.114.0" },
-  codex: { package: "@agentclientprotocol/codex-acp", version: "2.13.0" },
-} as const satisfies Record<string, AdapterPackage>;
+/** One agent `commons run` knows by name. */
+export type KnownAgent = {
+  /** What `commons run <name>` takes, and the agent id its writes carry. */
+  name: string;
+  /** The pinned adapter Commons installs, for Claude and Codex. */
+  adapter?: AdapterPackage;
+  /** Otherwise the agent's own CLI on PATH, with its arguments for ACP mode. */
+  command?: { binary: string; args: readonly string[] };
+  /** How to install it, when it is not on PATH. */
+  install: string;
+  /** How to log in, when it starts without a login. */
+  login: string;
+};
+
+/** The agents `commons run` knows, by the ACP registry and each agent's docs. */
+export const KNOWN_AGENTS: readonly KnownAgent[] = [
+  {
+    name: "claude",
+    adapter: { package: "@agentclientprotocol/claude-agent-acp", version: "0.114.0" },
+    install: "Commons installs its adapter on the first run.",
+    login: "Run claude once in a terminal and log in, then try again.",
+  },
+  {
+    name: "codex",
+    adapter: { package: "@agentclientprotocol/codex-acp", version: "2.13.0" },
+    install: "Commons installs its adapter on the first run.",
+    login: "Run codex login, then try again.",
+  },
+  {
+    name: "gemini",
+    command: { binary: "gemini", args: ["--acp"] },
+    install: "Install the Gemini CLI: npm install -g @google/gemini-cli (https://geminicli.com).",
+    login: "Run gemini once in a terminal and sign in, then try again.",
+  },
+  {
+    name: "kiro",
+    command: { binary: "kiro-cli", args: ["acp", "--agent-engine", "v2"] },
+    install: "Install the Kiro CLI (https://kiro.dev/docs/cli/).",
+    login: "Log in with kiro-cli login, then try again.",
+  },
+  {
+    name: "qwen",
+    command: { binary: "qwen", args: ["--acp"] },
+    install:
+      "Install Qwen Code: npm install -g @qwen-code/qwen-code (https://qwenlm.github.io/qwen-code-docs/).",
+    login: "Run qwen once in a terminal and sign in, then try again.",
+  },
+  {
+    name: "opencode",
+    command: { binary: "opencode", args: ["acp"] },
+    install: "Install OpenCode (https://opencode.ai/docs/).",
+    login: "Run opencode auth login, then try again.",
+  },
+  {
+    name: "goose",
+    command: { binary: "goose", args: ["acp"] },
+    install: "Install Goose (https://block.github.io/goose/).",
+    login: "Run goose configure to choose a provider, then try again.",
+  },
+  {
+    name: "copilot",
+    command: { binary: "copilot", args: ["--acp", "--stdio"] },
+    install:
+      "Install the GitHub Copilot CLI: npm install -g @github/copilot (https://docs.github.com/copilot).",
+    login: "Run copilot once in a terminal and log in with /login, then try again.",
+  },
+  {
+    name: "kimi",
+    command: { binary: "kimi", args: ["acp"] },
+    install: "Install the Kimi CLI (https://moonshotai.github.io/kimi-code/).",
+    login: "Run kimi once in a terminal and log in with /login, then try again.",
+  },
+  {
+    name: "vibe",
+    command: { binary: "vibe-acp", args: [] },
+    install: "Install Mistral Vibe (https://docs.mistral.ai/vibe/).",
+    login: "Run vibe once in a terminal to set your Mistral API key, then try again.",
+  },
+  {
+    name: "junie",
+    command: { binary: "junie", args: ["--acp", "true"] },
+    install: "Install the Junie CLI (https://junie.jetbrains.com/docs/).",
+    login: "Run junie once in a terminal and log in, then try again.",
+  },
+  {
+    name: "auggie",
+    command: { binary: "auggie", args: ["--acp"] },
+    install:
+      "Install the Augment CLI: npm install -g @augmentcode/auggie (https://docs.augmentcode.com/cli/).",
+    login: "Run auggie login, then try again.",
+  },
+  {
+    name: "openhands",
+    command: { binary: "openhands", args: ["acp"] },
+    install: "Install the OpenHands CLI (https://docs.openhands.dev/).",
+    login: "Run openhands once in a terminal to set up your model provider, then try again.",
+  },
+];
+
+/** A known agent by name, or undefined. */
+export function knownAgent(name: string): KnownAgent | undefined {
+  return KNOWN_AGENTS.find((agent) => agent.name === name);
+}
+
+/** The pinned adapters, by agent: each has a folder in apps/daemon/adapters. */
+export const AGENT_ADAPTERS: Readonly<Record<string, AdapterPackage>> = Object.fromEntries(
+  KNOWN_AGENTS.flatMap((agent) =>
+    agent.adapter === undefined ? [] : [[agent.name, agent.adapter]],
+  ),
+);
+
+/** Thrown when an agent's CLI is not on PATH: Commons does not install a third-party agent. */
+export class MissingAgentError extends Error {
+  override readonly name = "MissingAgentError";
+}
+
+/**
+ * The full path of `binary` on PATH, or undefined. Windows tries .cmd and .exe
+ * first, since an npm install puts a shell script with the bare name beside them.
+ */
+export function findOnPath(
+  binary: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  const windows = process.platform === "win32";
+  const names = windows ? [`${binary}.cmd`, `${binary}.exe`, binary] : [binary];
+  for (const dir of (env.PATH ?? env.Path ?? "").split(delimiter)) {
+    if (dir === "") {
+      continue;
+    }
+    for (const name of names) {
+      const path = join(dir, name);
+      if (existsSync(path)) {
+        return path;
+      }
+    }
+  }
+  return undefined;
+}
 
 /** The public registry, the only one Commons installs from. */
 export const NPM_REGISTRY = "https://registry.npmjs.org/";
@@ -73,7 +216,10 @@ export type AdapterChoice =
   | { kind: "command"; command: string[] }
   | { kind: "pinned"; agent: string; adapter: AdapterPackage };
 
-/** The person's command for an agent, or its pinned adapter. */
+/**
+ * How to start an agent: the person's command (--adapter or
+ * COMMONS_ACP_<AGENT>), its own CLI on PATH, or its pinned adapter.
+ */
 export function chooseAdapter(
   agent: string,
   override: string | undefined,
@@ -83,13 +229,23 @@ export function chooseAdapter(
   if (custom !== undefined && custom.trim() !== "") {
     return { kind: "command", command: custom.trim().split(/\s+/) };
   }
-  const adapter = (AGENT_ADAPTERS as Record<string, AdapterPackage>)[agent];
-  if (adapter === undefined) {
+  const known = knownAgent(agent);
+  if (known === undefined) {
     throw new UnknownAgentError(
-      `Commons does not know the agent "${agent}". Use claude or codex, or pass --adapter with an ACP command.`,
+      `Commons does not know the agent "${agent}". Run commons agents for the list, or pass --adapter with an ACP command.`,
     );
   }
-  return { kind: "pinned", agent, adapter };
+  if (known.adapter !== undefined) {
+    return { kind: "pinned", agent, adapter: known.adapter };
+  }
+  const command = known.command as NonNullable<KnownAgent["command"]>;
+  const path = findOnPath(command.binary, env);
+  if (path === undefined) {
+    throw new MissingAgentError(
+      `Commons cannot find ${command.binary} on PATH. ${known.install} ${known.login}`,
+    );
+  }
+  return { kind: "command", command: [path, ...command.args] };
 }
 
 /**

@@ -7,6 +7,7 @@ import { parseArgs } from "node:util";
 import { AdapterInstallError } from "./acp/launch.js";
 import {
   AgentStartError,
+  agentsCommand,
   connectCommand,
   DEFAULT_SITE_ORIGIN,
   type Io,
@@ -61,11 +62,16 @@ export const COMMAND_USAGE = {
       Shares with the project what agents wrote on this device and you kept.`,
   sync: `  commons sync [--project <id>]
       Holds the project and keeps it synced until Ctrl-C. Agents' commons mcp pass through it.`,
-  run: `  commons run <claude|codex> [--project <id>] [--prompt <text>] [--cwd <dir>]
-                             [--adapter <command>] [--show-thinking]
+  run: `  commons run <agent> [--project <id>] [--prompt <text>] [--cwd <dir>]
+                      [--adapter <command>] [--show-thinking]
       Starts an agent already connected to the project's memory, and shows its work.
-      --adapter replaces the agent's ACP adapter. It is split on spaces, so put a
-      path with spaces in COMMONS_ACP_<AGENT> through a wrapper script instead.`,
+      claude and codex install a pinned adapter; every other agent in commons agents
+      runs its own CLI from PATH, which Commons never installs. Run it again in another
+      terminal for another agent on the project: a second Kiro session is kiro-2.
+      --adapter or COMMONS_ACP_<AGENT> replaces the command. It is split on spaces, so
+      put a path with spaces in a wrapper script.`,
+  agents: `  commons agents
+      Lists the agents commons run knows, and whether each is installed here.`,
   mcp: `  commons mcp [--project <id>] [--agent <name>]
       Serves the project's MCP tools over stdio, for any MCP agent. Agents started
       without --agent share one brief cursor.`,
@@ -260,6 +266,13 @@ export async function main(args: readonly string[], io: Io, cliPath: string): Pr
         return command === "share"
           ? await shareCommand(home, projectOption, io)
           : await syncCommand(home, projectOption, io);
+      }
+      case "agents": {
+        const { values } = parseArgs({ args: rest, options: { ...HELP_OPTION } });
+        if (values.help === true) {
+          return help(COMMAND_USAGE.agents);
+        }
+        return await agentsCommand(home, io);
       }
       case "mcp": {
         const { values } = parseArgs({

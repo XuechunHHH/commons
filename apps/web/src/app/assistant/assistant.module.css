@@ -14,6 +14,8 @@
 }
 
 .setup {
+  display: grid;
+  gap: var(--s-2);
   font-size: var(--t-sm);
   line-height: var(--leading);
   color: var(--ink-2);
