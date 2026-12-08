@@ -31,10 +31,52 @@ export const OLLAMA_CHAT_PATH = "/v1/chat/completions";
 /** The field a provider streams its thinking in, and wants it back in. */
 export type ReasoningField = "reasoning_content" | "reasoning";
 
+/** How one provider speaks Chat Completions. */
+export type ChatProfile = {
+  reasoningField: ReasoningField;
+  /** Whether every assistant message goes back with its thinking field, empty or not. */
+  alwaysSendReasoning: boolean;
+  /** Whether the request carries the key. A keyless provider never gets one, whatever is passed. */
+  sendsKey: boolean;
+  /** The most output tokens, thinking included, one response may use. */
+  maxTokens: number;
+};
+
+/**
+ * DeepSeek. It answers 400 when a conversation with tools leaves any
+ * assistant message's `reasoning_content` out, even for a turn without a tool
+ * call (https://api-docs.deepseek.com/guides/thinking_mode). Thinking is on
+ * by default and counts toward `max_tokens`, whose default in thinking mode
+ * is 64K (https://api-docs.deepseek.com/api/create-chat-completion), so a
+ * long chain of thought before a tool call isn't cut at the 16K other
+ * providers get.
+ */
+export const DEEPSEEK_CHAT: ChatProfile = {
+  reasoningField: "reasoning_content",
+  alwaysSendReasoning: true,
+  sendsKey: true,
+  maxTokens: 64_000,
+};
+
+/** Ollama on this computer: no key, and `reasoning` is optional on the way back. */
+export const OLLAMA_CHAT: ChatProfile = {
+  reasoningField: "reasoning",
+  alwaysSendReasoning: false,
+  sendsKey: false,
+  maxTokens: MAX_OUTPUT_TOKENS,
+};
+
 type Message = Record<string, unknown>;
 
-/** The most tool calls one response is read with. The turn refuses calls past its own, lower limit. */
-const MAX_CALLS = 64;
+type Call = { id: string; name: string; arguments: string };
+
+/**
+ * The most tool calls one response may hold. A response with more is the
+ * provider's error, and none of its calls run. The turn refuses calls past
+ * its own, lower limit, but every call read here goes back in the next
+ * request, so this keeps a broken or hostile server from growing it.
+ */
+export const MAX_CALLS = 64;
 
 type ToolCallDelta = {
   index?: number;
@@ -62,11 +104,12 @@ const STOPS: Record<string, StepStop> = {
   content_filter: "refusal",
 };
 
-/** Starts a Chat Completions conversation. `key` is empty for a provider that takes none. */
+/** Starts a Chat Completions conversation with one provider. */
 export function chatConversation(
   options: ConversationOptions,
-  reasoningField: ReasoningField,
+  profile: ChatProfile,
 ): ProviderConversation {
+  const { reasoningField } = profile;
   const messages: Message[] = [
     { role: "system", content: options.system },
     { role: "user", content: options.prompt },
@@ -79,20 +122,33 @@ export function chatConversation(
     async step(onEvent, signal) {
       const body = await post(
         options,
-        options.key === "" ? {} : { authorization: `Bearer ${options.key}` },
+        profile.sendsKey ? { authorization: `Bearer ${options.key}` } : {},
         {
           model: options.model,
           messages,
           tools,
           stream: true,
-          max_tokens: MAX_OUTPUT_TOKENS,
+          max_tokens: profile.maxTokens,
         },
         signal,
       );
       let text = "";
       let thought = "";
       let finish: string | undefined;
-      const calls: { id: string; name: string; arguments: string }[] = [];
+      const calls: Call[] = [];
+      // The call last started under each index the provider sent.
+      const byIndex = new Map<number, Call>();
+      const start = (): Call => {
+        if (calls.length >= MAX_CALLS) {
+          throw new ProviderError(
+            null,
+            `The provider sent more than ${MAX_CALLS} tool calls in one response. None of them ran.`,
+          );
+        }
+        const call = { id: "", name: "", arguments: "" };
+        calls.push(call);
+        return call;
+      };
       for await (const { data: chunk } of readJsonEvents<Chunk>(body)) {
         if (chunk === "[DONE]") {
           break;
@@ -115,17 +171,22 @@ export function chatConversation(
           onEvent({ type: "text", text: delta.content });
         }
         for (const part of delta?.tool_calls ?? []) {
-          // A call streams in pieces under one index; Ollama sends each whole.
-          // The index comes from the provider: anything but a small whole number starts a new call.
-          const raw = part.index;
+          // A call streams in pieces under one index; Ollama sends each whole. A part without a
+          // whole-number index, or with an index whose call has another id, starts a new call.
           const index =
-            typeof raw === "number" && Number.isInteger(raw) && raw >= 0 && raw < MAX_CALLS
-              ? raw
-              : calls.length;
-          let call = calls[index];
-          if (call === undefined) {
-            call = { id: "", name: "", arguments: "" };
-            calls[index] = call;
+            typeof part.index === "number" && Number.isInteger(part.index) && part.index >= 0
+              ? part.index
+              : undefined;
+          const previous = index === undefined ? undefined : byIndex.get(index);
+          const reused =
+            previous !== undefined &&
+            part.id !== undefined &&
+            part.id !== "" &&
+            previous.id !== "" &&
+            part.id !== previous.id;
+          const call = previous === undefined || reused ? start() : previous;
+          if (index !== undefined) {
+            byIndex.set(index, call);
           }
           call.id ||= part.id ?? "";
           call.name += part.function?.name ?? "";
@@ -144,7 +205,7 @@ export function chatConversation(
       }
       // A response cut at the token limit or by a filter may hold partial calls: none run.
       const cutShort = finish === "length" || finish === "content_filter";
-      const made = cutShort ? [] : calls.filter((call) => call !== undefined);
+      const made = cutShort ? [] : calls;
       const toolCalls: ToolCallRequest[] = made.map((call, index) => ({
         id: call.id === "" ? `call_${index}` : call.id,
         name: call.name,
@@ -152,8 +213,9 @@ export function chatConversation(
       }));
       messages.push({
         role: "assistant",
-        content: text,
-        ...(thought === "" ? {} : { [reasoningField]: thought }),
+        // A message with only tool calls has no content, as the Chat Completions format writes it.
+        content: text === "" && toolCalls.length > 0 ? null : text,
+        ...(thought === "" && !profile.alwaysSendReasoning ? {} : { [reasoningField]: thought }),
         ...(toolCalls.length === 0
           ? {}
           : {

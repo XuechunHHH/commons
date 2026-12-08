@@ -16,8 +16,14 @@ import type {
 } from "../../shared/session";
 import { type ProjectStore, WriteError } from "../project";
 import { ANTHROPIC_MESSAGES_PATH, anthropicConversation } from "./anthropic";
-import { chatConversation, DEEPSEEK_CHAT_PATH, OLLAMA_CHAT_PATH } from "./chat";
-import { ollamaModel, ollamaModels } from "./ollama";
+import {
+  chatConversation,
+  DEEPSEEK_CHAT,
+  DEEPSEEK_CHAT_PATH,
+  OLLAMA_CHAT,
+  OLLAMA_CHAT_PATH,
+} from "./chat";
+import { ollamaModels, ollamaRefusal } from "./ollama";
 import { OPENAI_RESPONSES_PATH, openaiConversation } from "./openai";
 import { type ConversationOptions, type ProviderConversation, ProviderError } from "./provider";
 import { ToolError, toolSpecs } from "./tools";
@@ -54,8 +60,8 @@ const CONVERSATIONS: Record<
 > = {
   anthropic: anthropicConversation,
   openai: openaiConversation,
-  deepseek: (options) => chatConversation(options, "reasoning_content"),
-  ollama: (options) => chatConversation(options, "reasoning"),
+  deepseek: (options) => chatConversation(options, DEEPSEEK_CHAT),
+  ollama: (options) => chatConversation(options, OLLAMA_CHAT),
 };
 
 /** What the worker gives the assistant. */
@@ -193,7 +199,7 @@ export class AssistantSessions {
         reason = "cancelled";
       } else {
         reason = "error";
-        failure = describeFailure(error, request.provider);
+        failure = describeFailure(error, request.provider, request.model);
       }
     } finally {
       if (this.#running.get(request.session)?.controller === reservation.controller) {
@@ -258,16 +264,8 @@ export class AssistantSessions {
   ): Promise<StopReason> {
     const { signal } = reservation.controller;
     const origin = this.#deps.origins?.[request.provider] ?? PROVIDER_INFO[request.provider].origin;
-    // The assistant works only through tools, so a model that can't call them is refused up front.
-    if (
-      request.provider === "ollama" &&
-      !(await ollamaModel(this.#deps.fetch, origin, request.model)).tools
-    ) {
-      throw new ProviderError(
-        null,
-        `${request.model} can't call tools, and the assistant needs them. Pick a model marked "tools" in Settings.`,
-      );
-    }
+    // A model Ollama doesn't have, or one that can't call tools, is refused by Ollama's chat
+    // endpoint itself, with 404 or 400, before it loads anything: see ollamaRefusal.
     const conversation = CONVERSATIONS[request.provider]({
       key: request.key,
       model: request.model,
@@ -319,8 +317,13 @@ export class AssistantSessions {
   }
 }
 
-function describeFailure(error: unknown, provider: AssistantProvider): string {
+function describeFailure(error: unknown, provider: AssistantProvider, model: string): string {
   const label = PROVIDER_INFO[provider].label;
+  const refusal =
+    error instanceof ProviderError && provider === "ollama" ? ollamaRefusal(error, model) : null;
+  if (refusal !== null) {
+    return `${label}: ${refusal}`;
+  }
   if (error instanceof ProviderError && provider === "ollama" && error.network) {
     return ollamaUnreachable();
   }

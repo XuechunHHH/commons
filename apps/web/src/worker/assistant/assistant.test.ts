@@ -327,7 +327,7 @@ describe("the assistant with no key", () => {
     });
     await expect(
       service.handle("assistantStart", { project: SAMPLE_ID, session: SESSION, prompt: "Hi" }),
-    ).rejects.toThrow("Add an API key in Settings");
+    ).rejects.toThrow("Set up the assistant in Settings");
     expect(fetched).toEqual([]);
     expect(updatesOf(notices)).toEqual([]);
   });

@@ -5,8 +5,10 @@
 import { type FormEvent, type ReactNode, useState } from "react";
 import {
   assistantOn,
+  DEEPSEEK_PRIVACY_URL,
   MAX_PROMPT_LENGTH,
   modelOf,
+  OLLAMA_ORIGINS_VAR,
   PROVIDER_INFO,
   type ProviderInfo,
 } from "../../shared/assistant";
@@ -46,10 +48,16 @@ export function AssistantSetup() {
         Enter the key in Settings, under Assistant: one key works for every project in this browser.
         It stays in this browser, encrypted. When you ask, your request and the project data the
         assistant reads, including your private facts, go to that provider under its terms, and
-        nowhere else. With a local {ollama.label} model they stay on this computer; a cloud model in{" "}
-        {ollama.label} sends them to {ollama.label}&apos;s cloud under its terms. It asks you before
-        it records a fact for the whole project or replaces a decision, and, once it has read your
-        private facts, before anything else it would share.
+        nowhere else. {deepseek.label}&apos;s{" "}
+        <a href={DEEPSEEK_PRIVACY_URL} target="_blank" rel="noreferrer">
+          privacy policy
+        </a>{" "}
+        says it stores personal data in the People&apos;s Republic of China. With a local{" "}
+        {ollama.label} model, at <code>{ollama.origin}</code>, they stay on this computer; a cloud
+        model in {ollama.label} sends them to {ollama.label}&apos;s cloud under its terms.{" "}
+        {ollama.label} must be started with this site in <code>{OLLAMA_ORIGINS_VAR}</code>, as
+        Settings shows. It asks you before it records a fact for the whole project or replaces a
+        decision, and, once it has read your private facts, before anything else it would share.
       </p>
     </div>
   );
@@ -77,12 +85,12 @@ export function AssistantPanel({
         {settings.error.message}
       </Note>
     );
-  } else if (!assistantOn(settings.data) || settings.data.provider === null) {
+  } else if (!assistantOn(settings.data)) {
     body = (
       <Note title="The assistant is off">
         <p className={styles.noteText}>
-          It needs a provider, which you pick in Settings: an API key, or Ollama on this computer.
-          Everything else in Commons works without one.
+          It needs an API key, or Ollama on this computer, which you set up in Settings. Everything
+          else in Commons works without one.
         </p>
         <ButtonLink size="small" href={links.tab(project, "settings")}>
           Set it up in Settings
