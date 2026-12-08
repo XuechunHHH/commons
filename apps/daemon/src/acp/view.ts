@@ -355,7 +355,8 @@ function outgoingRow(row: ToolRow): ToolRow {
     typeof input === "object" && input !== null && "command" in input
       ? (input as { command?: unknown }).command
       : undefined;
-  return typeof command === "string" ? { ...rest, input: { command: capped(command) } } : rest;
+  const titled = { ...rest, title: capped(rest.title) };
+  return typeof command === "string" ? { ...titled, input: { command: capped(command) } } : titled;
 }
 
 function outgoing(event: ViewEvent): ViewEvent {
@@ -368,20 +369,28 @@ function outgoing(event: ViewEvent): ViewEvent {
     const omitted = Math.max(0, paths.length - MAX_CARD_PATHS);
     // A card cut short says so: the page then shows what was left out and
     // leaves allowing to the terminal, which shows the whole request.
+    // The title counts too: the page caps it, and a padded title could hide
+    // the part that matters.
     const truncated =
       omitted > 0 ||
+      card.title.length > MAX_LOGGED_COMMAND_CHARS ||
       (card.command?.length ?? 0) > MAX_LOGGED_COMMAND_CHARS ||
       paths.some((path) => path.length > MAX_LOGGED_COMMAND_CHARS);
     return {
       ...event,
       card: {
         ...card,
+        title: capped(card.title),
         ...(card.command === undefined ? {} : { command: capped(card.command) }),
         ...(card.paths === undefined ? {} : { paths: paths.slice(0, MAX_CARD_PATHS).map(capped) }),
         ...(truncated ? { truncated: true as const } : {}),
         ...(omitted > 0 ? { pathsOmitted: omitted } : {}),
       },
     };
+  }
+  if (event.type === "notice") {
+    // A notice can quote a title, such as a rule's refusal.
+    return { ...event, text: capped(event.text) };
   }
   return event;
 }

@@ -95,6 +95,8 @@ export type SessionUpdate =
   | { kind: "answered"; request: string; option: string | null; by?: "rule" }
   /** Something the session says that isn't a write to memory, such as a rule's refusal. */
   | { kind: "notice"; id: string; text: string }
+  /** Takes a notice off the view, when what it says moved onto a row. */
+  | { kind: "drop"; id: string }
   /** Which agent and project the session is, and whether its connection ended for good. */
   | { kind: "session"; agent: string; project: string; ended?: true }
   /** Starts the view over, before a snapshot of a session already running. */

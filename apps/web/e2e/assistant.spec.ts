@@ -226,17 +226,24 @@ test("only the worker's script lets the browser reach the providers", async ({ p
   for (const origin of ASSISTANT_API_ORIGINS) {
     expect(workerPolicy).toContain(origin);
   }
-  // The page itself can't reach a provider: its own policy blocks the request.
-  const violation = await page.evaluate(async (origin) => {
-    const seen = new Promise<string>((resolve) =>
-      document.addEventListener("securitypolicyviolation", (event) =>
-        resolve(event.violatedDirective),
-      ),
-    );
-    await fetch(`${origin}/v1/messages`, { method: "POST" }).catch(() => undefined);
-    return seen;
-  }, PROVIDER_INFO.anthropic.origin);
-  expect(violation).toBe("connect-src");
+  // The page itself can't reach a provider, Ollama on this computer included: its own policy
+  // blocks the request.
+  // The worker names Ollama's one port, not every local port: other local services stay out.
+  expect(workerPolicy).not.toContain("http://127.0.0.1:*");
+  for (const origin of ASSISTANT_API_ORIGINS) {
+    const violation = await page.evaluate(async (target) => {
+      const seen = new Promise<string>((resolve) =>
+        document.addEventListener(
+          "securitypolicyviolation",
+          (event) => resolve(`${event.violatedDirective} ${event.blockedURI}`),
+          { once: true },
+        ),
+      );
+      await fetch(`${target}/v1/chat/completions`, { method: "POST" }).catch(() => undefined);
+      return seen;
+    }, origin);
+    expect(violation).toBe(`connect-src ${origin}/v1/chat/completions`);
+  }
 });
 
 test("a project-scope fact waits for the visitor's yes, and the turn survives leaving the tab", async ({

@@ -304,7 +304,7 @@ describe("sync between two people's browsers", () => {
       await ana.service.handle("setRelayUrl", { url: other.url });
       await waitFor(async () => {
         const sync = (await ana.service.handle("header", { project })).sync;
-        return sync?.state === "live" && sync.relayUrl === new URL(other.url).href;
+        return sync?.state === "live" && sync.relayUrl === new URL(other.url).origin;
       }, "the project to be live on the new relay");
       await decide(ana.service, project, "Written after the move");
       expect(await decisions(ana.service, project)).toContain("Written after the move");

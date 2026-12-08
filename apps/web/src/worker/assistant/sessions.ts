@@ -7,6 +7,7 @@
 import { type EventBody, type EventKind, EventValidationError } from "@commons/core";
 import { argumentName } from "@commons/core/tools";
 import { type AssistantProvider, PROVIDER_INFO } from "../../shared/assistant";
+import type { OllamaModels } from "../../shared/protocol";
 import type {
   MemoryAction,
   PermissionOption,
@@ -15,6 +16,14 @@ import type {
 } from "../../shared/session";
 import { type ProjectStore, WriteError } from "../project";
 import { ANTHROPIC_MESSAGES_PATH, anthropicConversation } from "./anthropic";
+import {
+  chatConversation,
+  DEEPSEEK_CHAT,
+  DEEPSEEK_CHAT_PATH,
+  OLLAMA_CHAT,
+  OLLAMA_CHAT_PATH,
+} from "./chat";
+import { ollamaModels, ollamaRefusal } from "./ollama";
 import { OPENAI_RESPONSES_PATH, openaiConversation } from "./openai";
 import { type ConversationOptions, type ProviderConversation, ProviderError } from "./provider";
 import { ToolError, toolSpecs } from "./tools";
@@ -41,6 +50,8 @@ export const CONFIRM_OPTIONS: PermissionOption[] = [
 const PATHS: Record<AssistantProvider, string> = {
   anthropic: ANTHROPIC_MESSAGES_PATH,
   openai: OPENAI_RESPONSES_PATH,
+  deepseek: DEEPSEEK_CHAT_PATH,
+  ollama: OLLAMA_CHAT_PATH,
 };
 
 const CONVERSATIONS: Record<
@@ -49,6 +60,8 @@ const CONVERSATIONS: Record<
 > = {
   anthropic: anthropicConversation,
   openai: openaiConversation,
+  deepseek: (options) => chatConversation(options, DEEPSEEK_CHAT),
+  ollama: (options) => chatConversation(options, OLLAMA_CHAT),
 };
 
 /** What the worker gives the assistant. */
@@ -186,7 +199,7 @@ export class AssistantSessions {
         reason = "cancelled";
       } else {
         reason = "error";
-        failure = describeFailure(error, request.provider);
+        failure = describeFailure(error, request.provider, request.model);
       }
     } finally {
       if (this.#running.get(request.session)?.controller === reservation.controller) {
@@ -199,6 +212,19 @@ export class AssistantSessions {
       digest: digestOf(effects),
       ...(failure === undefined ? {} : { error: failure }),
     });
+  }
+
+  /** The models Ollama has, or that it can't be reached. */
+  async ollamaModels(): Promise<OllamaModels> {
+    const origin = this.#deps.origins?.ollama ?? PROVIDER_INFO.ollama.origin;
+    try {
+      return { reachable: true, models: await ollamaModels(this.#deps.fetch, origin) };
+    } catch (error) {
+      if (error instanceof ProviderError && error.network) {
+        return { reachable: false, models: [] };
+      }
+      throw error;
+    }
   }
 
   /** Stops a running turn. Returns false if it was not running. */
@@ -238,6 +264,8 @@ export class AssistantSessions {
   ): Promise<StopReason> {
     const { signal } = reservation.controller;
     const origin = this.#deps.origins?.[request.provider] ?? PROVIDER_INFO[request.provider].origin;
+    // A model Ollama doesn't have, or one that can't call tools, is refused by Ollama's chat
+    // endpoint itself, with 404 or 400, before it loads anything: see ollamaRefusal.
     const conversation = CONVERSATIONS[request.provider]({
       key: request.key,
       model: request.model,
@@ -289,12 +317,25 @@ export class AssistantSessions {
   }
 }
 
-function describeFailure(error: unknown, provider: AssistantProvider): string {
+function describeFailure(error: unknown, provider: AssistantProvider, model: string): string {
   const label = PROVIDER_INFO[provider].label;
+  const refusal =
+    error instanceof ProviderError && provider === "ollama" ? ollamaRefusal(error, model) : null;
+  if (refusal !== null) {
+    return `${label}: ${refusal}`;
+  }
+  if (error instanceof ProviderError && provider === "ollama" && error.network) {
+    return ollamaUnreachable();
+  }
   if (error instanceof ProviderError) {
     return error.network
       ? `Couldn't reach ${label}. Check your connection and try again.`
       : `${label}: ${error.message}`;
   }
   return "The assistant stopped because of an error in this browser.";
+}
+
+/** What the assistant says when Ollama can't be reached. */
+export function ollamaUnreachable(): string {
+  return `Couldn't reach Ollama at ${PROVIDER_INFO.ollama.origin}. Check that it is running and that it was started with OLLAMA_ORIGINS set to this site, as Settings shows.`;
 }

@@ -4,6 +4,7 @@
 // to join with no other member online.
 
 import type { JsonValue } from "../canonical.js";
+import { siteOrigin } from "../origin.js";
 import {
   blake2b256,
   CryptoFormatError,
@@ -49,7 +50,6 @@ export const INVITE_PATH = "/app/";
 const INVITE_KDF_CONTEXT = "cmInvite";
 const BUNDLE_KEY_SUBKEY_ID = 1;
 const BUNDLE_AD_TAG = "commons/invite-bundle/v1";
-const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 /** What the relay stores under `id`. `id` is BLAKE2b-256 of the invite secret. */
 export interface InviteBundle {
@@ -139,7 +139,7 @@ export async function createInviteWith(
     throw new CryptoFormatError("ttlMs must be a positive integer");
   }
   const expiresAt = checkTime(input.now + ttlMs, "invite expiry");
-  const origin = siteOrigin(input.site);
+  const origin = inviteOrigin(input.site);
 
   const invite = sodium.crypto_sign_seed_keypair(randomness.inviteSeed);
   const id = await inviteBundleId(randomness.secret);
@@ -332,17 +332,13 @@ function bundleAssociatedData(project: string, id: string): Uint8Array {
   return encodeFields(BUNDLE_AD_TAG, [project, id]);
 }
 
-/** The origin of the web app. HTTPS, or HTTP on this machine only. */
-function siteOrigin(site: string): string {
-  let url: URL;
-  try {
-    url = new URL(site);
-  } catch {
-    throw new CryptoFormatError("site is not a URL");
+/** The origin of the web app, read strictly (../origin.ts): HTTPS, or HTTP on this machine only. */
+function inviteOrigin(site: string): string {
+  const origin = siteOrigin(site);
+  if (origin === null) {
+    throw new CryptoFormatError(
+      "site must be an https:// origin (http:// only on this machine), with nothing after the host and port",
+    );
   }
-  const local = url.protocol === "http:" && LOCAL_HOSTS.has(url.hostname);
-  if (url.protocol !== "https:" && !local) {
-    throw new CryptoFormatError("site must use https");
-  }
-  return url.origin;
+  return origin;
 }

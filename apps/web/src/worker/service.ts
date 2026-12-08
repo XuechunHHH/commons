@@ -17,6 +17,7 @@ import {
   memberIdOf,
   type Projector,
   parseHlc,
+  relayOrigin,
   type SecretStore,
   SOURCE_KINDS,
   saveDeviceKeys,
@@ -342,7 +343,7 @@ export class CommonsService {
     const me = { id: await memberIdOf(keys.sign.publicKey) };
     let registry: RegistryData;
     try {
-      registry = (await deps.registry.load()) ?? emptyRegistry();
+      registry = knownProvider((await deps.registry.load()) ?? emptyRegistry());
     } catch (error) {
       if (!(error instanceof RegistryCorruptError)) {
         throw error;
@@ -626,10 +627,11 @@ export class CommonsService {
         );
       }
       // Stored as the URL parser writes it; the build's own relay is stored as "default".
+      // isRelayUrl has checked it is exactly an origin, so this is the same value.
       const next =
-        trimmed === "" || new URL(trimmed).href === new URL(this.#defaultRelayUrl()).href
+        trimmed === "" || relayOrigin(trimmed) === relayOrigin(this.#defaultRelayUrl())
           ? null
-          : new URL(trimmed).href;
+          : relayOrigin(trimmed);
       const changed = next !== (this.#registry.relayUrl ?? null);
       this.#registry = { ...this.#registry, relayUrl: next };
       await this.#saveRegistry();
@@ -660,6 +662,7 @@ export class CommonsService {
       await this.#saveRegistry();
       return this.#assistant();
     },
+    ollamaModels: async () => this.#sessions.ollamaModels(),
     assistantStart: async ({ project, session, prompt }) =>
       this.#assistantStart(project, session, prompt),
     assistantCancel: async ({ session }) => ({ cancelled: this.#sessions.cancel(session) }),
@@ -745,7 +748,11 @@ export class CommonsService {
       );
     }
     const trimmed = typeof key === "string" ? key.trim() : "";
-    if (trimmed === "") {
+    if (!PROVIDER_INFO[provider].needsKey) {
+      // Ollama takes no key, so none is kept: the old provider's key goes with the switch. A
+      // turn already running keeps its own copy and finishes; clearAssistant stops turns.
+      await this.#deps.secrets.delete(ASSISTANT_KEY_SECRET);
+    } else if (trimmed === "") {
       // Changing only the model keeps the saved key, but only for the provider it belongs to.
       const saved = await this.#deps.secrets.get(ASSISTANT_KEY_SECRET);
       saved?.fill(0);
@@ -799,14 +806,21 @@ export class CommonsService {
     try {
       store = await this.#project(project);
       const chosen = this.#registry.assistantProvider;
-      const bytes = await this.#deps.secrets.get(ASSISTANT_KEY_SECRET);
-      if (chosen === null || bytes === undefined) {
-        bytes?.fill(0);
-        throw new ServiceError("unavailable", "Add an API key in Settings to use the assistant.");
+      if (chosen === null) {
+        throw new ServiceError("unavailable", "Set up the assistant in Settings to use it.");
       }
       provider = chosen;
-      key = new TextDecoder().decode(bytes);
-      bytes.fill(0);
+      if (PROVIDER_INFO[chosen].needsKey) {
+        const bytes = await this.#deps.secrets.get(ASSISTANT_KEY_SECRET);
+        if (bytes === undefined) {
+          throw new ServiceError("unavailable", "Add an API key in Settings to use the assistant.");
+        }
+        key = new TextDecoder().decode(bytes);
+        bytes.fill(0);
+      } else {
+        // A keyless provider gets no key, even if one is stored: it never reads the secret.
+        key = "";
+      }
     } catch (error) {
       this.#sessions.release(reservation);
       throw error;
@@ -1664,19 +1678,16 @@ export async function recoverRegistry(deps: ServiceDeps): Promise<RegistryData> 
  * other relay would be blocked by the browser, so it is refused here.
  */
 export function isRelayUrl(url: string, buildRelay: string): boolean {
-  try {
-    const parsed = new URL(url);
-    // A WebSocket URL can't have a fragment, even an empty one ("#").
-    if (parsed.username !== "" || parsed.password !== "" || url.includes("#")) {
-      return false;
-    }
-    return (
-      (parsed.protocol === "ws:" && parsed.hostname === "127.0.0.1") ||
-      parsed.href === new URL(buildRelay).href
-    );
-  } catch {
+  // Read strictly (core's relayOrigin): exactly an origin, as typed.
+  const origin = relayOrigin(url);
+  if (origin === null) {
     return false;
   }
+  const parsed = new URL(origin);
+  return (
+    (parsed.protocol === "ws:" && parsed.hostname === "127.0.0.1") ||
+    origin === relayOrigin(buildRelay)
+  );
 }
 
 /**
@@ -1691,4 +1702,20 @@ function inviteFailure(error: unknown, fallback: string): ServiceError {
     return error;
   }
   return new ServiceError("internal", fallback);
+}
+
+/**
+ * The registry with an assistant provider this build doesn't know turned off.
+ * A registry saved by a newer build, then read by an older one (a stale tab,
+ * a rollback), names a provider the older one can't call; the assistant is
+ * then off until the person picks one. Nothing is written here, but the next
+ * save of any setting stores the null, so the newer build's choice is gone
+ * after that: failing closed costs the person one pick in Settings.
+ */
+export function knownProvider(registry: RegistryData): RegistryData {
+  // A registry from before the assistant (#22) has no provider field at all: that is off too.
+  const provider: unknown = registry.assistantProvider;
+  return provider === null || (ASSISTANT_PROVIDERS as readonly unknown[]).includes(provider)
+    ? registry
+    : { ...registry, assistantProvider: null, assistantModel: null };
 }

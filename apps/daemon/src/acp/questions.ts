@@ -6,6 +6,10 @@
 /** The id prefix of a question that asks permission for a tool call: `permission-<tool call id>`. */
 export const PERMISSION_QUESTION_PREFIX = "permission-";
 
+/** The share question's choices: keep what the agent wrote on this device, or share it all. */
+export const SHARE_KEEP = "keep";
+export const SHARE_ALL = "share";
+
 /** A question with fixed choices. */
 export type Question = {
   id: string;

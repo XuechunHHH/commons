@@ -1,7 +1,8 @@
 // A fake model provider for the assistant's tests: an HTTP server on
 // 127.0.0.1 that answers each request with the next scripted stream of
-// server-sent events, in Anthropic's or OpenAI's format, and records every
-// request it gets (method, path, headers, and body). No real provider and
+// server-sent events, in Anthropic's, OpenAI's, or the Chat Completions
+// format, or with plain JSON (Ollama's model list), and records every request
+// it gets (method, path, headers, and body). No real provider and
 // no real key are ever used.
 
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
@@ -15,6 +16,7 @@ export const TEST_SESSION = "0b0c5a6e-4d0e-4a59-9a43-6b1f2c3d4e5f";
 
 /** One request the fake provider received. */
 export type RecordedRequest = {
+  method: string;
   path: string;
   headers: IncomingHttpHeaders;
   body: Record<string, unknown>;
@@ -45,9 +47,10 @@ export async function startFakeProvider(script: ScriptedReply[]): Promise<FakePr
     });
     request.on("end", () => {
       requests.push({
+        method: request.method ?? "",
         path: request.url ?? "",
         headers: request.headers,
-        body: JSON.parse(text) as Record<string, unknown>,
+        body: text === "" ? {} : (JSON.parse(text) as Record<string, unknown>),
       });
       const reply = script[next++] ?? {
         status: 500,
@@ -66,7 +69,9 @@ export async function startFakeProvider(script: ScriptedReply[]): Promise<FakePr
       response.writeHead(200, { "content-type": "text/event-stream" });
       // Split every event across two writes, so the reader must join chunks.
       for (const item of reply.events) {
-        const frame = `${item.event === undefined ? "" : `event: ${item.event}\n`}data: ${JSON.stringify(item.data)}\n\n`;
+        // The Chat Completions stream ends with a bare `[DONE]`, not a JSON string.
+        const data = item.data === "[DONE]" ? "[DONE]" : JSON.stringify(item.data);
+        const frame = `${item.event === undefined ? "" : `event: ${item.event}\n`}data: ${data}\n\n`;
         const half = Math.floor(frame.length / 2);
         response.write(frame.slice(0, half));
         response.write(frame.slice(half));
@@ -275,3 +280,59 @@ export const openai = {
     return { events };
   },
 };
+
+/** Chat Completions stream chunks for one response, as DeepSeek and Ollama send them. */
+export const chat = {
+  reply(options: {
+    /** The field the thinking streams in: DeepSeek's `reasoning_content`, Ollama's `reasoning`. */
+    // chat.ts's ReasoningField, written out: the browser tests' tsconfig reads this file without chat.ts.
+    reasoningField?: "reasoning_content" | "reasoning";
+    thought?: string;
+    text?: string;
+    tools?: { id: string; name: string; input: unknown }[];
+    /** Streams each call's arguments in two chunks under its index, as DeepSeek does. */
+    split?: boolean;
+    finish?: string;
+    /** Ends the stream before the finish reason, as a dropped connection does. */
+    cut?: boolean;
+  }): ScriptedReply {
+    const chunk = (delta: Record<string, unknown>, finish: string | null = null) => ({
+      data: { choices: [{ index: 0, delta, finish_reason: finish }] },
+    });
+    const events: { data: unknown }[] = [chunk({ role: "assistant", content: "" })];
+    if (options.thought !== undefined) {
+      events.push(chunk({ [options.reasoningField ?? "reasoning_content"]: options.thought }));
+    }
+    if (options.text !== undefined) {
+      events.push(chunk({ content: options.text }));
+    }
+    (options.tools ?? []).forEach((tool, index) => {
+      const json = JSON.stringify(tool.input);
+      const call = { index, id: tool.id, type: "function" };
+      if (options.split === true) {
+        const cut = Math.floor(json.length / 2);
+        events.push(
+          chunk({
+            tool_calls: [{ ...call, function: { name: tool.name, arguments: json.slice(0, cut) } }],
+          }),
+          chunk({ tool_calls: [{ index, function: { arguments: json.slice(cut) } }] }),
+        );
+      } else {
+        events.push(
+          chunk({ tool_calls: [{ ...call, function: { name: tool.name, arguments: json } }] }),
+        );
+      }
+    });
+    if (options.cut === true) {
+      return { events };
+    }
+    const finish = options.finish ?? ((options.tools ?? []).length > 0 ? "tool_calls" : "stop");
+    events.push(chunk({}, finish), { data: "[DONE]" });
+    return { events };
+  },
+};
+
+/** Ollama's answer to `POST /api/show` for a model with these capabilities. */
+export function ollamaShow(capabilities: string[]): ScriptedReply {
+  return { status: 200, json: { capabilities } };
+}
