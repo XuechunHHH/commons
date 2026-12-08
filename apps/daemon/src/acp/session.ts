@@ -23,7 +23,7 @@ import { MCP_SERVER_VERSION } from "../mcp.js";
 import { type ProjectMemory, withOrigin } from "../memory.js";
 import { commandOf, pathsOf, ruleCoversTool } from "../template.js";
 import { bestTaskMatch, draftHandoff } from "./plan.js";
-import { type QuestionBroker, YES_NO } from "./questions.js";
+import { PERMISSION_QUESTION_PREFIX, type QuestionBroker, YES_NO } from "./questions.js";
 import { SessionView } from "./view.js";
 
 /** How long a claim offered from a plan step lasts. */
@@ -310,8 +310,10 @@ export class AgentSession {
             : decision.failedClosed === "time-budget"
               ? " Checking the request took too long, so the rule applied."
               : "";
+        // The notice names the tool call, so a page can show it on that row.
         this.view.notice(
           `The "${decision.rule.id}" rule rejected: ${title}. ${decision.rule.reason}${why} If you want it done, make the change yourself.`,
+          toolCall.toolCallId,
         );
         return { outcome: { outcome: "selected", optionId: option.optionId } };
       }
@@ -335,7 +337,7 @@ export class AgentSession {
     ].join("");
     const choice = await this.#options.questions.ask(
       {
-        id: `permission-${toolCall.toolCallId}`,
+        id: `${PERMISSION_QUESTION_PREFIX}${toolCall.toolCallId}`,
         text: `${this.#options.agent} asks to run: ${title}${details}`,
         choices: offered.map((option) => ({ id: option.optionId, label: option.name })),
       },
@@ -476,7 +478,7 @@ export class AgentSession {
     }
     const last = parts.pop();
     const text =
-      `I ${parts.length === 0 ? last : `${parts.join(", ")}, and ${last}`}. ` +
+      `I ${parts.length === 0 ? last : parts.length === 1 ? `${parts[0]} and ${last}` : `${parts.join(", ")}, and ${last}`}. ` +
       `Share ${written.length === 1 ? "it" : `these ${written.length} items`} with the project?`;
     this.view.emit({ type: "digest", facts, decisions, tasksFinished, text });
     const { questions, outbox } = this.#options;

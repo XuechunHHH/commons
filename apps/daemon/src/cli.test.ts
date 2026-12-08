@@ -218,6 +218,20 @@ describe("commons CLI", () => {
     const envSite = collect(fromEnv);
     fromEnv.stdin.end();
     expect((await envSite).stderr).toContain("COMMONS_WEB_ORIGIN must be an https:// origin");
+    // `run` checks the live view's sites first: a bad value leaves no socket
+    // and no live view behind.
+    const badRun = await (async () => {
+      const child = start(["run", "fake", ...FAKE, "--prompt", "x"], {
+        COMMONS_WEB_ORIGIN: "https://commons.example@evil.example",
+      });
+      const done = collect(child);
+      child.stdin.end();
+      return done;
+    })();
+    expect(badRun.code).toBe(2);
+    expect(badRun.stderr).toContain("COMMONS_WEB_ORIGIN must be an https:// origin");
+    expect(existsSync(home.socketPath(project))).toBe(false);
+    expect(existsSync(home.liveFile)).toBe(false);
     // remove cannot be undone: outside a terminal it needs --yes.
     const unconfirmed = await cli(["remove", "Bo", `--project=${project}`]);
     expect(unconfirmed.code).toBe(2);

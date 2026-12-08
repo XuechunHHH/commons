@@ -3,6 +3,9 @@
 // answerer at once (the terminal, and the web app when it is paired), and the
 // first answer wins.
 
+/** The id prefix of a question that asks permission for a tool call: `permission-<tool call id>`. */
+export const PERMISSION_QUESTION_PREFIX = "permission-";
+
 /** A question with fixed choices. */
 export type Question = {
   id: string;
@@ -48,24 +51,35 @@ export class QuestionBroker {
   ask(question: Question, signal?: AbortSignal): Promise<string | undefined> {
     const result = this.#queue.then(() => this.#askNow(question, signal));
     this.#queue = result.catch(() => undefined);
-    return result.then((choice) => {
-      for (const listener of this.#settled) {
-        listener(question, choice);
+    return result.then(({ asked, choice }) => {
+      // Only a question someone was shown is settled. A listener that fails
+      // never changes the answer, or stops the listeners after it.
+      if (asked) {
+        for (const listener of this.#settled) {
+          try {
+            listener(question, choice);
+          } catch {
+            // Reporting how a question ended is best effort.
+          }
+        }
       }
       return choice;
     });
   }
 
-  async #askNow(question: Question, outer?: AbortSignal): Promise<string | undefined> {
+  async #askNow(
+    question: Question,
+    outer?: AbortSignal,
+  ): Promise<{ asked: boolean; choice: string | undefined }> {
     if (outer?.aborted || this.#answerers.size === 0) {
-      return undefined;
+      return { asked: false, choice: undefined };
     }
     const controller = new AbortController();
     const abort = () => controller.abort();
     outer?.addEventListener("abort", abort, { once: true });
     const valid = new Set(question.choices.map((choice) => choice.id));
     try {
-      return await new Promise<string | undefined>((resolve) => {
+      const choice = await new Promise<string | undefined>((resolve) => {
         let pending = this.#answerers.size;
         controller.signal.addEventListener("abort", () => resolve(undefined), { once: true });
         for (const answerer of this.#answerers) {
@@ -85,6 +99,7 @@ export class QuestionBroker {
           }, giveUp);
         }
       });
+      return { asked: true, choice };
     } finally {
       controller.abort();
       outer?.removeEventListener("abort", abort);
