@@ -370,6 +370,8 @@ type Card = {
   paths?: string[];
   options: { id: string; name: string; kind: string }[];
   answer?: { optionId: string | null; by: string };
+  truncated?: unknown;
+  pathsOmitted?: unknown;
 };
 
 type Question = { id: string; text: string; choices: { id: string; label: string }[] };
@@ -449,7 +451,12 @@ function toolCall(row: Row): ToolCall {
 }
 
 function cardRequest(card: Card): SessionUpdate {
-  const detail = [text(card.command), ...list(card.paths).map(text)]
+  const omitted = typeof card.pathsOmitted === "number" ? card.pathsOmitted : 0;
+  const detail = [
+    text(card.command),
+    ...list(card.paths).map(text),
+    ...(omitted > 0 ? [`and ${omitted} more ${omitted === 1 ? "file" : "files"}`] : []),
+  ]
     .filter((line) => line !== "")
     .join("\n");
   return {
@@ -458,6 +465,7 @@ function cardRequest(card: Card): SessionUpdate {
       id: card.id,
       title: text(card.title),
       detail,
+      ...(card.truncated === true || omitted > 0 ? { truncated: true as const } : {}),
       options: (list(card.options) as Card["options"]).filter(isObject).map((option) => ({
         id: text(option.id),
         name: text(option.name),

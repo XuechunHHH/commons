@@ -42,6 +42,10 @@ export type PermissionCard = {
   paths?: string[];
   options: { id: string; name: string; kind: string }[];
   answer?: { optionId: string | null; by: "rule" | "person" | "cancelled"; rule?: string };
+  /** Set when the command or paths were cut for a page, so it never asks to allow what it can't show. */
+  truncated?: true;
+  /** How many paths were left out for a page. */
+  pathsOmitted?: number;
 };
 
 /** What the view shows, sent to the terminal and the live view. */
@@ -360,14 +364,22 @@ function outgoing(event: ViewEvent): ViewEvent {
   }
   if (event.type === "permission") {
     const { card } = event;
+    const paths = card.paths ?? [];
+    const omitted = Math.max(0, paths.length - MAX_CARD_PATHS);
+    // A card cut short says so: the page then shows what was left out and
+    // leaves allowing to the terminal, which shows the whole request.
+    const truncated =
+      omitted > 0 ||
+      (card.command?.length ?? 0) > MAX_LOGGED_COMMAND_CHARS ||
+      paths.some((path) => path.length > MAX_LOGGED_COMMAND_CHARS);
     return {
       ...event,
       card: {
         ...card,
         ...(card.command === undefined ? {} : { command: capped(card.command) }),
-        ...(card.paths === undefined
-          ? {}
-          : { paths: card.paths.slice(0, MAX_CARD_PATHS).map(capped) }),
+        ...(card.paths === undefined ? {} : { paths: paths.slice(0, MAX_CARD_PATHS).map(capped) }),
+        ...(truncated ? { truncated: true as const } : {}),
+        ...(omitted > 0 ? { pathsOmitted: omitted } : {}),
       },
     };
   }

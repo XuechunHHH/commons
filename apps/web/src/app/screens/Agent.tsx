@@ -142,10 +142,22 @@ function Row({
         {item.request.detail === "" ? null : (
           <pre className={styles.terminal}>{item.request.detail}</pre>
         )}
+        {answered || !item.request.truncated ? null : (
+          <p className={styles.rowNote}>
+            This request is longer than the page shows. Refuse it here, or read it whole in your
+            terminal before you allow it there.
+          </p>
+        )}
         {answered ? null : (
           <fieldset className={styles.options}>
             <legend className="visually-hidden">{item.request.title}</legend>
-            {item.request.options.map((option) => (
+            {(item.request.truncated
+              ? // What the page can't show, it can't allow.
+                item.request.options.filter(
+                  (option) => option.kind !== "allow_once" && option.kind !== "allow_always",
+                )
+              : item.request.options
+            ).map((option) => (
               <Button
                 key={option.id}
                 size="small"

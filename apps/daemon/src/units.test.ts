@@ -744,9 +744,13 @@ describe("what leaves the session view", () => {
     });
     expect(JSON.stringify(seen)).not.toContain("sk_live_secret");
     expect(JSON.stringify(view.snapshot())).not.toContain("sk_live_secret");
-    const card = seen.at(-1) as { card: { command: string; paths: string[] } };
+    const card = seen.at(-1) as {
+      card: { command: string; paths: string[]; truncated?: true; pathsOmitted?: number };
+    };
     expect(card.card.command).toHaveLength(MAX_LOGGED_COMMAND_CHARS + 1);
     expect(card.card.command.endsWith("…")).toBe(true);
     expect(card.card.paths).toHaveLength(MAX_CARD_PATHS);
+    // A card cut short says so, and how much was left out.
+    expect(card.card).toMatchObject({ truncated: true, pathsOmitted: 5 });
   });
 });

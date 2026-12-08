@@ -60,6 +60,8 @@ export type PermissionRequest = {
   neutral?: true;
   /** The question at the end of a turn whether to share what the agent wrote. */
   share?: true;
+  /** The request was cut short for the page: it can be refused here, but allowed only in the terminal. */
+  truncated?: true;
 };
 
 /** What the agent offers to share when its turn ends. */

@@ -281,6 +281,40 @@ describe("the session view's rows", () => {
   });
 });
 
+describe("a permission card cut short for the page", () => {
+  it("offers only refusal, and says to read it whole in the terminal", () => {
+    const state = reduceSession(EMPTY_SESSION, {
+      kind: "permission",
+      request: {
+        id: "t1",
+        title: "Edit 25 files",
+        detail: "a.ts\nand 5 more files",
+        truncated: true,
+        options: [
+          { id: "ok", name: "Allow once", kind: "allow_once" },
+          { id: "always", name: "Allow always", kind: "allow_always" },
+          { id: "no", name: "Reject once", kind: "reject_once" },
+        ],
+      },
+    });
+    renderWith(
+      loadingClient,
+      <SessionView
+        state={state}
+        running
+        live
+        onAnswer={() => undefined}
+        onStop={() => undefined}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Allow always" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Reject once" })).toBeTruthy();
+    expect(screen.getByText(/longer than the page shows/)).toBeTruthy();
+    expect(screen.getByText(/and 5 more files/)).toBeTruthy();
+  });
+});
+
 describe("Agent, with an agent in the terminal", () => {
   afterEach(() => {
     heldLiveSession()?.close?.();
