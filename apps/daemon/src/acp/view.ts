@@ -62,7 +62,13 @@ export type ViewEvent =
       remaining: string;
       recorded: boolean;
     }
-  | { type: "digest"; facts: number; decisions: number; tasksFinished: number; text: string };
+  | { type: "digest"; facts: number; decisions: number; tasksFinished: number; text: string }
+  /** A question that was asked and how it ended, for the log: null if nobody answered. */
+  | {
+      type: "question";
+      question: { id: string; text: string; choices: { id: string; label: string }[] };
+      choice: string | null;
+    };
 
 /** The whole view of one session. */
 export type ViewState = {
@@ -198,8 +204,38 @@ export class SessionView {
     this.#emit(event);
   }
 
+  /**
+   * What a page that connects later gets: the log, and the session's agent,
+   * project, and stop. The older fields stay out, so nothing goes twice.
+   */
+  snapshot(): Pick<ViewState, "agent" | "project" | "stopReason" | "log"> {
+    return {
+      agent: this.state.agent,
+      project: this.state.project,
+      stopReason: this.state.stopReason,
+      log: this.state.log,
+    };
+  }
+
   #record(event: ViewEvent): void {
     const log = this.state.log;
+    if (event.type === "prompt") {
+      // Thinking is kept for the current turn only.
+      for (let index = log.length - 1; index >= 0; index -= 1) {
+        if (log[index]?.type === "thought_chunk") {
+          log.splice(index, 1);
+        }
+      }
+    }
+    if (event.type === "plan") {
+      // The agent sends the whole plan each time: the turn keeps its latest.
+      const turnStart = lastIndex(log, (earlier) => earlier.type === "prompt");
+      const previous = lastIndex(log, (earlier) => earlier.type === "plan");
+      if (previous > turnStart) {
+        log[previous] = event;
+        return;
+      }
+    }
     const last = log[log.length - 1];
     if (
       last !== undefined &&
@@ -209,12 +245,13 @@ export class SessionView {
       log[log.length - 1] = { type: event.type, text: last.text + event.text };
       return;
     }
+    const kept = event.type === "tool" ? { ...event, row: logRow(event.row), isNew: true } : event;
     const index = log.findIndex((earlier) => sameItem(earlier, event));
     if (index !== -1) {
-      log[index] = event.type === "tool" ? { ...event, isNew: true } : event;
+      log[index] = kept;
       return;
     }
-    log.push(event);
+    log.push(kept);
     if (log.length > MAX_VIEW_LOG) {
       log.splice(0, log.length - MAX_VIEW_LOG);
     }
@@ -281,6 +318,31 @@ export class SessionView {
       listener(event);
     }
   }
+}
+
+function lastIndex(log: ViewEvent[], test: (event: ViewEvent) => boolean): number {
+  for (let index = log.length - 1; index >= 0; index -= 1) {
+    if (test(log[index] as ViewEvent)) {
+      return index;
+    }
+  }
+  return -1;
+}
+
+/** The longest tool command the log keeps. */
+export const MAX_LOGGED_COMMAND_CHARS = 2_000;
+
+// A tool row as the log keeps it: the raw input can hold a whole file, and a
+// page shows only the command, so only a command, capped, stays.
+function logRow(row: ToolRow): ToolRow {
+  const { input, ...rest } = row;
+  const command =
+    typeof input === "object" && input !== null && "command" in input
+      ? (input as { command?: unknown }).command
+      : undefined;
+  return typeof command === "string"
+    ? { ...rest, input: { command: command.slice(0, MAX_LOGGED_COMMAND_CHARS) } }
+    : rest;
 }
 
 function sameItem(a: ViewEvent, b: ViewEvent): boolean {

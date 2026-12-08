@@ -19,12 +19,19 @@ export interface Answerer {
 /** Sends each question to every answerer and resolves with the first answer. */
 export class QuestionBroker {
   readonly #answerers = new Set<Answerer>();
+  readonly #settled = new Set<(question: Question, choice: string | undefined) => void>();
   #next = 0;
   #queue: Promise<unknown> = Promise.resolve();
 
   add(answerer: Answerer): () => void {
     this.#answerers.add(answerer);
     return () => this.#answerers.delete(answerer);
+  }
+
+  /** Calls `listener` once each question is answered (or not, with undefined). */
+  onSettled(listener: (question: Question, choice: string | undefined) => void): () => void {
+    this.#settled.add(listener);
+    return () => this.#settled.delete(listener);
   }
 
   /** A fresh question id. */
@@ -41,7 +48,12 @@ export class QuestionBroker {
   ask(question: Question, signal?: AbortSignal): Promise<string | undefined> {
     const result = this.#queue.then(() => this.#askNow(question, signal));
     this.#queue = result.catch(() => undefined);
-    return result;
+    return result.then((choice) => {
+      for (const listener of this.#settled) {
+        listener(question, choice);
+      }
+      return choice;
+    });
   }
 
   async #askNow(question: Question, outer?: AbortSignal): Promise<string | undefined> {

@@ -196,3 +196,19 @@
   font-size: var(--t-lg);
   color: var(--ink);
 }
+
+/* The banner's buttons sit together at its end, and wrap together. */
+.bannerActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+  margin-left: auto;
+}
+
+/* What the session says that isn't a write to memory: quiet, with no icon. */
+.notice {
+  padding: var(--s-2) var(--s-4);
+  color: var(--ink-2);
+  font-size: var(--t-sm);
+  border-left: 2px solid var(--line);
+}
