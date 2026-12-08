@@ -228,7 +228,9 @@ test("only the worker's script lets the browser reach the providers", async ({ p
   }
   // The page itself can't reach a provider, Ollama on this computer included: its own policy
   // blocks the request.
-  for (const origin of [PROVIDER_INFO.anthropic.origin, PROVIDER_INFO.ollama.origin]) {
+  // The worker names Ollama's one port, not every local port: other local services stay out.
+  expect(workerPolicy).not.toContain("http://127.0.0.1:*");
+  for (const origin of ASSISTANT_API_ORIGINS) {
     const violation = await page.evaluate(async (target) => {
       const seen = new Promise<string>((resolve) =>
         document.addEventListener(

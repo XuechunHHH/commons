@@ -285,6 +285,7 @@ export const openai = {
 export const chat = {
   reply(options: {
     /** The field the thinking streams in: DeepSeek's `reasoning_content`, Ollama's `reasoning`. */
+    // chat.ts's ReasoningField, written out: the browser tests' tsconfig reads this file without chat.ts.
     reasoningField?: "reasoning_content" | "reasoning";
     thought?: string;
     text?: string;

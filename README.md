@@ -96,12 +96,12 @@ The core product needs no API key. The optional built-in assistant in the web ap
 
 - Anthropic's Messages API with `claude-sonnet-5-5` (Claude Sonnet 5.5);
 - OpenAI's Responses API with `gpt-6.2-astra` (GPT-6.2 Astra);
-- DeepSeek's Chat Completions API at `https://api.deepseek.com` with `deepseek-flash` (DeepSeek V4.1 Flash);
-- Ollama's OpenAI-compatible API at `http://127.0.0.1:11434` with `mimo-v2.6:9b` (MiMo V2.6 9B).
+- DeepSeek's Chat Completions API at `https://api.deepseek.com` with `deepseek-flash` (DeepSeek V4.1 Flash). DeepSeek's [privacy policy](https://cdn.deepseek.com/policies/en-US/deepseek-privacy-policy.html) says it stores personal data in the People's Republic of China;
+- Ollama's OpenAI-compatible API at `http://127.0.0.1:11434` with `mimo-v2.6:9b` (MiMo V2.6 Distill Qwen 9B).
 
 Enter the key in the app under Settings → Assistant, where you can also pick another model. One key works for every project in that browser. It is stored there encrypted and sent only to the provider you pick, along with your request and the project data the assistant reads. With a local Ollama model, nothing leaves your computer. A cloud model in Ollama sends the same data to Ollama's cloud under its terms.
 
-Ollama answers a website only when the site is in `OLLAMA_ORIGINS`, so start it with `OLLAMA_ORIGINS=https://commons-memory.pages.dev ollama serve` (on a Mac with the Ollama app: `launchctl setenv OLLAMA_ORIGINS https://commons-memory.pages.dev`, then restart the app). Settings lists the models Ollama has and which of them can call tools; the assistant needs a model that can. Your browser may ask whether the site may reach your computer.
+Ollama answers a website only when the site is in `OLLAMA_ORIGINS`, and the assistant needs more context than the 4,000 tokens Ollama gives most laptops (Ollama recommends at least 64,000 for agents). Quit the Ollama app, then run `OLLAMA_ORIGINS=https://commons-memory.pages.dev OLLAMA_CONTEXT_LENGTH=64000 ollama serve`. To keep using the Mac app, run `launchctl setenv OLLAMA_ORIGINS https://commons-memory.pages.dev` and `launchctl setenv OLLAMA_CONTEXT_LENGTH 64000`, then restart the app, and run them again after the Mac restarts. On Windows, or with Ollama as a Linux service, set the same two variables as [Ollama's FAQ](https://docs.ollama.com/faq) shows. Settings lists the models Ollama has, which of them can call tools (the assistant needs one that can), and which run on Ollama's cloud. Your browser may ask whether the site may reach your computer.
 
 The assistant can't use other OpenAI-compatible servers. The site's security policy names each address the assistant may reach, so an address you type in couldn't be allowed.
 

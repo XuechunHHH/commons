@@ -6,13 +6,19 @@ import { type FormEvent, useState } from "react";
 import {
   ASSISTANT_PROVIDERS,
   type AssistantProvider,
+  assistantOn,
   MAX_MODEL_ID_LENGTH,
   MODEL_ID_PATTERN,
   modelOf,
+  OLLAMA_CONTEXT_LENGTH,
+  OLLAMA_CONTEXT_VAR,
+  OLLAMA_FAQ_URL,
+  OLLAMA_ORIGINS_VAR,
   ollamaOriginsSetting,
   PROVIDER_INFO,
 } from "../../shared/assistant";
-import { useApi, useClient } from "../api";
+import type { OllamaModels as Found } from "../../shared/protocol";
+import { type Loadable, useApi, useClient } from "../api";
 import { Button, Field, inputClass, Note, Skeleton } from "../ui/ui";
 import { AssistantSetup } from "./AssistantPanel";
 import styles from "./assistant.module.css";
@@ -27,6 +33,9 @@ export function AssistantSettings() {
   // What the last save or removal did: a status line, or an error on the key field.
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
+  // Ollama is asked what it has only while it is the provider on screen.
+  const shown = picked ?? (settings.state === "ready" ? settings.data.provider : null);
+  const ollama = useApi("ollamaModels", shown === "ollama" ? {} : null);
   if (settings.state === "loading") {
     return <Skeleton lines={2} label="Loading the assistant settings" />;
   }
@@ -45,6 +54,23 @@ export function AssistantSettings() {
   const modelText = model ?? (saved.provider === provider ? (saved.model ?? "") : "");
   const modelValid = modelText.trim() === "" || MODEL_ID_PATTERN.test(modelText.trim());
   const canSave = modelValid && (!needsKey || key.trim() !== "" || sameProvider);
+  // The tool-capable models Ollama has, once it answered.
+  const usable =
+    provider === "ollama" && ollama.state === "ready" && ollama.data.reachable
+      ? ollama.data.models.filter((found) => found.tools).map((found) => found.name)
+      : null;
+  const typed = modelText.trim() === "" ? info.defaultModel : modelText.trim();
+  const modelHint =
+    usable !== null && !usable.includes(typed)
+      ? typed === info.defaultModel
+        ? `${typed} isn't on this computer. Pick a model Ollama has, or run "ollama pull ${typed}" (about 7 to 9 GB).`
+        : `Ollama has no model named ${typed} that can call tools.`
+      : `Leave it empty for ${info.defaultModel}.`;
+  // A keyless provider replaces the saved key: say so before Save, not after.
+  const dropsKey =
+    !needsKey && saved.hasKey && saved.provider !== null && PROVIDER_INFO[saved.provider].needsKey
+      ? PROVIDER_INFO[saved.provider].label
+      : null;
   const failed = (error: unknown) =>
     setMessage({ text: error instanceof Error ? error.message : String(error), error: true });
   const save = async (event: FormEvent) => {
@@ -73,7 +99,7 @@ export function AssistantSettings() {
   return (
     <form className={styles.form} onSubmit={save} aria-label="Assistant settings">
       <AssistantSetup />
-      {saved.provider !== null && (saved.hasKey || !PROVIDER_INFO[saved.provider].needsKey) ? (
+      {assistantOn(saved) ? (
         <Note
           title={
             PROVIDER_INFO[saved.provider].needsKey
@@ -89,7 +115,9 @@ export function AssistantSettings() {
               try {
                 await client.call("clearAssistant", {});
                 setMessage({
-                  text: "Removed. The assistant is off until you add a key.",
+                  text: PROVIDER_INFO[saved.provider].needsKey
+                    ? "Removed. The assistant is off until you add a key."
+                    : "Turned off. The assistant is off until you add a key or pick Ollama again.",
                   error: false,
                 });
                 settings.reload();
@@ -136,7 +164,7 @@ export function AssistantSettings() {
         <div className={styles.grow}>
           <Field
             label="Model"
-            hint={`Leave it empty for ${info.defaultModel}.`}
+            hint={modelHint}
             error={
               modelValid ? null : "Use the model id the provider lists, such as claude-sonnet-5-5."
             }
@@ -157,7 +185,7 @@ export function AssistantSettings() {
           </Field>
         </div>
       </div>
-      {provider === "ollama" ? <OllamaModels /> : null}
+      {provider === "ollama" ? <OllamaModels found={ollama} /> : null}
       <div className={styles.fields}>
         {needsKey ? (
           <div className={styles.grow}>
@@ -187,9 +215,13 @@ export function AssistantSettings() {
         ) : (
           <p
             className={`${styles.grow} ${styles.status}`}
-            role={message?.error ? "alert" : undefined}
+            role={message?.error === true ? "alert" : undefined}
           >
-            {message?.error === true ? message.text : `${info.label} takes no key.`}
+            {message?.error === true
+              ? message.text
+              : dropsKey === null
+                ? `${info.label} takes no key.`
+                : `${info.label} takes no key. Saving it removes your saved ${dropsKey} key, which you would paste again to switch back.`}
           </p>
         )}
         <Button type="submit" className={styles.fieldAction} disabled={!canSave || busy}>
@@ -207,21 +239,44 @@ export function AssistantSettings() {
 const OLLAMA_LIST = "ollama-models";
 
 /**
- * What Ollama on this computer has: how to let it answer this site, and the
+ * How to start Ollama for this site: with this site in OLLAMA_ORIGINS, so it
+ * answers the browser, and with a context length the assistant fits in.
+ */
+function OllamaStart() {
+  const site = window.location.origin;
+  const context = `${OLLAMA_CONTEXT_VAR}=${OLLAMA_CONTEXT_LENGTH}`;
+  return (
+    <p className={styles.noteText}>
+      Ollama answers a website only when it allows the site&apos;s address, and the assistant needs
+      more context than the 4,000 tokens Ollama gives most laptops. Quit the Ollama app, then start
+      it with{" "}
+      <code>
+        {ollamaOriginsSetting(site)} {context} ollama serve
+      </code>
+      . To keep using the Mac app, run{" "}
+      <code>
+        launchctl setenv {OLLAMA_ORIGINS_VAR} {site}
+      </code>{" "}
+      and{" "}
+      <code>
+        launchctl setenv {OLLAMA_CONTEXT_VAR} {OLLAMA_CONTEXT_LENGTH}
+      </code>
+      , then restart the app; run them again after the Mac restarts. On Windows, or with Ollama as a
+      Linux service, set the same two variables as{" "}
+      <a href={OLLAMA_FAQ_URL} target="_blank" rel="noreferrer">
+        Ollama&apos;s FAQ
+      </a>{" "}
+      shows. Your browser may ask whether this site may reach this computer.
+    </p>
+  );
+}
+
+/**
+ * What Ollama on this computer has: how to start it for this site, and the
  * models it can use. A model that can't call tools is named but not offered,
  * because the assistant works only through tools.
  */
-function OllamaModels() {
-  const found = useApi("ollamaModels", {});
-  const setting = ollamaOriginsSetting(window.location.origin);
-  const start = (
-    <p className={styles.noteText}>
-      Ollama answers a website only when it allows the site&apos;s address. Start it with{" "}
-      <code>{setting}</code>, for example <code>{setting} ollama serve</code>, or on a Mac run{" "}
-      <code>launchctl setenv OLLAMA_ORIGINS {window.location.origin}</code> and restart the Ollama
-      app. Your browser may ask whether this site may reach this computer.
-    </p>
-  );
+function OllamaModels({ found }: { found: Loadable<Found> & { reload: () => void } }) {
   if (found.state === "loading") {
     return <Skeleton lines={1} label="Looking for Ollama" />;
   }
@@ -239,7 +294,7 @@ function OllamaModels() {
   if (!found.data.reachable) {
     return (
       <Note tone="error" title={`Ollama isn't answering at ${PROVIDER_INFO.ollama.origin}`}>
-        {start}
+        <OllamaStart />
         <Button size="small" onClick={found.reload}>
           Check again
         </Button>
@@ -270,6 +325,7 @@ function OllamaModels() {
           ? null
           : ` These run on Ollama's cloud, not this computer, so your request and the project data the assistant reads go to Ollama under its terms: ${cloud.join(", ")}.`}
       </p>
+      <OllamaStart />
       <datalist id={OLLAMA_LIST}>
         {usable.map((name) => (
           <option key={name} value={name} />

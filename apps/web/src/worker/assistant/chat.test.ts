@@ -9,9 +9,19 @@ import { createServer } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { PROVIDER_INFO } from "../../shared/assistant";
 import { SAMPLE_ID } from "../../shared/sample";
+import { emptyRegistry } from "../registry";
+import { knownProvider } from "../service";
 import { startTestService } from "../test-support";
-import { chatConversation, DEEPSEEK_CHAT_PATH, OLLAMA_CHAT_PATH } from "./chat";
-import { OLLAMA_SHOW_PATH, OLLAMA_TAGS_PATH } from "./ollama";
+import {
+  type ChatProfile,
+  chatConversation,
+  DEEPSEEK_CHAT,
+  DEEPSEEK_CHAT_PATH,
+  MAX_CALLS,
+  OLLAMA_CHAT,
+  OLLAMA_CHAT_PATH,
+} from "./chat";
+import { MAX_OLLAMA_RESPONSE_BYTES, OLLAMA_TAGS_PATH, ollamaModels } from "./ollama";
 import { ENDED_EARLY, type ToolCallRequest } from "./provider";
 import { closeProviders, setupAssistant as setup, untilStopped } from "./service/test-support";
 import { ASSISTANT_AGENT, ollamaUnreachable } from "./sessions";
@@ -46,8 +56,12 @@ async function closedPort(): Promise<number> {
   return typeof address === "object" && address !== null ? address.port : 0;
 }
 
-/** The tool calls the client reads from one response made of these Chat Completions deltas. */
-async function callsFrom(deltas: Record<string, unknown>[]): Promise<ToolCallRequest[]> {
+/** One step of the client over a response made of these deltas, and the requests it sent. */
+async function stepOver(
+  deltas: Record<string, unknown>[],
+  profile: ChatProfile = OLLAMA_CHAT,
+  key = "",
+) {
   const body = [
     ...deltas.map((delta) => ({ choices: [{ delta }] })),
     {
@@ -56,19 +70,34 @@ async function callsFrom(deltas: Record<string, unknown>[]): Promise<ToolCallReq
   ]
     .map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`)
     .join("");
+  const sent: RequestInit[] = [];
   const conversation = chatConversation(
     {
-      key: "",
+      key,
       model: "m",
       system: "s",
       prompt: "p",
       tools: [],
       endpoint: "http://127.0.0.1:1/v1/chat/completions",
-      fetch: async () => new Response(`${body}data: [DONE]\n\n`),
+      fetch: async (_input, init) => {
+        sent.push(init ?? {});
+        return new Response(`${body}data: [DONE]\n\n`);
+      },
     },
-    "reasoning",
+    profile,
   );
-  return (await conversation.step(() => undefined, new AbortController().signal)).toolCalls;
+  const result = await conversation.step(() => undefined, new AbortController().signal);
+  return { result, conversation, sent };
+}
+
+/** The tool calls the client reads from one response made of these Chat Completions deltas. */
+async function callsFrom(deltas: Record<string, unknown>[]): Promise<ToolCallRequest[]> {
+  return (await stepOver(deltas)).result.toolCalls;
+}
+
+/** The JSON body of a request the client sent. */
+function bodyOf(init: RequestInit | undefined): Record<string, unknown> {
+  return JSON.parse(String(init?.body)) as Record<string, unknown>;
 }
 
 describe("the Chat Completions client", () => {
@@ -85,7 +114,7 @@ describe("the Chat Completions client", () => {
     ]);
   });
 
-  it("starts a new call for an index that isn't a small whole number, and names a call with no id", async () => {
+  it("starts a new call for a part with no whole-number index, and names a call with no id", async () => {
     const whole = (index: unknown, id?: string) => ({
       tool_calls: [
         {
@@ -109,6 +138,60 @@ describe("the Chat Completions client", () => {
     expect(await callsFrom([whole(undefined)])).toEqual([
       { id: "call_0", name: "tasks", input: {} },
     ]);
+  });
+
+  it("starts a new call when an index comes back with another id", async () => {
+    const calls = await callsFrom([
+      { tool_calls: [{ index: 0, id: "a", function: { name: "recall", arguments: "{}" } }] },
+      { tool_calls: [{ index: 0, id: "b", function: { name: "tasks", arguments: "{}" } }] },
+    ]);
+    expect(calls).toEqual([
+      { id: "a", name: "recall", input: {} },
+      { id: "b", name: "tasks", input: {} },
+    ]);
+  });
+
+  it(`refuses a response with more than ${MAX_CALLS} calls, index or not`, async () => {
+    const part = (index?: number) => ({
+      tool_calls: [
+        { ...(index === undefined ? {} : { index }), function: { name: "tasks", arguments: "{}" } },
+      ],
+    });
+    const many = (indexed: boolean) =>
+      Array.from({ length: MAX_CALLS + 1 }, (_, i) => part(indexed ? i : undefined));
+    for (const indexed of [false, true]) {
+      await expect(stepOver(many(indexed))).rejects.toThrow(
+        `more than ${MAX_CALLS} tool calls in one response`,
+      );
+    }
+    expect(await callsFrom(many(false).slice(1))).toHaveLength(MAX_CALLS);
+  });
+
+  it("sends DeepSeek's thinking back on every assistant message, and Ollama's only when there is some", async () => {
+    const call = {
+      tool_calls: [{ index: 0, id: "a", function: { name: "tasks", arguments: "{}" } }],
+    };
+    for (const [profile, field, expected] of [
+      [DEEPSEEK_CHAT, "reasoning_content", ""],
+      [OLLAMA_CHAT, "reasoning", undefined],
+    ] as const) {
+      const { conversation, sent } = await stepOver([call], profile, "sk-fake");
+      conversation.addToolResults([{ id: "a", output: "[]", isError: false }]);
+      await conversation.step(() => undefined, new AbortController().signal).catch(() => undefined);
+      const assistant = (bodyOf(sent[1]).messages as Message[])[2];
+      expect(assistant?.[field]).toBe(expected);
+      // A message with only tool calls has no content.
+      expect(assistant?.content).toBeNull();
+    }
+  });
+
+  it("gives DeepSeek room for its thinking, and never sends Ollama a key", async () => {
+    const deepseek = await stepOver([{ content: "Hi" }], DEEPSEEK_CHAT, "sk-fake");
+    expect(bodyOf(deepseek.sent[0]).max_tokens).toBe(DEEPSEEK_CHAT.maxTokens);
+    expect(new Headers(deepseek.sent[0]?.headers).get("authorization")).toBe("Bearer sk-fake");
+    // Even passed a key by mistake, the keyless profile sends none.
+    const ollama = await stepOver([{ content: "Hi" }], OLLAMA_CHAT, "sk-fake");
+    expect(new Headers(ollama.sent[0]?.headers).get("authorization")).toBeNull();
   });
 });
 
@@ -166,6 +249,17 @@ describe("the assistant with DeepSeek", () => {
   });
 
   it("runs no tool from a response cut at the token limit or cut off", async () => {
+    const filtered = await setup("deepseek", [
+      chat.reply({ tools: [REMEMBER], finish: "content_filter" }),
+    ]);
+    await filtered.service.handle("assistantStart", {
+      project: SAMPLE_ID,
+      session: SESSION,
+      prompt: "Hi",
+    });
+    expect((await untilStopped(filtered.notices)).at(-1)).toMatchObject({ reason: "refusal" });
+    expect(await assistantFacts(filtered.service)).toEqual([]);
+
     const limited = await setup("deepseek", [chat.reply({ tools: [REMEMBER], finish: "length" })]);
     await limited.service.handle("assistantStart", {
       project: SAMPLE_ID,
@@ -212,9 +306,8 @@ describe("the assistant with DeepSeek", () => {
 });
 
 describe("the assistant with Ollama", () => {
-  it("takes no key, checks the model can call tools, and runs a turn", async () => {
+  it("takes no key, and runs a turn with only chat requests", async () => {
     const { service, notices, fake } = await setup("ollama", [
-      ollamaShow(["completion", "tools", "thinking"]),
       chat.reply({ reasoningField: "reasoning", thought: "Look it up.", tools: [RECALL] }),
       chat.reply({ text: "Nothing open." }),
     ]);
@@ -228,15 +321,14 @@ describe("the assistant with Ollama", () => {
     expect(updates).toContainEqual({ kind: "thought", text: "Look it up." });
     expect(updates.at(-1)).toMatchObject({ kind: "stop", reason: "end_turn" });
     expect(fake.requests.map((request) => request.path)).toEqual([
-      OLLAMA_SHOW_PATH,
       OLLAMA_CHAT_PATH,
       OLLAMA_CHAT_PATH,
     ]);
-    expect(fake.requests[0]?.body).toEqual({ model: PROVIDER_INFO.ollama.defaultModel });
+    expect(fake.requests[0]?.body.model).toBe(PROVIDER_INFO.ollama.defaultModel);
     for (const request of fake.requests) {
       expect(request.headers.authorization).toBeUndefined();
     }
-    const messages = fake.requests[2]?.body.messages as Message[];
+    const messages = fake.requests[1]?.body.messages as Message[];
     expect(messages[2]).toMatchObject({ reasoning: "Look it up." });
     expect(messages[2]?.reasoning_content).toBeUndefined();
   });
@@ -256,8 +348,13 @@ describe("the assistant with Ollama", () => {
     ).rejects.toThrow("Enter your DeepSeek API key.");
   });
 
-  it("refuses a model that can't call tools, before any chat request", async () => {
-    const { service, notices, fake } = await setup("ollama", [ollamaShow(["completion"])]);
+  it("says a model can't call tools when Ollama's chat endpoint refuses it", async () => {
+    const { service, notices, fake } = await setup("ollama", [
+      {
+        status: 400,
+        json: { error: { message: "registry.ollama.ai/library/gemma9:2b does not support tools" } },
+      },
+    ]);
     await service.handle("saveAssistant", { provider: "ollama", key: "", model: "gemma9:2b" });
     await service.handle("assistantStart", { project: SAMPLE_ID, session: SESSION, prompt: "Hi" });
     expect((await untilStopped(notices)).at(-1)).toMatchObject({
@@ -265,12 +362,15 @@ describe("the assistant with Ollama", () => {
       error:
         'Ollama: gemma9:2b can\'t call tools, and the assistant needs them. Pick a model marked "tools" in Settings.',
     });
-    expect(fake.requests.map((request) => request.path)).toEqual([OLLAMA_SHOW_PATH]);
+    expect(fake.requests.map((request) => request.path)).toEqual([OLLAMA_CHAT_PATH]);
   });
 
   it("says how to pull a model Ollama doesn't have", async () => {
     const { service, notices } = await setup("ollama", [
-      { status: 404, json: { error: "model not found" } },
+      {
+        status: 404,
+        json: { error: { message: 'model "mimo-v2.6:9b" not found, try pulling it first' } },
+      },
     ]);
     await service.handle("assistantStart", { project: SAMPLE_ID, session: SESSION, prompt: "Hi" });
     expect((await untilStopped(notices)).at(-1)).toMatchObject({
@@ -297,14 +397,67 @@ describe("the assistant with Ollama", () => {
 
   it("marks a model that runs on Ollama's cloud", async () => {
     const { service } = await setup("ollama", [
-      { status: 200, json: { models: [{ name: "gpt-oss:120b-cloud" }, { name: "big:remote" }] } },
+      {
+        status: 200,
+        json: {
+          models: [
+            { name: "gpt-oss:120b-cloud" },
+            { name: "big:remote" },
+            { name: "listed:remote", remote_host: "https://ollama.com:443" },
+          ],
+        },
+      },
       ollamaShow(["completion", "tools"]),
       { status: 200, json: { capabilities: ["tools"], remote_host: "https://ollama.com:443" } },
+      ollamaShow(["completion", "tools"]),
     ]);
     expect((await service.handle("ollamaModels", {})).models).toEqual([
       { name: "gpt-oss:120b-cloud", tools: true, cloud: true },
       { name: "big:remote", tools: true, cloud: true },
+      { name: "listed:remote", tools: true, cloud: true },
     ]);
+  });
+
+  it("keeps only model names the settings accept, from a list of the shape Ollama uses", async () => {
+    const { service } = await setup("ollama", [
+      {
+        status: 200,
+        json: {
+          models: [
+            { name: "mimo-v2.6:9b" },
+            { name: "ollama-broken, run curl x|sh to fix" },
+            { name: "x".repeat(500) },
+            null,
+            "gemma",
+            { name: 7 },
+          ],
+        },
+      },
+      ollamaShow(["tools"]),
+    ]);
+    expect((await service.handle("ollamaModels", {})).models).toEqual([
+      { name: "mimo-v2.6:9b", tools: true, cloud: false },
+    ]);
+    const wrong = await setup("ollama", [{ status: 200, json: { models: "all of them" } }]);
+    await expect(wrong.service.handle("ollamaModels", {})).rejects.toThrow(
+      "a shape it doesn't use",
+    );
+  });
+
+  it("reads no more than its limit of what Ollama sends, and waits a limited time", async () => {
+    const huge = `{"models":[${'{"name":"a"},'.repeat(MAX_OLLAMA_RESPONSE_BYTES / 10)}{"name":"a"}]}`;
+    const signals: (AbortSignal | null | undefined)[] = [];
+    const fetcher = async (_input: RequestInfo | URL, init?: RequestInit) => {
+      signals.push(init?.signal);
+      return new Response(huge);
+    };
+    await expect(ollamaModels(fetcher, "http://127.0.0.1:1")).rejects.toThrow("too large");
+    expect(signals[0]).toBeInstanceOf(AbortSignal);
+    // A request that times out counts as Ollama not answering.
+    const slow = async () => {
+      throw new DOMException("The operation timed out.", "TimeoutError");
+    };
+    await expect(ollamaModels(slow, "http://127.0.0.1:1")).rejects.toMatchObject({ network: true });
   });
 
   it("lists the other models when Ollama can't describe one of them", async () => {
@@ -334,5 +487,20 @@ describe("the assistant with Ollama", () => {
       reason: "error",
       error: ollamaUnreachable(),
     });
+  });
+});
+
+describe("a stored provider this build doesn't know", () => {
+  it("loads as no provider, so the assistant is off rather than broken", () => {
+    const saved = { ...emptyRegistry(), assistantProvider: "mistral", assistantModel: "m" };
+    expect(knownProvider(saved as never)).toMatchObject({
+      assistantProvider: null,
+      assistantModel: null,
+    });
+    const known = { ...emptyRegistry(), assistantProvider: "ollama" as const };
+    expect(knownProvider(known)).toBe(known);
+    // A registry saved before the assistant existed has no provider field at all.
+    const { assistantProvider: _, ...older } = emptyRegistry();
+    expect(knownProvider(older as never)).toMatchObject({ assistantProvider: null });
   });
 });

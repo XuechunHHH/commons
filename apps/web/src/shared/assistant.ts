@@ -71,20 +71,44 @@ export const PROVIDER_INFO: Record<AssistantProvider, ProviderInfo> = {
     label: "Ollama",
     origin: "http://127.0.0.1:11434",
     defaultModel: "mimo-v2.6:9b",
-    defaultModelName: "MiMo V2.6 9B",
+    defaultModelName: "MiMo V2.6 Distill Qwen 9B",
     api: "OpenAI-compatible Chat Completions API",
     needsKey: false,
   },
 };
 
 /**
- * What Ollama must be started with to answer this site. Ollama accepts a
- * browser page only from the origins in OLLAMA_ORIGINS:
- * https://docs.ollama.com/faq
+ * The variable that lets Ollama answer this site: Ollama accepts a browser
+ * page only from the origins it lists (https://docs.ollama.com/faq).
  */
+export const OLLAMA_ORIGINS_VAR = "OLLAMA_ORIGINS";
+
+/**
+ * The variable that sets Ollama's context length. Ollama gives 4K tokens on a
+ * computer with less than 24 GiB of video memory, and says agents need at
+ * least 64,000 (https://docs.ollama.com/context-length). The assistant's
+ * tools and the project data it reads don't fit in 4K, and Ollama's
+ * OpenAI-compatible API can't ask for more.
+ */
+export const OLLAMA_CONTEXT_VAR = "OLLAMA_CONTEXT_LENGTH";
+
+/** The context length the assistant asks Ollama to be started with. */
+export const OLLAMA_CONTEXT_LENGTH = 64_000;
+
+/** Ollama's FAQ, which says how to set its variables on each system. */
+export const OLLAMA_FAQ_URL = "https://docs.ollama.com/faq";
+
+/** What Ollama must be started with to answer this site: `OLLAMA_ORIGINS=<site>`. */
 export function ollamaOriginsSetting(site: string): string {
-  return `OLLAMA_ORIGINS=${site}`;
+  return `${OLLAMA_ORIGINS_VAR}=${site}`;
 }
+
+/**
+ * DeepSeek's privacy policy (read Dec 8, 2026, last updated Feb 10, 2026). It
+ * says DeepSeek stores personal data in the People's Republic of China.
+ */
+export const DEEPSEEK_PRIVACY_URL =
+  "https://cdn.deepseek.com/policies/en-US/deepseek-privacy-policy.html";
 
 /** Every origin the assistant may call: what the site's `connect-src` allows. */
 export const ASSISTANT_API_ORIGINS: readonly string[] = Object.values(PROVIDER_INFO).map(
@@ -92,7 +116,9 @@ export const ASSISTANT_API_ORIGINS: readonly string[] = Object.values(PROVIDER_I
 );
 
 /** Whether the assistant can run: a provider is picked, with a key if it takes one. */
-export function assistantOn(settings: { provider: AssistantProvider | null; hasKey: boolean }) {
+export function assistantOn<T extends { provider: AssistantProvider | null; hasKey: boolean }>(
+  settings: T,
+): settings is T & { provider: AssistantProvider } {
   return (
     settings.provider !== null && (settings.hasKey || !PROVIDER_INFO[settings.provider].needsKey)
   );
