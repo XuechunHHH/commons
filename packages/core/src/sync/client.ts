@@ -97,8 +97,11 @@ export interface SyncClientOptions {
   readonly outboxWindow?: number;
   /** Called after envelopes from the relay were taken in. */
   readonly onReceive?: (outcomes: readonly IntakeOutcome[]) => void;
-  /** Called when the relay refused a local write for good. */
-  readonly onReject?: (eventId: string | null, reason: RejectReason) => void;
+  /**
+   * Called when the relay refused a local write for good, or a message it
+   * does not name (`eventId` null). `retryAfterMs` is the relay's wait, if any.
+   */
+  readonly onReject?: (eventId: string | null, reason: RejectReason, retryAfterMs?: number) => void;
   /** Called when the verified manifest chain grew. */
   readonly onManifest?: (version: number) => void;
   /** Called once when this device was removed from the project, and sync stopped. */
@@ -784,7 +787,7 @@ export class SyncClient {
         this.#markRemoved();
         return;
       }
-      this.#options.onReject?.(null, reason);
+      this.#options.onReject?.(null, reason, message.retryAfterMs);
       if (
         reason === "hello refused" ||
         reason === "too many connections" ||

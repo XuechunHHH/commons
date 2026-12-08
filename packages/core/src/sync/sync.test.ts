@@ -27,11 +27,16 @@ import { reconnectDelay } from "./client.js";
 import { EventIntake, NotSyncableError, sealForSync } from "./intake.js";
 import { InviteLedger, inviteWinner, ManifestChain, membershipAuthorizer } from "./membership.js";
 import {
+  BRIEF_WAIT_MS,
+  BRIEFLY_BUSY_MESSAGE,
   MAX_MESSAGE_LENGTH,
   ProtocolError,
   parseClientMessage,
   parseRelayMessage,
+  REJECT_MESSAGES,
+  rejectMessage,
   signHello,
+  UNNAMED_REJECT_MESSAGE,
   verifyHello,
 } from "./protocol.js";
 import { MemorySyncStore } from "./store.js";
@@ -142,6 +147,19 @@ describe("protocol", () => {
       type: "want",
       eventIds: [ID_A],
     });
+  });
+
+  it("words a reject by whether it names a change, and by how long the relay asks to wait", () => {
+    expect(rejectMessage("malformed", { eventId: ID_A })).toBe(REJECT_MESSAGES.malformed);
+    expect(rejectMessage("malformed", { eventId: null })).toBe(UNNAMED_REJECT_MESSAGE);
+    expect(rejectMessage("hello refused", { eventId: null })).toBe(
+      REJECT_MESSAGES["hello refused"],
+    );
+    expect(rejectMessage("relay busy", { retryAfterMs: 1_000 })).toBe(BRIEFLY_BUSY_MESSAGE);
+    expect(rejectMessage("relay busy", { retryAfterMs: BRIEF_WAIT_MS + 1 })).toBe(
+      REJECT_MESSAGES["relay busy"],
+    );
+    expect(rejectMessage("relay busy")).toBe(REJECT_MESSAGES["relay busy"]);
   });
 
   it("binds a hello signature to the project and the relay's nonce", async () => {

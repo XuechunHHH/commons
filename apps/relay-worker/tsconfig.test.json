@@ -5,7 +5,7 @@
     "types": ["node", "vitest"],
     "tsBuildInfoFile": "dist/.tsbuildinfo.test"
   },
-  "include": ["src/**/*.test.ts", "src/wake.ts"],
+  "include": ["src/**/*.test.ts", "src/wake.ts", "src/ip.ts"],
   "references": [
     {
       "path": "../../packages/core"

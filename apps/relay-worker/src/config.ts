@@ -12,6 +12,8 @@ export interface RelayWorkerConfig {
   readonly maxProjectBytes: number;
   /** New connections one IP address may open per minute. */
   readonly connectionsPerMinutePerIp: number;
+  /** Connections one IP address may have open that have not sent a valid hello yet. */
+  readonly unjoinedConnectionsPerIp: number;
   /** Messages one connection may send per minute, after a burst. */
   readonly messagesPerMinutePerConnection: number;
   /** Connections the whole relay accepts per UTC day. */
@@ -28,6 +30,7 @@ export const DEFAULT_CONFIG: RelayWorkerConfig = {
   maxProjects: 200,
   maxProjectBytes: 20 * 1024 * 1024,
   connectionsPerMinutePerIp: 30,
+  unjoinedConnectionsPerIp: 8,
   messagesPerMinutePerConnection: 600,
   dailyConnections: 10_000,
   dailyMessages: 600_000,
@@ -40,6 +43,7 @@ export const CONFIG_VARS: Readonly<Record<keyof RelayWorkerConfig, string>> = {
   maxProjects: "MAX_PROJECTS",
   maxProjectBytes: "MAX_PROJECT_BYTES",
   connectionsPerMinutePerIp: "CONNECTIONS_PER_MINUTE_PER_IP",
+  unjoinedConnectionsPerIp: "UNJOINED_CONNECTIONS_PER_IP",
   messagesPerMinutePerConnection: "MESSAGES_PER_MINUTE_PER_CONNECTION",
   dailyConnections: "DAILY_CONNECTIONS",
   dailyMessages: "DAILY_MESSAGES",

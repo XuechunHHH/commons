@@ -178,15 +178,24 @@ describe("joining", () => {
     expect(rejects(ana).filter((r) => r === "rate limited").length).toBeGreaterThanOrEqual(8);
   });
 
-  it("never lets silent connections lock members out", async () => {
-    relay = await openRelay({ maxUnjoinedPerProject: 4, maxConnectionsPerProject: 3 });
+  it("never lets silent connections lock members out past the hello timeout", async () => {
+    let now = Date.now();
+    relay = await RelayProject.open(team.project, storage, {
+      limits: { maxUnjoinedPerProject: 4, maxConnectionsPerProject: 3 },
+      now: () => now,
+    });
     await joined();
+    // Past the places, a new connection is refused, and none is closed for it.
     const silent: RawClient[] = [];
-    for (let i = 0; i < 20; i += 1) {
+    for (let i = 0; i < 4; i += 1) {
       silent.push(await rawClient(relay));
     }
+    await expect(rawClient(relay)).rejects.toThrow("refused");
     expect(silent.filter((c) => c.closed === undefined)).toHaveLength(4);
+    // Once the silent ones time out, members join again.
+    now += relay.limits.helloTimeoutMs;
     const bo = await rawClient(relay);
+    expect(silent.filter((c) => c.closed === undefined)).toHaveLength(0);
     await bo.hello(team.devices[1]);
     expect(bo.of("need")).toHaveLength(1);
     const cy = await rawClient(relay);
