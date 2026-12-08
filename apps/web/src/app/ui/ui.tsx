@@ -110,15 +110,18 @@ export function Note({
   title,
   children,
   tone = "neutral",
+  announce = false,
 }: {
   title?: string;
   children?: ReactNode;
   tone?: "neutral" | "error";
+  /** Announces a note that appears without a page change, as a polite status. */
+  announce?: boolean;
 }) {
   return (
     <div
       className={`${styles.note} ${tone === "error" ? styles.errorNote : ""}`}
-      role={tone === "error" ? "alert" : undefined}
+      role={tone === "error" ? "alert" : announce ? "status" : undefined}
     >
       {title ? <p className={styles.noteTitle}>{title}</p> : null}
       {children ? <div>{children}</div> : null}

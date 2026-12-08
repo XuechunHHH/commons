@@ -273,6 +273,8 @@ export class SyncHub {
    * MemberAdded with the invite key first.
    */
   async open(record: ProjectRecord, store: ProjectStore, storeName: string, myName: string) {
+    // A sync this replaces stops first, so no second client stays connected.
+    this.close(record.id);
     if (!this.#deps.relayAllowed()) {
       // Fail closed: never switch to another relay on the person's behalf.
       this.#blocked.add(record.id);
