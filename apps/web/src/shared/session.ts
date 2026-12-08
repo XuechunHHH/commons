@@ -36,7 +36,7 @@ export type MemoryAction = {
   text: string;
   link: { kind: "decision" | "task" | "fact"; title: string } | null;
   /** What the action did, so the share digest can be checked against the rows. */
-  effect: "claimed" | "released" | "handedOff" | "learned" | "decided" | "finished";
+  effect: "claimed" | "released" | "handedOff" | "learned" | "decided" | "finished" | "other";
 };
 
 /** An ACP permission option. */
@@ -52,6 +52,10 @@ export type PermissionRequest = {
   title: string;
   detail: string;
   options: PermissionOption[];
+  /** Every choice looks the same, with none the default: for a question, not a permission. */
+  neutral?: true;
+  /** The question at the end of a turn whether to share what the agent wrote. */
+  share?: true;
 };
 
 /** What the agent offers to share when its turn ends. */
@@ -78,4 +82,12 @@ export type SessionUpdate =
   | { kind: "tool_call_update"; id: string; patch: Partial<Omit<ToolCall, "id">> }
   | { kind: "memory"; action: MemoryAction }
   | { kind: "permission"; request: PermissionRequest }
-  | { kind: "stop"; reason: StopReason; digest: ShareDigest; error?: string };
+  | { kind: "stop"; reason: StopReason; digest: ShareDigest; error?: string }
+  /** A new turn: the person's prompt. Clears the last turn's thinking, message, and stop. */
+  | { kind: "prompt"; text: string }
+  /** A permission card was answered elsewhere, such as in the terminal; null if not by an option shown. */
+  | { kind: "answered"; request: string; option: string | null }
+  /** Which agent and project the session is, and whether its connection ended for good. */
+  | { kind: "session"; agent: string; project: string; ended?: true }
+  /** Starts the view over, before a snapshot of a session already running. */
+  | { kind: "reset" };

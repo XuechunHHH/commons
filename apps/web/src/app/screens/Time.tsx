@@ -189,7 +189,8 @@ export function TimeView({ project, timeline }: { project: string; timeline: Tim
       <section className={time.panel} aria-labelledby="time-slider-title">
         <h2 id="time-slider-title">Time slider</h2>
         <p className={styles.muted}>
-          Drag it to any hour to see the project as it was then. A mark shows an hour with changes.
+          Move the slider to any hour to see the project as it was then. A mark shows an hour with
+          changes.
         </p>
         <HourSlider label="Show the project at" timeline={range} value={at} onChange={setAt} />
         <label className={time.compare}>

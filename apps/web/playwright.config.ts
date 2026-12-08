@@ -29,7 +29,8 @@ export default defineConfig({
   webServer: [
     {
       // apps/relay, the Node relay, in memory, on 127.0.0.1.
-      command: `npx tsc -b ../relay && node ../relay/dist/cli.js --host 127.0.0.1 --port ${RELAY_PORT}`,
+      // It also builds apps/daemon, whose `commons run` the live view spec starts.
+      command: `npx tsc -b ../relay ../daemon && node ../relay/dist/cli.js --host 127.0.0.1 --port ${RELAY_PORT}`,
       port: RELAY_PORT,
       reuseExistingServer: false,
       timeout: 120_000,

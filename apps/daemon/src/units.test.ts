@@ -19,7 +19,14 @@ import {
 import { bestTaskMatch, draftHandoff, titleSimilarity } from "./acp/plan.js";
 import { type Answerer, QuestionBroker, YES_NO } from "./acp/questions.js";
 import { terminalSafe } from "./acp/render.js";
-import { confirmRemoval, LiveAnswerer } from "./commands.js";
+import { SessionView } from "./acp/view.js";
+import {
+  confirmRemoval,
+  DEFAULT_SITE_ORIGIN,
+  LiveAnswerer,
+  liveWebOrigins,
+  statusLines,
+} from "./commands.js";
 import type { CommonsHome } from "./home.js";
 import { readJsonFile, writePrivateJson } from "./home.js";
 import { IdentityFileError, KeyFileIdentityStore, MemberNameError } from "./identity.js";
@@ -276,6 +283,37 @@ describe("an invite's spend", () => {
   });
 });
 
+describe("commons status", () => {
+  it("shows a manifest the relay has not confirmed yet", () => {
+    const settings = { ...TEST_SETTINGS, sync: { relay: "ws://127.0.0.1:9", keys: [] } };
+    const status = {
+      pid: 1,
+      relay: "ws://127.0.0.1:9",
+      state: "live" as const,
+      waitingForAdmin: false,
+      outbox: 0,
+      lastSyncAt: null,
+      manifestVersion: 4,
+      epoch: 1,
+      devices: 2,
+      admin: true,
+      unshared: 0,
+      pendingManifest: 4,
+      updatedAt: 0,
+    };
+    const lines = statusLines(settings, { status, running: true }, 0);
+    expect(lines.join("\n")).toContain(
+      "Not confirmed by the relay yet: manifest version 4, a change this device made.",
+    );
+    const confirmed = statusLines(
+      settings,
+      { status: { ...status, pendingManifest: null }, running: true },
+      0,
+    );
+    expect(confirmed.join("\n")).not.toContain("Not confirmed");
+  });
+});
+
 describe("questions", () => {
   it("take the first answer from any answerer", async () => {
     const broker = new QuestionBroker();
@@ -515,5 +553,43 @@ describe("more secret shapes", () => {
       "a JSON Web Token",
     );
     expect(findSecret("https://example.com/docs")).toBeUndefined();
+  });
+});
+
+describe("the live view's allowed sites", () => {
+  it("are the hosted site by default, and COMMONS_WEB_ORIGIN replaces it", () => {
+    expect(liveWebOrigins({})).toEqual([DEFAULT_SITE_ORIGIN]);
+    expect(liveWebOrigins({ COMMONS_WEB_ORIGIN: "https://ours.example" })).toEqual([
+      "https://ours.example",
+    ]);
+    expect(liveWebOrigins({ COMMONS_WEB_ORIGIN: "https://a.example, https://b.example" })).toEqual([
+      "https://a.example",
+      "https://b.example",
+    ]);
+  });
+});
+
+describe("the session view's log", () => {
+  it("keeps events in order, joins chunks, and keeps a tool row in its first place", () => {
+    const view = new SessionView("claude", "p1");
+    view.prompt("Fix it");
+    const text = (value: string) => ({ type: "text" as const, text: value });
+    view.apply({ sessionUpdate: "agent_thought_chunk", content: text("Look ") });
+    view.apply({ sessionUpdate: "agent_thought_chunk", content: text("first.") });
+    view.apply({ sessionUpdate: "tool_call", toolCallId: "t1", title: "Read", status: "pending" });
+    view.notice("Claimed a task.");
+    view.apply({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed" });
+    expect(view.state.log.map((event) => event.type)).toEqual([
+      "prompt",
+      "thought_chunk",
+      "tool",
+      "notice",
+    ]);
+    expect(view.state.log[1]).toEqual({ type: "thought_chunk", text: "Look first." });
+    expect(view.state.log[2]).toMatchObject({
+      type: "tool",
+      isNew: true,
+      row: { status: "completed" },
+    });
   });
 });

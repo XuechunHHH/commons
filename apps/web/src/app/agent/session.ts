@@ -3,9 +3,9 @@
 // updates, permission requests, and the stop reason), plus Commons' own
 // memory actions. One reducer turns the stream into what the screen shows.
 //
-// STUB for LLD-03: the daemon will stream a real agent's updates to the
-// page. Until it exists, `SessionSource` has one implementation, a recorded
-// example that the screen labels as an example, which writes nothing.
+// Sources: the built-in assistant (app/assistant/source.ts), a terminal
+// agent through the daemon's live view (live.ts), and a recorded example
+// that the screen labels as an example, which writes nothing.
 
 import type {
   MemoryAction,
@@ -35,7 +35,9 @@ export type {
 export type SessionItem =
   | { kind: "tool"; call: ToolCall }
   | { kind: "memory"; action: MemoryAction }
-  | { kind: "permission"; request: PermissionRequest; answer: string | null };
+  | { kind: "permission"; request: PermissionRequest; answer: string | null }
+  /** The person's prompt, which starts a turn. */
+  | { kind: "turn"; id: string; text: string };
 
 /** What the screen shows. */
 export type SessionState = {
@@ -44,6 +46,8 @@ export type SessionState = {
   message: string;
   items: SessionItem[];
   stop: { reason: StopReason; digest: ShareDigest; error?: string } | null;
+  /** For a terminal agent: its name, its project, and whether the connection ended. */
+  session?: { agent: string; project: string; ended: boolean };
 };
 
 /** A session with nothing in it yet. */
@@ -82,6 +86,40 @@ export function reduceSession(state: SessionState, update: SessionUpdate): Sessi
         ...state,
         items: [...state.items, { kind: "permission", request: update.request, answer: null }],
       };
+    case "prompt": {
+      const turns = state.items.filter((item) => item.kind === "turn").length;
+      return {
+        ...state,
+        thought: "",
+        message: "",
+        stop: null,
+        items:
+          update.text === ""
+            ? state.items
+            : [...state.items, { kind: "turn", id: `turn-${turns + 1}`, text: update.text }],
+      };
+    }
+    case "session":
+      return {
+        ...state,
+        session: { agent: update.agent, project: update.project, ended: update.ended === true },
+      };
+    case "reset":
+      return EMPTY_SESSION;
+    case "answered":
+      // A card closed without an option keeps an answer the person gave here.
+      return update.option === null
+        ? {
+            ...state,
+            items: state.items.map((item) =>
+              item.kind === "permission" &&
+              item.request.id === update.request &&
+              item.answer === null
+                ? { ...item, answer: ANSWERED_ELSEWHERE }
+                : item,
+            ),
+          }
+        : answerPermission(state, update.request, update.option);
     case "stop":
       return {
         ...state,
@@ -100,6 +138,9 @@ export function digestOf(state: SessionState): ShareDigest {
     state.items.filter((item) => item.kind === "memory" && item.action.effect === effect).length;
   return { learned: count("learned"), decided: count("decided"), finished: count("finished") };
 }
+
+/** The answer a card gets when it was closed without one of its options: in the terminal, or another tab. */
+export const ANSWERED_ELSEWHERE = "answered-elsewhere";
 
 /** Records the person's answer to a permission card. */
 export function answerPermission(
@@ -124,8 +165,17 @@ export type SessionSource = {
   /** False for anything that isn't a real agent running now. */
   live: boolean;
   start(onUpdate: (update: SessionUpdate) => void): () => void;
-  respond(request: string, option: string): void;
+  /** Sends an answer. False if it couldn't be sent now, so the card stays open. */
+  respond(request: string, option: string): boolean | undefined;
   cancel(): void;
+  /** Whether this is a terminal agent through the daemon's live view. */
+  daemon?: true;
+  /** The view so far, for a source the screen shows again after it was away. */
+  snapshot?(): SessionState;
+  /** Ends the source for good, such as disconnecting from the terminal. */
+  close?(): void;
+  /** Shown instead of the share buttons when the turn ends; the source asks in its own way. */
+  shareNote?: string;
   /** The permission answers already given, for a source the view shows again. */
   answers?(): [request: string, option: string][];
 };

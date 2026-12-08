@@ -436,7 +436,8 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
   let session: AgentSession | undefined;
   const server = await LiveServer.start({
     home,
-    webOrigins: webOriginsFromEnvironment(),
+    webOrigins: liveWebOrigins(),
+    onPaired: (origin) => out(`  Live view paired with ${origin ?? "a local tool"}.`),
     onPairingCode: (code, port) =>
       out(`  Live view: ws://${LIVE_HOST}:${port}, pairing code ${code}`),
     onPairingPaused: (ms) =>
@@ -841,6 +842,16 @@ export const DEFAULT_INVITE_WAIT_MS = 10 * 60 * 1000;
 export const DEFAULT_SITE_ORIGIN = "https://commons-memory.pages.dev";
 
 /**
+ * The sites whose pages may pair with the live view, besides 127.0.0.1:
+ * COMMONS_WEB_ORIGIN if it names any, which replaces the hosted site, as it
+ * does for invite links; else the hosted site.
+ */
+export function liveWebOrigins(env: NodeJS.ProcessEnv = process.env): string[] {
+  const named = webOriginsFromEnvironment(env);
+  return named.length > 0 ? named : [DEFAULT_SITE_ORIGIN];
+}
+
+/**
  * The site invite links point at: --site, then COMMONS_WEB_ORIGIN, then the
  * web app. It must be https://, or http:// on this machine, as core's
  * createInvite requires; checked here so a bad --site is a usage error.
@@ -941,14 +952,9 @@ export async function inviteCommand(
     const onInterrupt = () => stop.abort();
     process.once("SIGINT", onInterrupt);
     try {
-      const joined = await pollUntil(
-        () => sync.membership.chain.latest.devices.length > devices,
-        waitMs,
-        stop.signal,
-      );
+      // Joined means the relay holds the manifest that lets them in, not only this device.
+      const joined = await pollUntil(() => sync.confirmedDevices > devices, waitMs, stop.signal);
       if (joined) {
-        // Give the new manifest a moment to reach the relay.
-        await pollUntil(() => sync.client.status.outbox === 0, RELAY_CONNECT_WAIT_MS);
         out("The new member joined.");
       } else {
         out(
@@ -1266,6 +1272,11 @@ export function statusLines(
     );
     if (status.epoch !== undefined && status.epoch > 0) {
       lines.push(`  Key epoch: ${status.epoch}`);
+    }
+    if (typeof status.pendingManifest === "number") {
+      lines.push(
+        `  Not confirmed by the relay yet: manifest version ${status.pendingManifest}, a change this device made. It goes when this device reaches the relay; do not make it again.`,
+      );
     }
   }
   return lines;

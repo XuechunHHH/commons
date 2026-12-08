@@ -147,11 +147,16 @@ function shortHash(text: string): string {
  * file first and renames it, so a reader never sees half a file.
  */
 export async function writePrivateJson(path: string, value: unknown): Promise<void> {
+  await writePrivateFile(path, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+/** Writes text to a file readable only by the owner, through a temporary file and a rename. */
+export async function writePrivateFile(path: string, text: string): Promise<void> {
   // A random part, so two writes of one file in one process never share a temporary file.
   const temporary = `${path}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
   const handle = await open(temporary, "w", PRIVATE_FILE_MODE);
   try {
-    await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`);
+    await handle.writeFile(text);
     await handle.chmod(PRIVATE_FILE_MODE);
     // On disk before the rename, so a power cut leaves the old file or the new one, never an empty one.
     await handle.sync();

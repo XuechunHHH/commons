@@ -31,6 +31,7 @@ import {
   PRIVATE_DIR_MODE,
   PRIVATE_FILE_MODE,
   readJsonFile,
+  writePrivateFile,
   writePrivateJson,
 } from "../home.js";
 
@@ -38,6 +39,16 @@ const ENVELOPES_FILE = "envelopes.jsonl";
 const STATE_FILE = "state.json";
 const MANIFESTS_FILE = "manifests.json";
 const INVITES_FILE = "invites.json";
+const DEFERRED_FILE = "deferred.jsonl";
+
+/**
+ * How long a retraction waits for a target that never arrives. Core caps
+ * how many one author may have waiting; this ages the rest out.
+ */
+export const DEFERRED_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000;
+
+/** One line of deferred.jsonl: a retraction that waits, or the end of a target's wait. */
+type DeferredLine = { t: string; k: string; a: string; at: number } | { clear: string };
 
 type EnvelopeLine = { e: Envelope; k?: KeyRecord } | { id: string; k: KeyRecord };
 
@@ -46,7 +57,7 @@ type State = {
   held: string[];
   pendingRetracts: string[];
   tombstones: string[];
-  /** Retractions that wait for their target, by target event ID (core's intake decides them). */
+  /** Where #38 kept deferred retractions; moved to deferred.jsonl on open. */
   deferredRetractions?: Record<string, DeferredRetraction[]>;
   /** Agent writes kept on this device until the person shares them, by event ID. */
   unshared?: { id: string; event: Event }[];
@@ -69,21 +80,29 @@ export class FileSyncStore implements SyncStore {
   readonly #tombstones = new Set<string>();
   readonly #unshared = new Map<string, Event>();
   readonly #refusals = new Map<string, Refusal>();
-  readonly #deferred = new Map<string, DeferredRetraction[]>();
+  /** Deferred retractions by target, each with when it began to wait. */
+  readonly #deferred = new Map<string, (DeferredRetraction & { at: number })[]>();
+  readonly #now: () => number;
+  #movedLegacyDeferrals = false;
   readonly #manifests: unknown[] = [];
   #queue: Promise<unknown> = Promise.resolve();
   #resealPending: string | undefined;
 
-  private constructor(dir: string) {
+  private constructor(dir: string, now: () => number) {
     this.#dir = dir;
+    this.#now = now;
   }
 
-  /** Opens the store in `dir`, creating the folder if needed. */
-  static async open(dir: string): Promise<FileSyncStore> {
+  /** Opens the store in `dir`, creating the folder if needed. `now` dates deferred retractions. */
+  static async open(dir: string, now: () => number = Date.now): Promise<FileSyncStore> {
     await mkdir(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
     await chmod(dir, PRIVATE_DIR_MODE);
-    const store = new FileSyncStore(dir);
+    const store = new FileSyncStore(dir, now);
     await store.#load();
+    // Deferrals moved out of state.json: save it once without them.
+    if (store.#movedLegacyDeferrals) {
+      await store.#saveState();
+    }
     return store;
   }
 
@@ -101,6 +120,11 @@ export class FileSyncStore implements SyncStore {
       this.#resealPending = undefined;
       await this.#saveState();
     }
+  }
+
+  /** How many envelopes the store holds. */
+  get size(): number {
+    return this.#items.size;
   }
 
   async list(): Promise<StoredEnvelope[]> {
@@ -181,13 +205,17 @@ export class FileSyncStore implements SyncStore {
     }
   }
 
+  // Deferrals live in their own append-only file, so each one appends a line
+  // instead of rewriting state.json; opening compacts it and ages out waits
+  // older than DEFERRED_MAX_AGE_MS.
   async deferRetraction(target: string, entry: DeferredRetraction): Promise<void> {
-    this.#deferred.set(target, [...(this.#deferred.get(target) ?? []), entry]);
-    await this.#saveState();
+    const at = this.#now();
+    this.#deferred.set(target, [...(this.#deferred.get(target) ?? []), { ...entry, at }]);
+    await this.#appendDeferred({ t: target, k: entry.kind, a: entry.author, at });
   }
 
   async deferredRetractions(target: string): Promise<DeferredRetraction[]> {
-    return [...(this.#deferred.get(target) ?? [])];
+    return (this.#deferred.get(target) ?? []).map(({ kind, author }) => ({ kind, author }));
   }
 
   async deferredRetractionCount(author: string): Promise<number> {
@@ -200,7 +228,83 @@ export class FileSyncStore implements SyncStore {
 
   async clearDeferredRetractions(target: string): Promise<void> {
     if (this.#deferred.delete(target)) {
-      await this.#saveState();
+      await this.#appendDeferred({ clear: target });
+    }
+  }
+
+  #appendDeferred(line: DeferredLine): Promise<void> {
+    return this.#serial(() =>
+      appendFile(join(this.#dir, DEFERRED_FILE), `${JSON.stringify(line)}\n`, {
+        mode: PRIVATE_FILE_MODE,
+      }),
+    );
+  }
+
+  // Reads deferred.jsonl, drops waits that aged out, and rewrites the file
+  // when that, a torn line, or ended waits leave it longer than needed.
+  async #loadDeferred(legacy: Record<string, DeferredRetraction[]> | undefined): Promise<void> {
+    const path = join(this.#dir, DEFERRED_FILE);
+    let text = "";
+    try {
+      text = await readFile(path, "utf8");
+    } catch (error) {
+      if (!isNotFound(error)) {
+        throw error;
+      }
+    }
+    const now = this.#now();
+    let lines = 0;
+    for (const raw of text.split("\n")) {
+      if (raw.trim() === "") {
+        continue;
+      }
+      lines += 1;
+      let line: DeferredLine;
+      try {
+        line = JSON.parse(raw) as DeferredLine;
+      } catch {
+        // A line torn by a crash: that one wait is lost, and its target is
+        // decided as on a store without deferrals.
+        continue;
+      }
+      if (typeof line !== "object" || line === null) {
+        continue;
+      }
+      if ("clear" in line) {
+        this.#deferred.delete(line.clear);
+      } else {
+        this.#deferred.set(line.t, [
+          ...(this.#deferred.get(line.t) ?? []),
+          { kind: line.k, author: line.a, at: line.at },
+        ]);
+      }
+    }
+    let changed = false;
+    for (const [target, entries] of Object.entries(legacy ?? {})) {
+      this.#deferred.set(target, [
+        ...(this.#deferred.get(target) ?? []),
+        ...entries.map((entry) => ({ ...entry, at: now })),
+      ]);
+      changed = true;
+      this.#movedLegacyDeferrals = true;
+    }
+    for (const [target, entries] of this.#deferred) {
+      const kept = entries.filter((entry) => now - entry.at < DEFERRED_MAX_AGE_MS);
+      if (kept.length !== entries.length) {
+        changed = true;
+        if (kept.length === 0) {
+          this.#deferred.delete(target);
+        } else {
+          this.#deferred.set(target, kept);
+        }
+      }
+    }
+    const live = [...this.#deferred.values()].reduce((sum, entries) => sum + entries.length, 0);
+    if (changed || lines > live) {
+      const body = [...this.#deferred].flatMap(([t, entries]) =>
+        entries.map((entry) => JSON.stringify({ t, k: entry.kind, a: entry.author, at: entry.at })),
+      );
+      await writePrivateFile(path, body.length === 0 ? "" : `${body.join("\n")}\n`);
     }
   }
 
@@ -270,6 +374,15 @@ export class FileSyncStore implements SyncStore {
 
   async appendManifest(manifest: unknown): Promise<void> {
     this.#manifests.push(manifest);
+    await this.#serial(() => writePrivateJson(join(this.#dir, MANIFESTS_FILE), this.#manifests));
+  }
+
+  /**
+   * Drops the manifest of `version` and every later one: a manifest this
+   * device published and the relay refused, so the chain matches the relay's.
+   */
+  async dropManifestsFrom(version: number): Promise<void> {
+    this.#manifests.splice(Math.max(version - 1, 1));
     await this.#serial(() => writePrivateJson(join(this.#dir, MANIFESTS_FILE), this.#manifests));
   }
 
@@ -362,9 +475,7 @@ export class FileSyncStore implements SyncStore {
     for (const { id, event } of state.unshared ?? []) {
       this.#unshared.set(id, event);
     }
-    for (const [target, entries] of Object.entries(state.deferredRetractions ?? {})) {
-      this.#deferred.set(target, entries);
-    }
+    await this.#loadDeferred(state.deferredRetractions);
     for (const refusal of state.refusals ?? []) {
       this.#refusals.set(refusal.eventId, refusal);
     }
@@ -398,7 +509,6 @@ export class FileSyncStore implements SyncStore {
         held: [...this.#held],
         pendingRetracts: [...this.#pendingRetracts],
         tombstones: [...this.#tombstones],
-        deferredRetractions: Object.fromEntries(this.#deferred),
         unshared: [...this.#unshared].map(([id, event]) => ({ id, event })),
         refusals: [...this.#refusals.values()],
         ...(this.#resealPending === undefined ? {} : { resealPending: this.#resealPending }),

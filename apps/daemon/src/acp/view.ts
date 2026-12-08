@@ -77,7 +77,16 @@ export type ViewState = {
   memory: { id: string; kind: string; text: string }[];
   permissions: PermissionCard[];
   stopReason: string | null;
+  /**
+   * The view events so far, in order, for a web app that connects later:
+   * chunks of one message or thought are joined, and a tool row or card
+   * keeps its first place with its latest state. At most MAX_VIEW_LOG.
+   */
+  log: ViewEvent[];
 };
+
+/** The most view events the log keeps; the oldest go first. */
+export const MAX_VIEW_LOG = 2_000;
 
 export class SessionView {
   readonly state: ViewState;
@@ -95,6 +104,7 @@ export class SessionView {
       memory: [],
       permissions: [],
       stopReason: null,
+      log: [],
     };
   }
 
@@ -188,6 +198,28 @@ export class SessionView {
     this.#emit(event);
   }
 
+  #record(event: ViewEvent): void {
+    const log = this.state.log;
+    const last = log[log.length - 1];
+    if (
+      last !== undefined &&
+      (event.type === "message_chunk" || event.type === "thought_chunk") &&
+      last.type === event.type
+    ) {
+      log[log.length - 1] = { type: event.type, text: last.text + event.text };
+      return;
+    }
+    const index = log.findIndex((earlier) => sameItem(earlier, event));
+    if (index !== -1) {
+      log[index] = event.type === "tool" ? { ...event, isNew: true } : event;
+      return;
+    }
+    log.push(event);
+    if (log.length > MAX_VIEW_LOG) {
+      log.splice(0, log.length - MAX_VIEW_LOG);
+    }
+  }
+
   /** The tool row with this id, if any. */
   tool(id: string): ToolRow | undefined {
     return this.state.tools.find((row) => row.id === id);
@@ -244,10 +276,18 @@ export class SessionView {
   }
 
   #emit(event: ViewEvent): void {
+    this.#record(event);
     for (const listener of this.#listeners) {
       listener(event);
     }
   }
+}
+
+function sameItem(a: ViewEvent, b: ViewEvent): boolean {
+  return (
+    (a.type === "tool" && b.type === "tool" && a.row.id === b.row.id) ||
+    (a.type === "permission" && b.type === "permission" && a.card.id === b.card.id)
+  );
 }
 
 function contentText(content: { type: string; text?: string }): string {

@@ -17,22 +17,28 @@
 import { randomInt } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import {
+  LIVE_AUTH_TIMEOUT_MS,
+  LIVE_CLOSE_CODES,
+  LIVE_HOST,
+  MAX_PAIRING_ATTEMPTS,
+  PAIRING_ALPHABET,
+  PAIRING_LENGTH,
+} from "@commons/core";
 import { type WebSocket, WebSocketServer } from "ws";
 import { type CommonsHome, readJsonFile, writePrivateJson } from "./home.js";
 import { isRunning } from "./processes.js";
 import { randomToken, sameSecret } from "./tokens.js";
 
-/** The only address the live view binds. */
-export const LIVE_HOST = "127.0.0.1";
+export { LIVE_HOST } from "@commons/core";
 
 /** The environment variable that names the Commons site's origins, comma-separated. */
 export const WEB_ORIGIN_ENV = "COMMONS_WEB_ORIGIN";
 
 /** How long a new connection has to authenticate. */
-export const AUTH_TIMEOUT_MS = 5_000;
+export const AUTH_TIMEOUT_MS = LIVE_AUTH_TIMEOUT_MS;
 
-/** Wrong pairing codes allowed before pairing pauses. */
-export const MAX_PAIRING_ATTEMPTS = 5;
+export { MAX_PAIRING_ATTEMPTS } from "@commons/core";
 
 /** How long pairing pauses the first time; each later pause is twice as long. */
 export const PAIRING_LOCKOUT_MS = 30_000;
@@ -44,14 +50,10 @@ export const MAX_PAIRING_LOCKOUT_MS = 60 * 60 * 1000;
 export const MAX_PENDING_CONNECTIONS = 8;
 
 /** WebSocket close codes the server uses. */
-export const CLOSE_CODES = { unauthorized: 4401, badMessage: 4400, tooMany: 4429 } as const;
+export const CLOSE_CODES = LIVE_CLOSE_CODES;
 
 /** The longest message a client may send. */
 const MAX_CLIENT_MESSAGE_BYTES = 16 * 1024;
-
-// No 0, O, 1, I, or L, so a code read off a terminal is typed correctly.
-const PAIRING_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-const PAIRING_LENGTH = 8;
 
 /** A message from the web app. */
 export type LiveClientMessage =
@@ -66,6 +68,8 @@ export type LiveServerOptions = {
   webOrigins?: readonly string[];
   /** Called with each new pairing code and the port, to show them in the terminal. */
   onPairingCode: (code: string, port: number) => void;
+  /** Called when a pairing code is used, with the page's Origin (undefined for a local tool). */
+  onPaired?: (origin: string | undefined) => void;
   /** Called once when wrong pairing codes pause pairing, with the pause in milliseconds. */
   onPairingPaused?: (ms: number) => void;
   /** The clock, for tests. */
@@ -132,7 +136,9 @@ export class LiveServer {
         socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
         return;
       }
-      wss.handleUpgrade(request, socket, head, (ws) => server.#onConnection(ws));
+      wss.handleUpgrade(request, socket, head, (ws) =>
+        server.#onConnection(ws, request.headers.origin),
+      );
     });
     server.#newPairingCode();
     await server.#writeLiveFile();
@@ -205,7 +211,7 @@ export class LiveServer {
     response.end();
   }
 
-  #onConnection(ws: WebSocket): void {
+  #onConnection(ws: WebSocket, origin: string | undefined): void {
     // Unauthenticated connections are capped, so a flood cannot crowd out the web app.
     if (this.#pending >= MAX_PENDING_CONNECTIONS) {
       ws.close(CLOSE_CODES.tooMany, "too many connections");
@@ -252,6 +258,7 @@ export class LiveServer {
         if (authenticated) {
           sessionToken = randomToken();
           this.#sessionTokens.add(sessionToken);
+          this.#options.onPaired?.(origin);
         }
       }
       if (!authenticated) {

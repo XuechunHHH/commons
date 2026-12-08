@@ -1,7 +1,12 @@
 // The WebSocket the sync client uses in Node.js: the `ws` library (MIT), a
 // dependency of the daemon, as a `SyncSocket`.
 
-import { manifestHash, type SigningKeyPair } from "@commons/core";
+import {
+  manifestHash,
+  type RelayManifest,
+  type SigningKeyPair,
+  verifyManifest,
+} from "@commons/core";
 import {
   MAX_MESSAGE_LENGTH,
   parseRelayMessage,
@@ -77,6 +82,8 @@ export function relayHoldsManifest(
   socket: SocketFactory,
   signer: SigningKeyPair,
   manifest: { version: number },
+  /** The manifest before it, which another admin's manifest must follow. */
+  previous: RelayManifest,
 ): Promise<"same" | "other" | "missing" | undefined> {
   return new Promise((resolve) => {
     const connection = socket(`${relay}${projectPath(project)}`);
@@ -130,8 +137,19 @@ export function relayHoldsManifest(
         } else if (message.type === "manifest") {
           const held = message.signed as { version?: unknown };
           if (held.version === manifest.version) {
-            const same = (await manifestHash(held)) === (await manifestHash(manifest));
-            finish(same ? "same" : "other");
+            if ((await manifestHash(held)) === (await manifestHash(manifest))) {
+              finish("same");
+              return;
+            }
+            // "Other" only for a manifest that really follows the previous
+            // one, signed by its admin: a relay that sends junk must not make
+            // this device drop its own change. Anything else is no answer.
+            try {
+              await verifyManifest(held, previous);
+              finish("other");
+            } catch {
+              finish(undefined);
+            }
           }
         } else if (message.type === "need" || message.type === "reject") {
           // The relay sends the manifests before `need`; none at that version means none yet.
