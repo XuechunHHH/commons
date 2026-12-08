@@ -14,12 +14,18 @@ import {
   type RelayManifest,
   sealEnvelope,
 } from "@commons/core";
-import { CLOSE_CODES, REJECT_MESSAGES, REJECT_REASONS } from "@commons/core/sync";
+import {
+  CLOSE_CODES,
+  type ClientMessage,
+  REJECT_MESSAGES,
+  REJECT_REASONS,
+} from "@commons/core/sync";
 import { beforeEach, describe, expect, it } from "vitest";
 import { RelayProject } from "./project.js";
 import { MemoryProjectStorage } from "./storage.js";
 import {
   factEvent,
+  failSecondUploadWrite,
   newDevice,
   newTeam,
   type RawClient,
@@ -276,16 +282,20 @@ describe("relay follow-ups", () => {
     const big = await rawClient(relay);
     await big.hello(team.devices[1], buckets);
     expect(big.of("need")).toHaveLength(1);
-    // Unjoined connections sending large messages get "not joined" past their share.
+    // Four connections without a hello each send 900,000 characters against
+    // a 2 MiB share: two are queued, and two are told to try again later.
     const floods = [];
     for (let i = 0; i < 4; i += 1) {
       floods.push(await rawClient(relay));
     }
     const filler = JSON.stringify({ type: "want", eventIds: [], pad: "x".repeat(900_000) });
-    const results = await Promise.all(floods.map((client) => client.send(filler)));
-    void results;
-    const refused = floods.flatMap((client) => rejects(client)).filter((r) => r === "not joined");
-    expect(refused.length).toBeGreaterThan(0);
+    await Promise.all(floods.map((client) => client.send(filler)));
+    const busy = floods.flatMap((client) => rejects(client)).filter((r) => r === "relay busy");
+    expect(busy).toHaveLength(2);
+    // One connection may not hold more than one full-size message of the share.
+    const greedy = await rawClient(relay);
+    await Promise.all([greedy.send(filler), greedy.send(filler)]);
+    expect(rejects(greedy)).toContain("not joined");
   });
 
   it("refuses an invite envelope that claims a listed device's ID, without spending the invite", async () => {
@@ -413,6 +423,56 @@ describe("relay follow-ups", () => {
     const hashes = await reopened.bucketHashes();
     expect(Object.keys(hashes).some((bucket) => bucket.startsWith("made-up-author."))).toBe(false);
     expect(Object.keys(hashes).some((bucket) => bucket.startsWith("new-member."))).toBe(true);
+  });
+
+  it("takes a chain of more than 8 manifests before a hello", async () => {
+    const relay = await RelayProject.open(team.project, storage);
+    const chain: RelayManifest[] = [team.genesis];
+    for (let i = 0; i < 11; i += 1) {
+      chain.push(await next(chain[chain.length - 1] as RelayManifest));
+    }
+    // A device putting the chain back on a relay that expired the project.
+    const device = await rawClient(relay);
+    const sends = chain.map((manifest) =>
+      device.send({ type: "manifest", signed: { ...manifest } }),
+    );
+    await Promise.all(sends);
+    await device.hello(team.devices[0], {}, chain.length);
+    expect(relay.manifestVersion).toBe(12);
+    expect(device.of("need")).toHaveLength(1);
+  });
+
+  it("refuses a message that passed the cap as a manifest but parses as another type", async () => {
+    const relay = await RelayProject.open(team.project, storage);
+    const client = await rawClient(relay);
+    await client.send({ type: "manifest", signed: { ...team.genesis } });
+    const disguised = `{"type":"manifest","type":"invite.get","id":"${"a".repeat(43)}"}`;
+    for (let i = 0; i < 3; i += 1) {
+      await client.send(disguised);
+    }
+    expect(rejects(client)).toEqual(["malformed", "malformed", "malformed"]);
+  });
+
+  it("stores the key record before the envelope, so a torn upload leaves no envelope without one", async () => {
+    const relay = await RelayProject.open(team.project, failSecondUploadWrite(storage));
+    const ana = await joined(relay);
+    const sealed = await sealFor(team, team.devices[0], factEvent(team, team.devices[0], "a"));
+    const put: ClientMessage = {
+      type: "put",
+      envelopes: [{ ...sealed.envelope }],
+      keyRecords: [{ ...sealed.keyRecord }],
+    };
+    await ana.send(put);
+    expect(rejects(ana)).toEqual(["relay error"]);
+    expect(await storage.getEnvelope(sealed.envelope.eventId)).toBeUndefined();
+    const reopened = await RelayProject.open(team.project, storage);
+    expect(reopened.eventCount).toBe(0);
+    // The device's next upload stores both, replacing the record left behind.
+    const again = await joined(reopened);
+    await again.send(put);
+    expect(again.of("ack")).toHaveLength(1);
+    const stored = await storage.getEnvelope(sealed.envelope.eventId);
+    expect(await storage.getKeyRecord(stored?.hash as string)).toEqual(sealed.keyRecord);
   });
 
   it("has a message the app can show for every reject reason", () => {
