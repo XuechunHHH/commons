@@ -235,6 +235,29 @@ describe("Agent, with an agent in the terminal", () => {
     expect(screen.getByLabelText("Live view line")).toBeTruthy();
   });
 
+  it("links to the session's project when it is in this browser", async () => {
+    const { service } = await startTestService();
+    const { id } = await service.handle("createProject", {
+      name: "Invoices",
+      goal: "",
+      template: "",
+    });
+    const source = terminalSource();
+    const state = reduceSession(source.snapshot?.() ?? EMPTY_SESSION, {
+      kind: "session",
+      agent: "claude",
+      project: id,
+    });
+    source.snapshot = () => state;
+    renderWith(serviceClient(service), <Agent project={SAMPLE_ID} connect={async () => source} />);
+    await userEvent.type(screen.getByLabelText("Live view line"), "53124 ABCD2345");
+    await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+    const link = await screen.findByRole("link", { name: "Watch it there" });
+    expect(link.getAttribute("href")).toBe(`#/p/${id}/agent`);
+    expect(screen.getByText(/The agent writes to Invoices/)).toBeTruthy();
+    service.stop();
+  });
+
   it("asks before the recorded example replaces a live session", async () => {
     const source = terminalSource();
     let closed = false;

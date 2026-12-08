@@ -19,7 +19,7 @@ import {
   type StopReason,
   type ToolKind,
 } from "../agent/session";
-import { useApi } from "../api";
+import { useApi, useNow } from "../api";
 import { AssistantPanel, SHARE_NOTE } from "../assistant/AssistantPanel";
 import { latestAssistantSession } from "../assistant/source";
 import { links } from "../router";
@@ -398,11 +398,14 @@ function DaemonConnect({
 
 /** Says which project a terminal session works in, when it isn't the one on screen. */
 function OtherProject({ project }: { project: string }) {
-  const overview = useApi("overview", { now: Date.now() });
-  const known =
-    overview.state === "ready"
-      ? overview.data.projects.find((candidate) => candidate.id === project)
-      : undefined;
+  // A stable now: a new one each render would make a new request each render.
+  const now = useNow();
+  const overview = useApi("overview", { now });
+  if (overview.state !== "ready") {
+    // Until the project list is read, the note can't say whether it is here.
+    return <Note title="This session works in another project" />;
+  }
+  const known = overview.data.projects.find((candidate) => candidate.id === project);
   return (
     <Note title="This session works in another project">
       {known === undefined ? (
@@ -410,6 +413,7 @@ function OtherProject({ project }: { project: string }) {
       ) : (
         <>
           The agent writes to {known.name}. <a href={links.tab(project, "agent")}>Watch it there</a>
+          .
         </>
       )}
     </Note>
