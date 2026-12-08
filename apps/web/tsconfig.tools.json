@@ -18,6 +18,7 @@
     "src/landing/config.ts",
     "src/shared/routes.ts",
     "src/landing/policy.ts",
+    "src/landing/sentences.ts",
     "src/shared/sample.ts",
     "src/shared/site.ts",
     "src/worker/assistant/test-support.ts"

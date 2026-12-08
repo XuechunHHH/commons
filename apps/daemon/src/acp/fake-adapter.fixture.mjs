@@ -30,6 +30,11 @@ if (process.env.FAKE_ADAPTER_STUBBORN_CHILD === "1") {
 if (process.env.FAKE_ADAPTER_PIDFILE !== undefined) {
   writeFileSync(process.env.FAKE_ADAPTER_PIDFILE, String(process.pid));
 }
+// Which source token variables this process inherited, by name only.
+if (process.env.FAKE_ADAPTER_ENVFILE !== undefined) {
+  const names = ["NOTION_TOKEN"].filter((name) => process.env[name] !== undefined);
+  writeFileSync(process.env.FAKE_ADAPTER_ENVFILE, JSON.stringify(names));
+}
 // The terminal's Ctrl-C must reach Commons only: this process ignores SIGINT,
 // so the test fails if Commons does not cancel through session/cancel.
 process.on("SIGINT", () => {

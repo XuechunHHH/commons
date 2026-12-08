@@ -22,6 +22,8 @@ import {
   syncCommand,
   UsageError,
 } from "./commands.js";
+import { connectSourceCommand, isSourceSystem } from "./connect-source.js";
+import { SOURCE_REFRESH_MINUTES, SOURCE_TOKEN_ENV } from "./connected-sources.js";
 import { CommonsHome } from "./home.js";
 import { IdentityFileError } from "./identity.js";
 import { StoreBusyError, StoreOpenError } from "./open-project.js";
@@ -42,7 +44,21 @@ export const COMMAND_USAGE = {
       default) for an admin's device to let this device in. --template is feature-work
       (the default), simple, or research. --as sets or changes the name teammates see.
       --relay names the sync relay, else COMMONS_RELAY, else the hosted relay; the
-      project keeps the one it was created or joined with.`,
+      project keeps the one it was created or joined with.
+  commons connect notion <page or database url> [--token-stdin] [--project <id>]
+      Imports a Notion page or database, and everything under it that the Notion
+      connection can see, into the project's memory. It only reads Notion. The token
+      comes from --token-stdin, else ${SOURCE_TOKEN_ENV.notion}; it is never saved. Without one, it
+      prints how to make a read-only connection. Teammates see what it imports through
+      sync, with no token. commons run refreshes connected pages every ${SOURCE_REFRESH_MINUTES}
+      minutes while ${SOURCE_TOKEN_ENV.notion} is set. --project picks the project when the
+      device has more than one.
+  commons connect github <owner/repo> [--project-board <url>]... [--token-stdin] [--project <id>]
+      Imports a repo's issues, pull requests with their reviews, milestones, docs
+      (README, docs/, ADRs), and Projects boards into the project's memory. It only
+      reads GitHub. A public repo needs no token; a private repo or a board needs a
+      fine-grained read-only token from --token-stdin, else ${SOURCE_TOKEN_ENV.github}. A classic
+      token is refused. commons run refreshes it every ${SOURCE_REFRESH_MINUTES} minutes.`,
   invite: `  commons invite [--project <id>] [--site <origin>] [--wait <minutes>]
       Creates a one-time invite link (admins only), on ${DEFAULT_SITE_ORIGIN}
       unless --site or COMMONS_WEB_ORIGIN names another site. If no Commons process holds the project,
@@ -84,7 +100,10 @@ ${Object.values(COMMAND_USAGE).join("\n")}
 
   commons --version    commons --help    commons <command> --help
 
-Exit codes: 0 done, 1 not ready or failed (the message says why), 2 wrong command line.`;
+Exit codes: 0 done, 1 not ready or failed (the message says why), 2 wrong command line.
+commons connect notion and github exit 1 without a token they need, when the system
+refuses the token or the target, and when an import stopped before it read
+everything (it keeps what it read, and says why).`;
 
 /** The errors whose message is the whole story. Anything else is a bug and keeps its stack. */
 const EXPECTED_ERRORS = [
@@ -141,10 +160,44 @@ export async function main(args: readonly string[], io: Io, cliPath: string): Pr
             template: { type: "string" },
             relay: { type: "string" },
             wait: { type: "string" },
+            "token-stdin": { type: "boolean" },
+            project: { type: "string" },
+            "project-board": { type: "string", multiple: true },
           },
         });
         if (values.help === true) {
           return help(COMMAND_USAGE.connect);
+        }
+        const [first, target, extra] = positionals;
+        if (isSourceSystem(first)) {
+          const projectFlags = ["new", "goal", "as", "template", "relay", "wait"] as const;
+          const wrong = projectFlags.find((flag) => values[flag] !== undefined);
+          if (wrong !== undefined) {
+            throw new UsageError(
+              `--${wrong} is for joining or creating a project, not for connecting ${first}.`,
+            );
+          }
+          if (extra !== undefined) {
+            throw new UsageError(
+              `connect ${first} takes one ${first === "notion" ? "page or database link" : "repo"}.`,
+            );
+          }
+          return await connectSourceCommand(
+            home,
+            {
+              system: first,
+              ...(target === undefined ? {} : { target }),
+              tokenStdin: values["token-stdin"] === true,
+              boards: values["project-board"] ?? [],
+              ...(values.project === undefined ? {} : { project: values.project }),
+            },
+            io,
+          );
+        }
+        for (const flag of ["token-stdin", "project", "project-board"] as const) {
+          if (values[flag] !== undefined) {
+            throw new UsageError(`--${flag} goes with commons connect notion or github.`);
+          }
         }
         if (positionals.length > 1) {
           throw new UsageError("connect takes at most one invite link.");

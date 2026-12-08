@@ -3,7 +3,8 @@
 // and the references agents cite, the secret scrub and dedupe a connector
 // runs before it writes, the import budgets, and the board, milestone, and
 // brief views across Commons tasks and source items (LLD-11). The event
-// itself, `SourceItemSeen`, and its limits are in the main entry point.
+// itself, `SourceItemSeen`, and its limits are in the main entry point. The
+// import run every connector shares, and the Notion connector, are here too.
 
 export {
   briefSourceItems,
@@ -32,6 +33,13 @@ export {
   sourceEntityId,
 } from "./ids.js";
 export {
+  type ImportReport,
+  type ImportSink,
+  type ImportStop,
+  ImportStoppedError,
+  SourceImport,
+} from "./importer.js";
+export {
   cutText,
   FIELD_LIST_SEPARATOR,
   fieldList,
@@ -45,6 +53,23 @@ export {
   sourceContentHash,
   sourceItemText,
 } from "./item.js";
+export {
+  importNotion,
+  MAX_NOTION_RETRIES,
+  MAX_NOTION_RETRY_WAIT_MS,
+  NOTION_API_ORIGIN,
+  NOTION_API_VERSION,
+  NOTION_CURSOR_LOOKBACK_MS,
+  NotionError,
+  type NotionImportResult,
+  type NotionOptions,
+  notionBlocksText,
+  notionDatabaseItem,
+  notionIdFromUrl,
+  notionItemUrl,
+  notionPageItem,
+  notionRowItem,
+} from "./notion.js";
 export {
   BOARD_COLUMNS,
   BOARD_SOURCE_TYPES,
