@@ -41,7 +41,10 @@ export const PROBLEM = [
 /** How it works: three numbered steps. */
 export const STEPS = [
   { title: "Open a URL", text: "No install. No account." },
-  { title: "Connect your sources", text: "Agents, GitHub, and Notion write to one memory." },
+  {
+    title: "Connect your sources",
+    text: "Agents write to one memory. GitHub and Notion are read in.",
+  },
   { title: "Ask why", text: "Get the decision, its reasons, and their sources." },
 ];
 
@@ -60,9 +63,12 @@ export const WORKS_WITH = [
 /** Private by design: three facts. */
 export const PRIVATE = [
   { title: "No account", text: "Open the page and start." },
-  { title: "End-to-end encrypted", text: "The relay holds only sealed data." },
+  { title: "End-to-end encrypted", text: "The relay can't read your project." },
   { title: "Works offline", text: "Changes merge when you reconnect." },
 ];
+
+/** Under the private facts: where the optional built-in assistant sends data. */
+export const ASSISTANT_NOTE = "The assistant sends data only to the provider you pick.";
 
 /** One row per judging criterion: one action, and the button that starts it. */
 export const CRITERIA: {
@@ -236,13 +242,14 @@ export function Landing() {
               </li>
             ))}
           </ul>
+          <p className={styles.note}>{ASSISTANT_NOTE}</p>
         </section>
 
         <section className={styles.section} aria-labelledby="judges-title">
           <h2 id="judges-title" className={styles.heading}>
             For judges
           </h2>
-          <p className={styles.sectionLede}>About ten minutes. No setup.</p>
+          <p className={styles.sectionLede}>About ten minutes. Nothing to install.</p>
           <table className={styles.criteria}>
             <thead>
               <tr>

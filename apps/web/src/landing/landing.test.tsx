@@ -22,8 +22,10 @@ import {
   VIDEO_EMBED_URL,
 } from "./config";
 import {
+  ASSISTANT_NOTE,
   CRITERIA,
   Landing,
+  PRIVATE,
   PROBLEM,
   START_URL,
   STEPS,
@@ -113,7 +115,17 @@ describe("the landing page", () => {
       within(privacy)
         .getAllByRole("heading", { level: 3 })
         .map((h) => h.textContent),
-    ).toEqual(["No account", "End-to-end encrypted", "Works offline"]);
+    ).toEqual(PRIVATE.map((fact) => fact.title));
+    expect(PRIVATE.map((fact) => fact.title)).toEqual([
+      "No account",
+      "End-to-end encrypted",
+      "Works offline",
+    ]);
+    expect(privacy.textContent).toContain("The relay can't read your project.");
+    expect(privacy.textContent).toContain(ASSISTANT_NOTE);
+    // Commons reads GitHub and Notion; the copy never says they write.
+    expect(how.textContent).toContain("GitHub and Notion are read in.");
+    expect(how.textContent).not.toMatch(/Notion write/);
   });
 
   it("maps each judging criterion to its points, one short action, and a button", () => {
@@ -145,6 +157,9 @@ describe("the landing page", () => {
       expect(words(criterion.action)).toBeLessThanOrEqual(12);
     }
     expect(rows[0]?.textContent).toContain("Why did we switch to Stripe invoices?");
+    // The README row needs a clone, so the intro promises nothing to install, not no setup.
+    expect(judges.textContent).toContain("About ten minutes. Nothing to install.");
+    expect(document.body.textContent).not.toMatch(/no setup/i);
   });
 
   it(`has no sentence over ${MAX_SENTENCE_WORDS} words`, () => {
