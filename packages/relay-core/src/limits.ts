@@ -22,7 +22,10 @@ export interface RelayLimits {
   readonly maxAuthorsPerProject: number;
   /** Joined connections per project. */
   readonly maxConnectionsPerProject: number;
-  /** Connections per project that have not sent a valid hello yet. The oldest is closed first. */
+  /**
+   * Connections per project that have not sent a valid hello yet. Past it,
+   * a new connection is refused with a short wait; none is closed for it.
+   */
   readonly maxUnjoinedPerProject: number;
   /** Messages one connection may have waiting in the project's queue. */
   readonly maxQueuedPerSession: number;

@@ -36,6 +36,7 @@ import {
   sealForSync,
   signHello,
 } from "@commons/core/sync";
+import { DEFAULT_LIMITS } from "@commons/relay-core";
 import {
   factEvent,
   newDevice,
@@ -342,6 +343,26 @@ describe("the hosted relay's abuse limits, in local workerd", () => {
     expect(second.of("challenge")).toHaveLength(1);
     first.close();
     second.close();
+  });
+
+  it("limits connections without a hello per IP address, and frees a place at each hello", async () => {
+    await restartWith({ UNJOINED_CONNECTIONS_PER_IP: "2" });
+    const first = await connect();
+    const second = await connect();
+    await joinProject(first, team.devices[0]);
+    expect(first.of("need")).toHaveLength(1);
+    // The hello freed a place: only the second connection still counts.
+    const third = await connect();
+    expect(third.of("challenge")).toHaveLength(1);
+    const fourth = await connect();
+    const reject = fourth.of("reject")[0];
+    expect(reject?.reason).toBe("relay busy");
+    expect(reject?.retryAfterMs).toBeGreaterThan(0);
+    expect(reject?.retryAfterMs).toBeLessThanOrEqual(DEFAULT_LIMITS.helloTimeoutMs);
+    expect(await fourth.closed).toBe(1013);
+    for (const client of [first, second, third]) {
+      client.close();
+    }
   });
 
   it("refuses new projects past the project cap with a clear reason", async () => {

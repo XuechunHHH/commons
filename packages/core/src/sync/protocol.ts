@@ -27,6 +27,12 @@ export const PROJECT_PATH_PREFIX = "/v1/projects/";
 
 /** The largest message either side sends or accepts, in UTF-16 code units of JSON text. */
 export const MAX_MESSAGE_LENGTH = 1024 * 1024;
+/**
+ * The longest hello an honest device sends, with room to spare. A project at
+ * the author cap has MAX_BUCKETS buckets, and with 43-character member IDs
+ * and hashes its hello is about 385,000 characters.
+ */
+export const MAX_HELLO_LENGTH = 512 * 1024;
 /** The largest envelope the relay accepts, as JSON text. */
 export const MAX_ENVELOPE_LENGTH = 64 * 1024;
 /** The largest invite bundle the relay accepts, as JSON text. */
@@ -119,7 +125,47 @@ export const REJECT_MESSAGES: Readonly<Record<RejectReason, string>> = {
 export const REMOVED_MESSAGE =
   "This device was removed from the project. It keeps what it already has, but it no longer sends or receives changes.";
 
-export function rejectMessage(reason: RejectReason): string {
+/** Reasons whose message is about one change, so a reject without an event ID needs other text. */
+const CHANGE_REJECTS: ReadonlySet<RejectReason> = new Set<RejectReason>([
+  "malformed",
+  "another project",
+  "signer is not in the manifest",
+  "signature does not verify",
+  "event already stored",
+  "envelope too large",
+  "key record refused",
+  "invite key may not do this",
+]);
+
+/** What the app shows for a reject that names no change, for a reason in CHANGE_REJECTS. */
+export const UNNAMED_REJECT_MESSAGE =
+  "The relay refused a message from this device. Your changes are saved on this device.";
+
+/** The longest "relay busy" wait that is only a moment, in ms: under it the app says so. */
+export const BRIEF_WAIT_MS = 60_000;
+
+/** What the app shows when the relay is busy for a moment. */
+export const BRIEFLY_BUSY_MESSAGE =
+  "The relay is busy for a moment. Your changes are saved on this device, and Commons will try again shortly.";
+
+/**
+ * What the app shows for a reject. A reject without an event ID gets text
+ * that names no change, and a short "relay busy" wait says it is short.
+ */
+export function rejectMessage(
+  reason: RejectReason,
+  context: { readonly eventId?: string | null; readonly retryAfterMs?: number } = {},
+): string {
+  if (context.eventId === null && CHANGE_REJECTS.has(reason)) {
+    return UNNAMED_REJECT_MESSAGE;
+  }
+  if (
+    reason === "relay busy" &&
+    context.retryAfterMs !== undefined &&
+    context.retryAfterMs <= BRIEF_WAIT_MS
+  ) {
+    return BRIEFLY_BUSY_MESSAGE;
+  }
   return REJECT_MESSAGES[reason];
 }
 

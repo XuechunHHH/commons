@@ -21,7 +21,7 @@ import {
 import { bestTaskMatch, draftHandoff, titleSimilarity } from "./acp/plan.js";
 import { type Answerer, QuestionBroker, YES_NO } from "./acp/questions.js";
 import { terminalSafe } from "./acp/render.js";
-import { SessionView } from "./acp/view.js";
+import { MAX_VIEW_LOG, SessionView } from "./acp/view.js";
 import {
   confirmRemoval,
   DEFAULT_SITE_ORIGIN,
@@ -674,5 +674,89 @@ describe("the session view's log", () => {
       isNew: true,
       row: { status: "completed" },
     });
+  });
+});
+
+describe("the session view's log, kept small", () => {
+  const text = (value: string) => ({ type: "text" as const, text: value });
+  const plan = (status: "pending" | "completed") => ({
+    sessionUpdate: "plan" as const,
+    entries: [{ content: "Fix it", priority: "high" as const, status }],
+  });
+
+  it("keeps one plan and the thinking of the current turn, and only a tool's command", () => {
+    const view = new SessionView("claude", "p1");
+    view.prompt("First");
+    view.apply({ sessionUpdate: "agent_thought_chunk", content: text("Old thought.") });
+    view.apply(plan("pending"));
+    view.apply(plan("completed"));
+    view.apply({
+      sessionUpdate: "tool_call",
+      toolCallId: "t1",
+      title: "Write a.ts",
+      rawInput: { path: "a.ts", content: "x".repeat(100_000) },
+    });
+    view.apply({
+      sessionUpdate: "tool_call",
+      toolCallId: "t2",
+      title: "Run tests",
+      rawInput: { command: `npm test ${"y".repeat(5_000)}` },
+    });
+    view.prompt("Second");
+    const log = view.state.log;
+    expect(log.map((event) => event.type)).toEqual(["prompt", "plan", "tool", "tool", "prompt"]);
+    expect(log[1]).toMatchObject({ entries: [{ status: "completed" }] });
+    const [, , write, run] = log;
+    expect(write?.type === "tool" ? write.row.input : "missing").toBeUndefined();
+    expect(run?.type === "tool" ? JSON.stringify(run.row.input).length : 0).toBeLessThan(2_100);
+    // The snapshot sends the log, not the same rows twice.
+    expect(Object.keys(view.snapshot()).sort()).toEqual(["agent", "log", "project", "stopReason"]);
+    expect(JSON.stringify(view.snapshot()).length).toBeLessThan(5_000);
+  });
+
+  it("drops its oldest events past MAX_VIEW_LOG", () => {
+    const view = new SessionView("claude", "p1");
+    for (let index = 0; index < MAX_VIEW_LOG + 10; index += 1) {
+      view.notice(`notice ${index}`);
+    }
+    expect(view.state.log).toHaveLength(MAX_VIEW_LOG);
+    expect(view.state.log[0]).toEqual({ type: "notice", text: "notice 10" });
+  });
+});
+
+describe("questions, once settled", () => {
+  it("tell every listener which choice won, or that nobody answered", async () => {
+    const broker = new QuestionBroker();
+    const settled: [string, string | undefined][] = [];
+    broker.onSettled((question, choice) => settled.push([question.id, choice]));
+    broker.add({ ask: async () => "yes" });
+    const question = { id: "q-1", text: "Claim it?", choices: YES_NO };
+    expect(await broker.ask(question)).toBe("yes");
+    const controller = new AbortController();
+    controller.abort();
+    expect(await broker.ask({ ...question, id: "q-2" }, controller.signal)).toBeUndefined();
+    expect(settled).toEqual([
+      ["q-1", "yes"],
+      ["q-2", undefined],
+    ]);
+  });
+});
+
+describe("the live view's allowed sites, checked", () => {
+  it("takes each origin as the browser sends it, and refuses paths, null, and plain http", () => {
+    expect(liveWebOrigins({ COMMONS_WEB_ORIGIN: "https://ours.example/" })).toEqual([
+      "https://ours.example",
+    ]);
+    expect(liveWebOrigins({ COMMONS_WEB_ORIGIN: "http://127.0.0.1:5173" })).toEqual([
+      "http://127.0.0.1:5173",
+    ]);
+    for (const value of [
+      "null",
+      "https://ours.example/app",
+      "http://ours.example",
+      "ours.example",
+    ]) {
+      expect(() => liveWebOrigins({ COMMONS_WEB_ORIGIN: value })).toThrow("COMMONS_WEB_ORIGIN");
+    }
   });
 });

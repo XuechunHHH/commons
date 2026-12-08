@@ -6,6 +6,7 @@
 // - "wait": says "turn started", then waits for session/cancel
 //   and ends the turn as cancelled.
 // - "hang": never answers initialize, so the session never starts.
+// FAKE_ADAPTER_STORY=1 makes the "decide" turn read like a real one.
 // FAKE_ADAPTER_PIDFILE, if set, gets this process's pid.
 // FAKE_ADAPTER_STUBBORN_CHILD=1 starts a child that ignores SIGTERM, and
 // writes its pid to "<pid file>.child".
@@ -20,6 +21,8 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 let mcp;
 let cancelTurn;
 const mode = process.env.FAKE_ADAPTER_MODE ?? "decide";
+// FAKE_ADAPTER_STORY=1 adds a plan and a thought, and ends with a plain message.
+const story = process.env.FAKE_ADAPTER_STORY === "1";
 if (process.env.FAKE_ADAPTER_STUBBORN_CHILD === "1") {
   const stubborn = spawn("sh", ["-c", "trap '' TERM; sleep 300"], { stdio: "ignore" });
   writeFileSync(`${process.env.FAKE_ADAPTER_PIDFILE}.child`, String(stubborn.pid));
@@ -71,6 +74,24 @@ agent({ name: "fake-adapter" })
       });
       return { stopReason: "cancelled" };
     }
+    if (story) {
+      // A turn that reads like a real one, for the web app's screenshots.
+      await send({
+        sessionUpdate: "plan",
+        entries: [
+          { content: "Compare invoice vendors", priority: "high", status: "completed" },
+          { content: "Record the decision", priority: "high", status: "in_progress" },
+          { content: "Set the Stripe key in .env", priority: "medium", status: "pending" },
+        ],
+      });
+      await send({
+        sessionUpdate: "agent_thought_chunk",
+        content: {
+          type: "text",
+          text: "Stripe already groups line items and attaches a PDF, so building our own renderer would take longer.",
+        },
+      });
+    }
     await send({
       sessionUpdate: "tool_call",
       toolCallId: "decide-1",
@@ -104,7 +125,9 @@ agent({ name: "fake-adapter" })
       sessionUpdate: "agent_message_chunk",
       content: {
         type: "text",
-        text: `decide said ${result.isError ? "error" : "ok"}; permission ${permission.outcome.optionId}`,
+        text: story
+          ? "I recorded the decision to use Stripe invoices. The project's rules kept me out of .env, so add the Stripe key there yourself."
+          : `decide said ${result.isError ? "error" : "ok"}; permission ${permission.outcome.optionId}`,
       },
     });
     return { stopReason: "end_turn" };

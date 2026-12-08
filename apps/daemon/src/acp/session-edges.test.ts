@@ -310,7 +310,7 @@ describe("sessions", () => {
     await session.prompt("go");
     expect(session.view.state.memory.map((row) => row.text)).toEqual(["Recorded a decision: Mine"]);
     expect(answerer.asked.find((question) => question.id.startsWith("share"))?.text).toBe(
-      "I learned 0 things, made 1 decision, and finished 0 tasks. Share it with the project?",
+      "I made 1 decision. Share it with the project?",
     );
   });
 });

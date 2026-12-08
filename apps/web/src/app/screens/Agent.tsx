@@ -62,6 +62,12 @@ const STATUS_TEXT = {
   failed: "Failed",
 } as const;
 
+const REFUSED_TEXT = {
+  rule: "Rejected by a rule",
+  person: "Rejected",
+  withdrawn: "Not run",
+} as const;
+
 function Row({
   item,
   onAnswer,
@@ -88,6 +94,13 @@ function Row({
       </li>
     );
   }
+  if (item.kind === "notice") {
+    return (
+      <li className={styles.notice}>
+        <span>{item.text}</span>
+      </li>
+    );
+  }
   if (item.kind === "permission") {
     const answered =
       item.answer === null
@@ -104,7 +117,18 @@ function Row({
             label={item.request.neutral ? "Question" : "Permission request"}
           />
           <span className={styles.rowTitle}>{item.request.title}</span>
-          {answered ? <Tag>{answered.name}</Tag> : <Tag tone="accent">Needs you</Tag>}
+          {answered ? (
+            <Tag>
+              {item.by === "rule"
+                ? "kind" in answered &&
+                  (answered.kind === "reject_once" || answered.kind === "reject_always")
+                  ? "Rejected by a rule"
+                  : `${answered.name}, by a rule`
+                : answered.name}
+            </Tag>
+          ) : (
+            <Tag tone="accent">Needs you</Tag>
+          )}
         </div>
         {item.request.detail === "" ? null : (
           <pre className={styles.terminal}>{item.request.detail}</pre>
@@ -135,7 +159,14 @@ function Row({
       <div className={styles.rowHead}>
         <Icon kind={call.kind} label={call.kind} />
         <span className={styles.rowTitle}>{call.title}</span>
-        <Tag tone={call.status === "failed" ? "accent" : "neutral"}>{STATUS_TEXT[call.status]}</Tag>
+        {call.refused !== undefined ? (
+          // A refusal is the rules or the person working, not an error: a quiet tag.
+          <Tag>{REFUSED_TEXT[call.refused]}</Tag>
+        ) : (
+          <Tag tone={call.status === "failed" ? "accent" : "neutral"}>
+            {STATUS_TEXT[call.status]}
+          </Tag>
+        )}
       </div>
       {call.locations.map((location) => (
         <span key={`${location.path}:${location.line ?? ""}`} className={styles.location}>
@@ -190,7 +221,11 @@ export function SessionView({
 }) {
   const { digest } = state.stop ?? { digest: null };
   // A share question card says the digest and asks; the digest isn't shown again.
-  const asksToShare = state.items.some((item) => item.kind === "permission" && item.request.share);
+  // Only this turn's: an earlier turn's card never hides a later stop or error.
+  const turnStart = state.items.map((item) => item.kind).lastIndexOf("turn");
+  const asksToShare = state.items
+    .slice(turnStart + 1)
+    .some((item) => item.kind === "permission" && item.request.share);
   return (
     <div className={styles.view}>
       {state.plan.length > 0 ? (
@@ -233,7 +268,7 @@ export function SessionView({
                 ? item.call.id
                 : item.kind === "memory"
                   ? item.action.id
-                  : item.kind === "turn"
+                  : item.kind === "turn" || item.kind === "notice"
                     ? item.id
                     : item.request.id
             }`}
@@ -435,8 +470,10 @@ export function Agent({
 }) {
   // A turn still running, or finished, in this tab shows again when the
   // person comes back, and so does a terminal session.
+  // A connected terminal session comes first; a stopped assistant turn
+  // must not hide it.
   const [source, setSource] = useState<SessionSource | null>(
-    () => (project === undefined ? null : latestAssistantSession(project)) ?? heldLiveSession(),
+    () => heldLiveSession() ?? (project === undefined ? null : latestAssistantSession(project)),
   );
   const { state, answer } = useSession(source);
   const terminal = source?.daemon === true;
@@ -460,6 +497,22 @@ export function Agent({
         ? `${agentName(state.session.agent)} in your terminal: the connection closed.`
         : `Live: ${agentName(state.session.agent)} in your terminal.`
       : (source?.label ?? "");
+  const assistant =
+    project === undefined ? null : (
+      <AssistantPanel
+        project={project}
+        running={running && source?.live === true}
+        onStart={(next) => {
+          setConfirming(false);
+          setSource(next);
+        }}
+      />
+    );
+  const disconnect = () => {
+    source?.close?.();
+    setConfirming(false);
+    setSource(null);
+  };
   return (
     <div className={`${screens.stack} ${screens.column}`} style={{ gap: "var(--s-6)" }}>
       <section className={screens.section} style={{ gap: "var(--s-3)" }}>
@@ -470,13 +523,7 @@ export function Agent({
           The built-in assistant records straight into this project; other agents ask you first.
         </p>
       </section>
-      {project === undefined ? null : (
-        <AssistantPanel
-          project={project}
-          running={running && source?.live === true}
-          onStart={setSource}
-        />
-      )}
+      {project === undefined || (terminal && !ended) ? null : assistant}
       {terminal && !ended ? null : (
         <DaemonConnect
           connect={connect}
@@ -494,27 +541,23 @@ export function Agent({
         <>
           <div className={styles.banner}>
             <span>{label}</span>
-            {running && source.live ? (
-              <Button size="small" onClick={() => source.cancel()}>
-                Stop
-              </Button>
-            ) : null}
-            {terminal && !ended ? (
-              <Button
-                size="small"
-                onClick={() => {
-                  source.close?.();
-                  setSource(null);
-                }}
-              >
-                Disconnect
-              </Button>
-            ) : null}
-            {!running && !confirming ? (
-              <Button size="small" variant="quiet" onClick={playExample}>
-                {source.live ? "Play a recorded example" : "Play again"}
-              </Button>
-            ) : null}
+            <span className={styles.bannerActions}>
+              {running && source.live ? (
+                <Button size="small" onClick={() => source.cancel()}>
+                  Stop
+                </Button>
+              ) : null}
+              {!running && !confirming ? (
+                <Button size="small" variant="quiet" onClick={playExample}>
+                  {source.live ? "Play a recorded example" : "Play again"}
+                </Button>
+              ) : null}
+              {terminal && !ended ? (
+                <Button size="small" onClick={disconnect}>
+                  Disconnect
+                </Button>
+              ) : null}
+            </span>
           </div>
           {confirming ? (
             <Note title="Disconnect from your terminal?" announce>
@@ -558,6 +601,8 @@ export function Agent({
           />
         </>
       )}
+      {/* While a terminal session is live, it comes first and the assistant after. */}
+      {terminal && !ended ? assistant : null}
     </div>
   );
 }

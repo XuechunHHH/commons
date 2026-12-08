@@ -527,36 +527,64 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
       }
     },
     snapshot: () => [
-      ...(session === undefined ? [] : [{ type: "state", state: session.view.state }]),
+      ...(session === undefined ? [] : [{ type: "state", state: session.view.snapshot() }]),
       ...live.openQuestions().map((question) => ({ type: "question", question })),
     ],
   });
   live.attach(server);
   questions.add(live);
+  // Every paired page learns how each question ended, and the view's log
+  // keeps it, so a page that connects later shows the real answer.
+  questions.onSettled((question, choice) => {
+    server.broadcast({ type: "question_closed", id: question.id, choice: choice ?? null });
+    session?.view.emit({ type: "question", question, choice: choice ?? null });
+  });
 
   out(`Starting ${options.agent} in ${cwd} for "${settings.name}"...`);
   // The adapter starts in a folder Commons owns; the agent works in `cwd`,
   // which session/new passes to it.
   const adapter: AdapterProcess = spawnAdapter(command, home.adaptersDir);
   let cleaned: Promise<void> | undefined;
+  // Every step runs even if one before it fails, so a failed step never
+  // leaves the socket, the token file, or the live.json entry behind.
   const cleanup = () => {
     cleaned ??= (async () => {
-      session?.close();
-      await adapter.stop();
-      rl.close();
-      await server.close();
-      if (host !== undefined) {
-        host.sessions.release(agentName);
-        await host.close();
+      const steps = [
+        () => session?.close(),
+        () => adapter.stop(),
+        () => rl.close(),
+        () => server.close(),
+        () => host?.sessions.release(agentName),
+        () => host?.close(),
+        () => remote?.close(),
+      ];
+      let failure: unknown;
+      for (const step of steps) {
+        try {
+          await step();
+        } catch (error) {
+          failure ??= error;
+        }
       }
-      remote?.close();
+      if (failure !== undefined) {
+        throw failure;
+      }
     })();
     return cleaned;
   };
   // A signal that ends the process still removes the socket, the token
   // files, and the live.json entry, and stops the adapter's processes.
+  // Cleans up, says on stderr if a step failed, and never throws, so the
+  // error that ended the session is the one the caller sees.
+  const cleanupAndReport = async () => {
+    try {
+      await cleanup();
+    } catch (error) {
+      io.stderr.write(`Cleanup failed: ${terminalSafe(errorText(error))}\n`);
+    }
+  };
   const onSignal = (signal: keyof typeof SIGNAL_EXIT_CODES) => {
-    void cleanup().finally(() => process.exit(SIGNAL_EXIT_CODES[signal]));
+    void cleanupAndReport().finally(() => process.exit(SIGNAL_EXIT_CODES[signal]));
   };
   const onTerminate = () => onSignal("SIGTERM");
   const onHangup = () => onSignal("SIGHUP");
@@ -639,7 +667,7 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
   } catch (error) {
     // Give the adapter a moment to exit, so its stderr and exit code explain the failure.
     const ended = await Promise.race([adapter.ended, sleep(ADAPTER_EXIT_WAIT_MS, undefined)]);
-    await cleanup();
+    await cleanupAndReport();
     removeHandlers();
     throw new AgentStartError(startFailure(options.agent, command, ended, adapter.stderr(), error));
   }
@@ -682,10 +710,15 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
       }
     }
   } finally {
-    await cleanup();
+    await cleanupAndReport();
     removeHandlers();
   }
   return 0;
+}
+
+/** A thrown value's message, for anything that was thrown. */
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 async function requireIdentity(home: CommonsHome): Promise<DeviceIdentity> {
@@ -839,9 +872,10 @@ export class LiveAnswerer implements Answerer {
     }
     this.#server?.broadcast({ type: "question", question });
     return new Promise((done, fail) => {
+      // The broker says how a question was settled, with the choice, once
+      // every answerer has stopped (commands.ts, `questions.onSettled`).
       const close = () => {
         this.#open.delete(question.id);
-        this.#server?.broadcast({ type: "question_closed", id: question.id });
       };
       this.#open.set(question.id, {
         question,
@@ -914,7 +948,29 @@ export const DEFAULT_SITE_ORIGIN = "https://commons-memory.pages.dev";
  */
 export function liveWebOrigins(env: NodeJS.ProcessEnv = process.env): string[] {
   const named = webOriginsFromEnvironment(env);
-  return named.length > 0 ? named : [DEFAULT_SITE_ORIGIN];
+  if (named.length === 0) {
+    return [DEFAULT_SITE_ORIGIN];
+  }
+  // A browser's Origin header is scheme, host, and port only, so a value
+  // with a path or a trailing slash would never match. Each must be https://,
+  // or http:// on this machine, as for invite links; "null" never is.
+  return named.map((value) => {
+    let url: URL;
+    try {
+      url = new URL(value);
+    } catch {
+      throw new UsageError(
+        `${WEB_ORIGIN_ENV} must list https:// origins, such as https://commons.example. "${value}" isn't one.`,
+      );
+    }
+    const local = url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname);
+    if ((url.protocol !== "https:" && !local) || url.pathname !== "/" || url.search !== "") {
+      throw new UsageError(
+        `${WEB_ORIGIN_ENV} must list origins only, https:// (http:// only for this machine), with no path: "${value}" isn't one.`,
+      );
+    }
+    return url.origin;
+  });
 }
 
 /**

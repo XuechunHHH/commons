@@ -16,18 +16,23 @@ import { percentile, type SyncDevice, syncDevice } from "./test-support.js";
 
 /** LLD-04's target: an accepted change reaches online teammates in under 2 s at p95. */
 const TARGET_P95_MS = 2_000;
+/** Set COMMONS_STRICT_LATENCY=1 on an unloaded machine to assert the 2 s target in both tests. */
+const STRICT = process.env.COMMONS_STRICT_LATENCY === "1";
 /**
- * What the test asserts. On a shared or loaded machine the localhost numbers
- * mean little, so the test fails only past this bound, which still proves
- * delivery is not stuck, and reports the 2 s target. Set
- * COMMONS_STRICT_LATENCY=1 on an unloaded machine to assert the target.
+ * What the burst test asserts. On a shared or loaded machine the localhost
+ * numbers mean little, so it fails only past this bound, which still proves
+ * delivery is not stuck, and reports the 2 s target.
  */
-const ASSERTED_P95_MS = process.env.COMMONS_STRICT_LATENCY === "1" ? TARGET_P95_MS : 10_000;
-
+const BURST_P95_MS = STRICT ? TARGET_P95_MS : 10_000;
+/** How long one change sent alone may take to arrive before the test fails. */
+const ISOLATED_WAIT_MS = 5_000;
+/** What the one-at-a-time test asserts: twice the target, under its per-change wait. */
+const ISOLATED_P95_MS = STRICT ? TARGET_P95_MS : 2 * TARGET_P95_MS;
 function reportTarget(what: string, p95: number): void {
   const verdict = p95 < TARGET_P95_MS ? "within" : "OVER";
   console.log(`${what}: p95 ${p95.toFixed(1)} ms, ${verdict} the ${TARGET_P95_MS} ms target`);
 }
+
 const ONLINE_WRITES_PER_DEVICE = 30;
 const OFFLINE_WRITES_PER_DEVICE = 10;
 const ISOLATED_WRITES = 60;
@@ -108,7 +113,7 @@ describe("L2: relay and three devices", () => {
     );
     expect(latencies).toHaveLength(expected);
     reportTarget("L2 burst delivery", p95);
-    expect(p95).toBeLessThan(ASSERTED_P95_MS);
+    expect(p95).toBeLessThan(BURST_P95_MS);
     await waitFor(inSync, 10_000, "sync after the online phase");
   });
 
@@ -119,7 +124,11 @@ describe("L2: relay and three devices", () => {
       const others = devices.filter((d) => d !== writer);
       const started = performance.now();
       const id = await eventId(await writer.write(`isolated ${i}`));
-      await waitFor(() => others.every((d) => d.arrivals.has(id)), 5_000, "isolated delivery");
+      await waitFor(
+        () => others.every((d) => d.arrivals.has(id)),
+        ISOLATED_WAIT_MS,
+        "isolated delivery",
+      );
       for (const other of others) {
         latencies.push((other.arrivals.get(id) as number) - started);
       }
@@ -131,7 +140,7 @@ describe("L2: relay and three devices", () => {
         `max ${Math.max(...latencies).toFixed(1)} ms`,
     );
     reportTarget("L2 one change at a time", p95);
-    expect(p95).toBeLessThan(ASSERTED_P95_MS);
+    expect(p95).toBeLessThan(ISOLATED_P95_MS);
   });
 
   it("catches an offline device up, sends what it wrote offline, and ends with identical dumps", async () => {

@@ -447,10 +447,11 @@ export class AgentSession {
     const tasksFinished = count(
       (item) => item.event.kind === "TaskStatusChanged" && item.event.body.status === "done",
     );
+    // Only what this turn did: a part with nothing in it is left out.
     const parts = [
-      `learned ${plural(facts, "thing")}`,
-      `made ${plural(decisions, "decision")}`,
-      `finished ${plural(tasksFinished, "task")}`,
+      ...(facts > 0 ? [`learned ${plural(facts, "thing")}`] : []),
+      ...(decisions > 0 ? [`made ${plural(decisions, "decision")}`] : []),
+      ...(tasksFinished > 0 ? [`finished ${plural(tasksFinished, "task")}`] : []),
     ];
     const others: [string, number][] = [
       ["claimed", count((item) => item.event.kind === "Claimed")],
@@ -477,7 +478,7 @@ export class AgentSession {
     }
     const last = parts.pop();
     const text =
-      `I ${parts.join(", ")}, and ${last}. ` +
+      `I ${parts.length === 0 ? last : `${parts.join(", ")}, and ${last}`}. ` +
       `Share ${written.length === 1 ? "it" : `these ${written.length} items`} with the project?`;
     this.view.emit({ type: "digest", facts, decisions, tasksFinished, text });
     const { questions, outbox } = this.#options;

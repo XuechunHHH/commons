@@ -28,6 +28,8 @@ export type ToolCall = {
   status: "pending" | "in_progress" | "completed" | "failed";
   locations: { path: string; line?: number }[];
   content: ToolContent[];
+  /** Why it never ran: a project rule or the person refused it, or it was withdrawn. */
+  refused?: "rule" | "person" | "withdrawn";
 };
 
 /** A call to one of Commons' own tools, linked into the project. */
@@ -86,7 +88,9 @@ export type SessionUpdate =
   /** A new turn: the person's prompt. Clears the last turn's thinking, message, and stop. */
   | { kind: "prompt"; text: string }
   /** A permission card was answered elsewhere, such as in the terminal; null if not by an option shown. */
-  | { kind: "answered"; request: string; option: string | null }
+  | { kind: "answered"; request: string; option: string | null; by?: "rule" }
+  /** Something the session says that isn't a write to memory, such as a rule's refusal. */
+  | { kind: "notice"; id: string; text: string }
   /** Which agent and project the session is, and whether its connection ended for good. */
   | { kind: "session"; agent: string; project: string; ended?: true }
   /** Starts the view over, before a snapshot of a session already running. */

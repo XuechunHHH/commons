@@ -214,6 +214,10 @@ export function connectDaemon(
           return;
         }
         if (message.type === "welcome") {
+          // A welcome after the timeout gave up is too late: this attempt is over.
+          if (settled) {
+            return;
+          }
           welcomed = true;
           settled = true;
           clearTimeout(timer);
@@ -458,6 +462,7 @@ function cardRequest(card: Card): SessionUpdate {
 export class ViewTranslator {
   readonly #tools = new Set<string>();
   readonly #cards = new Map<string, string>();
+  readonly #refused = new Map<string, NonNullable<ToolCall["refused"]>>();
   #digest: ShareDigest | null = null;
   #counted: ShareDigest = { learned: 0, decided: 0, finished: 0 };
   // The current turn's stop reason, once it stopped.
@@ -478,11 +483,18 @@ export class ViewTranslator {
       case "question":
         return isObject(message.question) ? this.#question(message.question as Question) : [];
       case "question_closed":
-        // Answered in the terminal, or no longer asked. Permission cards say how on their own.
+        // Answered here, in the terminal, or in another tab, with the choice
+        // that won, or not answered at all. Permission cards say how on their own.
         return typeof message.id === "string" &&
           !message.id.startsWith(PERMISSION_QUESTION) &&
           this.#cards.has(message.id)
-          ? [{ kind: "answered", request: message.id, option: null }]
+          ? [
+              {
+                kind: "answered",
+                request: message.id,
+                option: typeof message.choice === "string" ? message.choice : null,
+              },
+            ]
           : [];
       default:
         return [];
@@ -547,16 +559,32 @@ export class ViewTranslator {
       case "permission":
         return isObject(event.card) ? this.#card(event.card as Card) : [];
       case "notice":
-        return [this.#note(text(event.text))];
+        // Notices are written for the terminal; on the page, code marks are left out.
+        return [this.#notice(text(event.text).replaceAll("`", ""))];
       case "handoff_draft":
-        return [
-          this.#note(
-            event.recorded === true
-              ? `Recorded a handoff. Done: ${text(event.done)} Remaining: ${text(event.remaining)}`
-              : `Steps are still pending. Done: ${text(event.done)} Remaining: ${text(event.remaining)}`,
-            event.recorded === true ? "handedOff" : "other",
-          ),
-        ];
+        return event.recorded === true
+          ? [
+              this.#handoff(
+                `Recorded a handoff. Done: ${text(event.done)} Remaining: ${text(event.remaining)}`,
+              ),
+            ]
+          : [
+              this.#notice(
+                `Steps are still pending. Done: ${text(event.done)} Remaining: ${text(event.remaining)}`,
+              ),
+            ];
+      case "question": {
+        // A question from the log: the card, and how it ended.
+        if (!isObject(event.question)) {
+          return [];
+        }
+        const updates = this.#question(event.question as Question);
+        const id = text((event.question as Question).id);
+        const choice = typeof event.choice === "string" ? event.choice : null;
+        return this.#cards.has(id) && !id.startsWith(PERMISSION_QUESTION)
+          ? [...updates, { kind: "answered", request: id, option: choice }]
+          : updates;
+      }
       case "digest":
         this.#digest = {
           learned: Number(event.facts) || 0,
@@ -588,7 +616,10 @@ export class ViewTranslator {
     if (row.memory) {
       return [];
     }
-    const call = toolCall(row);
+    const refused = this.#refused.get(text(row.id));
+    // A refused call never runs, whatever later updates to its row say.
+    const call: ToolCall =
+      refused === undefined ? toolCall(row) : { ...toolCall(row), status: "failed", refused };
     if (this.#tools.has(row.id)) {
       const { id: _id, ...patch } = call;
       return [{ kind: "tool_call_update", id: row.id, patch }];
@@ -615,17 +646,16 @@ export class ViewTranslator {
     ];
   }
 
-  #note(note: string, effect: MemoryAction["effect"] = "other"): SessionUpdate {
+  #notice(note: string): SessionUpdate {
     this.#memoryCount += 1;
-    // Notices are written for the terminal; on the page, code marks are left out.
+    return { kind: "notice", id: `notice-${this.#memoryCount}`, text: note };
+  }
+
+  #handoff(note: string): SessionUpdate {
+    this.#memoryCount += 1;
     return {
       kind: "memory",
-      action: {
-        id: `note-${this.#memoryCount}`,
-        text: note.replaceAll("`", ""),
-        link: null,
-        effect,
-      },
+      action: { id: `handoff-${this.#memoryCount}`, text: note, link: null, effect: "handedOff" },
     };
   }
 
@@ -640,19 +670,34 @@ export class ViewTranslator {
     const updates: SessionUpdate[] = known ? [] : [cardRequest(card)];
     if (isObject(card.answer)) {
       const optionId = typeof card.answer.optionId === "string" ? card.answer.optionId : null;
+      const byRule = card.answer.by === "rule";
       updates.push({
         kind: "answered",
         request: card.id,
         option: card.answer.by === "cancelled" ? "closed" : optionId,
+        ...(byRule ? { by: "rule" as const } : {}),
       });
-      // A refused or withdrawn request never runs, so its tool row says so.
+      // A refused or withdrawn request never runs, so its tool row says why.
       const kind = (list(card.options) as Card["options"]).find(
         (option) => isObject(option) && option.id === optionId,
       )?.kind;
-      const refused =
-        card.answer.by === "cancelled" || kind === "reject_once" || kind === "reject_always";
-      if (refused && this.#tools.has(card.id)) {
-        updates.push({ kind: "tool_call_update", id: card.id, patch: { status: "failed" } });
+      const refused: ToolCall["refused"] =
+        card.answer.by === "cancelled"
+          ? "withdrawn"
+          : kind === "reject_once" || kind === "reject_always"
+            ? byRule
+              ? "rule"
+              : "person"
+            : undefined;
+      if (refused !== undefined) {
+        this.#refused.set(card.id, refused);
+        if (this.#tools.has(card.id)) {
+          updates.push({
+            kind: "tool_call_update",
+            id: card.id,
+            patch: { status: "failed", refused },
+          });
+        }
       }
     }
     return updates;

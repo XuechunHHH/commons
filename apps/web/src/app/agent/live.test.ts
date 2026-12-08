@@ -1,7 +1,7 @@
 // The daemon's live view, through a fake socket that plays the daemon's
 // side: pairing by code, a snapshot, view events, questions, and a drop.
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   connectDaemon,
   heldLiveSession,
@@ -13,6 +13,11 @@ import {
   parseLiveLine,
 } from "./live";
 import { EMPTY_SESSION, reduceSession, type SessionState, type SessionUpdate } from "./session";
+
+// The held session is per tab, so each test starts with none.
+afterEach(() => {
+  heldLiveSession()?.close?.();
+});
 
 /** One fake connection: what the page sent, and a way to answer as the daemon. */
 class FakeSocket implements LiveSocket {
@@ -417,11 +422,12 @@ describe("the view, from the terminal's events", () => {
     });
     const items = watched.state().items;
     expect(watched.state().session).toEqual({ agent: "claude", project: "p1", ended: false });
-    expect(items.map((item) => item.kind)).toEqual(["turn", "memory", "memory", "turn"]);
+    expect(items.map((item) => item.kind)).toEqual(["turn", "notice", "memory", "turn"]);
     expect(items[0]).toMatchObject({ kind: "turn", text: "Pick a vendor" });
     // Code marks written for the terminal are left out on the page.
     expect(items[1]).toMatchObject({
-      action: { text: "Kept on this device. Run commons share later." },
+      kind: "notice",
+      text: "Kept on this device. Run commons share later.",
     });
     // The second prompt started a new turn: no stop yet.
     expect(watched.state().stop).toBeNull();
@@ -488,5 +494,95 @@ describe("the view, from the terminal's events", () => {
       kind: "memory",
       action: { effect: "handedOff", text: "Recorded a handoff. Done: A Remaining: B" },
     });
+  });
+
+  it("shows the choice that won, from the terminal or another tab, and from the log", async () => {
+    const { socket, view: watched } = await paired();
+    const share = {
+      id: "share-1",
+      text: "I made 1 decision. Share it with the project?",
+      choices: [
+        { id: "share", label: "Share all" },
+        { id: "keep", label: "Keep on this device" },
+      ],
+    };
+    socket.daemon({ type: "question", question: share });
+    socket.daemon({ type: "question_closed", id: "share-1", choice: "keep" });
+    expect(watched.state().items.at(-1)).toMatchObject({ kind: "permission", answer: "keep" });
+    // After a reconnect, the log says how it ended.
+    socket.daemon({
+      type: "state",
+      state: {
+        agent: "claude",
+        project: "p1",
+        log: [{ type: "question", question: { ...share, id: "share-2" }, choice: "share" }],
+      },
+    });
+    expect(watched.state().items.at(-1)).toMatchObject({
+      kind: "permission",
+      answer: "share",
+      request: { id: "share-2", neutral: true, share: true },
+    });
+  });
+
+  it("says a rule refused a tool call, and keeps saying so whatever its row says later", async () => {
+    const { socket, view: watched } = await paired();
+    const row = {
+      id: "t1",
+      title: "Edit .env",
+      kind: "edit",
+      status: "pending",
+      memory: false,
+      locations: [],
+      diffs: [],
+      output: "",
+    };
+    socket.daemon(view({ type: "tool", row, isNew: true }));
+    socket.daemon(
+      view({
+        type: "permission",
+        card: {
+          id: "t1",
+          title: "Edit .env",
+          options: [{ id: "no", name: "Reject once", kind: "reject_once" }],
+          answer: { optionId: "no", by: "rule", rule: "credential-files" },
+        },
+      }),
+    );
+    socket.daemon(
+      view({ type: "tool", row: { ...row, title: "Edit .env (again)" }, isNew: false }),
+    );
+    socket.daemon(
+      view({ type: "notice", text: "The `credential-files` rule rejected: Edit .env." }),
+    );
+    const [tool, card, notice] = watched.state().items;
+    expect(tool).toMatchObject({ kind: "tool", call: { status: "failed", refused: "rule" } });
+    expect(card).toMatchObject({ kind: "permission", answer: "no", by: "rule" });
+    expect(notice).toEqual({
+      kind: "notice",
+      id: expect.any(String),
+      text: "The credential-files rule rejected: Edit .env.",
+    });
+  });
+});
+
+describe("a welcome after the connect timeout", () => {
+  it("is ignored, and opens nothing more", async () => {
+    vi.useFakeTimers();
+    try {
+      const { sockets, factory } = fakes();
+      const connecting = connectDaemon({ port: 4000, code: "ABCD2345" }, { socket: factory });
+      const outcome = expect(connecting).rejects.toMatchObject({ reason: "timeout" });
+      sockets[0]?.open();
+      await vi.advanceTimersByTimeAsync(LIVE_CONNECT_TIMEOUT_MS);
+      await outcome;
+      sockets[0]?.daemon({ type: "welcome", token: "late" });
+      sockets[0]?.drop(1000);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(sockets).toHaveLength(1);
+      expect(heldLiveSession()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

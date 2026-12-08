@@ -169,6 +169,9 @@ export class TerminalRenderer {
         return;
       case "digest":
         return;
+      case "question":
+        // The terminal asks questions itself; this event is for the view's log.
+        return;
     }
   }
 

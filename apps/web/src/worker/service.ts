@@ -622,7 +622,7 @@ export class CommonsService {
       if (trimmed !== "" && !isRelayUrl(trimmed, this.#defaultRelayUrl())) {
         throw new ServiceError(
           "invalid",
-          `This site can connect only to its own relay (${this.#defaultRelayUrl()}) or to a relay on this computer, at ws://127.0.0.1 and any port, such as ws://127.0.0.1:8791.`,
+          `This site can connect only to its own relay (${this.#defaultRelayUrl()}) or to a relay on this computer, at ws://127.0.0.1:<port>.`,
         );
       }
       // Stored as the URL parser writes it; the build's own relay is stored as "default".
