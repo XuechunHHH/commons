@@ -492,7 +492,7 @@ describe("the view, from the terminal's events", () => {
     expect(watched.state().stop?.digest).toEqual({ learned: 2, decided: 1, finished: 1 });
     expect(watched.state().items.at(-1)).toMatchObject({
       kind: "memory",
-      action: { effect: "handedOff", text: "Recorded a handoff. Done: A Remaining: B" },
+      action: { effect: "handedOff", text: "Recorded a handoff. Done: A. Remaining: B." },
     });
   });
 
@@ -553,16 +553,55 @@ describe("the view, from the terminal's events", () => {
       view({ type: "tool", row: { ...row, title: "Edit .env (again)" }, isNew: false }),
     );
     socket.daemon(
-      view({ type: "notice", text: "The `credential-files` rule rejected: Edit .env." }),
+      view({
+        type: "notice",
+        text: "The `credential-files` rule rejected: Edit .env.",
+        about: "t1",
+      }),
     );
-    const [tool, card, notice] = watched.state().items;
-    expect(tool).toMatchObject({ kind: "tool", call: { status: "failed", refused: "rule" } });
-    expect(card).toMatchObject({ kind: "permission", answer: "no", by: "rule" });
-    expect(notice).toEqual({
-      kind: "notice",
-      id: expect.any(String),
-      text: "The credential-files rule rejected: Edit .env.",
+    socket.daemon(view({ type: "notice", text: "Claimed a task." }));
+    // One refusal is one row: the card goes, and the rule's words go on the tool's row.
+    const items = watched.state().items;
+    expect(items.map((item) => item.kind)).toEqual(["tool", "notice"]);
+    expect(items[0]).toMatchObject({
+      kind: "tool",
+      call: {
+        status: "failed",
+        refused: "rule",
+        note: "The credential-files rule rejected: Edit .env.",
+      },
     });
+    expect(items[1]).toMatchObject({ kind: "notice", text: "Claimed a task." });
+  });
+});
+
+describe("how a question ended, and in what order its choices come", () => {
+  it("says a question nobody answered wasn't, and puts keeping first", async () => {
+    const { sockets, factory } = fakes();
+    const connecting = connectDaemon({ port: 4000, code: "ABCD2345" }, { socket: factory });
+    const socket = sockets[0] as FakeSocket;
+    socket.open();
+    socket.daemon({ type: "welcome", token: "t" });
+    const watched = watch(await connecting);
+    const share = {
+      id: "share-1",
+      text: "Share it with the project?",
+      choices: [
+        { id: "share", label: "Share all" },
+        { id: "keep", label: "Keep on this device" },
+      ],
+    };
+    socket.daemon({ type: "question", question: share });
+    const card = watched.state().items.at(-1);
+    expect(
+      card?.kind === "permission" ? card.request.options.map((option) => option.id) : [],
+    ).toEqual(["keep", "share"]);
+    socket.daemon({ type: "question_closed", id: "share-1", choice: null });
+    expect(watched.state().items.at(-1)).toMatchObject({ answer: "not-answered" });
+    // An older terminal sends no choice: answered somewhere else.
+    socket.daemon({ type: "question", question: { ...share, id: "share-2" } });
+    socket.daemon({ type: "question_closed", id: "share-2" });
+    expect(watched.state().items.at(-1)).toMatchObject({ answer: "answered-elsewhere" });
   });
 });
 

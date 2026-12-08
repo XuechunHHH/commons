@@ -30,6 +30,8 @@ export type ToolCall = {
   content: ToolContent[];
   /** Why it never ran: a project rule or the person refused it, or it was withdrawn. */
   refused?: "rule" | "person" | "withdrawn";
+  /** What the rule that refused it says, shown on the row. */
+  note?: string;
 };
 
 /** A call to one of Commons' own tools, linked into the project. */

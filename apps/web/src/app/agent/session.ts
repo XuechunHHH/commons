@@ -127,14 +127,7 @@ export function reduceSession(state: SessionState, update: SessionUpdate): Sessi
             ),
           }
         : update.by === "rule"
-          ? {
-              ...state,
-              items: state.items.map((item) =>
-                item.kind === "permission" && item.request.id === update.request
-                  ? { ...item, answer: update.option, by: "rule" as const }
-                  : item,
-              ),
-            }
+          ? ruleAnswered(state, update.request, update.option)
           : answerPermission(state, update.request, update.option);
     case "notice":
       return {
@@ -160,8 +153,27 @@ export function digestOf(state: SessionState): ShareDigest {
   return { learned: count("learned"), decided: count("decided"), finished: count("finished") };
 }
 
-/** The answer a card gets when it was closed without one of its options: in the terminal, or another tab. */
+/** The answer a card gets when nobody chose any of its options. */
+export const NOT_ANSWERED = "not-answered";
+
+/** The answer a card gets when an older terminal closed it without saying how. */
 export const ANSWERED_ELSEWHERE = "answered-elsewhere";
+
+// A rule answered a card. When its tool call has a row, the row says so
+// and the card goes, so one refusal is one row.
+function ruleAnswered(state: SessionState, request: string, option: string): SessionState {
+  const hasRow = state.items.some((item) => item.kind === "tool" && item.call.id === request);
+  return {
+    ...state,
+    items: hasRow
+      ? state.items.filter((item) => !(item.kind === "permission" && item.request.id === request))
+      : state.items.map((item) =>
+          item.kind === "permission" && item.request.id === request
+            ? { ...item, answer: option, by: "rule" as const }
+            : item,
+        ),
+  };
+}
 
 /** Records the person's answer to a permission card. */
 export function answerPermission(
@@ -191,6 +203,8 @@ export type SessionSource = {
   cancel(): void;
   /** Whether this is a terminal agent through the daemon's live view. */
   daemon?: true;
+  /** Whether a turn is running now, so the screen keeps it in front. */
+  running?(): boolean;
   /** The view so far, for a source the screen shows again after it was away. */
   snapshot?(): SessionState;
   /** Ends the source for good, such as disconnecting from the terminal. */
