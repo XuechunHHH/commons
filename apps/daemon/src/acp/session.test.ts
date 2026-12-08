@@ -368,7 +368,7 @@ describe("AgentSession", () => {
     expect(handoffs).toHaveLength(1);
     const digest = answerer.asked.find((question) => question.id.startsWith("share"));
     expect(digest?.text).toBe(
-      "I learned 0 things, made 1 decision, finished 0 tasks, claimed 1 task, and wrote 1 handoff. Share these 3 items with the project?",
+      "I made 1 decision, claimed 1 task, and wrote 1 handoff. Share these 3 items with the project?",
     );
     expect(shared).toHaveLength(3);
     expect(output).toContain(

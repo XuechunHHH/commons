@@ -35,7 +35,14 @@ export type {
 export type SessionItem =
   | { kind: "tool"; call: ToolCall }
   | { kind: "memory"; action: MemoryAction }
-  | { kind: "permission"; request: PermissionRequest; answer: string | null }
+  | {
+      kind: "permission";
+      request: PermissionRequest;
+      answer: string | null;
+      /** Set when a project rule answered, not a person. */
+      by?: "rule";
+    }
+  | { kind: "notice"; id: string; text: string }
   /** The person's prompt, which starts a turn. */
   | { kind: "turn"; id: string; text: string };
 
@@ -119,7 +126,21 @@ export function reduceSession(state: SessionState, update: SessionUpdate): Sessi
                 : item,
             ),
           }
-        : answerPermission(state, update.request, update.option);
+        : update.by === "rule"
+          ? {
+              ...state,
+              items: state.items.map((item) =>
+                item.kind === "permission" && item.request.id === update.request
+                  ? { ...item, answer: update.option, by: "rule" as const }
+                  : item,
+              ),
+            }
+          : answerPermission(state, update.request, update.option);
+    case "notice":
+      return {
+        ...state,
+        items: [...state.items, { kind: "notice", id: update.id, text: update.text }],
+      };
     case "stop":
       return {
         ...state,

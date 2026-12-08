@@ -452,12 +452,18 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
       }
     },
     snapshot: () => [
-      ...(session === undefined ? [] : [{ type: "state", state: session.view.state }]),
+      ...(session === undefined ? [] : [{ type: "state", state: session.view.snapshot() }]),
       ...live.openQuestions().map((question) => ({ type: "question", question })),
     ],
   });
   live.attach(server);
   questions.add(live);
+  // Every paired page learns how each question ended, and the view's log
+  // keeps it, so a page that connects later shows the real answer.
+  questions.onSettled((question, choice) => {
+    server.broadcast({ type: "question_closed", id: question.id, choice: choice ?? null });
+    session?.view.emit({ type: "question", question, choice: choice ?? null });
+  });
 
   out(`Starting ${options.agent} in ${cwd} for "${settings.name}"...`);
   // The adapter starts in a folder Commons owns; the agent works in `cwd`,
@@ -773,9 +779,10 @@ export class LiveAnswerer implements Answerer {
     }
     this.#server?.broadcast({ type: "question", question });
     return new Promise((done, fail) => {
+      // The broker says how a question was settled, with the choice, once
+      // every answerer has stopped (commands.ts, `questions.onSettled`).
       const close = () => {
         this.#open.delete(question.id);
-        this.#server?.broadcast({ type: "question_closed", id: question.id });
       };
       this.#open.set(question.id, {
         question,
@@ -848,7 +855,29 @@ export const DEFAULT_SITE_ORIGIN = "https://commons-memory.pages.dev";
  */
 export function liveWebOrigins(env: NodeJS.ProcessEnv = process.env): string[] {
   const named = webOriginsFromEnvironment(env);
-  return named.length > 0 ? named : [DEFAULT_SITE_ORIGIN];
+  if (named.length === 0) {
+    return [DEFAULT_SITE_ORIGIN];
+  }
+  // A browser's Origin header is scheme, host, and port only, so a value
+  // with a path or a trailing slash would never match. Each must be https://,
+  // or http:// on this machine, as for invite links; "null" never is.
+  return named.map((value) => {
+    let url: URL;
+    try {
+      url = new URL(value);
+    } catch {
+      throw new UsageError(
+        `${WEB_ORIGIN_ENV} must list https:// origins, such as https://commons.example. "${value}" isn't one.`,
+      );
+    }
+    const local = url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname);
+    if ((url.protocol !== "https:" && !local) || url.pathname !== "/" || url.search !== "") {
+      throw new UsageError(
+        `${WEB_ORIGIN_ENV} must list origins only, https:// (http:// only for this machine), with no path: "${value}" isn't one.`,
+      );
+    }
+    return url.origin;
+  });
 }
 
 /**

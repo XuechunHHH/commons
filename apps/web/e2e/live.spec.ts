@@ -23,7 +23,13 @@ function commons(args: string[]): ChildProcessWithoutNullStreams {
   return spawn(process.execPath, [CLI, ...args], {
     cwd: DAEMON,
     // A relay on a closed port, so the daemon never reaches the hosted one.
-    env: { ...process.env, COMMONS_HOME: join(root, "home"), COMMONS_RELAY: "ws://127.0.0.1:9" },
+    // The stand-in adapter plays a turn that reads like a real one.
+    env: {
+      ...process.env,
+      COMMONS_HOME: join(root, "home"),
+      COMMONS_RELAY: "ws://127.0.0.1:9",
+      FAKE_ADAPTER_STORY: "1",
+    },
   });
 }
 
@@ -66,7 +72,7 @@ test("pairs with `commons run`, shows the session, and answers its share questio
   await finished(connected);
   run = commons([
     "run",
-    "fake",
+    "claude",
     "--adapter",
     `${process.execPath} ${FAKE_ADAPTER}`,
     "--prompt",
@@ -90,21 +96,32 @@ test("pairs with `commons run`, shows the session, and answers its share questio
 
   await page.getByLabel("Live view line").fill(line);
   await page.getByRole("button", { name: "Connect" }).click();
-  await expect(page.getByText(/^Live: .+ in your terminal\.$/)).toBeVisible();
+  await expect(page.getByText("Live: Claude in your terminal.")).toBeVisible();
   // The terminal says which site paired.
   await expect.poll(() => output).toMatch(/Live view paired with http:\/\/127\.0\.0\.1:\d+\./);
   // Its project isn't the one on screen, and the page says so.
   await expect(page.getByText("This session works in another project")).toBeVisible();
   await expect(page.getByText("Pick an invoice vendor")).toBeVisible();
   await expect(page.getByText("Recorded a decision: Use Stripe invoices")).toBeVisible();
-  // The rule rejected the .env edit: the card says how, and the tool row says it failed.
-  await expect(page.getByText("Reject once")).toBeVisible();
-  await expect(page.getByText("Failed")).toBeVisible();
+  // The rule rejected the .env edit: the card and the tool row both say so, quietly.
+  await expect(page.getByText("Rejected by a rule")).toHaveCount(2);
+  await expect(page.getByText("Failed")).toHaveCount(0);
+  await expect(page.getByText("Compare invoice vendors").first()).toBeVisible();
   // The share question offers both choices alike, with none the primary button.
   const keep = page.getByRole("button", { name: "Keep on this device" });
   const share = page.getByRole("button", { name: "Share all" });
   await expect(keep).toBeVisible();
   expect(await keep.getAttribute("class")).toBe(await share.getAttribute("class"));
+  await expect(
+    page.getByText("I made 1 decision. Share it with the project?").first(),
+  ).toBeVisible();
+  if (process.env.SCREENSHOTS === "1") {
+    // The open share card: both choices alike.
+    await page.screenshot({ path: "screenshots/live-share-desktop.png", fullPage: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.screenshot({ path: "screenshots/live-share-phone.png", fullPage: true });
+    await page.setViewportSize({ width: 1280, height: 720 });
+  }
   await keep.click();
   await expect(page.getByText("Keep on this device")).toBeVisible();
   await expect.poll(() => output).toContain("Kept on this device.");

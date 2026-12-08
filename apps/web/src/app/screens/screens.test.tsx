@@ -9,7 +9,7 @@ import { SAMPLE_ID } from "../../shared/sample";
 import { failingClient, loadingClient, renderWith, serviceClient } from "../../test/render";
 import { emptyRegistry, memoryRegistry } from "../../worker/registry";
 import { startTestService } from "../../worker/test-support";
-import { LiveError } from "../agent/live";
+import { connectDaemon, LiveError } from "../agent/live";
 import {
   digestOf,
   EMPTY_SESSION,
@@ -20,7 +20,7 @@ import {
   type SessionUpdate,
 } from "../agent/session";
 import { forgetJoinLink, heldJoinLink, takeJoinLinkFromAddress } from "../joinLink";
-import { Agent } from "./Agent";
+import { Agent, SessionView } from "./Agent";
 import { Brief } from "./Brief";
 import { Decision, Decisions } from "./Decisions";
 import { Home } from "./Home";
@@ -178,6 +178,44 @@ describe("the recorded agent session", () => {
   });
 });
 
+describe("the session view, turn by turn", () => {
+  it("hides the digest only in the turn whose share card asks, so a later error shows", () => {
+    let state: SessionState = EMPTY_SESSION;
+    const digest = { learned: 1, decided: 0, finished: 0 };
+    for (const update of [
+      { kind: "prompt", text: "First" },
+      {
+        kind: "permission",
+        request: {
+          id: "share-1",
+          title: "I learned 1 thing. Share it with the project?",
+          detail: "",
+          neutral: true,
+          share: true,
+          options: [{ id: "keep", name: "Keep on this device", kind: "reject_once" }],
+        },
+      },
+      { kind: "stop", reason: "end_turn", digest },
+      { kind: "prompt", text: "Second" },
+      { kind: "stop", reason: "error", error: "the connection dropped", digest },
+    ] as SessionUpdate[]) {
+      state = reduceSession(state, update);
+    }
+    renderWith(
+      loadingClient,
+      <SessionView
+        state={state}
+        running={false}
+        live
+        onAnswer={() => undefined}
+        onStop={() => undefined}
+        shareNote=""
+      />,
+    );
+    expect(screen.getByText(/It stopped: the connection dropped/)).toBeTruthy();
+  });
+});
+
 describe("Agent, with an agent in the terminal", () => {
   const terminalSource = (): SessionSource => {
     let state: SessionState = EMPTY_SESSION;
@@ -256,6 +294,61 @@ describe("Agent, with an agent in the terminal", () => {
     expect(link.getAttribute("href")).toBe(`#/p/${id}/agent`);
     expect(screen.getByText(/The agent writes to Invoices/)).toBeTruthy();
     service.stop();
+  });
+
+  it("puts a live session above the assistant, and Disconnect clears a pending confirmation", async () => {
+    const source = terminalSource();
+    const ended = reduceSession(source.snapshot?.() ?? EMPTY_SESSION, {
+      kind: "stop",
+      reason: "end_turn",
+      digest: { learned: 0, decided: 0, finished: 0 },
+    });
+    source.snapshot = () => ended;
+    renderWith(loadingClient, <Agent project={SAMPLE_ID} connect={async () => source} />);
+    await userEvent.type(screen.getByLabelText("Live view line"), "53124 ABCD2345");
+    await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+    const banner = await screen.findByText("Live: Claude in your terminal.");
+    const assistant = screen.getByRole("heading", { name: "Built-in assistant" });
+    // The session comes first in the page.
+    expect(
+      banner.compareDocumentPosition(assistant) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Play a recorded example" }));
+    expect(screen.getByText("Disconnect from your terminal?")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+    expect(screen.queryByText("Disconnect from your terminal?")).toBeNull();
+  });
+
+  it("shows a connected terminal session again when the screen comes back", async () => {
+    const sockets: { onmessage: ((event: { data: unknown }) => void) | null }[] = [];
+    const connecting = connectDaemon(
+      { port: 4000, code: "ABCD2345" },
+      {
+        socket: () => {
+          const socket = {
+            send: () => undefined,
+            close: () => undefined,
+            onopen: null as (() => void) | null,
+            onmessage: null as ((event: { data: unknown }) => void) | null,
+            onerror: null,
+            onclose: null,
+          };
+          sockets.push(socket);
+          return socket;
+        },
+      },
+    );
+    const send = (message: unknown) => sockets[0]?.onmessage?.({ data: JSON.stringify(message) });
+    send({ type: "welcome", token: "t" });
+    send({
+      type: "state",
+      state: { agent: "claude", project: SAMPLE_ID, log: [{ type: "prompt", text: "Still here" }] },
+    });
+    const held = await connecting;
+    renderWith(loadingClient, <Agent project={SAMPLE_ID} />);
+    expect(await screen.findByText("Live: Claude in your terminal.")).toBeTruthy();
+    expect(screen.getByText("Still here")).toBeTruthy();
+    held.close?.();
   });
 
   it("asks before the recorded example replaces a live session", async () => {

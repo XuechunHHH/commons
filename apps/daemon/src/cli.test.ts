@@ -279,9 +279,7 @@ describe("commons CLI", () => {
     expect(run.stdout).toContain("  Memory: Recorded a decision: Use Stripe invoices\n");
     expect(run.stdout).toContain('The "credential-files" rule rejected: Edit .env.');
     expect(run.stdout).toContain("decide said ok; permission reject");
-    expect(run.stdout).toContain(
-      "I learned 0 things, made 1 decision, and finished 0 tasks. Share it with the project?",
-    );
+    expect(run.stdout).toContain("I made 1 decision. Share it with the project?");
 
     const client = new Client({ name: "test", version: "0.0.0" });
     await client.connect(
