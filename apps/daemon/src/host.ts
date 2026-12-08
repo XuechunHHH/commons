@@ -217,6 +217,11 @@ async function answerControl(
     return { ok: true, status: sync?.status() ?? null };
   }
   if (request?.op === "session") {
+    // The client may have gone while a request before this one ran: its
+    // close already happened, so nothing would release what this claims.
+    if (connection.socket.destroyed) {
+      return { ok: false, error: "The connection closed." };
+    }
     const origin = request.origin;
     if (
       connection.session !== undefined ||

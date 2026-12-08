@@ -281,10 +281,12 @@ describe("commons CLI", () => {
       await until(() => firstDone.output().stdout.includes("turn started"), "the first turn");
       const child = start(["run", "kiro", "--prompt", "Pick an invoice vendor"], path);
       const done = collect(child);
-      child.stdin.end("1\n");
+      // The share question lists "Keep on this device" first, so "Share all" is 2.
+      child.stdin.end("2\n");
       const second = await done;
       expect(second.code, second.stderr).toBe(0);
       expect(second.stdout).toContain("this session is kiro-2.");
+      expect(second.stdout).toContain("2. Share all");
       expect(second.stdout).toContain("Shared with the project.");
       process.kill(-Number(first.pid), "SIGINT");
       first.stdin.end();

@@ -270,6 +270,27 @@ describe("StoreHost", () => {
     socket.destroy();
   });
 
+  it("claims nothing for a session request whose client left while an earlier request ran", async () => {
+    const running = await startHost();
+    // A slow request ahead of the session op, as an invite to an unreachable relay is.
+    (running.project as { sync: unknown }).sync = {
+      invite: () => new Promise((resolve) => setTimeout(() => resolve({}), 300)),
+      stop: async () => undefined,
+    };
+    const connection = await connectToHost(home, TEST_SETTINGS.id, { control: true });
+    if (connection === undefined) {
+      throw new Error("no host");
+    }
+    connection.socket.write(
+      `${JSON.stringify({ op: "invite", site: "https://a.example" })}\n${JSON.stringify({ op: "session", agent: "kiro", origin: "left-early" })}\n`,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    connection.socket.destroy();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(running.sessions.claim("kiro")).toBe("kiro");
+    expect(running.sessions.claimOrigin("left-early")).toBe(true);
+  });
+
   it("keeps a suffixed session name within 64 characters", () => {
     const names = new SessionNames();
     const long = "a".repeat(64);
