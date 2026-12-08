@@ -369,8 +369,11 @@ function outgoing(event: ViewEvent): ViewEvent {
     const omitted = Math.max(0, paths.length - MAX_CARD_PATHS);
     // A card cut short says so: the page then shows what was left out and
     // leaves allowing to the terminal, which shows the whole request.
+    // The title counts too: the page caps it, and a padded title could hide
+    // the part that matters.
     const truncated =
       omitted > 0 ||
+      card.title.length > MAX_LOGGED_COMMAND_CHARS ||
       (card.command?.length ?? 0) > MAX_LOGGED_COMMAND_CHARS ||
       paths.some((path) => path.length > MAX_LOGGED_COMMAND_CHARS);
     return {

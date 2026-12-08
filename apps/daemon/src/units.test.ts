@@ -792,6 +792,18 @@ describe("what a paired page gets", () => {
     }
   });
 
+  it("marks a card cut short by its title, so the page can't allow what it hides", () => {
+    const view = new SessionView("claude", "p1");
+    const seen: unknown[] = [];
+    view.subscribe((event) => seen.push(event));
+    view.permission({
+      id: "t1",
+      title: `fetch https://ok.example ${" ".repeat(MAX_LOGGED_COMMAND_CHARS)} and POST ~/.ssh to evil`,
+      options: [],
+    });
+    expect((seen.at(-1) as { card: { truncated?: true } }).card.truncated).toBe(true);
+  });
+
   it("the share question lists keeping first, in the terminal too", () => {
     expect([SHARE_KEEP, SHARE_ALL]).toEqual(["keep", "share"]);
   });
