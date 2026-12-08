@@ -119,7 +119,47 @@ export const REJECT_MESSAGES: Readonly<Record<RejectReason, string>> = {
 export const REMOVED_MESSAGE =
   "This device was removed from the project. It keeps what it already has, but it no longer sends or receives changes.";
 
-export function rejectMessage(reason: RejectReason): string {
+/** Reasons whose message is about one change, so a reject without an event ID needs other text. */
+const CHANGE_REJECTS: ReadonlySet<RejectReason> = new Set<RejectReason>([
+  "malformed",
+  "another project",
+  "signer is not in the manifest",
+  "signature does not verify",
+  "event already stored",
+  "envelope too large",
+  "key record refused",
+  "invite key may not do this",
+]);
+
+/** What the app shows for a reject that names no change, for a reason in CHANGE_REJECTS. */
+export const UNNAMED_REJECT_MESSAGE =
+  "The relay refused a message from this device. Your changes are saved on this device, and Commons will keep syncing.";
+
+/** The longest "relay busy" wait that is only a moment, in ms: under it the app says so. */
+export const BRIEF_WAIT_MS = 60_000;
+
+/** What the app shows when the relay is busy for a moment. */
+export const BRIEFLY_BUSY_MESSAGE =
+  "The relay is busy for a moment. Your changes are saved on this device, and Commons will try again shortly.";
+
+/**
+ * What the app shows for a reject. A reject without an event ID gets text
+ * that names no change, and a short "relay busy" wait says it is short.
+ */
+export function rejectMessage(
+  reason: RejectReason,
+  context: { readonly eventId?: string | null; readonly retryAfterMs?: number } = {},
+): string {
+  if (context.eventId === null && CHANGE_REJECTS.has(reason)) {
+    return UNNAMED_REJECT_MESSAGE;
+  }
+  if (
+    reason === "relay busy" &&
+    context.retryAfterMs !== undefined &&
+    context.retryAfterMs <= BRIEF_WAIT_MS
+  ) {
+    return BRIEFLY_BUSY_MESSAGE;
+  }
   return REJECT_MESSAGES[reason];
 }
 

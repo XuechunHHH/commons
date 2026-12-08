@@ -358,7 +358,7 @@ export class ProjectSync {
         this.#background(this.#writeStatus());
       },
       onRemoved: () => this.#markRemoved(),
-      onReject: (id, reason) => {
+      onReject: (id, reason, retryAfterMs) => {
         if (id === null && MANIFEST_REFUSALS.has(reason)) {
           this.#manifestRefusal = reason;
         }
@@ -395,7 +395,14 @@ export class ProjectSync {
           }
           return;
         }
-        this.#notice?.(terminalSafe(rejectMessage(reason)));
+        this.#notice?.(
+          terminalSafe(
+            rejectMessage(reason, {
+              eventId: id,
+              ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+            }),
+          ),
+        );
       },
     });
   }

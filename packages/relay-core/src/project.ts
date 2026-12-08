@@ -72,6 +72,8 @@ export class Session {
   queuedLength = 0;
   /** Messages other than manifests sent before this connection's hello was handled. */
   unjoinedMessages = 0;
+  /** Times this connection was refused because the share before hello was full. */
+  shareFullRefusals = 0;
   readonly bucket: TokenBucket;
   /** Envelopes the relay may still send this connection in answer to `want`. */
   readonly served: TokenBucket;
@@ -128,6 +130,8 @@ export interface RelayProjectOptions {
   readonly budget?: RelayBudget;
   /** Counters for operators. Never receives keys, IDs, or envelope contents. */
   readonly onReject?: (reason: RejectReason) => void;
+  /** Called when a connection's hello is accepted, before the relay answers it. */
+  readonly onJoin?: (session: Session) => void | Promise<void>;
 }
 
 /**
@@ -370,10 +374,11 @@ export class RelayProject {
       return Promise.resolve();
     }
     const length = typeof data === "string" ? data.length : 0;
-    // Before its hello a connection may send a few messages, up to the
-    // protocol's size (a hello of a large project carries thousands of bucket
-    // hashes), but connections without a hello share a small part of the
-    // queue, so they can never fill it for joined devices.
+    // Before its hello a connection may send a few messages, and connections
+    // without a hello share a small part of the queue, so they can never fill
+    // it for joined devices. Each connection holds at most its equal part of
+    // that share, so the most connections without a hello a project keeps can
+    // never take the share from another one.
     const unjoined = !session.joined;
     let manifest = false;
     if (unjoined) {
@@ -385,14 +390,19 @@ export class RelayProject {
       manifest = typeof data === "string" && data.startsWith(MANIFEST_MESSAGE_PREFIX);
       if (
         (!manifest && session.unjoinedMessages >= UNJOINED_QUEUED_MESSAGES) ||
-        session.queuedLength + length > UNJOINED_SESSION_LENGTH
+        session.queuedLength + length > UNJOINED_QUEUED_LENGTH / this.limits.maxUnjoinedPerProject
       ) {
         this.#reject(session, null, "not joined");
         return Promise.resolve();
       }
-      // A full shared share is not this connection's fault: a time to try again.
+      // A full share is not this connection's fault the first time: a time
+      // to try again. A connection that keeps sending into it gets strikes.
       if (this.#unjoinedQueuedLength + length > UNJOINED_QUEUED_LENGTH) {
         this.#busy(session, null, QUEUE_FULL_RETRY_MS);
+        session.shareFullRefusals += 1;
+        if (session.shareFullRefusals > 1) {
+          this.#strike(session);
+        }
         return Promise.resolve();
       }
       if (!manifest) {
@@ -799,6 +809,7 @@ export class RelayProject {
     }
     session.state = { nonce: session.state.nonce, device: hello.device, via };
     session.transport.save?.(session.state);
+    await this.#options.onJoin?.(session);
     await this.#touch(now);
     for (const manifest of this.#chainAfter(hello.manifestVersion)) {
       session.send({ type: "manifest", signed: { ...manifest } });
@@ -1279,12 +1290,13 @@ function idOf(value: Record<string, unknown>): string | null {
 
 /** How long a device waits when the project's queue is full, in ms. */
 const QUEUE_FULL_RETRY_MS = 1_000;
-/** Messages one connection without a hello may have waiting: manifests, then its hello. */
+/** Messages other than manifests one connection may send before its hello is handled. */
 const UNJOINED_QUEUED_MESSAGES = 8;
-/** Text all connections without a hello may have waiting together, in UTF-16 code units. */
-const UNJOINED_QUEUED_LENGTH = 2 * 1024 * 1024;
-/** Text one connection without a hello may have waiting: one message of the protocol's size. */
-const UNJOINED_SESSION_LENGTH = MAX_MESSAGE_LENGTH;
+/**
+ * Text all connections without a hello may have waiting together, in UTF-16
+ * code units. Each holds at most this divided by `maxUnjoinedPerProject`.
+ */
+export const UNJOINED_QUEUED_LENGTH = 2 * 1024 * 1024;
 /** How a manifest message starts, as `encodeMessage` writes it. */
 const MANIFEST_MESSAGE_PREFIX = '{"type":"manifest"';
 

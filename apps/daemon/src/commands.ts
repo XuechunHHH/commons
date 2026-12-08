@@ -463,20 +463,39 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
   // which session/new passes to it.
   const adapter: AdapterProcess = spawnAdapter(command, home.adaptersDir);
   let cleaned: Promise<void> | undefined;
+  // Every step runs even if one before it fails, so a failed step never
+  // leaves the socket, the token file, or the live.json entry behind.
   const cleanup = () => {
     cleaned ??= (async () => {
-      session?.close();
-      await adapter.stop();
-      rl.close();
-      await server.close();
-      await host.close();
+      const steps = [
+        () => session?.close(),
+        () => adapter.stop(),
+        () => rl.close(),
+        () => server.close(),
+        () => host.close(),
+      ];
+      let failure: unknown;
+      for (const step of steps) {
+        try {
+          await step();
+        } catch (error) {
+          failure ??= error;
+        }
+      }
+      if (failure !== undefined) {
+        throw failure;
+      }
     })();
     return cleaned;
   };
   // A signal that ends the process still removes the socket, the token
   // files, and the live.json entry, and stops the adapter's processes.
   const onSignal = (signal: keyof typeof SIGNAL_EXIT_CODES) => {
-    void cleanup().finally(() => process.exit(SIGNAL_EXIT_CODES[signal]));
+    void cleanup()
+      .catch((error: unknown) =>
+        io.stderr.write(`Cleanup failed: ${terminalSafe((error as Error).message)}\n`),
+      )
+      .finally(() => process.exit(SIGNAL_EXIT_CODES[signal]));
   };
   const onTerminate = () => onSignal("SIGTERM");
   const onHangup = () => onSignal("SIGHUP");

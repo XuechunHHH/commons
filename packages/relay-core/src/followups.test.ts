@@ -12,6 +12,7 @@ import {
   openInviteBundle,
   parseInviteLink,
   type RelayManifest,
+  type SealedEnvelope,
   sealEnvelope,
 } from "@commons/core";
 import {
@@ -20,8 +21,9 @@ import {
   REJECT_MESSAGES,
   REJECT_REASONS,
 } from "@commons/core/sync";
-import { beforeEach, describe, expect, it } from "vitest";
-import { RelayProject } from "./project.js";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_LIMITS } from "./limits.js";
+import { RelayProject, UNJOINED_QUEUED_LENGTH } from "./project.js";
 import { MemoryProjectStorage } from "./storage.js";
 import {
   factEvent,
@@ -51,6 +53,12 @@ async function joined(relay: RelayProject, who: TestDevice = team.devices[0]): P
   await client.hello(who);
   expect(client.of("need")).toHaveLength(1);
   return client;
+}
+
+/** A message of exactly `length` characters that the relay queues, then refuses as malformed. */
+function filler(length: number): string {
+  const head = '{"type":"want","eventIds":[],"pad":"';
+  return `${head}${"x".repeat(length - head.length - 2)}"}`;
 }
 
 function rejects(client: RawClient): string[] {
@@ -267,7 +275,7 @@ describe("relay follow-ups", () => {
     expect(ana.of("ack")).toHaveLength(2);
   });
 
-  it("takes a hello as large as the protocol allows, but keeps silent connections to a small share", async () => {
+  it("takes a hello as large as the protocol allows, but keeps each silent connection to its part of a small share", async () => {
     const relay = await RelayProject.open(team.project, storage);
     await joined(relay);
     // A hello of a project at the author cap: 4,096 buckets, about 385,000 characters.
@@ -282,20 +290,88 @@ describe("relay follow-ups", () => {
     const big = await rawClient(relay);
     await big.hello(team.devices[1], buckets);
     expect(big.of("need")).toHaveLength(1);
-    // Four connections without a hello each send 900,000 characters against
-    // a 2 MiB share: two are queued, and two are told to try again later.
+    // At the most connections without a hello a project keeps, each one
+    // fills its equal part of the share, and none is told to wait.
+    const part = UNJOINED_QUEUED_LENGTH / DEFAULT_LIMITS.maxUnjoinedPerProject;
+    expect(part).toBeGreaterThan(JSON.stringify(buckets).length);
     const floods = [];
-    for (let i = 0; i < 4; i += 1) {
+    for (let i = 0; i < DEFAULT_LIMITS.maxUnjoinedPerProject; i += 1) {
       floods.push(await rawClient(relay));
     }
-    const filler = JSON.stringify({ type: "want", eventIds: [], pad: "x".repeat(900_000) });
-    await Promise.all(floods.map((client) => client.send(filler)));
-    const busy = floods.flatMap((client) => rejects(client)).filter((r) => r === "relay busy");
-    expect(busy).toHaveLength(2);
-    // One connection may not hold more than one full-size message of the share.
+    await Promise.all(floods.map((client) => client.send(filler(part))));
+    expect(floods.flatMap((client) => rejects(client))).not.toContain("relay busy");
+    expect(floods.flatMap((client) => rejects(client))).not.toContain("not joined");
+    // One connection may not hold more than its part.
     const greedy = await rawClient(relay);
-    await Promise.all([greedy.send(filler), greedy.send(filler)]);
+    await Promise.all([greedy.send(filler(part)), greedy.send(filler(1_000))]);
     expect(rejects(greedy)).toContain("not joined");
+  });
+
+  it("strikes a connection that keeps sending into a full share before its hello", async () => {
+    // Holds the project's queue: the first read of each listed event waits until released.
+    const held: (() => void)[] = [];
+    const holdOnce = new Set<string>();
+    const slow = new Proxy(storage, {
+      get(target, key) {
+        const value = Reflect.get(target, key, target);
+        if (typeof value !== "function") {
+          return value;
+        }
+        if (key !== "getEnvelope") {
+          return value.bind(target);
+        }
+        return async (...args: unknown[]) => {
+          if (holdOnce.delete(args[0] as string)) {
+            await new Promise<void>((resolve) => held.push(resolve));
+          }
+          return value.apply(target, args);
+        };
+      },
+    });
+    const relay = await RelayProject.open(team.project, slow);
+    const ana = await joined(relay);
+    const [first, second] = [
+      await sealFor(team, team.devices[0], factEvent(team, team.devices[0], "first")),
+      await sealFor(team, team.devices[0], factEvent(team, team.devices[0], "second")),
+    ];
+    const put = (sealed: SealedEnvelope) => {
+      holdOnce.add(sealed.envelope.eventId);
+      void ana.send({
+        type: "put",
+        envelopes: [{ ...sealed.envelope }],
+        keyRecords: [{ ...sealed.keyRecord }],
+      });
+    };
+    put(first);
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    // A connection queues its hello and, behind another put, a full part.
+    // Once its hello is handled, that part still waits in the share, but the
+    // connection no longer counts toward the connections without a hello.
+    const part = UNJOINED_QUEUED_LENGTH / DEFAULT_LIMITS.maxUnjoinedPerProject;
+    const early = await rawClient(relay);
+    void early.hello(team.devices[1]);
+    await vi.waitFor(() => expect(early.session.queued).toBe(1));
+    put(second);
+    void early.send(filler(part - early.session.queuedLength));
+    held.shift()?.();
+    await vi.waitFor(() => expect(early.session.joined).toBe(true));
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    // So the share fills before the last of the newer connections gets its part.
+    const late = [];
+    for (let i = 0; i < DEFAULT_LIMITS.maxUnjoinedPerProject; i += 1) {
+      late.push(await rawClient(relay));
+    }
+    for (const client of late) {
+      void client.send(filler(part));
+    }
+    const last = late[late.length - 1] as RawClient;
+    expect(rejects(last)).toEqual(["relay busy"]);
+    expect(last.session.strikes).toBe(0);
+    void last.send(filler(part));
+    expect(rejects(last)).toEqual(["relay busy", "relay busy"]);
+    expect(last.session.strikes).toBe(1);
+    expect(late.slice(0, -1).map((client) => client.session.strikes)).toEqual([0, 0, 0]);
+    held.shift()?.();
   });
 
   it("refuses an invite envelope that claims a listed device's ID, without spending the invite", async () => {
