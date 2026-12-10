@@ -37,6 +37,7 @@ const SHOTS: Shot[] = [
     },
   },
   { name: "milestones", hash: `#/p/${SAMPLE}/milestones` },
+  { name: "updates", hash: `#/p/${SAMPLE}/updates` },
   { name: "decisions", hash: `#/p/${SAMPLE}/decisions` },
   {
     name: "decision",

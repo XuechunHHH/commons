@@ -109,6 +109,21 @@
   color: var(--ink);
 }
 
+.badge {
+  display: inline-block;
+  min-width: 18px;
+  margin-left: var(--s-2);
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent-wash);
+  color: var(--accent-strong);
+  font-size: var(--t-xs);
+  font-weight: 600;
+  line-height: 18px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
 .tab[aria-current="page"] {
   color: var(--ink);
   border-bottom-color: var(--accent);
@@ -170,11 +185,9 @@
   .tabs {
     margin-bottom: var(--s-6);
   }
+  /* Eight tabs and a count don't fit at 390 px, so the row scrolls, and the current tab scrolls into view. */
   .tabs {
-    flex-wrap: wrap;
-    justify-content: space-between;
-    gap: 0;
-    overflow-x: visible;
+    gap: var(--s-2);
   }
   .tab {
     padding: var(--s-3) 3px;
