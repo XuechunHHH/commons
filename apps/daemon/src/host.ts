@@ -25,6 +25,7 @@ import {
   type UpdateDecision,
   type UpdateOutcome,
 } from "@commons/core";
+import type { McpServerInput, SkillFile } from "@commons/core/setup";
 import type { SourceItemBody } from "@commons/core/sources";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { projectSink } from "./connected-sources.js";
@@ -35,6 +36,7 @@ import { createMcpServer } from "./mcp.js";
 import { type ProjectMemory, ToolError, withOrigin } from "./memory.js";
 import { type OpenProject, openProject } from "./open-project.js";
 import type { ProjectSettings } from "./project.js";
+import { localSetupStore, SetupStoreError } from "./setup.js";
 import { type ProjectSync, SyncError, type SyncStatusFile } from "./sync/service.js";
 import { randomToken, sameSecret } from "./tokens.js";
 import { localUpdateStore, UpdateError } from "./updates.js";
@@ -80,7 +82,19 @@ export type ControlRequest =
    * process (LLD-12): list the proposals, decide one, or record a send.
    * The write token and the calls to GitHub or Notion stay in that process.
    */
-  | ({ op: "updates" } & UpdateControlCall);
+  | ({ op: "updates" } & UpdateControlCall)
+  /**
+   * A shared setup call from `commons share skill`, `commons share mcp`,
+   * `commons setup`, or a `commons run` in another process (LLD-13). The
+   * host checks, scrubs, and writes each share as this device's person.
+   */
+  | ({ op: "setup" } & SetupControlCall);
+
+/** The calls `commons share` and `commons setup` make on the host. */
+export type SetupControlCall =
+  | { call: "view" }
+  | { call: "share-skill"; skill: SkillFile }
+  | { call: "share-mcp"; server: Omit<McpServerInput, "replaces"> };
 
 /** The calls `commons updates` makes on the host. */
 export type UpdateControlCall =
@@ -307,6 +321,13 @@ async function answerControl(
     }
     return answerUpdates(request as Partial<UpdateControlCall>, project);
   }
+  if (request?.op === "setup") {
+    // An agent session's connection never shares setup: agents only propose.
+    if (connection.session !== undefined) {
+      return { ok: false, error: "Not a control request." };
+    }
+    return answerSetup(request as Partial<SetupControlCall>, project);
+  }
   if (sync === undefined) {
     return { ok: false, error: "This project was made without sync." };
   }
@@ -443,6 +464,85 @@ async function answerUpdates(
     };
   }
   return { ok: false, error: "Not a control request." };
+}
+
+// A shared setup call, answered from this process's store. Shares are
+// checked and scrubbed by `localSetupStore`, and written as this device's
+// person.
+async function answerSetup(
+  request: Partial<SetupControlCall> & { skill?: unknown; server?: unknown },
+  project: OpenProject,
+): Promise<ControlReply> {
+  const store = localSetupStore(project);
+  try {
+    switch (request.call) {
+      case "view":
+        return { ok: true, result: await store.view() };
+      case "share-skill": {
+        const skill = skillInput(request.skill);
+        if (skill !== undefined) {
+          return { ok: true, result: await store.shareSkill(skill) };
+        }
+        break;
+      }
+      case "share-mcp": {
+        const server = serverInput(request.server);
+        if (server !== undefined) {
+          return { ok: true, result: await store.shareMcpServer(server) };
+        }
+        break;
+      }
+    }
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        error instanceof SetupStoreError
+          ? error.message
+          : "Commons could not finish the setup request.",
+    };
+  }
+  return { ok: false, error: "Not a control request." };
+}
+
+const isString = (value: unknown): value is string => typeof value === "string";
+const isStrings = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every(isString);
+
+function skillInput(value: unknown): SkillFile | undefined {
+  const item = value as Partial<Record<keyof SkillFile, unknown>> | null;
+  return typeof item === "object" &&
+    item !== null &&
+    isString(item.name) &&
+    isString(item.description) &&
+    isString(item.body)
+    ? { name: item.name, description: item.description, body: item.body }
+    : undefined;
+}
+
+function serverInput(value: unknown): Omit<McpServerInput, "replaces"> | undefined {
+  const item = value as Record<string, unknown> | null;
+  if (
+    typeof item !== "object" ||
+    item === null ||
+    !isString(item.name) ||
+    !isString(item.description) ||
+    !isStrings(item.env)
+  ) {
+    return undefined;
+  }
+  const transport = item.transport as Record<string, unknown> | null;
+  const base = { name: item.name, description: item.description, env: item.env };
+  if (transport?.type === "stdio" && isString(transport.command) && isStrings(transport.args)) {
+    return {
+      ...base,
+      transport: { type: "stdio", command: transport.command, args: transport.args },
+    };
+  }
+  if (transport?.type === "http" && isString(transport.url)) {
+    return { ...base, transport: { type: "http", url: transport.url } };
+  }
+  return undefined;
 }
 
 // A memory call from a session connection, with the session's write origin.

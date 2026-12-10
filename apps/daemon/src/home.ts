@@ -110,6 +110,14 @@ export class CommonsHome {
     return join(this.projectsDir, `${project}.sources.json`);
   }
 
+  /**
+   * The shared MCP servers this device's person approved (LLD-13), each by
+   * the version's event ID. Only this device's: approvals are never events.
+   */
+  setupFile(project: string): string {
+    return join(this.projectsDir, `${project}.setup.json`);
+  }
+
   /** Event IDs the person chose to share, waiting for sync (LLD-04). */
   outboxFile(project: string): string {
     return join(this.projectsDir, `${project}.outbox.json`);

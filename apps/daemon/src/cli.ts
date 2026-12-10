@@ -28,6 +28,8 @@ import { CommonsHome } from "./home.js";
 import { IdentityFileError } from "./identity.js";
 import { StoreBusyError, StoreOpenError } from "./open-project.js";
 import { ProjectError } from "./project.js";
+import { SetupStoreError } from "./setup.js";
+import { type ShareSetupOptions, setupCommand, shareSetupCommand } from "./setup-command.js";
 import { UPDATE_TOKEN_ENV } from "./updates.js";
 import { updatesCommand } from "./updates-command.js";
 
@@ -77,7 +79,28 @@ export const COMMAND_USAGE = {
       Shows each project's sync state (live, connecting, waiting for an admin, removed, or not
       running), the last time it was in sync, what waits to send, and the key epoch.`,
   share: `  commons share [--project <id>]
-      Shares with the project what agents wrote on this device and you kept.`,
+      Shares with the project what agents wrote on this device and you kept.
+  commons share skill <SKILL.md or proposed skill id> [--project <id>]
+      Shares a skill with the project: markdown with front matter that names it and
+      describes it in one line. Every agent on the project gets it as the MCP prompt
+      skill:<name> and the resource commons://skills/<name>. It shows the skill and
+      asks you to type yes, so it needs a terminal. Secrets in it are removed. An id
+      shares a skill an agent proposed with propose_skill (commons setup lists them).
+  commons share mcp <name> [--env <NAME>]... [--description <text>] [--project <id>]
+                    -- <command> [args...]
+  commons share mcp <name> --url <https url> [--description <text>] [--project <id>]
+      Shares an MCP server config with the project. It runs on a device only after
+      that device's person approves it with commons setup approve. --env names an
+      environment variable the server needs; each device passes its own value, and
+      no value is ever shared. Options go before --. A command or URL that looks
+      like it holds a secret is refused.`,
+  setup: `  commons setup [--project <id>]
+  commons setup approve <name> | revoke <name> [--project <id>]
+      Lists the project's shared skills and MCP servers, with each server's approval
+      on this device, and the skills agents here proposed. approve shows the server's
+      exact command or URL and the environment variable names it gets, and asks you
+      to type yes, so it needs a terminal. A changed config needs approval again.
+      commons run passes approved servers to the agent. revoke removes the approval.`,
   sync: `  commons sync [--project <id>]
       Holds the project and keeps it synced until Ctrl-C. Agents' commons mcp pass through it.`,
   run: `  commons run <agent> [--project <id>] [--prompt <text>] [--cwd <dir>]
@@ -122,6 +145,8 @@ Exit codes: 0 done, 1 not ready or failed (the message says why), 2 wrong comman
 commons connect notion and github exit 1 without a token they need, when the system
 refuses the token or the target, and when an import stopped before it read
 everything (it keeps what it read, and says why).
+commons share skill and commons setup approve exit 2 outside a terminal, and 1 when
+you don't type yes.
 commons updates approve exits 2 outside a terminal, and 1 when you don't type yes or
 the ID names no open proposal. approve and send exit 1 when an update was not sent:
 it changed since (stale), the system refused it, or it waits for a retry.`;
@@ -129,6 +154,7 @@ it changed since (stale), the system refused it, or it waits for a retry.`;
 /** The errors whose message is the whole story. Anything else is a bug and keeps its stack. */
 const EXPECTED_ERRORS = [
   NotReadyError,
+  SetupStoreError,
   AgentStartError,
   AdapterInstallError,
   ProjectError,
@@ -138,6 +164,78 @@ const EXPECTED_ERRORS = [
 ];
 
 const HELP_OPTION = { help: { type: "boolean", short: "h" } } as const;
+
+/**
+ * The options of `commons share skill` and `commons share mcp`. For mcp, the
+ * options come before `--`, and everything after it is the command and its
+ * arguments, exactly as given, so an argument such as `--env` stays the
+ * server's own.
+ */
+export function shareSetupOptions(
+  what: "skill" | "mcp",
+  args: readonly string[],
+): ShareSetupOptions {
+  const split = args.indexOf("--");
+  const before = split === -1 ? [...args] : args.slice(0, split);
+  const command = split === -1 ? [] : args.slice(split + 1);
+  const { values, positionals } = parseArgs({
+    args: before,
+    allowPositionals: true,
+    options: {
+      project: { type: "string" },
+      ...(what === "mcp"
+        ? {
+            env: { type: "string", multiple: true },
+            url: { type: "string" },
+            description: { type: "string" },
+          }
+        : {}),
+    },
+  });
+  const projectOption = values.project === undefined ? {} : { project: String(values.project) };
+  if (what === "skill") {
+    if (positionals.length !== 1 || split !== -1) {
+      throw new UsageError(
+        `share skill takes one SKILL.md path or proposed skill id.\n${COMMAND_USAGE.share}`,
+      );
+    }
+    return { what, source: positionals[0] as string, ...projectOption };
+  }
+  const [name, extra] = positionals;
+  const url = values.url as string | undefined;
+  if (name === undefined || extra !== undefined) {
+    throw new UsageError(
+      `share mcp takes one server name, then -- and its command.\n${COMMAND_USAGE.share}`,
+    );
+  }
+  if ((url === undefined) === (command.length === 0)) {
+    throw new UsageError("share mcp takes either -- <command> [args...] or --url <https url>.");
+  }
+  const env = (values.env as string[] | undefined) ?? [];
+  if (url !== undefined && env.length > 0) {
+    throw new UsageError(
+      "An http server gets no environment variables: Commons sends it no headers. Leave out --env.",
+    );
+  }
+  const [program, ...programArgs] = command;
+  return {
+    what,
+    server: {
+      name,
+      description:
+        (values.description as string | undefined) ??
+        (url === undefined
+          ? `The ${name} MCP server, run as ${program}`
+          : `The ${name} MCP server at ${url}`),
+      transport:
+        url === undefined
+          ? { type: "stdio", command: program as string, args: programArgs }
+          : { type: "http", url },
+      env,
+    },
+    ...projectOption,
+  };
+}
 
 /** A --wait value in minutes, as milliseconds. */
 function minutes(value: string): number {
@@ -319,8 +417,57 @@ export async function main(args: readonly string[], io: Io, cliPath: string): Pr
           io,
         );
       }
+      case "share": {
+        const [what] = rest;
+        const ownArgs = rest.includes("--") ? rest.slice(0, rest.indexOf("--")) : rest;
+        if (
+          (what === "skill" || what === "mcp") &&
+          ownArgs.some((a) => a === "--help" || a === "-h")
+        ) {
+          return help(COMMAND_USAGE.share);
+        }
+        if (what === "skill" || what === "mcp") {
+          return await shareSetupCommand(home, shareSetupOptions(what, rest.slice(1)), io);
+        }
+        const { values } = parseArgs({
+          args: rest,
+          options: { ...HELP_OPTION, project: { type: "string" } },
+        });
+        if (values.help === true) {
+          return help(COMMAND_USAGE.share);
+        }
+        return await shareCommand(
+          home,
+          values.project === undefined ? {} : { project: values.project },
+          io,
+        );
+      }
+      case "setup": {
+        const { values, positionals } = parseArgs({
+          args: rest,
+          allowPositionals: true,
+          options: { ...HELP_OPTION, project: { type: "string" } },
+        });
+        if (values.help === true) {
+          return help(COMMAND_USAGE.setup);
+        }
+        const [action = "list", name, extra] = positionals;
+        const projectOption = values.project === undefined ? {} : { project: values.project };
+        if (action === "list" && name === undefined) {
+          return await setupCommand(home, { action: "list", ...projectOption }, io);
+        }
+        if (
+          (action === "approve" || action === "revoke") &&
+          name !== undefined &&
+          extra === undefined
+        ) {
+          return await setupCommand(home, { action, name, ...projectOption }, io);
+        }
+        throw new UsageError(
+          `commons setup takes list, approve <name>, or revoke <name>.\n${COMMAND_USAGE.setup}`,
+        );
+      }
       case "status":
-      case "share":
       case "rotate":
       case "sync": {
         const { values } = parseArgs({
@@ -337,9 +484,7 @@ export async function main(args: readonly string[], io: Io, cliPath: string): Pr
         if (command === "rotate") {
           return await rotateCommand(home, projectOption, io);
         }
-        return command === "share"
-          ? await shareCommand(home, projectOption, io)
-          : await syncCommand(home, projectOption, io);
+        return await syncCommand(home, projectOption, io);
       }
       case "agents": {
         const { values } = parseArgs({ args: rest, options: { ...HELP_OPTION } });

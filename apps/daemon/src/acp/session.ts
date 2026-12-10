@@ -61,6 +61,12 @@ export type AgentSessionOptions = {
   questions: QuestionBroker;
   cwd: string;
   mcpServer: McpServer;
+  /**
+   * The project's shared MCP servers this device approved (LLD-13), passed
+   * next to Commons' own. An http one goes only to an agent that says it
+   * takes http servers.
+   */
+  sharedMcpServers?: readonly McpServer[];
   outbox: ShareOutbox;
   /**
    * The tag this session's MCP connection gives its writes, so the session
@@ -94,6 +100,8 @@ export class AgentSession {
   readonly #written: WrittenEvent[] = [];
   readonly #stopListening: () => void;
   #modeWarning: string | undefined;
+  /** The shared servers left out because the agent does not take their transport. */
+  readonly unsupportedServers: string[] = [];
 
   private constructor(options: AgentSessionOptions) {
     this.#options = options;
@@ -140,9 +148,20 @@ export class AgentSession {
         `The agent speaks ACP version ${initialized.protocolVersion}, and Commons speaks version ${PROTOCOL_VERSION}.`,
       );
     }
+    const takes = initialized.agentCapabilities?.mcpCapabilities;
+    const shared = (options.sharedMcpServers ?? []).filter((server) => {
+      const supported =
+        !("type" in server) ||
+        (server.type === "http" && takes?.http === true) ||
+        (server.type === "sse" && takes?.sse === true);
+      if (!supported) {
+        session.unsupportedServers.push(server.name);
+      }
+      return supported;
+    });
     const created = await agent.request(methods.agent.session.new, {
       cwd: options.cwd,
-      mcpServers: [options.mcpServer],
+      mcpServers: [options.mcpServer, ...shared],
     });
     session.#sessionId = created.sessionId;
     const mode = created.modes?.currentModeId;

@@ -184,6 +184,26 @@ The teammate runs `commons connect - --as Bo` and pastes the link, so it stays o
 
 Every flag, the relay rules, `invite`, `rotate`, `remove`, `status`, and each agent are in the [guide](docs/guide.md#terminal-agents).
 
+### Shared setup
+
+A team shares skills and MCP servers through the project. Secrets are never shared.
+
+```sh
+commons share skill ./SKILL.md
+commons share mcp linear --env LINEAR_API_KEY -- npx -y linear-mcp
+commons setup                  # lists skills and servers, and what agents proposed
+commons setup approve linear   # shows the exact command, then asks you to type yes
+```
+
+- A skill is a `SKILL.md` file: front matter with `name` and `description`, then markdown. It is at most 32 KB.
+- Every agent gets each skill as the MCP prompt `skill:<name>` and the resource `commons://skills/<name>`. `brief` lists them.
+- Skills are instructions your agents follow. Share only skills you trust.
+- `share skill` shows the skill and asks you to type yes. It removes anything that looks like a secret.
+- A shared server runs on a device only after its person approves it there. A changed config needs approval again.
+- `commons run` passes approved servers to the agent and prints one line per server. `commons setup revoke <name>` removes the approval.
+- `--env` names a variable the server needs. Each device passes its own value. A command, argument, or URL that looks like a secret is refused.
+- An agent can call `propose_skill`. The proposal stays on its device until a person runs `commons share skill <id>`.
+
 ## Limits
 
 - **Beta.** Commons hasn't had an external security audit yet.

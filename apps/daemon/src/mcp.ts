@@ -2,15 +2,27 @@
 // tools (MCP)". One server serves one agent connection. Results are JSON
 // with row limits, and errors say how to fix the call.
 
-import { DEFAULT_FACT_SCOPE } from "@commons/core";
+import { DEFAULT_FACT_SCOPE, type SharedSkillView } from "@commons/core";
+import {
+  COMMONS_MCP_SERVER_NAME,
+  SKILL_PROMPT_PREFIX,
+  SKILL_RESOURCE_PREFIX,
+} from "@commons/core/setup";
 import { MAX_ROW_LIMIT, TOOL_ARGUMENTS, TOOL_DESCRIPTIONS, TOOL_NAMES } from "@commons/core/tools";
 import { rulesText } from "@commons/core/work";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
+import {
+  type CallToolResult,
+  ErrorCode,
+  GetPromptRequestSchema,
+  type GetPromptResult,
+  ListPromptsRequestSchema,
+  McpError,
+} from "@modelcontextprotocol/sdk/types.js";
 import { type ProjectMemory, ToolError, withOrigin } from "./memory.js";
 
 /** The MCP server name agents see, so Claude Code names tools `mcp__commons__<tool>`. */
-export const MCP_SERVER_NAME = "commons";
+export const MCP_SERVER_NAME = COMMONS_MCP_SERVER_NAME;
 
 /** The server version reported to agents. */
 export const MCP_SERVER_VERSION = "0.0.0";
@@ -28,6 +40,9 @@ export const RESOURCE_URIS = {
   rules: "commons://project/rules",
 } as const;
 
+/** The URI template of the shared skills' resources (LLD-13), one per skill. */
+export const SKILL_RESOURCE_TEMPLATE = `${SKILL_RESOURCE_PREFIX}{name}`;
+
 /** Builds an MCP server for one agent over a project's memory. */
 export function createMcpServer(
   memory: ProjectMemory,
@@ -44,7 +59,9 @@ export function createMcpServer(
         "To learn why a decision was made, call why. " +
         "Record facts with remember (always with a source) and decisions with decide (always with a reason). " +
         "Claim a task before working on it, and hand it off when you stop. " +
-        "To change a GitHub issue or a Notion row, call propose_update: a person approves every update before Commons sends it.\n" +
+        "To change a GitHub issue or a Notion row, call propose_update: a person approves every update before Commons sends it. " +
+        `The project's shared skills are MCP prompts named ${SKILL_PROMPT_PREFIX}<name> and resources ${SKILL_RESOURCE_PREFIX}<name>; brief lists them. ` +
+        "To suggest a new skill, call propose_skill: a person shares it.\n" +
         `Project rules:\n${rulesText(memory.settings.template)}`,
     },
   );
@@ -244,6 +261,25 @@ export function createMcpServer(
       }),
   );
 
+  server.registerTool(
+    "propose_skill",
+    {
+      description: TOOL_DESCRIPTIONS.propose_skill,
+      inputSchema: TOOL_ARGUMENTS.propose_skill,
+    },
+    (args) =>
+      run(async () => {
+        const written = await memory.proposeSkill(agent, args);
+        return {
+          id: written.id,
+          recorded: `Proposed the skill ${args.name}`,
+          needs: `a person to share it: commons share skill ${written.id}`,
+        };
+      }),
+  );
+
+  registerSkills(server, memory);
+
   server.registerResource(
     "goal",
     RESOURCE_URIS.goal,
@@ -286,6 +322,62 @@ export function createMcpServer(
   );
 
   return server;
+}
+
+// The shared skills (LLD-13): each one an MCP prompt `skill:<name>` and a
+// resource `commons://skills/<name>`, read from the project on every list
+// and get, so a skill shared during the session shows at the next list.
+function registerSkills(server: McpServer, memory: ProjectMemory): void {
+  const byName = async (name: string): Promise<SharedSkillView | undefined> =>
+    (await memory.sharedSkills()).find((skill) => skill.name === name);
+  server.server.registerCapabilities({ prompts: {} });
+  server.server.setRequestHandler(ListPromptsRequestSchema, async () => ({
+    prompts: (await memory.sharedSkills()).map((skill) => ({
+      name: `${SKILL_PROMPT_PREFIX}${skill.name}`,
+      title: skill.name,
+      description: skill.description,
+    })),
+  }));
+  server.server.setRequestHandler(
+    GetPromptRequestSchema,
+    async (request): Promise<GetPromptResult> => {
+      const { name } = request.params;
+      const skill = name.startsWith(SKILL_PROMPT_PREFIX)
+        ? await byName(name.slice(SKILL_PROMPT_PREFIX.length))
+        : undefined;
+      if (skill === undefined) {
+        throw new McpError(
+          ErrorCode.InvalidParams,
+          `No shared skill has the prompt name "${name}". List the prompts to see them.`,
+        );
+      }
+      return {
+        description: skill.description,
+        messages: [{ role: "user", content: { type: "text", text: skill.body } }],
+      };
+    },
+  );
+  server.registerResource(
+    "skill",
+    new ResourceTemplate(SKILL_RESOURCE_TEMPLATE, {
+      list: async () => ({
+        resources: (await memory.sharedSkills()).map((skill) => ({
+          uri: `${SKILL_RESOURCE_PREFIX}${skill.name}`,
+          name: skill.name,
+          description: skill.description,
+          mimeType: "text/markdown",
+        })),
+      }),
+    }),
+    { title: "Shared skill", mimeType: "text/markdown" },
+    async (uri, variables) => {
+      const skill = await byName(String(variables.name));
+      if (skill === undefined) {
+        throw new McpError(ErrorCode.InvalidParams, `No shared skill is at ${uri.href}.`);
+      }
+      return { contents: [{ uri: uri.href, mimeType: "text/markdown", text: skill.body }] };
+    },
+  );
 }
 
 // Runs a tool and turns its value or ToolError into an MCP result. Other

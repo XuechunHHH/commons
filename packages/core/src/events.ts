@@ -29,7 +29,8 @@ import {
  * must run code that knows a field before any peer writes it. A new kind is
  * safe without that: older code stores an unknown kind and projects it after
  * an upgrade. A change older code must be able to store, not refuse, needs
- * version 2.
+ * version 2. The shared setup kinds (LLD-13: SkillShared, McpServerShared,
+ * SetupRemoved) are such new kinds, so they stay version 1 too.
  */
 export const EVENT_SCHEMA_VERSION = 1;
 
@@ -99,6 +100,9 @@ export const EVENT_KINDS = [
   "UpdateProposed",
   "UpdateDecided",
   "UpdateSent",
+  "SkillShared",
+  "McpServerShared",
+  "SetupRemoved",
 ] as const;
 
 /**
@@ -207,6 +211,37 @@ export const UPDATE_OUTCOMES = ["sent", "stale", "failed"] as const;
 /** What a send of an approved update did. */
 export type UpdateOutcome = (typeof UPDATE_OUTCOMES)[number];
 
+/**
+ * A shared skill's or MCP server's name (LLD-13): lowercase letters, digits,
+ * and "-", starting with a letter or digit, at most 63 characters, so it can
+ * be an MCP prompt name (`skill:<name>`) and a URI segment as it is.
+ */
+export const SETUP_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
+
+/** An environment variable's name, as a shared MCP server lists the ones it needs. */
+export const ENV_NAME_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/;
+
+/** The longest shared skill body: 32 KB of UTF-8. */
+export const MAX_SKILL_BYTES = 32 * 1024;
+
+/** The longest description of a shared skill or MCP server. */
+export const MAX_SETUP_DESCRIPTION_LENGTH = 300;
+
+/** The most arguments a shared stdio MCP server may have. */
+export const MAX_MCP_ARGS = 32;
+
+/** The most environment variable names a shared MCP server may list. */
+export const MAX_MCP_ENV = 16;
+
+/** The most shared skills a project shows. The Projector leaves out the names past it. */
+export const MAX_SHARED_SKILLS = 50;
+
+/** The most shared MCP servers a project shows. */
+export const MAX_SHARED_MCP_SERVERS = 20;
+
+/** The ways a shared MCP server is reached. */
+export const MCP_TRANSPORT_TYPES = ["stdio", "http"] as const;
+
 // An event kind's shape, so a kind this code does not know can still be
 // stored: a capital letter, then letters.
 const EVENT_KIND_PATTERN = /^[A-Z][A-Za-z]{0,63}$/;
@@ -239,6 +274,20 @@ const externalId = unicode
 // rewrite: the parsed URL must equal the text. Which host is allowed depends
 // on the system, checked with the whole event.
 const httpsUrl = unicode.max(MAX_SOURCE_URL_LENGTH).refine(isPlainHttpsUrl, "must be an https URL");
+const setupName = z
+  .string()
+  .regex(SETUP_NAME_PATTERN, "must be lowercase letters, digits, and -, at most 63");
+const setupDescription = unicode
+  .max(MAX_SETUP_DESCRIPTION_LENGTH)
+  .refine(isNotBlank, "must not be blank");
+const utf8 = new TextEncoder();
+const skillBody = unicode
+  .refine(isNotBlank, "must not be blank")
+  .refine(
+    (value) => value.length <= MAX_SKILL_BYTES && utf8.encode(value).length <= MAX_SKILL_BYTES,
+    `must be at most ${MAX_SKILL_BYTES} bytes of UTF-8`,
+  );
+const envName = z.string().regex(ENV_NAME_PATTERN, "must be an environment variable name");
 
 /**
  * A 32-byte public key as unpadded base64url: an Ed25519 signing key or an
@@ -450,6 +499,40 @@ const bodies = {
     // The GitHub comment's URL, or why it failed.
     detail: text.optional(),
   }),
+  // A skill shared with the project (LLD-13): markdown instructions every
+  // agent of the project gets as an MCP prompt and resource. The latest
+  // version of a name by clock is the current one. The writer scrubs the
+  // body of secrets before it writes (`skillSharedBody`).
+  SkillShared: z.strictObject({
+    name: setupName,
+    description: setupDescription,
+    body: skillBody,
+    // An earlier version of the same skill.
+    replaces: entityId.optional(),
+  }),
+  // An MCP server config shared with the project (LLD-13). It runs only on a
+  // device whose person approved this exact version. It holds the names of
+  // the environment variables it needs, never their values.
+  McpServerShared: z.strictObject({
+    name: setupName,
+    description: setupDescription,
+    transport: z.discriminatedUnion("type", [
+      z.strictObject({
+        type: z.literal("stdio"),
+        command: name,
+        args: z.array(name).max(MAX_MCP_ARGS),
+      }),
+      z.strictObject({ type: z.literal("http"), url: httpsUrl }),
+    ]),
+    env: z
+      .array(envName)
+      .max(MAX_MCP_ENV)
+      .refine((names) => new Set(names).size === names.length, "each name only once"),
+    replaces: entityId.optional(),
+  }),
+  // Removes a shared skill or MCP server: the version `target` names, and
+  // every earlier version of its name.
+  SetupRemoved: z.strictObject({ target: entityId }),
 } satisfies Record<(typeof EVENT_KINDS)[number], z.ZodType>;
 
 const projectId = z.string().regex(PROJECT_ID_PATTERN, "must be a project id");
@@ -513,6 +596,9 @@ export const eventSchema = z
     variant("UpdateProposed"),
     variant("UpdateDecided"),
     variant("UpdateSent"),
+    variant("SkillShared"),
+    variant("McpServerShared"),
+    variant("SetupRemoved"),
   ])
   .superRefine((event, context) => {
     clockMemberIsAuthor(event, context);
@@ -592,6 +678,21 @@ export const eventSchema = z
           event.kind === "UpdateDecided"
             ? "a person decides a proposed update, not an agent"
             : "a device records a send, not an agent",
+      });
+    }
+    // A person shares setup: an agent may only propose a skill
+    // (`propose_skill`), so no prompt can make an agent share instructions
+    // or a command for every teammate's agents.
+    if (
+      (event.kind === "SkillShared" ||
+        event.kind === "McpServerShared" ||
+        event.kind === "SetupRemoved") &&
+      event.agent !== undefined
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["agent"],
+        message: "a person shares or removes setup, not an agent",
       });
     }
     const madeAt = parseHlc(event.hlc).ms;

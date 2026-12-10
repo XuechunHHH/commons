@@ -141,6 +141,10 @@ export function changeLines(
       case "UpdateProposed":
       case "UpdateDecided":
       case "UpdateSent":
+      // Shared setup reaches the change feed with the Setup section (LLD-13).
+      case "SkillShared":
+      case "McpServerShared":
+      case "SetupRemoved":
         break;
       default: {
         const unhandled: never = known;
