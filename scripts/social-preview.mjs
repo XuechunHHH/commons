@@ -23,7 +23,7 @@ p { margin: 0; font-size: 28px; color: #5b5853; }
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1280, height: 640 }, deviceScaleFactor: 1 });
 await page.setContent(html);
-await page.evaluate(() => document.fonts.ready);
+await page.evaluate("document.fonts.ready");
 await page.screenshot({ path: new URL("../assets/social-preview.png", import.meta.url).pathname });
 await browser.close();
 console.log("wrote assets/social-preview.png");
