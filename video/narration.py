@@ -15,6 +15,11 @@ from __future__ import annotations
 
 RELATE = "re-late"
 
+# The day the time-slider take drags back to, in December. video/record_site.mjs reads it from
+# here, and video/assemble.py checks the take reached it.
+SLIDER_DAY = 8
+ORDINAL = {3: "third", 7: "seventh", 8: "eighth", 9: "ninth"}
+
 # Recorded on the live site: the sample answers why.
 COLD = {
     "o1": ("Why did we switch to Stripe invoices?", 1.0),
@@ -41,8 +46,8 @@ DEMO = {
     "d2": ("Open issue #9. Its decision and the reasons are one click away.", 1.1,
            "Open issue number nine. Its decision and the reasons are one click away."),
     "u1": ("Agents propose updates. A person approves each one.", 1.05),
-    "d3": ("Drag back to December 3, and see what the team knew.", 1.05,
-           "Drag back to December third, and see what the team knew."),
+    "d3": (f"Drag back to December {SLIDER_DAY}, and see what the team knew.", 1.05,
+           f"Drag back to December {ORDINAL[SLIDER_DAY]}, and see what the team knew."),
     "d4": ("Two teammates pause sync, and each records a decision.", 1.05),
     "d5": ("Back online, both browsers merge, and nothing is lost.", 1.05),
 }

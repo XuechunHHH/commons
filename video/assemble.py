@@ -22,7 +22,7 @@ from pathlib import Path
 
 HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE))
-from narration import SCRIPTS, text  # noqa: E402
+from narration import SCRIPTS, SLIDER_DAY, text  # noqa: E402
 
 MEDIA = HERE / "media"
 MANIM = MEDIA / "videos" / "presentation" / "1080p60"
@@ -157,6 +157,10 @@ def ts(x: float) -> str:
 
 def main() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
+    # The time-slider line names the day the take reached.
+    label = json.loads((MEDIA / "site" / "time.json").read_text()).get("label", "")
+    if f"Dec {SLIDER_DAY}," not in label or f"December {SLIDER_DAY}," not in text("demo", "d3"):
+        sys.exit(f"the time take shows {label!r}, but the narration says December {SLIDER_DAY}: record the time shot again")
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)
         parts, offset, voice = [], 0.0, []

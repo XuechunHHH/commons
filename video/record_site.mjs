@@ -9,6 +9,7 @@
 // fresh project, an invite, and two browsers that sync through the live relay.
 // A drawn cursor shows where each click lands, since headless video has none.
 
+import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
@@ -23,6 +24,14 @@ const APP = `${SITE}/app/`;
 const SAMPLE = `${APP}#/p/sample-billing-rewrite`;
 const OUT = join(HERE, "media", "site");
 const QUESTION = "Why did we switch to Stripe invoices?";
+// The December day the time slider goes back to, from video/narration.py's SLIDER_DAY.
+const SLIDER_DAY = Number(
+  execFileSync("python3", ["-c", "import narration; print(narration.SLIDER_DAY)"], {
+    cwd: HERE,
+    encoding: "utf8",
+  }).trim(),
+);
+const SLIDER_LABEL = new RegExp(`Dec ${SLIDER_DAY},`);
 // Issue #9's derived ID in the sample (video/facts.json: issue.id).
 const ISSUE_9 = "1c5db6cdf1c93c45359b1a692598d66366dea3c8cdefe3c80a388eb6648019ea";
 
@@ -63,11 +72,12 @@ async function take(browser, name, size) {
   await ctx.addInitScript(CURSOR);
   const page = await ctx.newPage();
   const t0 = Date.now();
-  /** @type {Record<string, number>} */
+  /** @type {Record<string, number | string>} */
   const marks = {};
-  const mark = (key) => {
-    marks[key] = (Date.now() - t0) / 1000;
-    console.log(`  ${name}: ${key} at ${marks[key].toFixed(2)} s`);
+  /** @param {string} key @param {string} [value] a text to keep instead of the time */
+  const mark = (key, value) => {
+    marks[key] = value ?? (Date.now() - t0) / 1000;
+    console.log(`  ${name}: ${key} ${value ?? `at ${marks[key].toFixed(2)} s`}`);
   };
   const finish = async () => {
     await ctx.close();
@@ -245,7 +255,7 @@ const SHOTS = {
     await finish();
   },
 
-  // The time slider, from Dec 4 back to Dec 3.
+  // The time slider, from the last hour back to SLIDER_DAY.
   async time(browser) {
     const { page, mark, finish } = await take(browser, "time", {
       width: 1200,
@@ -264,11 +274,10 @@ const SHOTS = {
     const box = await slider.boundingBox();
     await page.mouse.move(box.x + box.width - 10, box.y + box.height / 2, { steps: 20 });
     await page.waitForTimeout(300);
-    // Step back one marked hour at a time until the label reads Dec 3.
     // The slider says the hour it shows in aria-valuetext, such as "Thu, Dec 3, 2 PM".
     const asOf = async () => (await slider.getAttribute("aria-valuetext")) ?? "";
-    // Drag the handle back one step at a time, as a person would, until the view is Dec 3.
-    for (let i = 0; i < 400 && !/Dec 3/.test(await asOf()); i++) {
+    // Drag the handle back one step at a time, as a person would, until the view is SLIDER_DAY.
+    for (let i = 0; i < 400 && !SLIDER_LABEL.test(await asOf()); i++) {
       await slider.evaluate((el) => {
         const input = /** @type {HTMLInputElement} */ (el);
         const step = Number(input.step) || 1;
@@ -285,7 +294,9 @@ const SHOTS = {
       await page.mouse.move(b.x + b.width * value, b.y + b.height / 2);
       await page.waitForTimeout(70);
     }
-    if (!/Dec 3/.test(await asOf())) throw new Error("the time slider never reached Dec 3");
+    if (!SLIDER_LABEL.test(await asOf()))
+      throw new Error(`the time slider never reached Dec ${SLIDER_DAY}`);
+    mark("label", await asOf());
     mark("dec3");
     await page.waitForTimeout(1500);
     await scrollTo(page, page.locator("text=/As of /").first(), 120, 1200);
