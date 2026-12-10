@@ -39,23 +39,25 @@ PAPER, INK, HAIRLINE = (250, 249, 246), (29, 28, 26), (230, 226, 218)
 # line before it, whichever is later). A segment ends when its pieces end or its last line ends,
 # whichever is later; the last frame holds until then.
 RECORDED = {
-    "cold": {"src": "site/answer", "pieces": [("ready", 0.2, "chain", 1.0)],
-             "lines": [("cold", "o1", "ready", 0.3), ("cold", "o2", "answer", 0.05)]},
-    "before": {"src": "term/before", "pieces": [(None, 0.4, None, None)],
+    "cold": {"src": "site/answer", "pieces": [("ready", 0.5, "chain", 1.0)],
+             "lines": [("cold", "o1", "ready", 0.5), ("cold", "o2", "answer", 0.05)]},
+    "before": {"src": "term/before", "pieces": [(None, 0.4, None, 8.9)],
                "lines": [("before", "p1", None, 0.6), ("before", "p2", None, 3.2)]},
-    "position": {"src": "site/answer", "pieces": [("landing", 0.3, "landing", 7.3)],
-                 "lines": [("position", "q1", "landing", 0.4), ("position", "q2", "landing", 3.9)]},
+    "position": {"src": "site/answer", "pieces": [("landing", 0.3, "landing", 7.2)],
+                 "lines": [("position", "q1", "landing", 0.3), ("position", "q2", "landing", 3.9)]},
     "relate": {"src": "term/relate", "pieces": [(None, 0.3, None, None)],
                "lines": [("position", "q3", None, 0.5)]},
-    "board": {"src": "site/board", "pieces": [("cards", -0.8, "decision", 1.0)],
+    "board": {"src": "site/board", "pieces": [("cards", -0.8, "decision", 0.6)],
               "lines": [("demo", "d1", "cards", -0.6), ("demo", "d2", "item", -0.6)]},
+    "updates": {"src": "site/updates", "pieces": [("updates", -0.3, "approved", 1.5)],
+                "lines": [("demo", "u1", "updates", 0.0)]},
     "time": {"src": "site/time", "pieces": [("time", 0.3, "as-of", 1.0)],
              "lines": [("demo", "d3", "time", 0.5)]},
-    "merge": {"src": "site/merge", "pieces": [("paused", -0.5, "offline-writes", 0.0), ("resumed", -0.3, "merged", 1.0)],
+    "merge": {"src": "site/merge", "pieces": [("paused", -0.5, "offline-writes", -0.8), ("resumed", -0.3, "merged", 1.0)],
               "lines": [("demo", "d4", "paused", -0.6), ("demo", "d5", "resumed", -0.2)]},
 }
 # The order of the cut: recorded segments by name, Manim scenes by class name.
-ORDER = ("cold", "before", "position", "relate", "board", "time", "merge",
+ORDER = ("cold", "before", "position", "relate", "board", "updates", "time", "merge",
          "Scorecard", "RealGraph", "HowItWorks", "Future", "EndCard")
 
 

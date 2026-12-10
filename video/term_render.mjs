@@ -31,7 +31,7 @@ const casts = castNames.map((n) => JSON.parse(readFileSync(join(OUT, `${n}.json`
 
 const PAGE = `<!doctype html><meta charset="utf-8"><style>
   html,body{margin:0;height:100%;background:#faf9f6;font-family:Menlo,monospace}
-  .win{position:absolute;inset:36px 56px 36px 56px;background:#fff;border:1px solid #e6e2da;border-radius:14px;
+  .win{position:absolute;inset:30px 56px 92px 56px;background:#fff;border:1px solid #e6e2da;border-radius:14px;
     box-shadow:0 2px 6px rgba(29,28,26,.05),0 10px 30px rgba(29,28,26,.06);overflow:hidden;display:flex;flex-direction:column}
   .bar{height:38px;border-bottom:1px solid #e6e2da;background:#e7f0f7;display:flex;align-items:center;padding:0 16px;gap:8px}
   .dot{width:11px;height:11px;border-radius:50%;border:1.5px solid #1d1c1a}

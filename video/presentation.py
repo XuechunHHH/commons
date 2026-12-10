@@ -326,8 +326,7 @@ class RealGraph(Voiced):
                 self.play(dots[d].animate.set_color(CLAY).set_opacity(1).scale(1.3), *([Create(supers[k - 1])] if k > 0 else []), run_time=0.3)
             self.play(LaggedStart(*[Create(b) for b in basis], lag_ratio=0.15),
                       *[dots[c["why"]].animate.set_color(CLAY).set_opacity(1).scale(1.15) for c in chain if c["why"] is not None], run_time=0.7)
-            clock.to_corner(DOWN + RIGHT, buff=0.6).shift(UP * 0.5)
-            proof.next_to(clock, DOWN, buff=0.2, aligned_edge=LEFT)
+            VGroup(clock, proof).arrange(DOWN, buff=0.2, aligned_edge=LEFT).to_corner(DOWN + RIGHT, buff=0.7).shift(UP * 1.1)
             backing = RoundedRectangle(corner_radius=0.12, width=max(clock.width, proof.width) + 0.5, height=clock.height + proof.height + 0.6,
                                        stroke_color=HAIRLINE, stroke_width=1.2, fill_color=CARD, fill_opacity=0.96).move_to(VGroup(clock, proof))
             self.add(backing.set_opacity(0))
@@ -429,16 +428,10 @@ class Future(Voiced):
         names = ("Google Docs", "Obsidian", "Linear", "Jira", "Slack")
         sources = VGroup(*[pill(n, INK, CARD, 22) for n in names]).arrange(RIGHT, buff=0.3).move_to(UP * 1.4)
         src_l = sans("more sources", 18, MUTED).next_to(sources, UP, buff=0.25, aligned_edge=LEFT)
-        upd = VGroup(pill("Close issue #9?", INK, WASH["github"], 22), sans("→", 26, MUTED), pill("Approve", CLAY, CARD, 22)).arrange(RIGHT, buff=0.3)
-        upd.move_to(DOWN * 0.35)
-        upd_l = sans("updates back to GitHub and Notion, approved by a person", 18, MUTED).next_to(upd, UP, buff=0.25)
-        host = VGroup(server(0.9), sans("a hosted platform for teams", 24, INK)).arrange(RIGHT, buff=0.4).move_to(DOWN * 2.2)
+        host = VGroup(server(0.9), sans("a hosted platform for teams", 24, INK)).arrange(RIGHT, buff=0.4).move_to(DOWN * 1.0)
         later = sans("later", 18, MUTED).next_to(host, UP, buff=0.2, aligned_edge=LEFT)
         with self.line("g1"):
             self.play(FadeIn(title), FadeIn(src_l), LaggedStart(*[FadeIn(s, shift=UP * 0.15) for s in sources], lag_ratio=0.12), run_time=1.0)
-        with self.line("g2"):
-            self.play(FadeIn(upd_l), FadeIn(upd[0]), run_time=0.5)
-            self.play(FadeIn(upd[1]), FadeIn(upd[2], scale=1.1), run_time=0.5)
         with self.line("g3", gap=0.3):
             self.play(FadeIn(later), FadeIn(host, shift=UP * 0.15), run_time=0.6)
 

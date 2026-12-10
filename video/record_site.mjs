@@ -219,6 +219,27 @@ const SHOTS = {
     await finish();
   },
 
+  // The Updates tab: a proposal that Commons made when a task was done, and a person approving it.
+  async updates(browser) {
+    const { page, mark, finish } = await take(browser, "updates", {
+      width: 1200,
+      height: 675,
+      scale: 1.6,
+    });
+    await page.goto(`${SAMPLE}/updates`);
+    await page.getByRole("heading", { name: "Waiting for you" }).waitFor({ timeout: 120000 });
+    await page.waitForTimeout(1200);
+    await scrollTo(page, page.getByRole("heading", { name: "Waiting for you" }), 40, 900);
+    mark("updates");
+    await page.waitForTimeout(2200);
+    await glideClick(page, page.getByRole("button", { name: "Approve" }).first(), 500);
+    await page.waitForTimeout(1500);
+    mark("approved");
+    await page.waitForTimeout(2500);
+    mark("end");
+    await finish();
+  },
+
   // The time slider, from Dec 4 back to Dec 3.
   async time(browser) {
     const { page, mark, finish } = await take(browser, "time", {

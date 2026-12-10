@@ -40,6 +40,7 @@ DEMO = {
     "d1": ("One board holds your agents' work, GitHub, and Notion.", 1.05),
     "d2": ("Open issue #9. Its decision and the reasons are one click away.", 1.1,
            "Open issue number nine. Its decision and the reasons are one click away."),
+    "u1": ("When work is done, Commons proposes the update. You approve it.", 1.05),
     "d3": ("Drag back to December 3, and see what the team knew.", 1.05,
            "Drag back to December third, and see what the team knew."),
     "d4": ("Two teammates pause sync, and each records a decision.", 1.05),
@@ -67,7 +68,6 @@ HOW = {
 
 FUTURE = {
     "g1": ("Next: Google Docs, Obsidian, Linear, Jira, and Slack.", 1.05),
-    "g2": ("Updates back to GitHub and Notion, approved by a person.", 1.05),
     "g3": ("Later, a hosted platform for teams.", 1.05),
 }
 

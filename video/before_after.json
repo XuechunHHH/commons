@@ -16,15 +16,21 @@
     },
     {
       "question": "What blocks the refund flow?",
-      "without": { "counts": false, "said": "I couldn't find out what blocks the refund flow." },
+      "without": {
+        "counts": false,
+        "said": "I couldn't find out what blocks the refund flow."
+      },
       "with": {
         "counts": false,
-        "said": "Its top answer was the webhook decision. The blocker, waiting for finance's refund policy, is in the memory, but search did not surface it."
+        "said": "Its answer was issue #24, Credit notes for partial refunds. The blocker, waiting for finance's refund policy, is in the memory, but the answer missed it."
       }
     },
     {
       "question": "Who decided to store money as integer cents?",
-      "without": { "counts": false, "said": "I couldn't find out who made that decision." },
+      "without": {
+        "counts": false,
+        "said": "I couldn't find out who made that decision."
+      },
       "with": {
         "counts": true,
         "said": "Store money as integer cents, by Chen Wei on Nov 23, with the command that found 37 one-cent errors"
