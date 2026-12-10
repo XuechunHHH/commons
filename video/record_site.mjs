@@ -108,8 +108,8 @@ async function waitForAnswer(page) {
 
 const SHOTS = {
   // The cold open and the demo's first beat: the sample answers why, with its chain.
-  async answer(browser) {
-    const { page, mark, finish } = await take(browser, "answer", {
+  async landing(browser) {
+    const { page, mark, finish } = await take(browser, "landing", {
       width: 1200,
       height: 675,
       scale: 1.6,
@@ -118,30 +118,24 @@ const SHOTS = {
     await page.getByRole("link", { name: "Try the sample" }).first().waitFor();
     await page.waitForTimeout(1500);
     mark("landing");
-    await page.waitForTimeout(2500);
-    // The landing page opens the app in a new tab; the take keeps one tab.
-    await page.evaluate(() => {
-      for (const link of document.querySelectorAll("a[target]")) link.removeAttribute("target");
+    await page.waitForTimeout(4000);
+    await page.mouse.move(380, 520, { steps: 30 });
+    await page.waitForTimeout(3500);
+    mark("end");
+    await finish();
+  },
+
+  async answer(browser) {
+    const { page, mark, finish } = await take(browser, "answer", {
+      width: 1200,
+      height: 675,
+      scale: 1.6,
     });
-    await glideClick(page, page.getByRole("link", { name: "Try the sample" }).first());
-    await page.getByRole("heading", { name: "Billing rewrite" }).waitFor();
-    mark("brief");
+    await page.goto(SAMPLE);
+    await page.getByRole("heading", { name: "Billing rewrite" }).waitFor({ timeout: 120000 });
     await page.waitForTimeout(2500);
-    // Warm the in-page search with another question, so the take shows a real answer, not a
-    // model download. The edit cuts this wait out.
-    let box = page.getByRole("textbox").first();
-    await box.fill("How do we handle webhook retries?");
-    await page.getByRole("button", { name: "Ask", exact: true }).click();
-    await waitForAnswer(page);
-    // Leave the Brief and come back, so it opens with an empty question and no answer.
-    await page.getByRole("link", { name: "Board", exact: true }).first().click();
-    await page.waitForTimeout(1500);
-    await page.getByRole("link", { name: "Brief", exact: true }).first().click();
-    await page.getByRole("heading", { name: "Billing rewrite" }).waitFor();
-    await page.evaluate(() => window.scrollTo({ top: 0 }));
-    await page.waitForTimeout(1500);
     mark("ready");
-    box = page.getByRole("textbox").first();
+    const box = page.getByRole("textbox").first();
     await page.waitForTimeout(800);
     await glideClick(page, box);
     await box.pressSequentially(QUESTION, { delay: 45 });
@@ -232,8 +226,19 @@ const SHOTS = {
     await scrollTo(page, page.getByRole("heading", { name: "Waiting for you" }), 40, 900);
     mark("updates");
     await page.waitForTimeout(2200);
-    await glideClick(page, page.getByRole("button", { name: "Approve" }).first(), 500);
-    await page.waitForTimeout(1500);
+    // The GitHub proposal: close issue #15. With no write token, the site says it needs one.
+    const card = page
+      .locator("article, li, section, div")
+      .filter({ hasText: "Alert when a webhook event fails 6 times" })
+      .filter({ has: page.getByRole("button", { name: "Approve" }) })
+      .last();
+    await scrollTo(page, card, 120, 900);
+    await glideClick(page, card.getByRole("button", { name: "Approve" }), 500);
+    await page
+      .getByText(/write token/i)
+      .first()
+      .waitFor({ timeout: 20000 });
+    await page.waitForTimeout(600);
     mark("approved");
     await page.waitForTimeout(2500);
     mark("end");

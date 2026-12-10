@@ -43,7 +43,7 @@ RECORDED = {
              "lines": [("cold", "o1", "ready", 0.5), ("cold", "o2", "answer", 0.05)]},
     "before": {"src": "term/before", "pieces": [(None, 0.4, None, 8.9)],
                "lines": [("before", "p1", None, 0.6), ("before", "p2", None, 3.2)]},
-    "position": {"src": "site/answer", "pieces": [("landing", 0.3, "landing", 7.2)],
+    "position": {"src": "site/landing", "pieces": [("landing", 0.3, "landing", 7.2)],
                  "lines": [("position", "q1", "landing", 0.3), ("position", "q2", "landing", 3.9)]},
     "relate": {"src": "term/relate", "pieces": [(None, 0.3, None, None)],
                "lines": [("position", "q3", None, 0.5)]},

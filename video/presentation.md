@@ -12,12 +12,12 @@ The look is light, like the site: paper `#faf9f6`, ink `#1d1c1a`, white cards wi
 | 0:04 | "Commons answers from your team's memory, with its sources." | The answer: the decision "Use Stripe invoices, not our own PDFs", with its facts and their sources, then the decision it replaced. |
 | 0:08 | "Agents forget. So does your team." | A terminal: `kiro-cli chat --no-interactive`, in an empty folder, asked the same question. Real output, played 60× faster, as the window says. |
 | 0:11 | "Asked cold, an agent answered none of our three questions." | The other two questions; each answer says it found no source. |
-| 0:17 | "Keep your agents. Commons is the memory under them." | The live landing page. |
+| 0:17 | "Keep your agents. Commons is the memory under them." | The live landing page (`video/record_site.mjs landing`). |
 | 0:20 | "It's for developers running several agents, and their teammates." | The landing page. |
 | 0:24 | "Relate runs in the browser, and in Node.js from one .rl file." | A terminal: `node video/why.mjs` runs the why Cypher on `data/billing-rewrite.rl` through Relate's Node.js build, prints the 7 rows of the chain of three decisions, and times it. |
 | 0:30 | "One board holds your agents' work, GitHub, and Notion." | Live: the Board, "cards, from Commons, GitHub, and Notion". |
 | 0:33 | "Open issue #9. Its decision and the reasons are one click away." | Issue #9's panel, "What the memory knows", then its decision and what it is based on. |
-| 0:40 | "When work is done, Commons proposes the update. You approve it." | Live: the Updates tab, "Nothing is sent until someone approves it."; Approve on the Notion row "Status: In progress → Done". |
+| 0:40 | "Agents propose updates. A person approves each one." | Live: the Updates tab, "Nothing is sent until someone approves it."; Approve on GitHub issue #15, "State: open → closed". With no write token, it shows "Needs a write token". |
 | 0:46 | "Drag back to December 3, and see what the team knew." | Live: the Time slider moves back to Thu, Dec 3; the decisions, tasks, and facts of that hour. |
 | 0:53 | "Two teammates pause sync, and each records a decision." | Two browsers on a fresh project, joined by an invite through the live relay: both pause sync; Ana records "Launch on Friday", Bob "Keep the free plan". |
 | 1:01 | "Back online, both browsers merge, and nothing is lost." | Both resume, and each shows both decisions. |
@@ -29,7 +29,7 @@ The look is light, like the site: paper `#faf9f6`, ink `#1d1c1a`, white cards wi
 | 1:28 | "Events build a graph that links decisions, people, PRs, and docs." | The event becomes a slice of the graph, with each edge's plain word and Relate type. |
 | 1:33 | "Commons turns "why did we do this?" into one graph traversal." | The question, "across every agent, GitHub, and Notion"; the path lights in clay, hop by hop. |
 | 1:38 | "Merging is a set union, property-tested to give the same graph." | Two offline graphs merge: `A ∪ B = B ∪ A`, "property-tested: any merge order, same graph". |
-| 1:42 | "Next: Google Docs, Obsidian, Linear, Jira, and Slack." | The next sources. |
+| 1:43 | "Next: Google Docs, Obsidian, Linear, Jira, and Slack." | The next sources. |
 | 1:46 | "Later, a hosted platform for teams." | A hosted platform, later. |
 | 1:49 | "Every agent, every tool, one memory your team owns." | The end card: Commons, on Relate, `commons-memory.pages.dev`, and the repo. |
 
