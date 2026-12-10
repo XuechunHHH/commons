@@ -1,137 +1,192 @@
-# Commons
+# Commons on Relate
 
-Open a URL, and your agents and your teammates' agents share one memory, live, even offline, with no account and no server reading your data.
+**One shared memory for every agent on a team, not a project hub.** It grows from what agents do, and from GitHub and Notion. No account, no server reading your data, and it works offline.
 
-> Status: in development. Commons launches as a public beta for the Relate by Neo4j hackathon on Dec 11, 2026, when this repo becomes public.
+![tests](https://img.shields.io/badge/tests-1296%20passing-brightgreen) ![relate](https://img.shields.io/badge/Relate-1.5%20WebAssembly%20and%20single%20file-blue) ![license](https://img.shields.io/badge/license-Apache--2.0-lightgrey)
+
+**[▶ Video](https://commons-memory.pages.dev)** · **[Try the sample in your browser, nothing to install](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite)** · **[Full guide](docs/guide.md)**
+
+![The question "Why did we switch to Stripe invoices?" runs as one Cypher traversal: the newest decision lights up, then the two decisions it replaced, then issue #9 and the facts each decision rests on](assets/why.gif)
 
 ## Use case
 
-A small team now runs several AI agents per person, often from different vendors, and each agent's memory is locked inside that agent. What one person's agent learns in the morning, a teammate's agent learns again in the afternoon. Decisions live in chat logs, so a month later nobody can say why the project changed direction.
+A small team runs several AI agents per person, from different vendors.
+Each agent's memory stays inside that agent.
+A teammate's agent learns again what yours learned this morning.
+A month later, nobody can say why the project changed direction.
 
-Commons gives a project one shared memory that every agent and every teammate reads and writes. The relationships that matter:
+Commons gives the project one memory. Every agent and teammate reads and writes it. These relationships matter:
 
-- a decision `SUPERSEDES` an earlier one, with the reason, so "why did we switch?" is a chain you can follow;
-- a decision is `BASED_ON` facts, and every fact is `SOURCED_FROM` a file, URL, or command output;
-- facts are `LEARNED_WHILE` working on a task, and tasks belong to a work item;
-- an agent `CLAIMED` a task, so another agent picks something else;
-- facts that disagree are linked by `CONTRADICTS` and shown to the team.
+- **`SUPERSEDES`.** A decision replaces an earlier one, with the reason. "Why did we switch?" is a chain you can follow.
+- **`BASED_ON`.** A decision rests on facts, or on a GitHub issue or Notion page.
+- **`SOURCED_FROM` and `SOURCE`.** Every fact names its source. That is a file, a URL, command output, or a source item.
+- **`LEARNED_WHILE`.** A fact was learned while working on a task.
+- **`CLAIMED_BY`.** A member claims a task, so other agents pick something else.
+- **`CONTRADICTS`.** Two facts disagree, and the team sees both.
+- **`IN` and `REFERS_TO`.** A Notion row is in its page. A pull request refers to its issue.
+
+Results, measured on the committed sample store, [`data/billing-rewrite.rl`](data/billing-rewrite.rl):
+
+| What | Measured |
+| --- | ---: |
+| Events in the sample (two weeks of a team of 3 and its agents) | 129 |
+| Decisions, facts, tasks, work items | 9, 23, 15, 6 |
+| Source items: GitHub, Notion | 32, 6 |
+| The "why" traversal, Relate 1.5.0 Node.js build | 0.10 ms, median of 200 runs |
+| Tests in `npm run check` | 1296 passing |
+
+The time is the median of 200 runs after 20 warm-up runs, on an Apple M4 Pro laptop. [How to measure it](docs/guide.md#measure-the-why-traversal).
 
 ## How it uses Relate
 
-- **Mode:** single file.
-- **Why this mode:** a project's memory is one Relate store: a `.rl` file in Node.js, and Relate's own layout in OPFS in the browser, through its WebAssembly build. Export downloads a portable `.commons` file of the project's encrypted events, which any Commons device can import, in Node.js or the browser. The daemon can also export the `.rl` file itself.
-- **What the graph models:** members, facts, decisions, work items, tasks, claims, handoffs, and their sources.
+- **Mode:** single file. Each project's memory is one Relate store.
+- **Why this mode:**
+  - In Node.js the store is one `.rl` file, which the sample commits to git.
+  - The browser runs the same graph through Relate's WebAssembly build, kept in OPFS.
+  - No server holds a database, so no server reads the project.
+- **What the graph models:**
 
-## For judges
-
-Everything below runs at https://commons-memory.pages.dev with nothing to install, except where a command is shown, which runs from a clone with Node.js 22.12 or later after `npm ci --registry=https://registry.npmjs.org/`.
-
-**Relate and connected context.** Click "Try the sample" on the website. On the sample's brief, ask "Why did we switch to Stripe invoices?". Vector search over facts and decisions finds the decision, and one Cypher traversal follows `SUPERSEDES` back through the decisions it replaced and `BASED_ON` to the facts and their sources, all inside the page through Relate's WebAssembly build. Then open the Time tab and drag the slider to Dec 3 to see what the team knew before the switch. The same chain is in the committed store, through Relate's Node.js build:
-
-```sh
-node --input-type=module -e 'import { Database } from "@relate/relate"; const db = Database.open("data/billing-rewrite.rl", { readOnly: true }); console.table(db.connect().query("MATCH (new:Decision)-[:SUPERSEDES]->(old:Decision) RETURN new.choice AS decision, old.choice AS replaces").rows)'
+```text
+(:Decision)-[:SUPERSEDES]->(:Decision)-[:BASED_ON]->(:Fact|:SourceItem)
+(:Fact)-[:SOURCED_FROM]->(:Source)        (:Fact)-[:SOURCE]->(:SourceItem)
+(:Fact)-[:LEARNED_WHILE]->(:Task)-[:CLAIMED_BY]->(:Member)
+(:Fact)-[:CONTRADICTS]->(:Fact)           (:SourceItem)-[:IN|REFERS_TO]->(:SourceItem)
 ```
 
-**Functionality and completeness.** Click "Start a project", name it, and record a decision. In its Settings, under Members and invites, make an invite link and open it in a private window, keeping the first window open on the project, because that window lets the teammate in. Change something on each side and watch it arrive. Check "Pause sync on this device", change both sides, and uncheck it: both histories merge, and a conflict made while paused is flagged. In Settings, under Export and import, "Export this project" downloads a sealed `.commons` file, and "Import a project file" in the private window that joined through the invite merges it.
+"Why did we switch to Stripe invoices?" is one traversal. Relate answers it in about 0.10 ms (median of 200 runs):
 
-**Usefulness.** The sample is two weeks of a team and its Claude and Codex agents in one memory: work items with their requirements, tasks with claims and handoffs, and a decision that replaced another, with the reason. Open its Work tab, then its Decisions tab. On the Agent tab, "Play a recorded example" shows an agent's plan, tool calls, and memory actions, and the built-in assistant does the same live with your own key (see "Setup and run").
-
-**Documentation and reproducibility.** "Setup and run" and "Terminal agents" below give every command, and "Limits" lists what doesn't work yet. To run the whole product locally and its tests:
-
-```sh
-npm ci --registry=https://registry.npmjs.org/
-npm run check                       # types, lint, and every unit and integration test
-npm run assets -w apps/web          # the embedding model, once
-npm run dev -w apps/web             # the site on http://127.0.0.1:5173, the app at /app/
-npx vitest run packages/core/src/projector.property.test.ts   # merging gives one graph, in every order
+```cypher
+MATCH (d:Decision {choice: $choice})-[:SUPERSEDES*0..]->(old:Decision)-[:BASED_ON]->(why)
+RETURN old.choice AS decision, labels(why) AS kind,
+       coalesce(why.title, why.text) AS why, why.externalId AS ref
 ```
-
-**Creativity.** One memory for people and for agents from any vendor, which works offline, rewinds to any hour, and keeps its database and search in the page, so no server reads the project. Agents in a terminal join the same project as another device of the same member (`node apps/daemon/dist/cli.js connect`, under "Terminal agents"), and `commons run` shows their plan, tool calls, and memory actions live in the terminal.
 
 ## Setup and run
 
-- **Try it in the browser:** open the website, once it launches. No install and no sign-up.
-- **Run it from a clone,** with Node.js 22 or later:
-
-  ```sh
-  npm ci
-  npm run assets -w apps/web   # downloads the embedding model once, checked by SHA-256
-  npm run dev -w apps/web      # serves the site on http://127.0.0.1:5173, with the app at /app/
-  ```
-
-  Without the model, "ask the project" matches keywords instead and says so.
-
-  In the browser, a new project syncs through the hosted relay, and Settings > Members and invites makes a one-time invite link that opens the app at https://commons-memory.pages.dev/app/. Export downloads a `.commons` file sealed with the project's key, which any member's device can import to merge. The sample and projects made before sync stay in the browser, and export a plain `.commons.json` that imports as a new project.
-
-### Terminal agents
-
-The `commons` command connects Claude Code, Codex, Kiro, Gemini CLI, and any other ACP or MCP agent to a project. It ships as the npm package `@commons-memory/cli`, which is not published yet. Until then, run it from a clone with Node.js 22.12 or later:
+You need Node.js 22.12 or later.
 
 ```sh
-npm ci --registry=https://registry.npmjs.org/
-npx tsc -b
-node apps/daemon/dist/cli.js connect --new "Billing rewrite" --goal "Move invoicing to Stripe" --as Ana
-node apps/daemon/dist/cli.js run claude     # or run codex, kiro, gemini; `agents` lists the rest
-node apps/daemon/dist/cli.js invite         # prints a one-time link for a teammate
+git clone https://github.com/XuechunHHH/commons && cd commons
+npm ci --registry=https://registry.npmjs.org/ && npx tsc -b
+alias commons="node $PWD/apps/daemon/dist/cli.js"   # until @commons-memory/cli is on npm
+commons connect --new "Billing rewrite" --as Ana
 ```
 
-The teammate runs `commons connect - --as Bo` on their machine and pastes the link, so it stays out of the shell history. If the project uses its own relay, `invite` prints the `--relay` to add.
+It prints the new project and what to run next:
 
-Once it is published, the same commands are `npx @commons-memory/cli connect …` and `commons run claude`. Any other MCP agent can use a project through `commons mcp --project <id>` over stdio.
+```text
+This device writes as Ana (member <member id>).
+Created project "Billing rewrite" (<project id>) from the "Feature work" template.
+It syncs through wss://commons-relay.commons-memory.workers.dev while a Commons process for it runs.
+Invite a teammate with: commons invite --project=<project id>
+Next: commons run claude   (commons agents lists the others)
+Other MCP agents: commons mcp --project=<project id>
+```
 
-- `connect` creates this device's keys, then creates a project (`--new`) or joins one by invite link. Joining waits for an admin's device to let the new device in, so an admin needs a Commons process running for the project, such as `commons sync`.
-- Projects sync end-to-end encrypted through a relay: the one `--relay` names at `connect`, else `COMMONS_RELAY`, else the hosted one at `wss://commons-relay.commons-memory.workers.dev`. A project keeps the relay it was created or joined with. The relay holds only ciphertext. Sync runs while a Commons process holds the project: `commons run`, an agent's `commons mcp`, or `commons sync`, which only syncs. A private fact never leaves the device. What an agent writes stays on the device until you share it, with "Share all" at the end of a `commons run` turn or with `commons share`.
-- `invite` prints a link that works once, for 7 days (the expiry prints in UTC), that opens the web app at `https://commons-memory.pages.dev/app/` unless `--site` or `COMMONS_WEB_ORIGIN` names another site. Only an admin's device can invite.
-- `--site`, `COMMONS_WEB_ORIGIN`, `--relay`, `COMMONS_RELAY`, and the web app's relay setting take an origin only, exactly as typed: a scheme, a host, and an optional port, such as `https://commons.example:8443`, with at most one trailing slash. https:// and wss:// work anywhere; http:// and ws:// only for 127.0.0.1, localhost, or [::1]. A user name, path, query, `#`, percent-escape, or non-ASCII character is refused, and so is anything a browser would rewrite, such as `:443`, so the host you read is the host Commons uses. `COMMONS_WEB_ORIGIN` can list several origins, separated by commas. With no other Commons process running for the project, `invite` holds it and waits up to 10 minutes (`--wait`) to let the new member in.
-- `rotate` gives the project a new key, sealed to every device in it. `remove <member>` drops a member's devices and rotates without them, so they cannot read what is written after; what they already had stays with them. `remove` asks you to type yes, or takes `--yes` outside a terminal. Both are for admins, and both stop open invite links. A member who joins after a rotation reads what is written from then on. A device removed while offline learns it from the relay refusing it, and `status` then says so.
-- `status` shows each project's sync state (live, connecting, waiting for an admin, removed, or not running), when it was last in sync, what waits to send, and the key epoch after a rotation.
-- `run` starts the agent through its ACP adapter, already connected to the project's memory. It shows the agent's plan, tool calls, and memory actions in the terminal. The project's template rules answer the agent's permission requests where they apply, and you answer the rest. A rule can reject a request or send it to you, never allow it. New projects get the "Feature work" template, which rejects changes to credential files and commands that touch credentials; `connect --template simple` or `research` picks another.
-- `run claude` and `run codex` start a pinned ACP adapter. The first run installs it into `~/.commons/adapters` with `npm ci`, from a lockfile in this repo, from the public npm registry, with install scripts off. The Claude adapter includes Anthropic's Claude Agent SDK, which comes under Anthropic's own terms.
-- Every other known agent speaks ACP itself, and `run` starts the one you installed, found on PATH: `gemini` (Gemini CLI 0.33.0 or later), `kiro` (Kiro CLI, with its v2 engine, since v3 ignores the project's MCP server), `qwen` (Qwen Code 0.6.1 or later), `opencode`, `goose`, `copilot` (GitHub Copilot CLI), `kimi`, `vibe` (Mistral Vibe), `junie`, `auggie`, and `openhands`. Commons never installs these. When one is missing, `run` says how to install it and how to log in. `commons agents` lists them all and whether each is installed here. `COMMONS_ACP_<AGENT>`, such as `COMMONS_ACP_KIRO`, replaces an agent's command, and `--adapter` does the same for one run.
-- Run `commons run` again in another terminal to put another agent on the same project, of the same vendor or another: the second one reaches the project through the first, and gets a name of its own (a second Kiro is `kiro-2`), so each session's writes, brief, and card stay apart.
-- `run` also prints `Live view: ws://127.0.0.1:<port>, pairing code <code>`. Paste that line into the Agent tab in the web app to watch the session there, with its plan, prompts, tool calls, memory actions, and questions, and to answer them. Each code works once, and after you pair the terminal prints a new line for the next tab, along with the site that paired. The page connects only to 127.0.0.1. `commons run` accepts pages from the hosted site, or from the sites `COMMONS_WEB_ORIGIN` names instead, and from pages on 127.0.0.1. A browser may ask before a page reaches your computer, or refuse; the page says when it couldn't connect.
-- During a turn, Ctrl-C stops the turn. Press it again, or type `/exit` at the prompt, to end the session.
+Next steps:
 
-The core product needs no API key. The optional built-in assistant in the web app uses your own key from Anthropic, OpenAI, or DeepSeek, or a model on your computer through Ollama, which needs no key. By default it calls:
+```sh
+commons run kiro                                # an agent with the project's memory; or claude, codex, gemini
+commons connect github owner/repo               # import a repo's issues, pull requests, and docs
+commons connect notion <page or database url>   # import a Notion page and what is under it
+commons mcp                                     # the memory for any other MCP agent, over stdio
+```
 
-- Anthropic's Messages API with `claude-sonnet-5-5` (Claude Sonnet 5.5);
-- OpenAI's Responses API with `gpt-6.2-astra` (GPT-6.2 Astra);
-- DeepSeek's Chat Completions API at `https://api.deepseek.com` with `deepseek-flash` (DeepSeek V4.1 Flash). DeepSeek's [privacy policy](https://cdn.deepseek.com/policies/en-US/deepseek-privacy-policy.html) says it stores personal data in the People's Republic of China;
-- Ollama's OpenAI-compatible API at `http://127.0.0.1:11434` with `mimo-v2.6:9b` (MiMo V2.6 Distill Qwen 9B).
+You can also try it without installing anything:
 
-Enter the key in the app under Settings → Assistant, where you can also pick another model. One key works for every project in that browser. It is stored there encrypted and sent only to the provider you pick, along with your request and the project data the assistant reads. With a local Ollama model, nothing leaves your computer. A cloud model in Ollama sends the same data to Ollama's cloud under its terms.
+- **The website:** [commons-memory.pages.dev](https://commons-memory.pages.dev) has the sample.
+- **The browser assistant:** the app's Agent tab, with your own Anthropic, OpenAI, or DeepSeek key, or Ollama on your computer.
 
-Ollama answers a website only when the site is in `OLLAMA_ORIGINS`, and the assistant needs more context than the 4,000 tokens Ollama gives most laptops (Ollama recommends at least 64,000 for agents). Quit the Ollama app, then run `OLLAMA_ORIGINS=https://commons-memory.pages.dev OLLAMA_CONTEXT_LENGTH=64000 ollama serve`. To keep using the Mac app, run `launchctl setenv OLLAMA_ORIGINS https://commons-memory.pages.dev` and `launchctl setenv OLLAMA_CONTEXT_LENGTH 64000`, then restart the app, and run them again after the Mac restarts. On Windows, or with Ollama as a Linux service, set the same two variables as [Ollama's FAQ](https://docs.ollama.com/faq) shows. Settings lists the models Ollama has, which of them can call tools (the assistant needs one that can), and which run on Ollama's cloud. Your browser may ask whether the site may reach your computer.
+More setup options are in the [guide](docs/guide.md#setup-variants).
 
-The assistant can't use other OpenAI-compatible servers. The site's security policy names each address the assistant may reach, so an address you type in couldn't be allowed.
+## Sources
+
+Commons reads GitHub and Notion. Updates back to them come next, and a person approves each one.
+
+| Source | Where it runs | Access |
+| --- | --- | --- |
+| GitHub | Browser and daemon | Read-only |
+| Notion | Daemon only | Read-only |
+
+How each connector works: [GitHub](docs/guide.md#commons-connect-github) and [Notion](docs/guide.md#commons-connect-notion).
+
+### Coming next
+
+None of these work yet. This is how each would connect.
+
+| Source | How it would connect | Runs where |
+| --- | --- | --- |
+| Google Docs and Drive | Google's API, with a read-only OAuth scope | Browser and daemon |
+| Obsidian | Reads the vault's markdown files from disk | Daemon |
+| Linear | GraphQL API, with a read-only key | Browser and daemon |
+| Jira and Confluence | REST API, with a read-only token | Daemon |
+| Slack | The channels you pick, with a read-only bot token | Daemon |
+| Asana | REST API, with a read-only token | Daemon |
+| Local markdown folders, such as `docs/` or ADRs | Files on disk | Daemon |
+
+Each source becomes the same kind of item in the graph, so agents, the board, and "why" work across all of them.
+
+## For judges
+
+The first three run on the website, with nothing to install. The last two need a clone. The [guide](docs/guide.md#for-judges-step-by-step) has every step.
+
+| Criterion | Points | Try this |
+| --- | ---: | --- |
+| Relate and connected context | 30 | [Open the sample](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite) and ask "Why did we switch to Stripe invoices?" |
+| Functionality and completeness | 25 | [Start a project](https://commons-memory.pages.dev/app/), invite yourself in a private window, and watch it sync |
+| Usefulness | 20 | Open the [sample](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite)'s Work and Decisions tabs |
+| Documentation and reproducibility | 15 | Follow [Setup and run](#setup-and-run), then run `npm run check` |
+| Creativity | 10 | Put two [terminal agents](#terminal-agents) on one project |
+
+## Terminal agents
+
+The `commons` command connects Claude Code, Codex, Kiro, Gemini CLI, and any other ACP or MCP agent to a project. It ships as the npm package `@commons-memory/cli`, which is not published yet. Until then, run it from a clone, as in [Setup and run](#setup-and-run).
+
+```sh
+commons connect --new "Billing rewrite" --goal "Move invoicing to Stripe" --as Ana
+commons run claude     # or run codex, kiro, gemini; `commons agents` lists the rest
+commons invite         # prints a one-time link for a teammate
+```
+
+The teammate runs `commons connect - --as Bo` and pastes the link, so it stays out of the shell history.
+
+- `connect` creates this device's keys. It then creates a project (`--new`) or joins one by invite link. Joining waits for an admin's device to let the new device in.
+- Projects sync end-to-end encrypted through a relay, which holds only ciphertext. A private fact never leaves the device.
+- What an agent writes stays on the device until you share it. Use "Share all" at the end of a `commons run` turn, or `commons share`.
+- `run` starts the agent through its ACP adapter, already connected to the memory. It shows the agent's plan, tool calls, and memory actions.
+- Run `commons run` again in another terminal to add a second agent to the same project. A second Kiro is `kiro-2`.
+- `run` prints a live-view line with a pairing code. Paste it into the web app's Agent tab to watch and answer the session there.
+
+Every flag, the relay rules, `invite`, `rotate`, `remove`, `status`, and each agent are in the [guide](docs/guide.md#terminal-agents).
 
 ## Limits
 
 - **Beta.** Commons hasn't had an external security audit yet.
-- **One browser holds a project's recent history.** The web app keeps up to 100,000 events per project in this browser, in OPFS. A browser that refuses persistent storage may clear it under storage pressure, and the status bar says so; export keeps a copy.
-- **The sample doesn't sync.** It, and projects made before sync, stay in the browser they were made in. Invites, sync, and offline merging work on a project you create.
-- **The browser can't open a `.rl` file.** Relate's WebAssembly build keeps its own layout in OPFS, so the browser moves projects as `.commons` files. `data/billing-rewrite.rl` opens with Relate's Node.js build.
-- **Terminal agents need a clone for now.** `@commons-memory/cli` isn't on npm yet, and the web app's Agent tab shows a recorded example or the built-in assistant, which needs your own Anthropic, OpenAI, or DeepSeek key, or Ollama on your computer.
-- **Sync needs a relay.** The hosted relay holds only ciphertext, keeps idle projects for 30 days, and has the abuse limits in `apps/relay-worker/DEPLOY.md`.
+- **One browser holds a project's recent history.** The web app keeps up to 100,000 events per project, in OPFS. A browser that refuses persistent storage may clear it, and the status bar says so. Export keeps a copy.
+- **The sample doesn't sync.** It stays in the browser it was made in. Invites, sync, and offline merging work on a project you create.
+- **The browser can't open a `.rl` file.** Relate's WebAssembly build keeps its own layout in OPFS. The browser moves projects as `.commons` files.
+- **Terminal agents need a clone for now.** `@commons-memory/cli` isn't on npm yet.
+- **Sync needs a relay.** The hosted relay holds only ciphertext and keeps idle projects for 30 days. Its abuse limits are in `apps/relay-worker/DEPLOY.md`.
 
 ## Where the data lives
 
-The sample project "Billing rewrite" is two weeks of a team's history in [data/sample-events.json](data/sample-events.json). [data/billing-rewrite.rl](data/billing-rewrite.rl) is the same project as a single-file Relate store, built from those events with Relate's Node.js build (`npm run sample -w apps/web`). The web app creates the sample from the same events file on first visit, and keeps every project in this browser's OPFS.
+The sample project "Billing rewrite" is two weeks of a team's history in [data/sample-events.json](data/sample-events.json). [data/billing-rewrite.rl](data/billing-rewrite.rl) is the same project as a single-file Relate store. Relate's Node.js build makes it from those events (`npm run sample -w apps/web`). The web app builds the sample from the same events on first visit.
 
 On your machine, the `commons` command keeps everything in `~/.commons`. The folders are mode 0700 and the files 0600. `COMMONS_HOME` moves the folder.
 
-- `keys.json` holds this device's keys, its name, and the project keys it holds. The member id is derived from the device's signing key.
+- `keys.json` holds this device's keys, its name, and its project keys.
 - `projects/<id>.rl` is a project's store.
 - `projects/<id>.json` holds the project's name, goal, creator, template, and relay.
+- `projects/<id>.sources.json` holds the connected Notion pages and GitHub repos and their cursors, never a token.
 - `projects/<id>/sync/` holds what sync keeps: the sealed envelopes, the outbox, tombstones of retracted events, the verified manifest chain, the invite ledger, and `status.json`.
 - `live.json` holds the token for the local live view.
-- `run/` holds the socket other local Commons processes use to reach a project that is already open.
+- `run/` holds the socket other local Commons processes use to reach an open project.
 
 ## What Commons uses
 
-- **Relate capabilities:** single-file stores, the WebAssembly build in the browser, the Node.js build, Cypher queries, vector search combined with traversals, and transactions for concurrent writes.
+- **Relate capabilities:** single-file stores, the WebAssembly build in the browser, the Node.js build, Cypher, vector search combined with traversals, and transactions for concurrent writes.
 - **Third-party tools:** listed with their licenses in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-- **AI use:** Commons is built with AI coding agents, which a person directs and reviews. A full statement ships with the launch.
+- **AI use:** AI coding agents build Commons, and a person directs and reviews them. A full statement ships with the launch.
 
 ## The video
 
@@ -158,3 +213,7 @@ Commons is a new project, started on Dec 4, 2026. It reuses no earlier code.
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+---
+
+[Full guide](docs/guide.md) · [Website](https://commons-memory.pages.dev) · Apache-2.0 license

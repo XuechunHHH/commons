@@ -14,8 +14,15 @@
 import { chmod, rm } from "node:fs/promises";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import type { Readable, Writable } from "node:stream";
-import { AGENT_ID_PATTERN } from "@commons/core";
+import {
+  AGENT_ID_PATTERN,
+  MAX_EXTERNAL_ID_LENGTH,
+  SOURCE_SYSTEMS,
+  type SourceSystem,
+} from "@commons/core";
+import type { SourceItemBody } from "@commons/core/sources";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { projectSink } from "./connected-sources.js";
 import type { WrittenEvent } from "./event-writer.js";
 import { type CommonsHome, PRIVATE_FILE_MODE, readJsonFile, writePrivateJson } from "./home.js";
 import type { DeviceIdentity } from "./identity.js";
@@ -55,7 +62,19 @@ export type ControlRequest =
   /** `origin` is for a host from before sessions were bound; this host ignores it. */
   | { op: "memory"; method: RemoteMemoryMethod; args: unknown[]; origin?: string }
   | { op: "rotate" }
-  | { op: "remove"; member: string };
+  | { op: "remove"; member: string }
+  /**
+   * One call of a source import running in another process (LLD-10): the
+   * importer keeps its token and its calls to the system, and reads and
+   * writes the project through this host.
+   */
+  | ({ op: "source" } & SourceControlCall);
+
+/** The calls a source import makes on the host, as `ImportSink` defines them. */
+export type SourceControlCall =
+  | { call: "count" }
+  | { call: "projected" | "skips"; system: SourceSystem; externalId: string }
+  | { call: "write"; body: SourceItemBody };
 
 /** The answer to a control request. */
 export type ControlReply =
@@ -260,6 +279,9 @@ async function answerControl(
   if (request?.op === "memory") {
     return answerMemory(request, project, connection);
   }
+  if (request?.op === "source") {
+    return answerSource(request as Partial<SourceControlCall>, project);
+  }
   if (sync === undefined) {
     return { ok: false, error: "This project was made without sync." };
   }
@@ -299,6 +321,45 @@ async function answerControl(
           ? error.message
           : `Commons could not finish the ${request?.op} request.`,
     };
+  }
+  return { ok: false, error: "Not a control request." };
+}
+
+// A source import's call, answered from this process's store. A write goes
+// through this device's writer, which checks the event like any other.
+async function answerSource(
+  request: Partial<SourceControlCall> & { system?: unknown; externalId?: unknown; body?: unknown },
+  project: OpenProject,
+): Promise<ControlReply> {
+  const sink = projectSink(project);
+  const item =
+    (SOURCE_SYSTEMS as readonly unknown[]).includes(request.system) &&
+    typeof request.externalId === "string" &&
+    request.externalId.length <= MAX_EXTERNAL_ID_LENGTH
+      ? { system: request.system as SourceSystem, externalId: request.externalId }
+      : undefined;
+  try {
+    switch (request.call) {
+      case "count":
+        return { ok: true, result: await sink.projectEvents() };
+      case "projected":
+        if (item !== undefined) {
+          return { ok: true, result: await sink.projected(item.system, item.externalId) };
+        }
+        break;
+      case "skips":
+        if (item !== undefined) {
+          return { ok: true, result: await sink.skips(item.system, item.externalId) };
+        }
+        break;
+      case "write":
+        if (typeof request.body === "object" && request.body !== null) {
+          return { ok: true, result: await sink.write(request.body as SourceItemBody) };
+        }
+        break;
+    }
+  } catch {
+    return { ok: false, error: "Commons could not finish the source request." };
   }
   return { ok: false, error: "Not a control request." };
 }

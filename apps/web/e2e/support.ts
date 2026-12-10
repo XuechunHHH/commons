@@ -8,6 +8,13 @@ import { expect, type Page } from "@playwright/test";
 /** The sample project's id. */
 export { SAMPLE_ID as SAMPLE } from "../src/shared/sample";
 
+/**
+ * The day the screenshots show: Dec 15 2026, 10 AM in California, inside the
+ * judging window. The sample's history ends Dec 4, so this is what judges see:
+ * no decisions this week, and every claim ended.
+ */
+export const JUDGING_DAY = new Date("2026-12-15T18:00:00Z");
+
 /** Whether the embedding model is on the site, so search runs by meaning. */
 export const HAS_MODEL = existsSync(
   join(
@@ -48,4 +55,19 @@ export async function recordDecision(
   }
   await form.getByRole("button", { name: "Record decision" }).click();
   await expect(page.getByRole("heading", { name: options.choice, level: 2 })).toBeVisible();
+}
+
+/**
+ * Opens a card's item panel on the board. A phone shows one column at a
+ * time, so it picks the card's column first.
+ */
+export async function openCard(page: Page, title: string, column: string): Promise<void> {
+  const pick = page.getByRole("group", { name: "Column to show" });
+  if (await pick.isVisible()) {
+    await pick.getByRole("button", { name: new RegExp(`^${column} `) }).click();
+  }
+  await page.getByRole("link", { name: title }).click();
+  await expect(page.getByRole("heading", { name: "What the memory knows" })).toBeVisible();
+  // The panel slides in and fades up; a scan mid-animation reads faded text.
+  await page.waitForFunction(() => document.getAnimations().length === 0);
 }

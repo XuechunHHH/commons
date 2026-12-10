@@ -18,6 +18,7 @@ const SECRET_PATTERNS: readonly { name: string; pattern: RegExp }[] = [
     pattern: /aws_secret_access_key\s*[:=]\s*["']?[A-Za-z0-9/+=]{40}/i,
   },
   { name: "a Google API key", pattern: /\bAIza[0-9A-Za-z_-]{35}\b/ },
+  { name: "a Notion token", pattern: /\b(?:ntn|secret)_[A-Za-z0-9]{40,}\b/ },
   { name: "a Stripe secret key", pattern: /\b[sr]k_live_[0-9A-Za-z]{16,}/ },
   { name: "a password in a URL", pattern: /\b[a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:[^/\s@]+@/i },
   {

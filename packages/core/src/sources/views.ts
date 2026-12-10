@@ -5,7 +5,13 @@
 // show the same thing.
 
 import { compareCodeUnits } from "../canonical.js";
-import type { SourceItemStatus, SourceItemType, SourceSystem, TaskStatus } from "../events.js";
+import {
+  SOURCE_SYSTEMS,
+  type SourceItemStatus,
+  type SourceItemType,
+  type SourceSystem,
+  type TaskStatus,
+} from "../events.js";
 import type { Projector, SourceItemView } from "../projector.js";
 import { fieldList, SOURCE_FIELDS } from "./item.js";
 
@@ -45,6 +51,9 @@ export const BOARD_SOURCE_TYPES: readonly SourceItemType[] = [
 
 /** Where a card or milestone comes from: Commons itself, or a source system. */
 export type Origin = "commons" | SourceSystem;
+
+/** Every origin, Commons first, then each source system in SOURCE_SYSTEMS order. */
+export const ORIGINS: readonly Origin[] = ["commons", ...SOURCE_SYSTEMS];
 
 /** One card on the board. */
 export type BoardCard = {

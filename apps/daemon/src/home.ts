@@ -102,6 +102,14 @@ export class CommonsHome {
     return join(this.projectsDir, `${project}.state.json`);
   }
 
+  /**
+   * The sources connected on this device (LLD-10), each with its cursor.
+   * Never a token: tokens come from the environment or stdin.
+   */
+  sourcesFile(project: string): string {
+    return join(this.projectsDir, `${project}.sources.json`);
+  }
+
   /** Event IDs the person chose to share, waiting for sync (LLD-04). */
   outboxFile(project: string): string {
     return join(this.projectsDir, `${project}.outbox.json`);

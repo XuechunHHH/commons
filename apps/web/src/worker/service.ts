@@ -78,6 +78,7 @@ import {
   MAX_RUNNING_SESSIONS,
   SESSION_ID_PATTERN,
 } from "./assistant/sessions";
+import { boardItem, boardView, milestoneRows, sourceUpdates } from "./board";
 import { chainFromHead } from "./chain";
 import { changeLines } from "./changes";
 import type { Embedder } from "./embedder";
@@ -494,6 +495,19 @@ export class CommonsService {
       return { id };
     },
     workItems: async ({ project, now }) => this.#workItems(project, now),
+    board: async ({ project, now }) => {
+      const store = await this.#project(project);
+      return boardView(store, await store.graph(now), now, this.me);
+    },
+    milestones: async ({ project }) => milestoneRows(await this.#project(project)),
+    boardItem: async ({ project, id, now }) => {
+      const store = await this.#project(project);
+      const detail = await boardItem(store, await store.graph(now), id, this.me);
+      if (detail === null) {
+        throw new ServiceError("not-found", "That item isn't in this project.");
+      }
+      return detail;
+    },
     openWorkItem: async ({ project, title, goal, sections }) => {
       const store = await this.#project(project);
       const allowed = new Set(this.#template(this.#record(project))?.sections ?? []);
@@ -1478,6 +1492,7 @@ export class CommonsService {
         .sort(
           (a, b) => a.member.name.localeCompare(b.member.name) || a.agent.localeCompare(b.agent),
         ),
+      sources: await sourceUpdates(store, record),
     };
     this.#overviewCache.set(record.id, { version, data });
     return data;
@@ -1493,6 +1508,18 @@ export class CommonsService {
       .flatMap((part) => part.decisions)
       .sort((a, b) => b.decision.at - a.decision.at);
     const thisWeek = decisions.filter((item) => item.decision.at >= now - WEEK_MS);
+    // An item counts as new when its version reached the memory after the
+    // last visit to its project. A project never visited has nothing new yet.
+    const lastVisits = new Map(
+      this.#registry.projects.map((record) => [record.id, record.lastVisit]),
+    );
+    const sources = parts
+      .flatMap((part) => part.sources)
+      .sort((a, b) => b.item.at - a.item.at || a.item.id.localeCompare(b.item.id));
+    const sinceVisit = sources.filter((update) => {
+      const visit = lastVisits.get(update.project) ?? null;
+      return visit !== null && update.item.at > visit;
+    });
     return {
       projects: parts
         .map((part) => part.project)
@@ -1503,6 +1530,8 @@ export class CommonsService {
       leftBehind: parts.flatMap((part) => part.leftBehind),
       staleSummaries: parts.flatMap((part) => part.staleSummaries),
       agents: parts.flatMap((part) => part.agents),
+      fromSources: (sinceVisit.length > 0 ? sinceVisit : sources).slice(0, HOME_SOURCE_ITEMS),
+      sourcesWindow: sinceVisit.length > 0 ? "since" : "recent",
     };
   }
 
@@ -1735,7 +1764,11 @@ type ProjectOverview = {
   leftBehind: Overview["leftBehind"];
   staleSummaries: Overview["staleSummaries"];
   agents: Overview["agents"];
+  sources: Overview["fromSources"];
 };
+
+/** How many imported items the home page's "From your sources" lists. */
+export const HOME_SOURCE_ITEMS = 5;
 
 /** How many decisions the home page shows when none are from this week. */
 export const RECENT_DECISIONS = 5;

@@ -8,7 +8,8 @@ import { NEW_PROJECT_HASH } from "../../shared/routes";
 import { useApi, useClient, useHello, useNow } from "../api";
 import { links, navigate, replaceRoute } from "../router";
 import { Shell } from "../Shell";
-import { agentName, byline, count, formatDay, STATUS_LABELS } from "../ui/format";
+import { agentName, byline, COLUMN_LABELS, count, formatDay, STATUS_LABELS } from "../ui/format";
+import { SourceMark } from "../ui/SourceMark";
 import {
   Button,
   Dialog,
@@ -192,6 +193,46 @@ function AgentsTogether({ overview }: { overview: Overview }) {
   );
 }
 
+/** "From your sources": imported items new to the memory since the last visit. */
+function FromSources({ overview }: { overview: Overview }) {
+  const updates = overview.fromSources;
+  if (updates.length === 0) {
+    return null;
+  }
+  return (
+    <section className={styles.section} aria-labelledby="sources-title">
+      <div className={styles.sectionHead}>
+        <h2 id="sources-title">From your sources</h2>
+        <span className={styles.sectionNote}>
+          {overview.sourcesWindow === "since" ? "New since your last visit" : "The latest"}
+        </span>
+      </div>
+      <ul className={styles.lines}>
+        {updates.map(({ project, projectName, item }) => {
+          const updated = Date.parse(item.updatedAt);
+          return (
+            <li key={`${project}-${item.id}`} className={styles.line}>
+              <span className={styles.lineLabel}>{COLUMN_LABELS[item.column]}</span>
+              <span className={styles.lineBody}>
+                <span className={styles.lineTitle}>
+                  <a href={links.board(project, { item: item.id })}>{item.title}</a>
+                </span>
+                <span className={styles.lineDetail}>
+                  <SourceMark origin={item.system} type={item.type} number={item.number} />
+                </span>
+              </span>
+              <span className={styles.lineMeta}>
+                {projectName}
+                {Number.isNaN(updated) ? "" : ` · ${formatDay(updated)}`}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
 /** The home screen's content, for a loaded overview. */
 export function HomeView({ overview, onNew }: { overview: Overview; onNew: () => void }) {
   const decisions = overview.decisionsThisWeek;
@@ -248,6 +289,8 @@ export function HomeView({ overview, onNew }: { overview: Overview; onNew: () =>
               </div>
             )}
           </section>
+
+          <FromSources overview={overview} />
 
           <section className={styles.section} aria-labelledby="attention-title">
             <div className={styles.sectionHead}>
