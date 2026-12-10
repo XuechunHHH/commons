@@ -1,24 +1,12 @@
-// The "why" traversal: from a decision, follow SUPERSEDES back to the first
-// decision it replaced, with the facts each step was BASED_ON. It runs as
-// one Cypher query in the project's Relate store.
+// The "why" traversal for the web app's screens: core's Cypher query, from a
+// decision back along SUPERSEDES to the first decision it replaced, with the
+// facts each step was BASED_ON. The daemon's MCP tool `why` runs the same
+// query, so agents and the app read one chain.
 
 import type { GraphStore } from "@commons/core";
+import { chainFromHead as coreChainFromHead } from "@commons/core/tools";
 import type { ChainStep } from "../shared/protocol";
 import type { ProjectGraph } from "./project";
-
-/** The longest SUPERSEDES chain the traversal follows. */
-export const MAX_CHAIN_HOPS = 50;
-
-/** The newest visible decision that transitively supersedes `anchor`, or `anchor` itself. */
-export async function headOf(store: GraphStore, anchor: string): Promise<string> {
-  const rows = await store.run(
-    `MATCH p = (head:Decision)-[:SUPERSEDES*1..${MAX_CHAIN_HOPS}]->(a:Decision {id: $anchor}) ` +
-      "WHERE head.author IS NOT NULL AND head.retracted IS NULL " +
-      "RETURN head.id AS id, length(p) AS hops, head.at AS at ORDER BY hops DESC, at DESC LIMIT 1",
-    { anchor },
-  );
-  return rows.length === 0 ? anchor : String(rows[0]?.id);
-}
 
 /** The chain from the decision `head` back through everything it replaced, with each step's facts. */
 export async function chainFromHead(
@@ -26,22 +14,14 @@ export async function chainFromHead(
   graph: ProjectGraph,
   head: string,
 ): Promise<ChainStep[]> {
-  const rows = await store.run(
-    `MATCH p = (head:Decision {id: $head})-[:SUPERSEDES*0..${MAX_CHAIN_HOPS}]->(d:Decision) ` +
-      "WHERE d.author IS NOT NULL AND d.retracted IS NULL " +
-      "OPTIONAL MATCH (d)-[:BASED_ON]->(f:Fact) " +
-      "RETURN d.id AS decision, min(length(p)) AS depth, collect(DISTINCT f.id) AS facts " +
-      "ORDER BY depth",
-    { head },
-  );
-  return rows.flatMap((row) => {
-    const card = graph.decisions.get(String(row.decision));
+  return (await coreChainFromHead(store, head)).flatMap((step) => {
+    const card = graph.decisions.get(step.id);
     if (card === undefined) {
       return [];
     }
-    const basedOn = (row.facts as string[]).flatMap((id) => {
-      const fact = graph.facts.get(String(id));
-      return fact === undefined ? [] : [fact];
+    const basedOn = step.facts.flatMap((fact) => {
+      const found = graph.facts.get(fact.id);
+      return found === undefined ? [] : [found];
     });
     return [{ ...card, basedOn }];
   });

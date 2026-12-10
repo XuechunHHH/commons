@@ -19,12 +19,58 @@
   font-size: var(--t-sm);
   line-height: var(--leading);
   color: var(--ink-2);
-  max-width: 68ch;
 }
 
 .setup code {
   font-family: var(--font-mono);
   font-size: 0.95em;
+}
+
+/* The providers: one compact row each, on hairlines. */
+.providers {
+  width: 100%;
+  margin: var(--s-2) 0;
+  border-collapse: collapse;
+  font-size: var(--t-sm);
+  line-height: 1.45;
+}
+
+.providers th,
+.providers td {
+  padding: var(--s-2) var(--s-3) var(--s-2) 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.providers thead th {
+  padding-top: 0;
+  color: var(--ink-3);
+  font-size: var(--t-xs);
+  font-weight: 550;
+}
+
+.providers tbody th {
+  color: var(--ink);
+  font-weight: 550;
+  white-space: nowrap;
+}
+
+.providers td:last-child {
+  padding-right: 0;
+}
+
+/* A model id stays on one line wherever the table has room for it, from 380 px up. */
+@media (min-width: 380px) {
+  .providers code {
+    white-space: nowrap;
+  }
+}
+
+.providerHint {
+  display: block;
+  color: var(--ink-3);
+  font-size: var(--t-xs);
 }
 
 .form {
@@ -47,6 +93,7 @@
   margin-bottom: var(--s-3);
 }
 
+/* Fields fill the column; a field and its Save button share a row. */
 .fields {
   display: flex;
   gap: var(--s-3);
@@ -60,12 +107,13 @@
 }
 
 .provider {
-  min-width: 160px;
+  flex: 1 1 100%;
+  min-width: 0;
 }
 
 .grow {
-  flex: 1;
-  min-width: 220px;
+  flex: 1 1 220px;
+  min-width: 0;
 }
 
 .status {

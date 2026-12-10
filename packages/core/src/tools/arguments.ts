@@ -22,6 +22,7 @@ export const MAX_ROW_LIMIT = 100;
 export const TOOL_NAMES = [
   "brief",
   "recall",
+  "why",
   "remember",
   "decide",
   "work",
@@ -54,6 +55,17 @@ export const TOOL_ARGUMENTS = {
   recall: {
     query: z.string().describe("Words to look for, such as 'tax rounding'"),
     as_of: time.optional(),
+    limit,
+  },
+  why: {
+    decision: z
+      .string()
+      .optional()
+      .describe("A decision's ID, or words from its choice, such as 'Stripe invoices'"),
+    source: z
+      .string()
+      .optional()
+      .describe("An imported GitHub or Notion item, such as github:owner/repo#9"),
     limit,
   },
   remember: {
@@ -160,6 +172,7 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
     "What changed in the project since you last called brief: new facts, decisions, tasks, claims, and open disagreements, and the open GitHub and Notion items in current milestones.",
   recall:
     "Facts, decisions, and imported GitHub and Notion items relevant to a query, matched by words, optionally as they stood at a past time.",
+  why: "Why a decision was made: the chain of decisions it replaced, back to the first, with each step's reason, facts, and sources. Or, for an imported item such as github:owner/repo#9, the decisions, facts, and items that rest on it. It runs Cypher on the project graph.",
   remember:
     "Record a fact you learned. Every fact needs a source: a file and commit, a URL, or the command whose output showed it.",
   decide:

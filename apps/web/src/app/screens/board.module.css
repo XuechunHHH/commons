@@ -6,18 +6,35 @@
   gap: var(--s-6);
 }
 
-.top {
+/*
+ * One toolbar row: the view switch, the filters, and the count on the right.
+ * Everything sits on the controls' bottom edge, and the row wraps when narrow.
+ */
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--s-3);
+}
+
+/* The count fills what is left of the row, right-aligned, and wraps below when the row is full. */
+.count {
+  flex: 1 1 160px;
+  min-height: var(--control);
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--s-4);
-  flex-wrap: wrap;
+  justify-content: flex-end;
+  color: var(--ink-3);
+  font-size: var(--t-xs);
+  line-height: 1.35;
+  text-align: right;
 }
 
 /* Board and Milestones: two quiet segments. */
 .switch {
   display: inline-flex;
   gap: 2px;
+  height: var(--control);
   margin: 0;
   padding: 3px;
   list-style: none;
@@ -26,8 +43,10 @@
 }
 
 .switchLink {
-  display: inline-block;
-  padding: 6px var(--s-4);
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+  padding: 0 var(--s-4);
   border-radius: 999px;
   color: var(--ink-2);
   font-size: var(--t-sm);
@@ -45,27 +64,21 @@
   box-shadow: var(--shadow);
 }
 
-.filterBar {
-  display: flex;
-  align-items: end;
-  justify-content: space-between;
-  gap: var(--s-4);
-  flex-wrap: wrap;
-}
-
 .filters {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--s-3) var(--s-4);
+  gap: var(--s-3);
   margin: 0;
   padding: 0;
   border: 0;
   min-width: 0;
 }
 
+/* Every filter is one width, wide enough for its label on one line, with the label 6 px above. */
 .filter {
   display: grid;
-  gap: 2px;
+  gap: 6px;
+  width: 168px;
 }
 
 .filterLabel {
@@ -74,20 +87,18 @@
   font-weight: 550;
 }
 
+.filterLabel {
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+/* The select's look is the shared one in global.css. */
 .filterSelect {
-  min-height: 34px;
-  max-width: 220px;
-  padding: 2px var(--s-6) 2px var(--s-3);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  color: var(--ink);
-  font: inherit;
-  font-size: var(--t-sm);
+  width: 100%;
 }
 
 .clear {
-  min-height: 34px;
+  min-height: var(--control);
   padding: 0 var(--s-3);
   border: 0;
   border-radius: var(--radius-sm);
@@ -103,18 +114,19 @@
   background: var(--sunk);
 }
 
+/* One gutter between columns, and the same inside each column. */
 .columns {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--s-4);
+  gap: var(--s-3);
   align-items: start;
 }
 
 .column {
   display: grid;
-  gap: var(--s-3);
+  gap: var(--s-2);
   min-width: 0;
-  padding: var(--s-3);
+  padding: var(--s-2);
   border-radius: var(--radius-lg);
   background: var(--sunk);
   transition: box-shadow var(--fast) var(--ease);
@@ -129,7 +141,7 @@
   align-items: baseline;
   justify-content: space-between;
   gap: var(--s-2);
-  padding: var(--s-1) var(--s-2) 0;
+  padding: var(--s-2) var(--s-2) var(--s-1);
 }
 
 .columnTitle {
@@ -162,8 +174,8 @@
 
 .card {
   display: grid;
-  gap: var(--s-2);
-  padding: var(--s-3) var(--s-4) var(--s-4);
+  gap: 6px;
+  padding: var(--s-3) var(--s-3) 14px var(--s-4);
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -174,17 +186,18 @@
   cursor: grab;
 }
 
-.card:focus-within {
+.card:has(:focus-visible) {
   border-color: var(--line-strong);
 }
 
+/* The menu button centers on the first source line, even when a card has two. */
 .cardHead {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: var(--s-2);
-  min-height: 28px;
+  min-height: 20px;
 }
 
 .cardHead > :first-child {
@@ -233,6 +246,16 @@
   gap: var(--s-1);
 }
 
+/* Label chips on the board stay small and quiet. */
+.labels > span {
+  padding: 0 7px;
+  color: var(--ink-3);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 20px;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
 .cardMeta {
   display: flex;
   flex-wrap: wrap;
@@ -255,9 +278,9 @@
 .menuButton {
   display: inline-grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
-  margin: -2px -6px -2px 0;
+  width: 28px;
+  height: 28px;
+  margin: -4px -4px -4px 0;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -579,6 +602,26 @@
 }
 
 @media (max-width: 640px) {
+  /* The switch and the count share the first line; the filters take two per line below. */
+  .count {
+    order: 1;
+  }
+  .filters {
+    order: 2;
+    flex-basis: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .filter {
+    width: auto;
+    min-width: 0;
+  }
+  .filterLabel {
+    white-space: normal;
+  }
+  .clear {
+    order: 3;
+  }
   .phoneSwitch {
     display: flex;
     min-width: 0;

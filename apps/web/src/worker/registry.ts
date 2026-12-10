@@ -86,14 +86,33 @@ export class RegistryCorruptError extends Error {
   override readonly name = "RegistryCorruptError";
 }
 
-/** The name a new device starts with, until the person sets their own. */
-export const DEFAULT_MY_NAME = "You";
+/** The name older builds gave every new device. A registry that still has it gets a generated name. */
+export const LEGACY_DEFAULT_MY_NAME = "You";
+
+/** The prefix of the name a new device starts with, until the person sets their own. */
+export const DEFAULT_MY_NAME_PREFIX = "Commons-user-";
+
+/**
+ * A starting name such as "Commons-user-4821". The number tells teammates
+ * apart before anyone sets a name; a clash only means two people share a label.
+ */
+export function defaultMyName(random: () => number = Math.random): string {
+  return `${DEFAULT_MY_NAME_PREFIX}${1000 + Math.floor(random() * 9000)}`;
+}
+
+/** Gives a registry from an older build, still named "You", a generated name. */
+export function withDefaultName(
+  data: RegistryData,
+  random: () => number = Math.random,
+): RegistryData {
+  return data.myName === LEGACY_DEFAULT_MY_NAME ? { ...data, myName: defaultMyName(random) } : data;
+}
 
 /** A registry for a device that has never run Commons. */
 export function emptyRegistry(): RegistryData {
   return {
     version: 1,
-    myName: DEFAULT_MY_NAME,
+    myName: defaultMyName(),
     sampleCreated: false,
     assistantProvider: null,
     projects: [],

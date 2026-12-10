@@ -44,9 +44,11 @@ import {
   nameOf,
   parseTime,
   parseUntil,
+  recallMatches,
   showDate,
   showTime,
   TimeArgumentError,
+  why,
 } from "@commons/core/tools";
 import { EventRejectedError, type EventWriter, type WrittenEvent } from "./event-writer.js";
 import type { ProjectSettings } from "./project.js";
@@ -425,59 +427,26 @@ export class ProjectMemory {
     } catch (error) {
       throw asToolError(error);
     }
-    const names = await this.memberNames();
-    const facts = (await this.#projector.facts())
-      .filter((fact) => fact.at <= at)
-      .map((fact) => ({ fact, score: score(words, [fact.text, ...fact.about]) }))
-      .filter((item) => item.score > 0)
-      .sort(
-        (a, b) =>
-          b.score - a.score || b.fact.at - a.fact.at || compareCodeUnits(a.fact.id, b.fact.id),
-      )
-      .map(({ fact }) => ({
-        id: fact.id,
-        text: fact.text,
-        about: fact.about,
-        sources: fact.sources.map((source) => `${source.kind}: ${source.ref}`),
-        scope: fact.scope,
-        by: nameOf(names, fact.author),
-        date: showDate(fact.at),
-      }));
-    const known = (await this.#projector.decisions()).filter((decision) => decision.at <= at);
-    const supersededBy = new Map<string, string[]>();
-    for (const decision of known) {
-      for (const old of decision.supersedes) {
-        supersededBy.set(old, [...(supersededBy.get(old) ?? []), decision.id]);
-      }
-    }
-    const decisions = known
-      .map((decision) => ({ decision, score: score(words, [decision.choice, decision.reason]) }))
-      .filter((item) => item.score > 0)
-      .sort(
-        (a, b) =>
-          b.score - a.score ||
-          b.decision.at - a.decision.at ||
-          compareCodeUnits(a.decision.id, b.decision.id),
-      )
-      .map(({ decision }) => {
-        const newer = (supersededBy.get(decision.id) ?? []).sort(compareCodeUnits);
-        return {
-          id: decision.id,
-          choice: decision.choice,
-          reason: decision.reason,
-          by: nameOf(names, decision.author),
-          date: showDate(decision.at),
-          current: newer.length === 0,
-          supersedes: decision.supersedes,
-          superseded_by: newer,
-        };
-      });
+    // The candidates come from Cypher on the store, not from every fact in memory.
+    const { facts, decisions } = await recallMatches(this.#store, words, at);
     return {
       as_of: showTime(at),
       facts: limitRows(facts, limit),
       decisions: limitRows(decisions, limit),
       items: limitRows(await recallSourceItems(this.#projector, words, at), limit),
     };
+  }
+
+  /**
+   * Why a decision was made, hop by hop back through what it replaced, or
+   * what rests on an imported item. The traversal is core's Cypher.
+   */
+  async why(input: { decision?: string; source?: string; limit?: number }) {
+    const result = await why(this.#projector, this.#store, input);
+    if (!result.ok) {
+      throw new ToolError(result.message);
+    }
+    return result.value;
   }
 
   /** Current decisions, newest first. */
@@ -880,12 +849,6 @@ function stringValues(value: unknown): string[] {
     return Object.values(value).flatMap(stringValues);
   }
   return [];
-}
-
-// How many of the query's words appear in any of the texts.
-function score(words: readonly string[], texts: readonly string[]): number {
-  const lower = texts.map((text) => text.toLowerCase());
-  return words.filter((word) => lower.some((text) => text.includes(word))).length;
 }
 
 function lowerOrNull(text: string | undefined): string | null {

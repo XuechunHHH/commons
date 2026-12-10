@@ -10,6 +10,7 @@ The [README](../README.md) is the short version. This guide has every step and o
 - [The built-in assistant](#the-built-in-assistant)
 - [Measure the why traversal](#measure-the-why-traversal)
 - [Rebuild the README animation](#rebuild-the-readme-animation)
+- [Where the data lives](#where-the-data-lives)
 
 ## For judges, step by step
 
@@ -27,9 +28,10 @@ Everything below runs at https://commons-memory.pages.dev with nothing to instal
 
 1. Click "Try the sample" on the website.
 2. On the sample's brief, ask "Why did we switch to Stripe invoices?".
-3. Vector search over facts and decisions finds the decision.
-4. One Cypher traversal then follows `SUPERSEDES` back through the decisions it replaced, and `BASED_ON` to the facts and their sources. All of it runs in the page, through Relate's WebAssembly build.
+3. The answer comes from vector search, then a graph traversal. Vector search over facts and decisions finds the decision.
+4. A Cypher traversal follows `SUPERSEDES` back through the decisions it replaced, and `BASED_ON` to the facts and their sources. All of it runs in the page, through Relate's WebAssembly build.
 5. Open the Time tab and drag the slider to Dec 8. It shows what the team knew before the switch to Stripe on Dec 9.
+6. Agents ask why with one MCP call, `why`, which runs Cypher on Relate. Pass `decision` (an ID or words from its choice) for the chain, or `source` (such as `github:owner/repo#9`) for what rests on an item.
 
 The same chain is in the committed store, through Relate's Node.js build:
 
@@ -63,14 +65,14 @@ npm ci --registry=https://registry.npmjs.org/
 npm run check                       # types, lint, and every unit and integration test
 npm run assets -w apps/web          # the embedding model, once
 npm run dev -w apps/web             # the site on http://127.0.0.1:5173, the app at /app/
-npx vitest run packages/core/src/projector.property.test.ts   # merging gives one graph, in every order
+npx vitest run packages/core/src/projector.property.test.ts   # property-tested: random event sets, any order, same graph
 ```
 
 ### Creativity
 
 - One memory for people and for agents from any vendor.
 - It works offline and rewinds to any hour.
-- Its database and search stay in the page, so no server reads the project.
+- Its database and search stay in the page. The relay stores only ciphertext. It sees project, member, device, and event IDs, device and invite keys, IP addresses, event sizes, and arrival times.
 - Agents in a terminal join the same project as another device of the same member. See [Terminal agents](#terminal-agents).
 - `commons run` shows their plan, tool calls, and memory actions live in the terminal.
 
@@ -132,6 +134,7 @@ Once it is published, the same commands are `npx @commons-memory/cli connect …
   - `qwen` (Qwen Code 0.6.1 or later);
   - `opencode`, `goose`, `copilot` (GitHub Copilot CLI), `kimi`, `vibe` (Mistral Vibe), `junie`, `auggie`, and `openhands`.
 - Commons never installs these. When one is missing, `run` says how to install it and how to log in. `commons agents` lists them all and whether each is installed here.
+- An agent that runs code as you can also approve its own proposals. Keep write tokens off machines where agents run unattended.
 - `COMMONS_ACP_<AGENT>`, such as `COMMONS_ACP_KIRO`, replaces an agent's command, and `--adapter` does the same for one run.
 - Run `commons run` again in another terminal to put another agent on the same project, of the same vendor or another. The second one reaches the project through the first. It gets a name of its own (a second Kiro is `kiro-2`), so each session's writes, brief, and card stay apart.
 - `run` also prints `Live view: ws://127.0.0.1:<port>, pairing code <code>`. Paste that line into the Agent tab in the web app to watch the session there and answer it. The tab shows its plan, prompts, tool calls, memory actions, and questions.
@@ -198,14 +201,15 @@ The assistant can't use other OpenAI-compatible servers. The site's security pol
 
 ## Measure the why traversal
 
-The README's time comes from this command, run from a clone after `npm ci`. It opens the committed store read-only through Relate's Node.js build. It prints the 6 rows, then times 200 runs after 20 warm-up runs and prints the median.
+The README's time comes from this command, run from a clone after `npm ci`. It opens the committed 55-event store read-only through Relate's Node.js build. It prints the 6 rows of the 3 hops, then times 200 runs after 20 warm-up runs and prints the median.
 
 ```sh
 node --input-type=module -e '
 import { Database } from "@relate/relate";
 const c = Database.open("data/billing-rewrite.rl", { readOnly: true }).connect();
-const why = "MATCH (d:Decision {choice: $choice})-[:SUPERSEDES*0..]->(old:Decision)-[:BASED_ON]->(why) " +
-  "RETURN old.choice AS decision, labels(why) AS kind, coalesce(why.title, why.text) AS why, why.externalId AS ref";
+const why = "MATCH p=(d:Decision {choice:$choice})-[:SUPERSEDES*0..]->(old:Decision) " +
+  "OPTIONAL MATCH (old)-[:BASED_ON]->(why) " +
+  "RETURN length(p) AS hop, old.choice, coalesce(why.title, why.text) AS why, why.externalId AS ref ORDER BY hop";
 const p = { choice: "Use Stripe invoices, not our own PDFs" };
 console.table(c.query(why, p).rows);
 for (let i = 0; i < 20; i++) c.query(why, p);
@@ -227,3 +231,17 @@ sh video/gif.sh path/to/commons-video.mp4
 ```
 
 The script cuts the scene, covers the on-screen time, drops the captions, and writes a looping GIF 960 pixels wide at 12 frames per second. Its comments say how to adjust the times for a new render.
+
+## Where the data lives
+
+The sample project "Billing rewrite" is four days of a team's history, from Mon Dec 7 to the launch on Thu Dec 10, 2026, in [data/sample-events.json](../data/sample-events.json). [data/billing-rewrite.rl](../data/billing-rewrite.rl) is the same project as a single-file Relate store. Relate's Node.js build makes it from those events (`npm run sample -w apps/web`). The web app builds the sample from the same events on first visit, and replaces an older sample with the current one.
+
+On your machine, the `commons` command keeps everything in `~/.commons`. The folders are mode 0700 and the files 0600. `COMMONS_HOME` moves the folder.
+
+- `keys.json` holds this device's keys, its name, and its project keys.
+- `projects/<id>.rl` is a project's store.
+- `projects/<id>.json` holds the project's name, goal, creator, template, and relay.
+- `projects/<id>.sources.json` holds the connected Notion pages and GitHub repos and their cursors, never a token.
+- `projects/<id>/sync/` holds what sync keeps: the sealed envelopes, the outbox, tombstones of retracted events, the verified manifest chain, the invite ledger, and `status.json`.
+- `live.json` holds the token for the local live view.
+- `run/` holds the socket other local Commons processes use to reach an open project.

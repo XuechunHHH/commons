@@ -126,6 +126,7 @@ import {
   RegistryCorruptError,
   type RegistryData,
   type RegistryStorage,
+  withDefaultName,
 } from "./registry";
 import {
   connectionOf,
@@ -392,7 +393,7 @@ export class CommonsService {
     const me = { id: await memberIdOf(keys.sign.publicKey) };
     let registry: RegistryData;
     try {
-      registry = knownProvider((await deps.registry.load()) ?? emptyRegistry());
+      registry = withDefaultName(knownProvider((await deps.registry.load()) ?? emptyRegistry()));
     } catch (error) {
       if (!(error instanceof RegistryCorruptError)) {
         throw error;

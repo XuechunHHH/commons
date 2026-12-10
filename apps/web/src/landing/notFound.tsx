@@ -8,13 +8,14 @@ import { createRoot } from "react-dom/client";
 import { Mark } from "../app/ui/Mark";
 import { APP_PATH } from "../shared/routes";
 import styles from "./landing.module.css";
+import { linkTarget } from "./links";
 
 /** The 404 page. */
 export function NotFound() {
   return (
     <div className={styles.page}>
       <header className={styles.top}>
-        <a className={styles.wordmark} href="/">
+        <a className={styles.wordmark} href="/" {...linkTarget("/")}>
           <Mark />
           Commons
         </a>
@@ -25,10 +26,10 @@ export function NotFound() {
           The link may be old, or cut short. Your projects are in the app, in this browser.
         </p>
         <div className={styles.actions}>
-          <a className={styles.button} href={APP_PATH}>
+          <a className={styles.button} href={APP_PATH} {...linkTarget(APP_PATH)}>
             Open the app
           </a>
-          <a className={styles.quiet} href="/">
+          <a className={styles.quiet} href="/" {...linkTarget("/")}>
             The Commons home page
           </a>
         </div>

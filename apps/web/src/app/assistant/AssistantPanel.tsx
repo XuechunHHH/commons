@@ -4,13 +4,14 @@
 
 import { type FormEvent, type ReactNode, useState } from "react";
 import {
+  ASSISTANT_PROVIDERS,
+  type AssistantProvider,
   assistantOn,
   DEEPSEEK_PRIVACY_URL,
   MAX_PROMPT_LENGTH,
   modelOf,
   OLLAMA_ORIGINS_VAR,
   PROVIDER_INFO,
-  type ProviderInfo,
 } from "../../shared/assistant";
 import type { SessionSource } from "../agent/session";
 import { useApi, useClient } from "../api";
@@ -27,39 +28,68 @@ export const SHARE_NOTE =
  * The setup text the hackathon rules ask for: the providers, the models,
  * where the key is entered, and what data goes where.
  */
-export function AssistantSetup() {
-  const { anthropic, openai, deepseek, ollama } = PROVIDER_INFO;
-  const model = (info: ProviderInfo) => (
-    <>
-      <code>{info.defaultModel}</code> ({info.defaultModelName})
-    </>
-  );
+export function AssistantSetup({ where = false }: { where?: boolean }) {
   return (
     <div className={styles.setup}>
-      <p>
-        The assistant uses your own key from {anthropic.label}, {openai.label}, or {deepseek.label},
-        or a model on this computer through {ollama.label}, which needs no key. By default it calls
-        the {anthropic.label} {anthropic.api} with {model(anthropic)}, the {openai.label}{" "}
-        {openai.api} with {model(openai)}, the {deepseek.label} {deepseek.api} with{" "}
-        {model(deepseek)}, and {ollama.label}&apos;s {ollama.api} with {model(ollama)}. You can pick
-        another model.
-      </p>
-      <p>
-        Enter the key in Settings, under Assistant: one key works for every project in this browser.
-        It stays in this browser, encrypted. When you ask, your request and the project data the
-        assistant reads, including your private facts, go to that provider under its terms, and
-        nowhere else. {deepseek.label}&apos;s{" "}
-        <a href={DEEPSEEK_PRIVACY_URL} target="_blank" rel="noreferrer">
-          privacy policy
-        </a>{" "}
-        says it stores personal data in the People&apos;s Republic of China. With a local{" "}
-        {ollama.label} model, at <code>{ollama.origin}</code>, they stay on this computer; a cloud
-        model in {ollama.label} sends them to {ollama.label}&apos;s cloud under its terms.{" "}
-        {ollama.label} must be started with this site in <code>{OLLAMA_ORIGINS_VAR}</code>, as
-        Settings shows. It asks you before it records a fact for the whole project or replaces a
-        decision, and, once it has read your private facts, before anything else it would share.
-      </p>
+      <p>Use your own key, or a free model through {PROVIDER_INFO.ollama.label}.</p>
+      <p>Your key stays in this browser, encrypted.</p>
+      {where ? (
+        <p>Enter the key in Settings, under Assistant. One key works for every project.</p>
+      ) : null}
+      <table className={styles.providers}>
+        <caption className="visually-hidden">
+          Providers, their default models, and where data goes
+        </caption>
+        <thead>
+          <tr>
+            <th scope="col">Provider</th>
+            <th scope="col">Default model</th>
+            <th scope="col">Where data goes</th>
+          </tr>
+        </thead>
+        <tbody>
+          {ASSISTANT_PROVIDERS.map((name) => (
+            <ProviderRow key={name} provider={name} />
+          ))}
+        </tbody>
+      </table>
+      <p>What it reads, private facts included, goes to that provider.</p>
+      <p>It asks before sharing a fact or replacing a decision.</p>
     </div>
+  );
+}
+
+/** One provider: its default model, and where your request and the project data it reads go. */
+function ProviderRow({ provider }: { provider: AssistantProvider }) {
+  const info = PROVIDER_INFO[provider];
+  return (
+    <tr>
+      <th scope="row">{info.label}</th>
+      <td>
+        <code>{info.defaultModel}</code>
+        <span className={styles.providerHint}>{info.defaultModelName}</span>
+      </td>
+      <td>
+        {provider === "deepseek" ? (
+          <>
+            {info.label}, stored in China, per its{" "}
+            <a href={DEEPSEEK_PRIVACY_URL} target="_blank" rel="noreferrer">
+              privacy policy
+            </a>
+          </>
+        ) : provider === "ollama" ? (
+          <>
+            This computer
+            <span className={styles.providerHint}>
+              Start it with this site in <code>{OLLAMA_ORIGINS_VAR}</code>. A cloud model sends data
+              to {info.label}.
+            </span>
+          </>
+        ) : (
+          `${info.label}, under its terms`
+        )}
+      </td>
+    </tr>
   );
 }
 
@@ -142,7 +172,7 @@ export function AssistantPanel({
       {body}
       <details className={styles.how}>
         <summary className={styles.howSummary}>How the assistant works</summary>
-        <AssistantSetup />
+        <AssistantSetup where />
       </details>
     </section>
   );
