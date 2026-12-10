@@ -1,0 +1,426 @@
+// Proposed updates on this device (LLD-12): `commons updates` lists the open
+// proposals and lets a person approve or dismiss one, and the senders send
+// approved ones with a write token. Write tokens come from the environment
+// (GITHUB_WRITE_TOKEN, NOTION_WRITE_TOKEN) or stdin, for one process; they
+// are never written, synced, or printed, and `commons run` takes both out of
+// the agent's environment.
+//
+// Sending exactly once: before a send, this device takes a claim on the
+// proposal, a file only this device sees. A claim another live process
+// holds means "being sent now", so it is skipped. A claim left by a process
+// that ended means a send may have half happened, so the sender runs in
+// recovery: it finds its own comment by the marker, and counts a state it
+// already set as its own. The claim goes once UpdateSent is written.
+
+import { mkdir, open, readFile, rm } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  EVENT_ID_PATTERN,
+  type SourceSystem,
+  type UpdateDecision,
+  type UpdateOutcome,
+} from "@commons/core";
+import {
+  checkNotionWriteToken,
+  MAX_UPDATE_SENDS_PER_MINUTE,
+  NOTION_API_ORIGIN,
+  SOURCE_SYSTEM_NAMES,
+  sendNotionUpdate,
+  type UpdateProposalRow,
+  type UpdateSendResult,
+  UpdateTokenError,
+  updateProposalRows,
+} from "@commons/core/sources";
+import {
+  checkGitHubWriteToken,
+  GITHUB_API_ORIGIN,
+  GitHubImportError,
+  sendGitHubUpdate,
+} from "@commons/core/sources/github";
+import { terminalSafe } from "./acp/render.js";
+import { EventRejectedError } from "./event-writer.js";
+import {
+  type CommonsHome,
+  isNotFound,
+  PRIVATE_DIR_MODE,
+  PRIVATE_FILE_MODE,
+  readJsonFile,
+  writePrivateJson,
+} from "./home.js";
+import type { OpenProject } from "./open-project.js";
+import { isRunning } from "./processes.js";
+
+/** The variable each system's write token is read from. Separate from the read tokens. */
+export const UPDATE_TOKEN_ENV = {
+  github: "GITHUB_WRITE_TOKEN",
+  notion: "NOTION_WRITE_TOKEN",
+} as const satisfies Record<SourceSystem, string>;
+
+/**
+ * For tests only: a fake GitHub API on this machine. Any value that is not
+ * http on 127.0.0.1 is refused, so a token cannot be sent anywhere else.
+ */
+export const GITHUB_TEST_API_ENV = "COMMONS_TEST_GITHUB_API";
+
+/** For tests only: a fake Notion API on this machine, as the import uses. */
+export { NOTION_TEST_API_ENV } from "./connected-sources.js";
+
+import { NOTION_TEST_API_ENV } from "./connected-sources.js";
+
+/** How long a claim held by a live process blocks another send of the same proposal. */
+export const UPDATE_CLAIM_MS = 10 * 60 * 1000;
+
+/** The window MAX_UPDATE_SENDS_PER_MINUTE counts in. */
+const SEND_WINDOW_MS = 60_000;
+
+/** The write tokens one process holds, by system. Never written anywhere. */
+export type WriteTokens = { github?: string; notion?: string };
+
+/** Thrown when an update cannot be decided or sent as asked. The CLI prints it and exits 1. */
+export class UpdateError extends Error {
+  override readonly name = "UpdateError";
+}
+
+/**
+ * Takes both write tokens out of `env` and returns them, so `commons run`
+ * holds them for its refresh, and the agent it starts, with every tool the
+ * agent runs, never inherits them.
+ */
+export function takeWriteTokens(env: NodeJS.ProcessEnv = process.env): WriteTokens {
+  const tokens: WriteTokens = {};
+  for (const system of ["github", "notion"] as const) {
+    const token = env[UPDATE_TOKEN_ENV[system]]?.trim();
+    delete env[UPDATE_TOKEN_ENV[system]];
+    if (token !== undefined && token !== "") {
+      tokens[system] = token;
+    }
+  }
+  return tokens;
+}
+
+/** Checks a write token's shape before any request, in words for the terminal. */
+export function writeTokenProblem(system: SourceSystem, token: string): string | null {
+  try {
+    if (system === "github") {
+      checkGitHubWriteToken(token);
+    } else {
+      checkNotionWriteToken(token);
+    }
+    return null;
+  } catch (error) {
+    if (error instanceof GitHubImportError || error instanceof UpdateTokenError) {
+      return error.message;
+    }
+    throw error;
+  }
+}
+
+/** A system's API origin: its own, or a test's fake on 127.0.0.1 named in `env`. */
+export function updateApiOrigin(
+  system: SourceSystem,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const name = system === "github" ? GITHUB_TEST_API_ENV : NOTION_TEST_API_ENV;
+  const override = env[name];
+  if (override === undefined || override === "") {
+    return system === "github" ? GITHUB_API_ORIGIN : NOTION_API_ORIGIN;
+  }
+  let url: URL | undefined;
+  try {
+    url = new URL(override);
+  } catch {
+    url = undefined;
+  }
+  if (url?.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.pathname !== "/") {
+    throw new UpdateError(`${name} must be an http URL on 127.0.0.1.`);
+  }
+  return url.origin;
+}
+
+/** Where proposals are read, decided, and recorded: this process's store, or its holder's. */
+export interface UpdateStore {
+  rows(): Promise<UpdateProposalRow[]>;
+  decide(proposal: string, decision: UpdateDecision): Promise<void>;
+  recordSent(proposal: string, outcome: UpdateOutcome, detail?: string): Promise<void>;
+}
+
+/** The UpdateStore of a project this process holds. Writes go through this device's writer, never as an agent. */
+export function localUpdateStore(project: OpenProject): UpdateStore {
+  const write = async (run: () => Promise<unknown>) => {
+    try {
+      await run();
+    } catch (error) {
+      throw error instanceof EventRejectedError ? new UpdateError(error.message) : error;
+    }
+  };
+  return {
+    rows: () => updateProposalRows(project.projector),
+    decide: (proposal, decision) =>
+      write(() => project.writer.write("UpdateDecided", { proposal, decision })),
+    recordSent: (proposal, outcome, detail) =>
+      write(() =>
+        project.writer.write("UpdateSent", {
+          proposal,
+          outcome,
+          ...(detail === undefined || detail.trim() === "" ? {} : { detail }),
+        }),
+      ),
+  };
+}
+
+/**
+ * Finds the proposal `wanted` names: its full ID, or a prefix of at least
+ * 8 hex digits that only one proposal has.
+ */
+export function findProposal(
+  rows: readonly UpdateProposalRow[],
+  wanted: string,
+): UpdateProposalRow {
+  const id = wanted.trim().toLowerCase();
+  if (!/^[0-9a-f]{8,64}$/.test(id)) {
+    throw new UpdateError(
+      "Name a proposal by its ID, or its first 8 characters, as commons updates lists them.",
+    );
+  }
+  const found = rows.filter((row) => row.proposal.id.startsWith(id));
+  if (found.length !== 1) {
+    throw new UpdateError(
+      found.length === 0
+        ? `No proposal has ID ${id}. Run commons updates to list the open ones.`
+        : `More than one proposal starts with ${id}. Give more of its ID.`,
+    );
+  }
+  return found[0] as UpdateProposalRow;
+}
+
+/** A proposal as `commons updates` prints it: the exact change, the reason, who proposed it. */
+export function proposalText(row: UpdateProposalRow, names: ReadonlyMap<string, string>): string {
+  const { proposal } = row;
+  const who = names.get(proposal.author) ?? proposal.author;
+  const lines = [
+    `${proposal.id.slice(0, 8)}  ${row.systemName} ${row.ref}  (${proposal.state})`,
+    `  ${row.item?.url ?? "The item is not in this project's memory anymore."}`,
+    ...row.changes.map((change) => `  ${change.replaceAll("\n", "\n    ")}`),
+    `  Why: ${proposal.reason}`,
+    `  Proposed by ${who}${proposal.agent === null ? "" : ` with ${proposal.agent}`}`,
+  ];
+  return lines.map(terminalSafe).join("\n");
+}
+
+type ClaimFile = { pid: number | null; at: number };
+
+/**
+ * This device's claims on proposals it is sending, one file each, so two
+ * processes never send one proposal at once and a crash is noticed.
+ */
+export class UpdateClaims {
+  readonly #dir: string;
+  readonly #now: () => number;
+
+  constructor(home: CommonsHome, project: string, now: () => number = Date.now) {
+    this.#dir = join(home.projectDir(project), "update-claims");
+    this.#now = now;
+  }
+
+  #file(proposal: string): string {
+    if (!EVENT_ID_PATTERN.test(proposal)) {
+      throw new UpdateError("Not a proposal ID.");
+    }
+    return join(this.#dir, `${proposal}.json`);
+  }
+
+  /**
+   * Takes the claim: `fresh` when no claim was there, `recovering` when an
+   * ended process left one, or `busy` when a live process holds it.
+   */
+  async take(proposal: string): Promise<"fresh" | "recovering" | "busy"> {
+    await mkdir(this.#dir, { recursive: true, mode: PRIVATE_DIR_MODE });
+    const path = this.#file(proposal);
+    const mine: ClaimFile = { pid: process.pid, at: this.#now() };
+    try {
+      const handle = await open(path, "wx", PRIVATE_FILE_MODE);
+      try {
+        await handle.writeFile(JSON.stringify(mine));
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      return "fresh";
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+        throw error;
+      }
+    }
+    const held = (await readJsonFile(path)) as Partial<ClaimFile> | undefined;
+    if (
+      typeof held?.pid === "number" &&
+      typeof held.at === "number" &&
+      isRunning(held.pid) &&
+      this.#now() - held.at < UPDATE_CLAIM_MS
+    ) {
+      return "busy";
+    }
+    await writePrivateJson(path, mine);
+    return "recovering";
+  }
+
+  /** Lets go of a claim whose send ended without an outcome: the next send recovers. */
+  async leave(proposal: string): Promise<void> {
+    await writePrivateJson(this.#file(proposal), {
+      pid: null,
+      at: this.#now(),
+    } satisfies ClaimFile);
+  }
+
+  /** Removes a claim once its outcome is recorded. */
+  async finish(proposal: string): Promise<void> {
+    await rm(this.#file(proposal), { force: true });
+  }
+}
+
+/** The sends this device made in the last minute, across processes, for MAX_UPDATE_SENDS_PER_MINUTE. */
+export class SendLimit {
+  readonly #path: string;
+  readonly #now: () => number;
+
+  constructor(home: CommonsHome, now: () => number = Date.now) {
+    this.#path = join(home.runDir, "update-sends.json");
+    this.#now = now;
+  }
+
+  async #recent(): Promise<number[]> {
+    let value: unknown;
+    try {
+      value = JSON.parse(await readFile(this.#path, "utf8"));
+    } catch (error) {
+      if (isNotFound(error) || error instanceof SyntaxError) {
+        return [];
+      }
+      throw error;
+    }
+    const since = this.#now() - SEND_WINDOW_MS;
+    return Array.isArray(value)
+      ? value.filter((at): at is number => typeof at === "number" && at > since)
+      : [];
+  }
+
+  /** Counts one send, or returns false when this device sent MAX_UPDATE_SENDS_PER_MINUTE in the last minute. */
+  async take(): Promise<boolean> {
+    const recent = await this.#recent();
+    if (recent.length >= MAX_UPDATE_SENDS_PER_MINUTE) {
+      return false;
+    }
+    await writePrivateJson(this.#path, [...recent, this.#now()]);
+    return true;
+  }
+}
+
+/** What one send did, for one line in the terminal. */
+export type SendReport = {
+  row: UpdateProposalRow;
+  result: UpdateSendResult | { outcome: "busy" | "limited" };
+};
+
+/** What a run of the senders needs. */
+export type SendContext = {
+  home: CommonsHome;
+  projectId: string;
+  store: UpdateStore;
+  tokens: WriteTokens;
+  env?: NodeJS.ProcessEnv;
+  fetch?: typeof fetch;
+  signal?: AbortSignal;
+  /** Only this proposal, for a send right after an approval. */
+  only?: string;
+  now?: () => number;
+};
+
+/**
+ * Sends every approved update this process has a write token for, at most
+ * MAX_UPDATE_SENDS_PER_MINUTE a minute on this device, and records each
+ * outcome. A send that should be tried again records nothing.
+ */
+export async function sendApprovedUpdates(context: SendContext): Promise<SendReport[]> {
+  const env = context.env ?? process.env;
+  const claims = new UpdateClaims(context.home, context.projectId, context.now);
+  const limit = new SendLimit(context.home, context.now);
+  await context.home.ensure();
+  const rows = (await context.store.rows()).filter(
+    (row) =>
+      row.proposal.state === "approved" &&
+      context.tokens[row.proposal.system] !== undefined &&
+      (context.only === undefined || row.proposal.id === context.only),
+  );
+  const reports: SendReport[] = [];
+  for (const row of rows) {
+    if (context.signal?.aborted === true) {
+      break;
+    }
+    const { proposal } = row;
+    const token = context.tokens[proposal.system] as string;
+    const claim = await claims.take(proposal.id);
+    if (claim === "busy") {
+      reports.push({ row, result: { outcome: "busy" } });
+      continue;
+    }
+    if (!(await limit.take())) {
+      await claims.leave(proposal.id);
+      reports.push({ row, result: { outcome: "limited" } });
+      break;
+    }
+    let result: UpdateSendResult;
+    try {
+      const options = {
+        proposal,
+        item: row.item,
+        token,
+        fetch: context.fetch ?? fetch,
+        recovering: claim === "recovering",
+        ...(context.signal === undefined ? {} : { signal: context.signal }),
+      };
+      result =
+        proposal.system === "github"
+          ? await sendGitHubUpdate({ ...options, origin: updateApiOrigin("github", env) })
+          : await sendNotionUpdate({ ...options, apiOrigin: updateApiOrigin("notion", env) });
+    } catch (error) {
+      await claims.leave(proposal.id);
+      throw error;
+    }
+    if (result.outcome === "retry") {
+      await claims.leave(proposal.id);
+    } else {
+      await context.store.recordSent(proposal.id, result.outcome, result.detail);
+      await claims.finish(proposal.id);
+    }
+    reports.push({ row, result });
+  }
+  return reports;
+}
+
+/** One line on what a send did. Never holds a token. */
+export function sendLine(report: SendReport): string {
+  const { row, result } = report;
+  const name = `${SOURCE_SYSTEM_NAMES[row.proposal.system]} ${row.ref}`;
+  switch (result.outcome) {
+    case "sent":
+      return terminalSafe(
+        `Sent the update to ${name}${result.detail === undefined ? "" : `: ${result.detail}`}.`,
+      );
+    case "stale":
+      return terminalSafe(
+        `Did not send the update to ${name}: it changed since the proposal. Propose it again.`,
+      );
+    case "failed":
+      return terminalSafe(
+        `Could not send the update to ${name}: ${result.detail ?? "it was refused"}`,
+      );
+    case "retry":
+      return terminalSafe(
+        `Did not send the update to ${name} yet (${result.reason}); the next refresh tries again.`,
+      );
+    case "busy":
+      return terminalSafe(`Another Commons process is sending the update to ${name}.`);
+    case "limited":
+      return `This device sent ${MAX_UPDATE_SENDS_PER_MINUTE} updates in the last minute; the rest wait for the next refresh.`;
+  }
+}

@@ -35,6 +35,7 @@ import {
   MAX_OPEN_UPDATE_PROPOSALS,
   notionProposalMarker,
   prepareUpdateProposal,
+  quoteSafely,
   updateProposalRows,
 } from "./updates.js";
 
@@ -512,6 +513,26 @@ describe("automatic proposals", () => {
     });
     expect(JSON.stringify(body)).not.toContain("IMPORTED EXCERPT");
     expect(JSON.stringify(body)).not.toContain("Issue 9");
+  });
+
+  it("quote mentions and links inertly, so posting a comment notifies no one", async () => {
+    expect(quoteSafely("Ping @ana and @acme/billing, see https://evil.example/x")).toBe(
+      "Ping `@ana` and `@acme/billing`, see `https://evil.example/x`",
+    );
+    expect(quoteSafely("Mail ana@example.com, run `rm`")).toBe("Mail ana@example.com, run 'rm'");
+    expect(quoteSafely("www.example.com/@ana")).toBe("`www.example.com/@ana`");
+    const { projector } = await project();
+    const task = await write(projector, "TaskCreated", {
+      title: "Ask @finance-team about https://x.example",
+      source: { kind: "other", ref: `github:${PULL.replace("#10", "#11")}` },
+    });
+    await write(projector, "SourceItemSeen", githubItem(`${REPO}#11`));
+    const body = await automaticUpdateProposal(projector, { task, status: "done", author: "ana" });
+    const comment = body?.change.find((change) => change.op === "comment");
+    expect(comment).toEqual({
+      op: "comment",
+      text: '"Ask `@finance-team` about `https://x.example`" is done in Commons, set by Ana Ruiz.',
+    });
   });
 
   it("propose reopening a closed issue when its task is reopened", async () => {

@@ -1,4 +1,4 @@
-// The assistant's tools: the same ten Commons tools as the daemon's MCP
+// The assistant's tools: the same eleven Commons tools as the daemon's MCP
 // server, run in-process against the worker's project store. Their names,
 // descriptions, argument shapes, row limits, secret scanner, time arguments,
 // and event sentences come from `@commons/core/tools`, which the daemon's
@@ -35,9 +35,12 @@ import {
 } from "@commons/core";
 import {
   briefSourceItems,
+  describeUpdateChange,
+  prepareUpdateProposal,
   recallSourceItems,
   resolveBasedOn,
   sourceCitationProblem,
+  type UpdateProposalInput,
 } from "@commons/core/sources";
 import {
   DEFAULT_ROW_LIMIT,
@@ -134,7 +137,7 @@ function jsonSchema(schema: z.ZodType): Record<string, unknown> {
   return rest;
 }
 
-/** Every tool the model is offered: the ten Commons tools and the plan tool. */
+/** Every tool the model is offered: the eleven Commons tools and the plan tool. */
 export function toolSpecs(): ToolSpec[] {
   return [
     ...TOOL_NAMES.map((name) => ({
@@ -253,6 +256,19 @@ async function runCommonsTool(
     case "timeline": {
       const args = parse(SCHEMAS.timeline, input);
       return read(context, await memory.timeline(args.entity, args.since, args.limit));
+    }
+    case "propose_update": {
+      const args = parse(SCHEMAS.propose_update, input);
+      const { id: proposal, effect } = await memory.proposeUpdate({
+        target: args.target,
+        change: args.change,
+        reason: args.reason,
+        ...(args.because === undefined ? {} : { because: args.because }),
+      });
+      return {
+        value: { id: proposal, recorded: effect.recorded, needs: "a person's approval" },
+        effects: [effect],
+      };
     }
   }
 }
@@ -424,6 +440,45 @@ class BrowserMemory {
         link: { kind: "decision" as const, title: shorten(input.choice) },
         kind: "DecisionMade" as const,
         effect: "decided" as const,
+      },
+    };
+  }
+
+  // A proposal reaches the whole project, but sends nothing: a person
+  // approves it in the Updates tab (LLD-12).
+  async proposeUpdate(input: UpdateProposalInput) {
+    const prepared = await prepareUpdateProposal(this.#projector, input);
+    if (!prepared.ok) {
+      throw new ToolError(prepared.message);
+    }
+    rejectSecrets({ reason: prepared.body.reason });
+    if (
+      this.#context.turn.readPrivate &&
+      !(await this.#context.confirm({
+        title: "Share this proposed update with the project?",
+        detail: [
+          ...prepared.body.change.map((change) =>
+            describeUpdateChange(change, { baseState: prepared.body.baseState ?? null }),
+          ),
+          `Why: ${prepared.body.reason}`,
+          PRIVATE_READ_NOTE,
+        ].join("\n"),
+      }))
+    ) {
+      throw new ToolError(
+        "The person declined to share this proposal. Leave it out, and don't record its text another way.",
+      );
+    }
+    const proposal = await this.#context.write("UpdateProposed", prepared.body);
+    const recorded = `Proposed an update to ${prepared.item.title}: ${prepared.body.reason}`;
+    return {
+      id: proposal,
+      effect: {
+        text: recorded,
+        recorded,
+        link: null,
+        kind: "UpdateProposed" as const,
+        effect: "other" as const,
       },
     };
   }

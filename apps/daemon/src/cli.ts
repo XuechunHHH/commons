@@ -28,6 +28,8 @@ import { CommonsHome } from "./home.js";
 import { IdentityFileError } from "./identity.js";
 import { StoreBusyError, StoreOpenError } from "./open-project.js";
 import { ProjectError } from "./project.js";
+import { UPDATE_TOKEN_ENV } from "./updates.js";
+import { updatesCommand } from "./updates-command.js";
 
 /** How long the CLI waits for output to flush before it ends the process. */
 const EXIT_GRACE_MS = 2_000;
@@ -88,6 +90,22 @@ export const COMMAND_USAGE = {
       put a path with spaces in a wrapper script.`,
   agents: `  commons agents
       Lists the agents commons run knows, and whether each is installed here.`,
+  updates: `  commons updates [--project <id>]
+  commons updates approve <id> | dismiss <id> [--project <id>]
+  commons updates send [github | notion] [--token-stdin] [--project <id>]
+      Lists the open proposed updates to GitHub and Notion: the item and its link, the
+      exact change (an issue's state, a Notion row's Status, one comment), the reason,
+      and who proposed it. Agents and Commons propose; a person approves each one.
+      approve shows the change and asks you to type yes, so it needs a terminal; any
+      member can approve or dismiss. An approved update is sent by a process with a
+      write token: commons run refreshes every ${SOURCE_REFRESH_MINUTES} minutes, and commons connect, while
+      ${UPDATE_TOKEN_ENV.github} or ${UPDATE_TOKEN_ENV.notion} is set, and send sends once, with the
+      token from --token-stdin or the environment. Write tokens are separate from read
+      tokens and never saved: a fine-grained GitHub token with Issues read and write
+      (and Pull requests read and write to comment on a PR), or a second Notion
+      connection with Update content and Insert comments. commons run keeps both out
+      of the agent's environment. A send reads the item first, and an item that
+      changed since the proposal is not changed.`,
   mcp: `  commons mcp [--project <id>] [--agent <name>]
       Serves the project's MCP tools over stdio, for any MCP agent. Agents started
       without --agent share one brief cursor.`,
@@ -103,7 +121,10 @@ ${Object.values(COMMAND_USAGE).join("\n")}
 Exit codes: 0 done, 1 not ready or failed (the message says why), 2 wrong command line.
 commons connect notion and github exit 1 without a token they need, when the system
 refuses the token or the target, and when an import stopped before it read
-everything (it keeps what it read, and says why).`;
+everything (it keeps what it read, and says why).
+commons updates approve exits 2 outside a terminal, and 1 when you don't type yes or
+the ID names no open proposal. approve and send exit 1 when an update was not sent:
+it changed since (stale), the system refused it, or it waits for a retry.`;
 
 /** The errors whose message is the whole story. Anything else is a bug and keeps its stack. */
 const EXPECTED_ERRORS = [
@@ -350,6 +371,46 @@ export async function main(args: readonly string[], io: Io, cliPath: string): Pr
           io,
         );
         return 0;
+      }
+      case "updates": {
+        const { values, positionals } = parseArgs({
+          args: rest,
+          allowPositionals: true,
+          options: {
+            ...HELP_OPTION,
+            project: { type: "string" },
+            "token-stdin": { type: "boolean" },
+          },
+        });
+        if (values.help === true) {
+          return help(COMMAND_USAGE.updates);
+        }
+        const [action = "list", target, extra] = positionals;
+        const projectOption = values.project === undefined ? {} : { project: values.project };
+        if (extra !== undefined || (action !== "send" && values["token-stdin"] === true)) {
+          throw new UsageError(`Unexpected arguments.\n${COMMAND_USAGE.updates}`);
+        }
+        if (action === "list" && target === undefined) {
+          return await updatesCommand(home, { action: "list", ...projectOption }, io);
+        }
+        if ((action === "approve" || action === "dismiss") && target !== undefined) {
+          return await updatesCommand(home, { action, id: target, ...projectOption }, io);
+        }
+        if (action === "send" && (target === undefined || isSourceSystem(target))) {
+          return await updatesCommand(
+            home,
+            {
+              action: "send",
+              ...(target === undefined ? {} : { system: target }),
+              tokenStdin: values["token-stdin"] === true,
+              ...projectOption,
+            },
+            io,
+          );
+        }
+        throw new UsageError(
+          `commons updates takes list, approve <id>, dismiss <id>, or send.\n${COMMAND_USAGE.updates}`,
+        );
       }
       case "--version":
       case "-v":

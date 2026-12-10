@@ -438,6 +438,11 @@ export type RefresherOptions = {
   env: NodeJS.ProcessEnv;
   out: (text: string) => void;
   fetch?: typeof fetch;
+  /**
+   * Runs after each refresh's imports, such as sending approved updates
+   * (LLD-12), and returns its lines for the terminal.
+   */
+  afterImports?: (signal: AbortSignal) => Promise<string[]>;
 };
 
 /** Whether a refresh with `tokens` can import `source`. */
@@ -489,10 +494,7 @@ export class SourceRefresher {
     try {
       sources = (await loadSources(home, projectId)).filter((source) => canRefresh(source, tokens));
     } catch {
-      return;
-    }
-    if (sources.length === 0) {
-      return;
+      sources = [];
     }
     const lines: string[] = [];
     for (const source of sources) {
@@ -525,8 +527,18 @@ export class SourceRefresher {
         lines.push(`${sourceName(source)} not refreshed: ${reason}`);
       }
     }
-    if (!this.#stop.signal.aborted) {
+    if (!this.#stop.signal.aborted && lines.length > 0) {
       out(`  Sources refreshed: ${lines.join("; ")}.`);
+    }
+    const after = this.#options.afterImports;
+    if (after !== undefined && !this.#stop.signal.aborted) {
+      try {
+        for (const line of await after(this.#stop.signal)) {
+          out(`  ${line}`);
+        }
+      } catch {
+        out("  Approved updates were not sent: the send failed. The next refresh tries again.");
+      }
     }
   }
 }
