@@ -1,0 +1,111 @@
+/* The Updates tab (LLD-12): one card per proposed update. */
+
+.page {
+  max-width: var(--column);
+}
+
+.rows {
+  display: grid;
+  gap: var(--s-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-width: var(--column);
+}
+
+.row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s-4);
+  padding: var(--s-5);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+}
+
+.row[data-final] {
+  background: transparent;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+}
+
+.ref {
+  margin-right: auto;
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: var(--t-xs);
+  overflow-wrap: anywhere;
+}
+
+.title {
+  font-family: var(--font-display);
+  font-size: var(--t-xl);
+  line-height: var(--leading-tight);
+}
+
+.title a {
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.title a:hover {
+  text-decoration: underline;
+}
+
+.changes {
+  display: grid;
+  gap: var(--s-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.change {
+  justify-self: start;
+  padding: var(--s-1) var(--s-3);
+  border-radius: var(--radius-sm);
+  background: var(--sunk);
+  font-size: var(--t-sm);
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+
+.comment {
+  margin: 0;
+  padding-left: var(--s-4);
+  border-left: 2px solid var(--line-strong);
+  color: var(--ink-2);
+  font-size: var(--t-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.label {
+  display: block;
+  margin-bottom: var(--s-1);
+  color: var(--ink-3);
+  font-size: var(--t-xs);
+  font-weight: 550;
+}
+
+.meta {
+  color: var(--ink-3);
+  font-size: var(--t-sm);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-3);
+}
+
+.outcome {
+  color: var(--ink-2);
+  font-size: var(--t-sm);
+}

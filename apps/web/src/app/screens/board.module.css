@@ -209,6 +209,16 @@
   font-size: var(--t-xs);
 }
 
+.proposed {
+  justify-self: start;
+  padding: 1px var(--s-2);
+  border-radius: 999px;
+  background: var(--accent-wash);
+  color: var(--accent-strong);
+  font-size: var(--t-xs);
+  font-weight: 550;
+}
+
 .labels {
   display: flex;
   flex-wrap: wrap;

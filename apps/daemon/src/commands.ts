@@ -90,6 +90,15 @@ import {
 } from "./sync/service.js";
 import { builtInTemplate, DEFAULT_TEMPLATE, TEMPLATE_IDS } from "./template.js";
 import { randomToken } from "./tokens.js";
+import {
+  localUpdateStore,
+  sendApprovedUpdates,
+  sendLine,
+  takeWriteTokens,
+  UPDATE_TOKEN_ENV,
+  type WriteTokens,
+  writeTokenProblem,
+} from "./updates.js";
 
 /** Thrown for a mistake in how a command was called. The CLI prints it and exits with code 2. */
 export class UsageError extends Error {
@@ -457,6 +466,27 @@ export async function agentsCommand(home: CommonsHome, io: Io): Promise<number> 
   return 0;
 }
 
+/**
+ * The write tokens whose shape is right, with a line for each one refused,
+ * so a classic or OAuth token never reaches a send.
+ */
+export function checkedWriteTokens(tokens: WriteTokens, out: (text: string) => void): WriteTokens {
+  const kept: WriteTokens = {};
+  for (const system of ["github", "notion"] as const) {
+    const token = tokens[system];
+    if (token === undefined) {
+      continue;
+    }
+    const problem = writeTokenProblem(system, token);
+    if (problem === null) {
+      kept[system] = token;
+    } else {
+      out(`  ${UPDATE_TOKEN_ENV[system]} is not used: ${problem}`);
+    }
+  }
+  return kept;
+}
+
 /** `commons run <agent>`: the agent over ACP, connected to the project's memory, with a live view. */
 export async function runCommand(home: CommonsHome, options: RunOptions, io: Io): Promise<number> {
   if (!AGENT_ID_PATTERN.test(options.agent)) {
@@ -480,6 +510,10 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
   // Out of the environment before the adapter starts: the agent and its
   // tools never see the Notion token, which only the refresh uses.
   const notionToken = takeSourceToken(process.env);
+  // Both write tokens too (LLD-12): only the refresh sends approved updates.
+  const writeTokens = checkedWriteTokens(takeWriteTokens(process.env), (text) =>
+    io.stdout.write(`${terminalSafe(text)}\n`),
+  );
   const out = (text: string) => io.stdout.write(`${terminalSafe(text)}\n`);
 
   await home.ensure();
@@ -724,14 +758,40 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
       ...(githubToken === undefined || githubToken === "" ? {} : { github: githubToken }),
     };
     const refreshable = connected.filter((source) => canRefresh(source, tokens));
+    const sending = writeTokens.github !== undefined || writeTokens.notion !== undefined;
+    const hostProject = host.project;
     refresher = new SourceRefresher({
       home,
-      project: host.project,
+      project: hostProject,
       projectId: settings.id,
       tokens,
       env: process.env,
       out,
+      ...(sending
+        ? {
+            afterImports: async (signal: AbortSignal) =>
+              (
+                await sendApprovedUpdates({
+                  home,
+                  projectId: settings.id,
+                  store: localUpdateStore(hostProject),
+                  tokens: writeTokens,
+                  signal,
+                })
+              ).map(sendLine),
+          }
+        : {}),
     });
+    if (sending) {
+      out(
+        `  Sending approved updates to ${[
+          ...(writeTokens.github === undefined ? [] : ["GitHub"]),
+          ...(writeTokens.notion === undefined ? [] : ["Notion"]),
+        ].join(
+          " and ",
+        )} every ${SOURCE_REFRESH_MINUTES} minutes. The agent can't see the write tokens.`,
+      );
+    }
     // It runs even with nothing to refresh yet: a source connected while
     // this process holds the project is refreshed with the rest.
     refresher.start();

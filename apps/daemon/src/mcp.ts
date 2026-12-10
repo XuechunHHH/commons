@@ -42,7 +42,8 @@ export function createMcpServer(
       instructions:
         `Project memory for "${memory.settings.name}". Call brief first. ` +
         "Record facts with remember (always with a source) and decisions with decide (always with a reason). " +
-        "Claim a task before working on it, and hand it off when you stop.\n" +
+        "Claim a task before working on it, and hand it off when you stop. " +
+        "To change a GitHub issue or a Notion row, call propose_update: a person approves every update before Commons sends it.\n" +
         `Project rules:\n${rulesText(memory.settings.template)}`,
     },
   );
@@ -201,6 +202,28 @@ export function createMcpServer(
           ...(args.limit === undefined ? {} : { limit: args.limit }),
         }),
       ),
+  );
+
+  server.registerTool(
+    "propose_update",
+    {
+      description: TOOL_DESCRIPTIONS.propose_update,
+      inputSchema: TOOL_ARGUMENTS.propose_update,
+    },
+    (args) =>
+      run(async () => {
+        const written = await memory.proposeUpdate(agent, {
+          target: args.target,
+          change: args.change,
+          reason: args.reason,
+          ...(args.because === undefined ? {} : { because: args.because }),
+        });
+        return {
+          id: written.id,
+          recorded: written.description,
+          needs: "a person's approval: commons updates approve",
+        };
+      }),
   );
 
   server.registerResource(

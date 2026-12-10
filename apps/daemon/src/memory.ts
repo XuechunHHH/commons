@@ -29,9 +29,11 @@ import {
 } from "@commons/core";
 import {
   briefSourceItems,
+  prepareUpdateProposal,
   recallSourceItems,
   resolveBasedOn,
   sourceCitationProblem,
+  type UpdateProposalInput,
 } from "@commons/core/sources";
 import {
   argumentName,
@@ -307,6 +309,23 @@ export class ProjectMemory {
       { task: input.task, done: input.done, remaining: input.remaining },
       agent,
     );
+  }
+
+  /**
+   * Proposes an update to an imported GitHub or Notion item (LLD-12). It
+   * sends nothing: a person approves it with `commons updates approve` or
+   * the web app's Updates tab, once it ships.
+   */
+  async proposeUpdate(
+    agent: string | undefined,
+    input: UpdateProposalInput,
+  ): Promise<RecordedEvent> {
+    const prepared = await prepareUpdateProposal(this.#projector, input);
+    if (!prepared.ok) {
+      throw new ToolError(prepared.message);
+    }
+    rejectSecrets({ reason: prepared.body.reason });
+    return this.#write("UpdateProposed", prepared.body, agent);
   }
 
   /** Opens a work item. Used by tests; no MCP tool writes it yet. */

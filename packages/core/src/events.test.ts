@@ -135,6 +135,16 @@ describe("parseEvent", () => {
         updatedAt: "2026-12-04T00:00:00Z",
         via: "daemon",
       }),
+      makeEvent("UpdateProposed", {
+        target: OTHER_ID,
+        system: "github",
+        externalId: "owner/repo#1",
+        baseUpdatedAt: "2026-12-04T00:00:00Z",
+        change: [{ op: "set-state", to: "closed" }],
+        reason: "The task is done",
+      }),
+      makeEvent("UpdateDecided", { proposal: OTHER_ID, decision: "approved" }),
+      makeEvent("UpdateSent", { proposal: OTHER_ID, outcome: "sent" }),
     ];
     expect(events.map((event) => event.kind)).toEqual([...EVENT_KINDS]);
   });

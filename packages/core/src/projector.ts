@@ -22,10 +22,13 @@ import {
   type SourceItemType,
   type SourceSystem,
   type TaskStatus,
+  type UpdateDecision,
+  type UpdateIssueState,
 } from "./events.js";
 import { parseSourceRef, sourceEntityId } from "./sources/ids.js";
 import { type ProjectedSourceItem, sourceContentHash } from "./sources/item.js";
-import type { GraphParams, GraphRun, GraphStore } from "./store.js";
+import { MAX_OPEN_UPDATE_PROPOSALS, updateChangeKey } from "./sources/proposal-rules.js";
+import type { GraphParams, GraphRun, GraphStore, GraphValue } from "./store.js";
 
 /** Graph labels the Projector writes. */
 export const GRAPH_LABELS = {
@@ -53,6 +56,9 @@ export const GRAPH_LABELS = {
   titleClaim: "TitleClaim",
   sourceItem: "SourceItem",
   sourceVersion: "SourceVersion",
+  updateProposal: "UpdateProposal",
+  updateDecision: "UpdateDecision",
+  updateOutcome: "UpdateOutcome",
 } as const;
 
 /** Relationship types the Projector writes. */
@@ -74,6 +80,7 @@ export const RELATIONSHIPS = {
   in: "IN",
   refersTo: "REFERS_TO",
   cites: "SOURCE",
+  because: "BECAUSE",
 } as const;
 
 /**
@@ -155,6 +162,9 @@ const INDEXES = [
   [L.sourceItem, "id"],
   [L.sourceVersion, "id"],
   [L.sourceVersion, "item"],
+  [L.updateProposal, "id"],
+  [L.updateDecision, "id"],
+  [L.updateOutcome, "id"],
 ] as const;
 
 /**
@@ -166,9 +176,11 @@ const INDEXES = [
  * TitleClaim (renames by the item's author or the creator, retractable)
  * and each work item's opening title; version 5 purges the text of
  * retracted renames, which version 4 kept; version 6 added source items
- * (LLD-10), with the facts and decisions that cite them.
+ * (LLD-10), with the facts and decisions that cite them; version 7 added
+ * proposed updates to GitHub and Notion (LLD-12), which older code stored
+ * without projecting.
  */
-export const GRAPH_VERSION = 6;
+export const GRAPH_VERSION = 7;
 
 /**
  * Thrown by `Projector.open` when a newer version of Commons built the
@@ -383,6 +395,62 @@ export type SourceItemView = {
   at: number;
   /** The winning version's event. */
   versionEvent: string;
+};
+
+/** One change of a proposed update, as its event holds it. */
+export type UpdateChange =
+  | { op: "set-state"; to: UpdateIssueState }
+  | { op: "set-status"; property: string; to: string }
+  | { op: "comment"; text: string };
+
+/**
+ * Where a proposed update stands (LLD-12): `proposed` until a person
+ * decides, then `approved` or `dismissed`; an approved one ends `sent`,
+ * `stale`, or `failed`. `sent`, `dismissed`, `stale`, and `failed` are final.
+ */
+export const UPDATE_PROPOSAL_STATES = [
+  "proposed",
+  "approved",
+  "dismissed",
+  "sent",
+  "stale",
+  "failed",
+] as const;
+
+/** Where a proposed update stands. */
+export type UpdateProposalState = (typeof UPDATE_PROPOSAL_STATES)[number];
+
+/** The states of a proposal that is still open: not yet final. */
+export const OPEN_UPDATE_PROPOSAL_STATES: readonly UpdateProposalState[] = ["proposed", "approved"];
+
+/** A proposed update that counts: not refused as a duplicate, past the limit, or naming the wrong item. */
+export type UpdateProposalView = {
+  id: string;
+  /** The source item's derived ID. */
+  target: string;
+  system: SourceSystem;
+  externalId: string;
+  baseUpdatedAt: string;
+  /** The item's state or status when the proposal was made, if it had one. */
+  baseState: string | null;
+  change: UpdateChange[];
+  /** The visible tasks, decisions, and facts it names as its reason, sorted. */
+  because: string[];
+  reason: string;
+  author: string;
+  agent: string | null;
+  at: number;
+  hlc: string;
+  state: UpdateProposalState;
+  /** The winning decision, who made it, and when, or null before anyone decides. */
+  decision: UpdateDecision | null;
+  decidedBy: string | null;
+  decidedAt: number | null;
+  /** The send that made it final: the GitHub comment URL, or why it failed. */
+  detail: string | null;
+  /** The member whose device recorded the send that made it final. */
+  sentBy: string | null;
+  sentAt: number | null;
 };
 
 /** Options for `Projector.open`. */
@@ -950,6 +1018,60 @@ export class Projector {
     }));
   }
 
+  /**
+   * Every proposed update that counts, sorted by clock, then ID. A
+   * proposal refused because one with the same change was open, because
+   * MAX_OPEN_UPDATE_PROPOSALS were open, or because its target is not the
+   * item it names, is left out, and so are decisions and sends of it.
+   */
+  async updateProposals(): Promise<UpdateProposalView[]> {
+    return this.#proposalRows("", {});
+  }
+
+  /** One proposed update that counts, by its event ID, or null. */
+  async updateProposal(id: string): Promise<UpdateProposalView | null> {
+    return (await this.#proposalRows("{id: $id}", { id }))[0] ?? null;
+  }
+
+  async #proposalRows(match: string, params: GraphParams): Promise<UpdateProposalView[]> {
+    const rows = await this.#store.run(
+      `MATCH (p:${L.updateProposal} ${match}) WHERE p.author IS NOT NULL AND p.refused IS NULL ` +
+        "RETURN p.id AS id, p.target AS target, p.system AS system, p.externalId AS externalId, " +
+        "p.baseUpdatedAt AS baseUpdatedAt, p.baseState AS baseState, p.change AS change, " +
+        "p.reason AS reason, " +
+        "p.author AS author, p.agent AS agent, p.at AS at, p.hlc AS hlc, p.state AS state, " +
+        "p.decision AS decision, p.decidedBy AS decidedBy, p.decidedAt AS decidedAt, " +
+        "p.detail AS detail, p.sentBy AS sentBy, p.sentAt AS sentAt, " +
+        `[(p)-[:${R.because}]->(n) WHERE ${visibleNode("n")} | n.id] AS because`,
+      params,
+    );
+    return rows
+      .map((row) => ({
+        id: String(row.id),
+        target: String(row.target),
+        system: String(row.system) as SourceSystem,
+        externalId: String(row.externalId),
+        baseUpdatedAt: String(row.baseUpdatedAt),
+        baseState: nullableString(row.baseState),
+        change: JSON.parse(String(row.change)) as UpdateChange[],
+        because: strings(row.because).sort(compareCodeUnits),
+        reason: String(row.reason),
+        author: String(row.author),
+        agent: nullableString(row.agent),
+        at: Number(row.at),
+        hlc: String(row.hlc),
+        state: String(row.state ?? "proposed") as UpdateProposalState,
+        decision: nullableString(row.decision) as UpdateDecision | null,
+        decidedBy: nullableString(row.decidedBy),
+        decidedAt:
+          row.decidedAt === null || row.decidedAt === undefined ? null : Number(row.decidedAt),
+        detail: nullableString(row.detail),
+        sentBy: nullableString(row.sentBy),
+        sentAt: row.sentAt === null || row.sentAt === undefined ? null : Number(row.sentAt),
+      }))
+      .sort((a, b) => compareHlc(a.hlc, b.hlc) || compareCodeUnits(a.id, b.id));
+  }
+
   /** The entity ID of the item `externalId` in `system`, in this project (`sourceEntityId`). */
   sourceItemId(system: SourceSystem, externalId: string): Promise<string> {
     return sourceEntityId(this.#project, system, externalId);
@@ -1213,6 +1335,12 @@ async function project(run: GraphRun, event: Event, base: Base): Promise<void> {
       return templateChosen(run, event, base);
     case "SourceItemSeen":
       return sourceItemSeen(run, event, base);
+    case "UpdateProposed":
+      return updateProposed(run, event, base);
+    case "UpdateDecided":
+      return updateDecided(run, event, base);
+    case "UpdateSent":
+      return updateSent(run, event, base);
     default: {
       const unhandled: never = event;
       throw new Error(`no projection for event kind ${(unhandled as Event).kind}`);
@@ -1668,6 +1796,7 @@ async function factAdded(run: GraphRun, event: EventOf<"FactAdded">, base: Base)
       { id: base.id, others: body.contradicts },
     );
   }
+  await linkProposalReasons(run, L.fact, base.id);
   await applyEarlierRetraction(run, "FactAdded", base);
 }
 
@@ -1720,6 +1849,7 @@ async function decisionMade(run: GraphRun, event: EventOf<"DecisionMade">, base:
   if (body.source !== undefined) {
     await linkSources(run, L.decision, base.id, [body.source]);
   }
+  await linkProposalReasons(run, L.decision, base.id);
   await applyEarlierRetraction(run, "DecisionMade", base);
 }
 
@@ -1814,6 +1944,7 @@ async function taskCreated(run: GraphRun, event: EventOf<"TaskCreated">, base: B
   await placeTask(run, base.id);
   // Creation counts as the first status write, so a later change wins over it.
   await setTaskStatus(run, base, base.id, INITIAL_TASK_STATUS, null);
+  await linkProposalReasons(run, L.task, base.id);
   await applyEarlierRetraction(run, "TaskCreated", base);
 }
 
@@ -2143,4 +2274,233 @@ async function sourceItemSeen(run: GraphRun, event: EventOf<"SourceItemSeen">, b
       { item, links: [...links].sort(compareCodeUnits) },
     );
   }
+}
+
+// ---- Proposed updates (LLD-12) ----
+
+// The labels a proposal's `because` may name.
+const PROPOSAL_REASON_LABELS = [L.task, L.decision, L.fact] as const;
+
+// A task, decision, or fact that arrives after a proposal naming it as its
+// reason gets the proposal's BECAUSE link, so the links do not depend on
+// arrival order.
+async function linkProposalReasons(run: GraphRun, label: string, id: string): Promise<void> {
+  await run(
+    `MATCH (p:${L.updateProposal}) WHERE p.because IS NOT NULL AND p.valid = true ` +
+      `AND $id IN p.because MATCH (n:${label} {id: $id}) MERGE (p)-[:${R.because}]->(n)`,
+    { id },
+  );
+}
+
+async function updateProposed(run: GraphRun, event: EventOf<"UpdateProposed">, base: Base) {
+  const { body } = event;
+  // The target must be the item it names, so a proposal cannot show one
+  // item to the person and change another. A proposal that names another
+  // makes no link and no source item node.
+  const valid = (await sourceEntityId(event.project, body.system, body.externalId)) === body.target;
+  const because = body.because ?? [];
+  await run(
+    `MERGE (p:${L.updateProposal} {id: $id}) ` +
+      "SET p.target = $target, p.system = $system, p.externalId = $externalId, " +
+      "p.baseUpdatedAt = $baseUpdatedAt, p.baseState = $baseState, p.change = $change, " +
+      "p.changeKey = $changeKey, p.because = $because, p.reason = $reason, " +
+      "p.author = $author, p.agent = $agent, p.at = $at, p.hlc = $hlc, p.valid = $valid " +
+      AUTHORED_BY("p"),
+    {
+      ...base,
+      target: body.target,
+      system: body.system,
+      externalId: body.externalId,
+      baseUpdatedAt: body.baseUpdatedAt,
+      baseState: body.baseState ?? null,
+      change: canonicalJson(body.change),
+      changeKey: updateChangeKey(body.target, body.change),
+      // Null when empty, so a new task, decision, or fact skips it quickly.
+      because: because.length === 0 ? null : because,
+      reason: body.reason,
+      valid,
+    },
+  );
+  if (valid) {
+    await run(
+      `MATCH (p:${L.updateProposal} {id: $id}) MERGE (s:${L.sourceItem} {id: $target}) ` +
+        `MERGE (p)-[:${R.for}]->(s)`,
+      { id: base.id, target: body.target },
+    );
+    await adoptFactStubs(run, [body.target]);
+    for (const label of PROPOSAL_REASON_LABELS) {
+      await run(
+        `MATCH (p:${L.updateProposal} {id: $id}) UNWIND $because AS reason ` +
+          `MATCH (n:${label} {id: reason}) WHERE n.author IS NOT NULL MERGE (p)-[:${R.because}]->(n)`,
+        { id: base.id, because },
+      );
+    }
+  }
+  await placeProposals(run);
+}
+
+async function updateDecided(run: GraphRun, event: EventOf<"UpdateDecided">, base: Base) {
+  await run(
+    `MERGE (d:${L.updateDecision} {id: $id}) ` +
+      "SET d.proposal = $proposal, d.decision = $decision, d.author = $author, d.hlc = $hlc, d.at = $at",
+    { ...base, proposal: event.body.proposal, decision: event.body.decision },
+  );
+  await placeProposals(run);
+}
+
+async function updateSent(run: GraphRun, event: EventOf<"UpdateSent">, base: Base) {
+  await run(
+    `MERGE (o:${L.updateOutcome} {id: $id}) ` +
+      "SET o.proposal = $proposal, o.outcome = $outcome, o.detail = $detail, " +
+      "o.author = $author, o.hlc = $hlc, o.at = $at",
+    {
+      ...base,
+      proposal: event.body.proposal,
+      outcome: event.body.outcome,
+      detail: event.body.detail ?? null,
+    },
+  );
+  await placeProposals(run);
+}
+
+type Ordered = { id: string; hlc: string };
+
+// Decisions or sends, by the proposal each names.
+function groupBy<T extends { proposal: string }>(items: readonly T[]): Map<string, T[]> {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    groups.set(item.proposal, [...(groups.get(item.proposal) ?? []), item]);
+  }
+  return groups;
+}
+
+function earliest<T extends Ordered>(items: readonly T[]): T | undefined {
+  return [...items].sort(compareEventOrder)[0];
+}
+
+/**
+ * Recomputes every proposal's state from all proposals, decisions, and
+ * sends, so the graph does not depend on the order they arrive in:
+ *
+ * - The first decision by clock, then the lowest event ID, wins. Any member
+ *   may decide; an agent cannot (the event is refused).
+ * - A `sent` send makes a proposal `sent`, which nothing changes after. Of
+ *   an approved one, the first `stale` or `failed` send makes it that.
+ * - In clock order, a proposal is refused when its target is not the item
+ *   it names, when an open proposal has the same change (`updateChangeKey`),
+ *   or when MAX_OPEN_UPDATE_PROPOSALS are open. A proposal is open from its
+ *   own clock until the event that made it final. A proposal that a member
+ *   decided, or a device sent, is never refused for a duplicate or the
+ *   limit: a peer that wrote those saw it open, and the history keeps what
+ *   was really sent (an offline peer's earlier proposal can arrive later).
+ */
+async function placeProposals(run: GraphRun): Promise<void> {
+  const proposals = (
+    await run(
+      `MATCH (p:${L.updateProposal}) WHERE p.author IS NOT NULL ` +
+        "RETURN p.id AS id, p.hlc AS hlc, p.changeKey AS changeKey, p.valid AS valid",
+    )
+  ).map((row) => ({
+    id: String(row.id),
+    hlc: String(row.hlc),
+    changeKey: String(row.changeKey),
+    valid: row.valid === true,
+  }));
+  if (proposals.length === 0) {
+    return;
+  }
+  const decisions = (
+    await run(
+      `MATCH (d:${L.updateDecision}) RETURN d.id AS id, d.hlc AS hlc, d.proposal AS proposal, ` +
+        "d.decision AS decision, d.author AS author, d.at AS at",
+    )
+  ).map((row) => ({
+    id: String(row.id),
+    hlc: String(row.hlc),
+    proposal: String(row.proposal),
+    decision: String(row.decision) as UpdateDecision,
+    author: String(row.author),
+    at: Number(row.at),
+  }));
+  const outcomes = (
+    await run(
+      `MATCH (o:${L.updateOutcome}) RETURN o.id AS id, o.hlc AS hlc, o.proposal AS proposal, ` +
+        "o.outcome AS outcome, o.detail AS detail, o.author AS author, o.at AS at",
+    )
+  ).map((row) => ({
+    id: String(row.id),
+    hlc: String(row.hlc),
+    proposal: String(row.proposal),
+    outcome: String(row.outcome),
+    detail: nullableString(row.detail),
+    author: String(row.author),
+    at: Number(row.at),
+  }));
+  type Placed = {
+    state: UpdateProposalState;
+    decided: (typeof decisions)[number] | undefined;
+    sent: (typeof outcomes)[number] | undefined;
+    final: Ordered | null;
+  };
+  const decisionsOf = groupBy(decisions);
+  const outcomesOf = groupBy(outcomes);
+  const place = (id: string): Placed => {
+    const decided = earliest(decisionsOf.get(id) ?? []);
+    const mine = outcomesOf.get(id) ?? [];
+    const sent = earliest(mine.filter((item) => item.outcome === "sent"));
+    if (sent !== undefined) {
+      return { state: "sent", decided, sent, final: sent };
+    }
+    if (decided === undefined) {
+      return { state: "proposed", decided, sent: undefined, final: null };
+    }
+    if (decided.decision === "dismissed") {
+      return { state: "dismissed", decided, sent: undefined, final: decided };
+    }
+    const ended = earliest(mine);
+    return ended === undefined
+      ? { state: "approved", decided, sent: undefined, final: null }
+      : { state: ended.outcome as UpdateProposalState, decided, sent: ended, final: ended };
+  };
+  const accepted: { changeKey: string; final: Ordered | null }[] = [];
+  const results: Record<string, GraphValue>[] = [];
+  for (const proposal of [...proposals].sort(compareEventOrder)) {
+    const open = accepted.filter(
+      (item) => item.final === null || compareEventOrder(item.final, proposal) > 0,
+    );
+    const acted = decisionsOf.has(proposal.id) || outcomesOf.has(proposal.id);
+    const refused = !proposal.valid
+      ? "target"
+      : acted
+        ? null
+        : open.some((item) => item.changeKey === proposal.changeKey)
+          ? "duplicate"
+          : open.length >= MAX_OPEN_UPDATE_PROPOSALS
+            ? "limit"
+            : null;
+    if (refused !== null) {
+      results.push({ id: proposal.id, refused, state: null });
+      continue;
+    }
+    const placed = place(proposal.id);
+    accepted.push({ changeKey: proposal.changeKey, final: placed.final });
+    results.push({
+      id: proposal.id,
+      refused: null,
+      state: placed.state,
+      decision: placed.decided?.decision ?? null,
+      decidedBy: placed.decided?.author ?? null,
+      decidedAt: placed.decided?.at ?? null,
+      detail: placed.sent?.detail ?? null,
+      sentBy: placed.sent?.author ?? null,
+      sentAt: placed.sent?.at ?? null,
+    });
+  }
+  await run(
+    `UNWIND $results AS r MATCH (p:${L.updateProposal} {id: r.id}) ` +
+      "SET p.refused = r.refused, p.state = r.state, p.decision = r.decision, " +
+      "p.decidedBy = r.decidedBy, p.decidedAt = r.decidedAt, p.detail = r.detail, " +
+      "p.sentBy = r.sentBy, p.sentAt = r.sentAt",
+    { results },
+  );
 }

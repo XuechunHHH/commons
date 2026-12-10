@@ -4,7 +4,9 @@
 // runs before it writes, the import budgets, and the board, milestone, and
 // brief views across Commons tasks and source items (LLD-11). The event
 // itself, `SourceItemSeen`, and its limits are in the main entry point. The
-// import run every connector shares, and the Notion connector, are here too.
+// import run every connector shares, and the Notion connector, are here too,
+// with proposed updates (LLD-12): the checks, the automatic proposals, and
+// the Notion sender.
 
 export {
   briefSourceItems,
@@ -17,6 +19,7 @@ export {
   sourceItemRow,
 } from "./agent.js";
 export {
+  freshUsage,
   type ImportBudget,
   type ImportUsage,
   MAX_IMPORT_DOC_BYTES,
@@ -70,6 +73,43 @@ export {
   notionPageItem,
   notionRowItem,
 } from "./notion.js";
+export {
+  checkNotionWriteToken,
+  MAX_MARKER_PAGES,
+  type PlannedSend,
+  planSend,
+  sendNotionUpdate,
+  stateIsStale,
+  UpdateNotApprovedError,
+  type UpdateSendOptions,
+  type UpdateSendResult,
+  UpdateTokenError,
+} from "./send.js";
+export {
+  automaticUpdateProposal,
+  describeUpdateChange,
+  githubProposalMarker,
+  linkedSourceItem,
+  MAX_COMMENT_CHOICE_LENGTH,
+  MAX_COMMENT_DECISIONS,
+  MAX_OPEN_UPDATE_PROPOSALS,
+  MAX_UPDATE_REASON_LENGTH,
+  MAX_UPDATE_SENDS_PER_MINUTE,
+  NOTION_STATUS_NAMES,
+  NOTION_STATUS_PROPERTY,
+  notionProposalMarker,
+  openUpdateProposals,
+  type PreparedProposal,
+  prepareUpdateProposal,
+  quoteSafely,
+  scrubUpdateComment,
+  UPDATE_TARGET_TYPES,
+  type UpdateProposalBody,
+  type UpdateProposalInput,
+  type UpdateProposalRow,
+  updateChangeKey,
+  updateProposalRows,
+} from "./updates.js";
 export {
   BOARD_COLUMNS,
   BOARD_SOURCE_TYPES,
