@@ -14,7 +14,10 @@
 // items from the team's GitHub repo (issues, pull requests that close them,
 // three milestones, the README, and ADRs) and a small Notion task database,
 // imported by Ana's and Bob's daemons as they changed. Three decisions and
-// two facts cite them. The repo, the database, and every item are made up.
+// two facts cite them. Two tasks link to imported items, and when each is
+// done, Commons proposes the matching update (LLD-12): close GitHub issue
+// #15, and set a Notion row's Status to Done. Both wait for a person. The
+// repo, the database, and every item are made up.
 
 import {
   EVENT_SCHEMA_VERSION,
@@ -1313,6 +1316,70 @@ const SOURCE_STEPS: Step[] = [
     ),
     [{ at: "2026-12-04T17:02:30Z", state: "Not started" }],
   ),
+
+  // Two tasks link to imported items (LLD-12). When each is done, Commons
+  // proposes the matching update, and the two proposals wait for a person:
+  // close GitHub issue #15, and set the Notion row's Status to Done.
+  step(
+    "2026-12-04T17:03:00Z",
+    "ana",
+    "TaskCreated",
+    {
+      title: "Tell finance about Stripe invoice PDFs",
+      workItem: r("w-invoices"),
+      source: { kind: "other", ref: "notion:b4e5f607-1829-43a4-9b5c-6d7e8f901234" },
+    },
+    { name: "t-tell-finance" },
+  ),
+  step(
+    "2026-12-04T19:13:00Z",
+    "ana",
+    "TaskCreated",
+    {
+      title: "Alert when a webhook event fails 6 times",
+      workItem: r("w-payments"),
+      source: { kind: "other", ref: `github:${REPO}#15` },
+    },
+    { name: "t-alert" },
+  ),
+  step("2026-12-04T21:20:00Z", "ana", "TaskStatusChanged", {
+    task: r("t-alert"),
+    status: "done",
+  }),
+  step("2026-12-04T21:20:30Z", "ana", "UpdateProposed", {
+    target: r("gh-alert"),
+    system: "github",
+    externalId: `${REPO}#15`,
+    baseUpdatedAt: "2026-12-04T19:07:30Z",
+    change: [
+      { op: "set-state", to: "closed" },
+      {
+        op: "comment",
+        text: '"Alert when a webhook event fails 6 times" is done in Commons, set by Ana Ruiz.',
+      },
+    ],
+    because: [r("t-alert")],
+    reason: 'Task "Alert when a webhook event fails 6 times" is done',
+  }),
+  step("2026-12-04T21:30:00Z", "ana", "TaskStatusChanged", {
+    task: r("t-tell-finance"),
+    status: "done",
+  }),
+  step("2026-12-04T21:30:30Z", "ana", "UpdateProposed", {
+    target: r("notion-tell-finance"),
+    system: "notion",
+    externalId: "b4e5f607-1829-43a4-9b5c-6d7e8f901234",
+    baseUpdatedAt: "2026-12-04T16:56:30Z",
+    change: [
+      { op: "set-status", property: "Status", to: "Done" },
+      {
+        op: "comment",
+        text: '"Tell finance about Stripe invoice PDFs" is done in Commons, set by Ana Ruiz.',
+      },
+    ],
+    because: [r("t-tell-finance")],
+    reason: 'Task "Tell finance about Stripe invoice PDFs" is done',
+  }),
 
   // Two facts cite imported items.
   step("2026-12-02T21:20:30Z", "chen", "FactAdded", {

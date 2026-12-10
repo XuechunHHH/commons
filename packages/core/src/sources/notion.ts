@@ -426,14 +426,22 @@ function retryWaitMs(header: string | null, attempt: number, now: number): numbe
   return 1000 * 2 ** attempt;
 }
 
-class NotionClient {
+/** What counts each request a Notion client makes: an import's budget, or a send's. */
+export type NotionRequestCounter = { request(): Promise<void> };
+
+/**
+ * The requests to Notion's API, all on one origin, with the token only
+ * there, Notion's 429 and 529 waited out, and redirects refused. The import
+ * and the update sender (LLD-12) share it.
+ */
+export class NotionClient {
   readonly #options: NotionOptions;
   readonly #origin: string;
-  readonly #import: SourceImport;
+  readonly #import: NotionRequestCounter;
   readonly #sleep: NonNullable<NotionOptions["sleep"]>;
   readonly #now: () => number;
 
-  constructor(options: NotionOptions, run: SourceImport) {
+  constructor(options: NotionOptions, run: NotionRequestCounter) {
     this.#options = options;
     this.#origin = options.apiOrigin ?? NOTION_API_ORIGIN;
     this.#import = run;
@@ -442,7 +450,7 @@ class NotionClient {
   }
 
   async call<T>(
-    method: "GET" | "POST",
+    method: "GET" | "POST" | "PATCH",
     path: string,
     options: { query?: [string, string][]; body?: unknown } = {},
   ): Promise<T> {

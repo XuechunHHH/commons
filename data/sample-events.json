@@ -2033,6 +2033,21 @@
     },
     {
       "v": 1,
+      "kind": "TaskCreated",
+      "project": "sample-billing-rewrite",
+      "author": "ana",
+      "hlc": "001796403780000-000000-ana",
+      "body": {
+        "title": "Tell finance about Stripe invoice PDFs",
+        "workItem": "c46f8a4c32d28e34e63e908c6540ee58845ead8170a4ffbbe686816cc9e173d2",
+        "source": {
+          "kind": "other",
+          "ref": "notion:b4e5f607-1829-43a4-9b5c-6d7e8f901234"
+        }
+      }
+    },
+    {
+      "v": 1,
       "kind": "FactAdded",
       "project": "sample-billing-rewrite",
       "author": "ana",
@@ -2307,6 +2322,21 @@
     },
     {
       "v": 1,
+      "kind": "TaskCreated",
+      "project": "sample-billing-rewrite",
+      "author": "ana",
+      "hlc": "001796411580000-000000-ana",
+      "body": {
+        "title": "Alert when a webhook event fails 6 times",
+        "workItem": "24247ead39006e73e3eefb77124cd257430c156306e2ad38e9dbac91e79c780d",
+        "source": {
+          "kind": "other",
+          "ref": "github:commons-sample/billing#15"
+        }
+      }
+    },
+    {
+      "v": 1,
       "kind": "TaskStatusChanged",
       "project": "sample-billing-rewrite",
       "author": "bob",
@@ -2366,6 +2396,83 @@
         },
         "parent": "commons-sample/billing/milestone/3",
         "via": "daemon"
+      }
+    },
+    {
+      "v": 1,
+      "kind": "TaskStatusChanged",
+      "project": "sample-billing-rewrite",
+      "author": "ana",
+      "hlc": "001796419200000-000000-ana",
+      "body": {
+        "task": "b934a7654cf13530670fcc1b9acf43882283858f23fc968c294c3e2ea9ec8e3a",
+        "status": "done"
+      }
+    },
+    {
+      "v": 1,
+      "kind": "UpdateProposed",
+      "project": "sample-billing-rewrite",
+      "author": "ana",
+      "hlc": "001796419230000-000000-ana",
+      "body": {
+        "target": "04c83000aec5a783c8ab0750781c86c9749e9a2e2a1d57298a8169d370b6443f",
+        "system": "github",
+        "externalId": "commons-sample/billing#15",
+        "baseUpdatedAt": "2026-12-04T19:07:30Z",
+        "change": [
+          {
+            "op": "set-state",
+            "to": "closed"
+          },
+          {
+            "op": "comment",
+            "text": "\"Alert when a webhook event fails 6 times\" is done in Commons, set by Ana Ruiz."
+          }
+        ],
+        "because": [
+          "b934a7654cf13530670fcc1b9acf43882283858f23fc968c294c3e2ea9ec8e3a"
+        ],
+        "reason": "Task \"Alert when a webhook event fails 6 times\" is done"
+      }
+    },
+    {
+      "v": 1,
+      "kind": "TaskStatusChanged",
+      "project": "sample-billing-rewrite",
+      "author": "ana",
+      "hlc": "001796419800000-000000-ana",
+      "body": {
+        "task": "c6acd02fd9d2479c664750ee05aeedf6af8ae287964358470e357b6cda753fed",
+        "status": "done"
+      }
+    },
+    {
+      "v": 1,
+      "kind": "UpdateProposed",
+      "project": "sample-billing-rewrite",
+      "author": "ana",
+      "hlc": "001796419830000-000000-ana",
+      "body": {
+        "target": "dd89ca53602149ecb4ad544840a8b029a8f11d20ee4619ecac0d18fd982d6a00",
+        "system": "notion",
+        "externalId": "b4e5f607-1829-43a4-9b5c-6d7e8f901234",
+        "baseUpdatedAt": "2026-12-04T16:56:30Z",
+        "change": [
+          {
+            "op": "set-status",
+            "property": "Status",
+            "to": "Done"
+          },
+          {
+            "op": "comment",
+            "text": "\"Tell finance about Stripe invoice PDFs\" is done in Commons, set by Ana Ruiz."
+          }
+        ],
+        "because": [
+          "c6acd02fd9d2479c664750ee05aeedf6af8ae287964358470e357b6cda753fed"
+        ],
+        "reason": "Task \"Tell finance about Stripe invoice PDFs\" is done"
       }
     }
   ]

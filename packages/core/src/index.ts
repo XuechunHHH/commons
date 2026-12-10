@@ -53,6 +53,7 @@ export {
   MAX_SOURCE_URL_LENGTH,
   MAX_STATE_LENGTH,
   MAX_TEXT_LENGTH,
+  MAX_UPDATE_COMMENT_LENGTH,
   parseEvent,
   RETRACTABLE_KINDS,
   type ReadEvent,
@@ -70,6 +71,13 @@ export {
   TASK_STATUSES,
   type TaskStatus,
   type UnknownEvent,
+  UPDATE_DECISIONS,
+  UPDATE_ISSUE_STATES,
+  UPDATE_OUTCOMES,
+  UPDATE_STATE_OPS,
+  type UpdateDecision,
+  type UpdateIssueState,
+  type UpdateOutcome,
 } from "./events.js";
 export { sha256Hex } from "./hash.js";
 export {
@@ -106,6 +114,7 @@ export {
   liveClaim,
   MAX_EVENTS_PER_CALL,
   type MemberView,
+  OPEN_UPDATE_PROPOSAL_STATES,
   ProjectMismatchError,
   Projector,
   type ProjectorOptions,
@@ -117,6 +126,10 @@ export {
   type TaskView,
   type TemplateChoiceView,
   TooManyEventsError,
+  UPDATE_PROPOSAL_STATES,
+  type UpdateChange,
+  type UpdateProposalState,
+  type UpdateProposalView,
   visibleNode,
   type WorkItemView,
 } from "./projector.js";

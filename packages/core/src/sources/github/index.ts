@@ -6,7 +6,9 @@
 
 export {
   checkGitHubToken,
+  checkGitHubWriteToken,
   type Fetch,
+  FINE_GRAINED_TOKEN_PREFIX,
   GITHUB_API_ORIGIN,
   GITHUB_API_VERSION,
   type GitHubErrorCode,
@@ -38,3 +40,4 @@ export {
   parseGitHubRepo,
   repoFullName,
 } from "./map.js";
+export { sendGitHubUpdate } from "./send.js";

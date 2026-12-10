@@ -39,3 +39,8 @@ export function reachedBudget(usage: ImportUsage): ImportBudget | null {
   }
   return null;
 }
+
+/** Fresh usage, for requests outside an import, such as an update's send (LLD-12). */
+export function freshUsage(): ImportUsage {
+  return { items: 0, requests: 0, projectEvents: 0 };
+}

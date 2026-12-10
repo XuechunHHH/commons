@@ -46,10 +46,13 @@ export type GitHubErrorCode =
 export class GitHubImportError extends Error {
   override readonly name = "GitHubImportError";
   readonly code: GitHubErrorCode;
+  /** The HTTP status GitHub answered, when it answered with an error. */
+  readonly status: number | undefined;
 
-  constructor(code: GitHubErrorCode, message: string) {
+  constructor(code: GitHubErrorCode, message: string, status?: number) {
     super(message);
     this.code = code;
+    this.status = status;
   }
 }
 
@@ -94,6 +97,12 @@ export const sleepFor: Sleep = (ms, signal) =>
  * a fine-grained token with read-only permissions. Returns the token.
  */
 export function checkGitHubToken(token: string): string {
+  if (token.startsWith("gho_")) {
+    throw new GitHubImportError(
+      "classic-token",
+      "This is a GitHub OAuth token, which can't be limited to one repo or to reading. Make a fine-grained token with read-only access to Metadata, Issues, Pull requests, Contents, and Projects.",
+    );
+  }
   if (token.startsWith("ghp_") || /^[0-9a-f]{40}$/.test(token)) {
     throw new GitHubImportError(
       "classic-token",
@@ -104,6 +113,25 @@ export function checkGitHubToken(token: string): string {
     throw new GitHubImportError(
       "invalid-token",
       "A GitHub token has only letters, digits, and underscores, with no spaces. Copy it again from GitHub.",
+    );
+  }
+  return token;
+}
+
+/** The prefix of every fine-grained personal access token. */
+export const FINE_GRAINED_TOKEN_PREFIX = "github_pat_";
+
+/**
+ * Checks a write token (LLD-12) before any request: only a fine-grained
+ * token, limited to chosen repos, may write. A classic, OAuth, or any other
+ * kind is refused. Returns the token.
+ */
+export function checkGitHubWriteToken(token: string): string {
+  checkGitHubToken(token);
+  if (!token.startsWith(FINE_GRAINED_TOKEN_PREFIX)) {
+    throw new GitHubImportError(
+      "classic-token",
+      "Only a fine-grained GitHub token can send updates. Make one for the chosen repos, with Issues set to read and write, and Metadata read.",
     );
   }
   return token;
@@ -150,6 +178,15 @@ export class GitHubClient {
     return this.#request(pathOrUrl, { method: "GET" });
   }
 
+  /** Sends a JSON body with POST or PATCH to a REST path such as `/repos/o/r/issues/1`. */
+  write(method: "POST" | "PATCH", path: string, body: unknown): Promise<GitHubResponse> {
+    return this.#request(path, {
+      method,
+      body: JSON.stringify(body),
+      contentType: "application/json",
+    });
+  }
+
   /** Runs a GraphQL query. GitHub's GraphQL API always needs a token. */
   async graphql(query: string, variables: Record<string, unknown>): Promise<unknown> {
     const { body } = await this.#request("/graphql", {
@@ -194,7 +231,7 @@ export class GitHubClient {
 
   async #request(
     pathOrUrl: string,
-    request: { method: "GET" | "POST"; body?: string; contentType?: string },
+    request: { method: "GET" | "POST" | "PATCH"; body?: string; contentType?: string },
   ): Promise<GitHubResponse> {
     const url = this.#url(pathOrUrl);
     const { signal, usage, now } = this.#options;
@@ -324,12 +361,14 @@ function statusError(status: number, hasToken: boolean): GitHubImportError {
     return new GitHubImportError(
       "unauthorized",
       "GitHub refused the token. It may have expired: make a new fine-grained token.",
+      status,
     );
   }
   if (status === 403) {
     return new GitHubImportError(
       "unauthorized",
       "GitHub refused the request. Give the token read access to this repo's Metadata, Issues, Pull requests, and Contents.",
+      status,
     );
   }
   if (status === 404) {
@@ -338,9 +377,10 @@ function statusError(status: number, hasToken: boolean): GitHubImportError {
       hasToken
         ? "GitHub has no such repo, or the token can't see it."
         : "GitHub has no such public repo. For a private repo, add a token.",
+      status,
     );
   }
-  return new GitHubImportError("http", `GitHub answered with status ${status}.`);
+  return new GitHubImportError("http", `GitHub answered with status ${status}.`, status);
 }
 
 async function discard(response: Response): Promise<void> {

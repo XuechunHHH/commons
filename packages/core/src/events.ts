@@ -96,6 +96,9 @@ export const EVENT_KINDS = [
   "TaskRenamed",
   "TemplateChosen",
   "SourceItemSeen",
+  "UpdateProposed",
+  "UpdateDecided",
+  "UpdateSent",
 ] as const;
 
 /**
@@ -179,6 +182,30 @@ export const MAX_SOURCE_LINKS = 64;
 
 /** The longest source item URL. */
 export const MAX_SOURCE_URL_LENGTH = 2_048;
+
+/** The longest comment a proposed update may add to a GitHub issue or a Notion page (LLD-12). */
+export const MAX_UPDATE_COMMENT_LENGTH = 2_000;
+
+/** The GitHub issue states a proposed update may set. */
+export const UPDATE_ISSUE_STATES = ["open", "closed"] as const;
+
+/** A GitHub issue state a proposed update may set. */
+export type UpdateIssueState = (typeof UPDATE_ISSUE_STATES)[number];
+
+/** How a person decides a proposed update. */
+export const UPDATE_DECISIONS = ["approved", "dismissed"] as const;
+
+/** A person's decision on a proposed update. */
+export type UpdateDecision = (typeof UPDATE_DECISIONS)[number];
+
+/**
+ * What a send of an approved update did: `sent`, or `stale` when the item
+ * changed or is gone since the proposal, or `failed` when the system refused it.
+ */
+export const UPDATE_OUTCOMES = ["sent", "stale", "failed"] as const;
+
+/** What a send of an approved update did. */
+export type UpdateOutcome = (typeof UPDATE_OUTCOMES)[number];
 
 // An event kind's shape, so a kind this code does not know can still be
 // stored: a capital letter, then letters.
@@ -377,6 +404,49 @@ const bodies = {
     links: z.array(externalId).max(MAX_SOURCE_LINKS).optional(),
     via: z.enum(SOURCE_IMPORT_PLACES),
   }),
+  // A proposed change to a GitHub issue or PR, or a Notion row (LLD-12): at
+  // most one state or status change, and at most one comment. Nothing is
+  // sent until a person approves it. `target` is the source item's derived
+  // ID, which the Projector checks against `system` and `externalId`.
+  UpdateProposed: z.strictObject({
+    target: entityId,
+    system: z.enum(SOURCE_SYSTEMS),
+    externalId,
+    // The item's `updatedAt` when the proposal was made, so a send can tell
+    // whether the item changed since.
+    baseUpdatedAt: z.iso.datetime(),
+    change: z
+      .array(
+        z.discriminatedUnion("op", [
+          // A GitHub issue's state. A PR is never closed or merged.
+          z.strictObject({ op: z.literal("set-state"), to: z.enum(UPDATE_ISSUE_STATES) }),
+          // A Notion row's status or select property, to an existing option.
+          z.strictObject({ op: z.literal("set-status"), property: name, to: name }),
+          z.strictObject({
+            op: z.literal("comment"),
+            text: unicode.max(MAX_UPDATE_COMMENT_LENGTH).refine(isNotBlank, "must not be blank"),
+          }),
+        ]),
+      )
+      .min(1)
+      .max(2),
+    // The task, decisions, or facts behind it.
+    because: entityIds.optional(),
+    // One short line for the person who approves it.
+    reason: text,
+  }),
+  // A person's decision. The first by clock, then the lowest event ID, wins.
+  UpdateDecided: z.strictObject({
+    proposal: entityId,
+    decision: z.enum(UPDATE_DECISIONS),
+  }),
+  // What a device's send of an approved update did.
+  UpdateSent: z.strictObject({
+    proposal: entityId,
+    outcome: z.enum(UPDATE_OUTCOMES),
+    // The GitHub comment's URL, or why it failed.
+    detail: text.optional(),
+  }),
 } satisfies Record<(typeof EVENT_KINDS)[number], z.ZodType>;
 
 const projectId = z.string().regex(PROJECT_ID_PATTERN, "must be a project id");
@@ -437,6 +507,9 @@ export const eventSchema = z
     variant("TaskRenamed"),
     variant("TemplateChosen"),
     variant("SourceItemSeen"),
+    variant("UpdateProposed"),
+    variant("UpdateDecided"),
+    variant("UpdateSent"),
   ])
   .superRefine((event, context) => {
     clockMemberIsAuthor(event, context);
@@ -492,6 +565,24 @@ export const eventSchema = z
         message: "must be an https URL on the system's own host",
       });
     }
+    if (event.kind === "UpdateProposed") {
+      updateChangeIssues(event.body.system, event.body.change, context);
+    }
+    // A person decides: an agent's decision is refused, so no prompt can
+    // make an agent approve what it proposed.
+    if (
+      (event.kind === "UpdateDecided" || event.kind === "UpdateSent") &&
+      event.agent !== undefined
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["agent"],
+        message:
+          event.kind === "UpdateDecided"
+            ? "a person decides a proposed update, not an agent"
+            : "a device records a send, not an agent",
+      });
+    }
     const madeAt = parseHlc(event.hlc).ms;
     // The latest updatedAt wins, so a version may not claim a time after the
     // event was written: one far in the future would beat every real import.
@@ -531,6 +622,41 @@ export const eventSchema = z
       });
     }
   });
+
+// The changes one proposal may hold: GitHub's set-state or Notion's
+// set-status, never both and never the other system's, and at most one
+// comment.
+function updateChangeIssues(
+  system: SourceSystem,
+  change: readonly { op: string }[],
+  context: z.core.$RefinementCtx,
+): void {
+  const counts = new Map<string, number>();
+  change.forEach((item, index) => {
+    counts.set(item.op, (counts.get(item.op) ?? 0) + 1);
+    const allowed = item.op === "comment" || item.op === UPDATE_STATE_OPS[system];
+    if (!allowed) {
+      context.addIssue({
+        code: "custom",
+        path: ["body", "change", index, "op"],
+        message: `${system} takes ${UPDATE_STATE_OPS[system]} or comment`,
+      });
+    }
+  });
+  if ([...counts.values()].some((count) => count > 1)) {
+    context.addIssue({
+      code: "custom",
+      path: ["body", "change"],
+      message: "at most one state or status change and one comment",
+    });
+  }
+}
+
+/** The state change each system takes in a proposed update. */
+export const UPDATE_STATE_OPS = {
+  github: "set-state",
+  notion: "set-status",
+} as const satisfies Record<SourceSystem, string>;
 
 // Printable ASCII with no space, percent sign, backslash, or "@": nothing for the URL parser
 // to decode, and no user name.
