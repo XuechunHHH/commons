@@ -16,7 +16,9 @@ Claude Code, Codex, and Kiro each start from zero. Commons gives them one memory
 
 **[Website](https://commons-memory.pages.dev)** · **[Try the sample in your browser, nothing to install](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite)** · **[Full guide](docs/guide.md)**
 
-![The answer to "Why did we switch to Stripe invoices?": the decisions back to issue #9 and its facts](assets/why.gif)
+![The question "Why did we switch to Stripe invoices?" and its answer: the decision "Use Stripe invoices" replaced "Render PDFs ourselves", which replaced "Email HTML invoices", and it rests on GitHub issue #9 and two facts. One graph query on Relate, 0.1 ms.](assets/why.gif)
+
+The same animation as [an MP4 video](assets/why.mp4).
 
 ## Use case
 
@@ -50,7 +52,7 @@ The sample time is the median of 200 runs after 20 warm-up runs, on an Apple M4 
 
 ## How it uses Relate
 
-- **Mode:** single file. Each project's memory is one Relate store.
+- **Mode:** single file. Each project's memory is one Relate store. Picture: [The real graph inside data/billing-rewrite.rl](assets/sample-graph.png).
 - **Why this mode:**
   - In Node.js the store is one `.rl` file, which the sample commits to git.
   - The browser runs the same graph through Relate's WebAssembly build, kept in OPFS.
