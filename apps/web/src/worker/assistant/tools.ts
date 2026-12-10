@@ -1,4 +1,4 @@
-// The assistant's tools: the same twelve Commons tools as the daemon's MCP
+// The assistant's tools: the same thirteen Commons tools as the daemon's MCP
 // server, run in-process against the worker's project store. Their names,
 // descriptions, argument shapes, row limits, secret scanner, time arguments,
 // and event sentences come from `@commons/core/tools`, which the daemon's
@@ -33,6 +33,7 @@ import {
   type TASK_STATUSES,
   visibleNode,
 } from "@commons/core";
+import { proposedSkillFact, SetupError } from "@commons/core/setup";
 import {
   briefSourceItems,
   describeUpdateChange,
@@ -140,7 +141,7 @@ function jsonSchema(schema: z.ZodType): Record<string, unknown> {
   return rest;
 }
 
-/** Every tool the model is offered: the twelve Commons tools and the plan tool. */
+/** Every tool the model is offered: the thirteen Commons tools and the plan tool. */
 export function toolSpecs(): ToolSpec[] {
   return [
     ...TOOL_NAMES.map((name) => ({
@@ -278,6 +279,14 @@ async function runCommonsTool(
       });
       return {
         value: { id: proposal, recorded: effect.recorded, needs: "a person's approval" },
+        effects: [effect],
+      };
+    }
+    case "propose_skill": {
+      const args = parse(SCHEMAS.propose_skill, input);
+      const { id: proposal, effect } = await memory.proposeSkill(args);
+      return {
+        value: { id: proposal, recorded: effect.recorded, needs: "a person to share it" },
         effects: [effect],
       };
     }
@@ -490,6 +499,29 @@ class BrowserMemory {
         link: null,
         kind: "UpdateProposed" as const,
         effect: "other" as const,
+      },
+    };
+  }
+
+  // A proposed skill is a private fact on this device (LLD-13): it reaches
+  // no teammate until a person shares it.
+  async proposeSkill(input: { name: string; description: string; body: string }) {
+    let body: EventBody<"FactAdded">;
+    try {
+      body = proposedSkillFact(input);
+    } catch (error) {
+      throw error instanceof SetupError ? new ToolError(error.message) : error;
+    }
+    const fact = await this.#context.write("FactAdded", body);
+    const recorded = `Proposed the skill ${input.name}`;
+    return {
+      id: fact,
+      effect: {
+        text: recorded,
+        recorded,
+        link: { kind: "fact" as const, title: input.name },
+        kind: "FactAdded" as const,
+        effect: "learned" as const,
       },
     };
   }

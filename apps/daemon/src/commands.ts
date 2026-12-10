@@ -72,6 +72,8 @@ import {
   resolveProject,
 } from "./project.js";
 import { RemoteMemory, RemoteMemoryError, type SessionMemory } from "./remote-memory.js";
+import { remoteSetupStore } from "./remote-setup.js";
+import { localSetupStore, planSharedServers, readApprovals } from "./setup.js";
 import {
   createSyncedProject,
   DEFAULT_JOIN_WAIT_MS,
@@ -567,6 +569,21 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
     agentName = remote.session;
     out(`  Another Commons process holds this project; this session is ${agentName}.`);
   }
+  // The project's shared MCP servers (LLD-13): only the ones this device's
+  // person approved, at their current version, with env values from here.
+  const setup =
+    host === undefined ? await remoteSetupStore(home, settings.id) : localSetupStore(host.project);
+  const sharedPlan =
+    setup === undefined
+      ? []
+      : planSharedServers(
+          (await setup.view()).servers,
+          await readApprovals(home, settings.id),
+          process.env,
+        );
+  if (setup === undefined) {
+    out("  Shared MCP servers skipped: the Commons process that holds this project is older.");
+  }
   const rl = createInterface({ input: io.stdin, output: io.stdout, terminal: false });
   const lines = new LineReader(rl);
   const questions = new QuestionBroker();
@@ -694,6 +711,9 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
       questions,
       cwd,
       origin,
+      sharedMcpServers: sharedPlan.flatMap((item) =>
+        item.server === undefined ? [] : [item.server],
+      ),
       mcpServer: {
         name: MCP_SERVER_NAME,
         command: process.execPath,
@@ -748,6 +768,16 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
       terminalSafe(startFailure(options.agent, command, ended, adapter.stderr(), error)),
     );
   }
+  for (const item of sharedPlan) {
+    out(
+      `  ${
+        session.unsupportedServers.includes(item.name)
+          ? `skipped ${item.name}: ${options.agent} does not take http MCP servers`
+          : item.line
+      }`,
+    );
+  }
+
   // Connected sources refresh beside the agent while this process holds the
   // project, with the token from the environment only.
   if (host !== undefined) {

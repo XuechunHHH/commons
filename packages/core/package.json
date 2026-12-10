@@ -29,6 +29,12 @@
       "import": "./dist/sources/github/index.js",
       "default": "./dist/sources/github/index.js"
     },
+    "./setup": {
+      "@commons/source": "./src/setup/index.ts",
+      "types": "./dist/setup/index.d.ts",
+      "import": "./dist/setup/index.js",
+      "default": "./dist/setup/index.js"
+    },
     "./storage": {
       "@commons/source": "./src/storage/index.ts",
       "types": "./dist/storage/index.d.ts",

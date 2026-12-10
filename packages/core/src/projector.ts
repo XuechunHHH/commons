@@ -15,6 +15,8 @@ import {
   eventId,
   eventIdText,
   INITIAL_TASK_STATUS,
+  MAX_SHARED_MCP_SERVERS,
+  MAX_SHARED_SKILLS,
   type ReadEvent,
   type RetractableKind,
   readEvent,
@@ -59,6 +61,9 @@ export const GRAPH_LABELS = {
   updateProposal: "UpdateProposal",
   updateDecision: "UpdateDecision",
   updateOutcome: "UpdateOutcome",
+  skill: "Skill",
+  mcpServer: "McpServer",
+  setupRemoval: "SetupRemoval",
 } as const;
 
 /** Relationship types the Projector writes. */
@@ -81,6 +86,8 @@ export const RELATIONSHIPS = {
   refersTo: "REFERS_TO",
   cites: "SOURCE",
   because: "BECAUSE",
+  sharedBy: "SHARED_BY",
+  replaces: "REPLACES",
 } as const;
 
 /**
@@ -165,6 +172,11 @@ const INDEXES = [
   [L.updateProposal, "id"],
   [L.updateDecision, "id"],
   [L.updateOutcome, "id"],
+  [L.skill, "id"],
+  [L.skill, "name"],
+  [L.mcpServer, "id"],
+  [L.mcpServer, "name"],
+  [L.setupRemoval, "id"],
 ] as const;
 
 /**
@@ -178,9 +190,10 @@ const INDEXES = [
  * retracted renames, which version 4 kept; version 6 added source items
  * (LLD-10), with the facts and decisions that cite them; version 7 added
  * proposed updates to GitHub and Notion (LLD-12), which older code stored
- * without projecting.
+ * without projecting; version 8 added shared skills and MCP servers
+ * (LLD-13), which older code stored the same way.
  */
-export const GRAPH_VERSION = 7;
+export const GRAPH_VERSION = 8;
 
 /**
  * Thrown by `Projector.open` when a newer version of Commons built the
@@ -451,6 +464,42 @@ export type UpdateProposalView = {
   /** The member whose device recorded the send that made it final. */
   sentBy: string | null;
   sentAt: number | null;
+};
+
+/** A shared skill's current version (LLD-13). */
+export type SharedSkillView = {
+  /** The event ID of this version: what an approval or a removal names. */
+  id: string;
+  name: string;
+  description: string;
+  /** The markdown instructions. */
+  body: string;
+  /** The member who shared this version. */
+  author: string;
+  at: number;
+  hlc: string;
+  /** The earlier version it names as replaced, if any. */
+  replaces: string | null;
+};
+
+/** How a shared MCP server is reached: a command over stdio, or an https URL. */
+export type McpTransport =
+  | { type: "stdio"; command: string; args: string[] }
+  | { type: "http"; url: string };
+
+/** A shared MCP server's current version (LLD-13). */
+export type SharedMcpServerView = {
+  /** The event ID of this version. A device approves exactly this ID. */
+  id: string;
+  name: string;
+  description: string;
+  transport: McpTransport;
+  /** The names of the environment variables it needs. Never values. */
+  env: string[];
+  author: string;
+  at: number;
+  hlc: string;
+  replaces: string | null;
 };
 
 /** Options for `Projector.open`. */
@@ -1049,6 +1098,57 @@ export class Projector {
     return (await this.#proposalRows("{id: $id}", { id }))[0] ?? null;
   }
 
+  /**
+   * The current version of each shared skill (LLD-13), sorted by name: the
+   * latest version of the name by clock, unless a removal hides it, and
+   * only the first MAX_SHARED_SKILLS names.
+   */
+  async sharedSkills(): Promise<SharedSkillView[]> {
+    const rows = await this.#store.run(
+      `MATCH (s:${L.skill}) WHERE s.current = true ` +
+        "RETURN s.id AS id, s.name AS name, s.description AS description, s.body AS body, " +
+        "s.author AS author, s.at AS at, s.hlc AS hlc, s.replaces AS replaces",
+    );
+    return rows
+      .map((row) => ({
+        id: String(row.id),
+        name: String(row.name),
+        description: String(row.description),
+        body: String(row.body),
+        author: String(row.author),
+        at: Number(row.at),
+        hlc: String(row.hlc),
+        replaces: nullableString(row.replaces),
+      }))
+      .sort((a, b) => compareCodeUnits(a.name, b.name));
+  }
+
+  /**
+   * The current version of each shared MCP server (LLD-13), sorted by name,
+   * by the same rules as `sharedSkills`, with MAX_SHARED_MCP_SERVERS names.
+   */
+  async sharedMcpServers(): Promise<SharedMcpServerView[]> {
+    const rows = await this.#store.run(
+      `MATCH (s:${L.mcpServer}) WHERE s.current = true ` +
+        "RETURN s.id AS id, s.name AS name, s.description AS description, " +
+        "s.transport AS transport, s.env AS env, s.author AS author, s.at AS at, s.hlc AS hlc, " +
+        "s.replaces AS replaces",
+    );
+    return rows
+      .map((row) => ({
+        id: String(row.id),
+        name: String(row.name),
+        description: String(row.description),
+        transport: JSON.parse(String(row.transport)) as McpTransport,
+        env: strings(row.env),
+        author: String(row.author),
+        at: Number(row.at),
+        hlc: String(row.hlc),
+        replaces: nullableString(row.replaces),
+      }))
+      .sort((a, b) => compareCodeUnits(a.name, b.name));
+  }
+
   async #proposalRows(match: string, params: GraphParams): Promise<UpdateProposalView[]> {
     const rows = await this.#store.run(
       `MATCH (p:${L.updateProposal} ${match}) WHERE p.author IS NOT NULL AND p.refused IS NULL ` +
@@ -1357,6 +1457,12 @@ async function project(run: GraphRun, event: Event, base: Base): Promise<void> {
       return updateDecided(run, event, base);
     case "UpdateSent":
       return updateSent(run, event, base);
+    case "SkillShared":
+      return skillShared(run, event, base);
+    case "McpServerShared":
+      return mcpServerShared(run, event, base);
+    case "SetupRemoved":
+      return setupRemoved(run, event, base);
     default: {
       const unhandled: never = event;
       throw new Error(`no projection for event kind ${(unhandled as Event).kind}`);
@@ -2518,5 +2624,145 @@ async function placeProposals(run: GraphRun): Promise<void> {
       "p.decidedBy = r.decidedBy, p.decidedAt = r.decidedAt, p.detail = r.detail, " +
       "p.sentBy = r.sentBy, p.sentAt = r.sentAt",
     { results },
+  );
+}
+
+// ---- Shared skills and MCP servers (LLD-13) ----
+
+// Each shared kind's label, and how many names the project shows.
+const SETUP_LABELS = [
+  { label: L.skill, max: MAX_SHARED_SKILLS },
+  { label: L.mcpServer, max: MAX_SHARED_MCP_SERVERS },
+] as const;
+
+// Writes one version's node, linked to the member who shared it, then
+// places every version of its kind again.
+async function shareSetup(
+  run: GraphRun,
+  label: (typeof SETUP_LABELS)[number]["label"],
+  fields: readonly string[],
+  params: Record<string, GraphValue>,
+  base: Base,
+): Promise<void> {
+  const sets = fields.map((field) => `s.${field} = $${field}`).join(", ");
+  await run(
+    `MERGE (s:${label} {id: $id}) SET ${sets}, s.author = $author, s.at = $at, s.hlc = $hlc ` +
+      `WITH s MERGE (m:${L.member} {key: $author}) MERGE (s)-[:${R.sharedBy}]->(m)`,
+    { ...base, ...params },
+  );
+  const max = SETUP_LABELS.find((item) => item.label === label)?.max ?? 0;
+  await placeSetup(run, label, max, base.creator);
+}
+
+async function skillShared(run: GraphRun, event: EventOf<"SkillShared">, base: Base) {
+  const { body } = event;
+  await shareSetup(
+    run,
+    L.skill,
+    ["name", "description", "body", "replaces"],
+    {
+      name: body.name,
+      description: body.description,
+      body: body.body,
+      replaces: body.replaces ?? null,
+    },
+    base,
+  );
+}
+
+async function mcpServerShared(run: GraphRun, event: EventOf<"McpServerShared">, base: Base) {
+  const { body } = event;
+  await shareSetup(
+    run,
+    L.mcpServer,
+    ["name", "description", "transport", "env", "replaces"],
+    {
+      name: body.name,
+      description: body.description,
+      transport: canonicalJson(body.transport),
+      env: [...body.env],
+      replaces: body.replaces ?? null,
+    },
+    base,
+  );
+}
+
+async function setupRemoved(run: GraphRun, event: EventOf<"SetupRemoved">, base: Base) {
+  await run(
+    `MERGE (r:${L.setupRemoval} {id: $id}) ` +
+      "SET r.target = $target, r.author = $author, r.at = $at, r.hlc = $hlc",
+    { ...base, target: event.body.target },
+  );
+  for (const { label, max } of SETUP_LABELS) {
+    await placeSetup(run, label, max, base.creator);
+  }
+}
+
+/**
+ * Recomputes which version of each shared name is current, from every
+ * version and removal, so the graph does not depend on arrival order:
+ *
+ * - A removal by the removed version's author, or by the project creator,
+ *   hides that version and every version of its name at or before it by
+ *   clock. A version shared later shows again.
+ * - Of the versions not hidden, the latest by clock, then the highest event
+ *   ID, is current.
+ * - Names are ranked by the clock of their first version not hidden, and
+ *   only the first `max` show.
+ * - A version's `replaces` is a REPLACES link when it names a version of the
+ *   same name and kind.
+ */
+async function placeSetup(run: GraphRun, label: string, max: number, creator: string) {
+  const versions = (
+    await run(
+      `MATCH (s:${label}) WHERE s.author IS NOT NULL ` +
+        "RETURN s.id AS id, s.name AS name, s.hlc AS hlc, s.author AS author",
+    )
+  ).map((row) => ({
+    id: String(row.id),
+    name: String(row.name),
+    hlc: String(row.hlc),
+    author: String(row.author),
+  }));
+  if (versions.length === 0) {
+    return;
+  }
+  const removals = (
+    await run(`MATCH (r:${L.setupRemoval}) RETURN r.target AS target, r.author AS author`)
+  ).map((row) => ({ target: String(row.target), author: String(row.author) }));
+  const byId = new Map(versions.map((version) => [version.id, version]));
+  // For each name, the latest version a removal that counts names.
+  const removedUpTo = new Map<string, Ordered>();
+  for (const removal of removals) {
+    const target = byId.get(removal.target);
+    if (target === undefined || (removal.author !== target.author && removal.author !== creator)) {
+      continue;
+    }
+    const seen = removedUpTo.get(target.name);
+    if (seen === undefined || compareEventOrder(target, seen) > 0) {
+      removedUpTo.set(target.name, target);
+    }
+  }
+  const byName = new Map<string, Ordered[]>();
+  for (const version of [...versions].sort(compareEventOrder)) {
+    byName.set(version.name, [...(byName.get(version.name) ?? []), version]);
+  }
+  const visibleByName = [...byName.entries()]
+    .map(([name, list]) => {
+      const removed = removedUpTo.get(name);
+      return list.filter(
+        (version) => removed === undefined || compareEventOrder(version, removed) > 0,
+      );
+    })
+    .filter((list) => list.length > 0)
+    .sort((a, b) => compareEventOrder(a[0] as Ordered, b[0] as Ordered));
+  const current = new Set(visibleByName.slice(0, max).map((list) => (list.at(-1) as Ordered).id));
+  await run(`UNWIND $results AS r MATCH (s:${label} {id: r.id}) SET s.current = r.current`, {
+    results: versions.map((version) => ({ id: version.id, current: current.has(version.id) })),
+  });
+  await run(
+    `MATCH (a:${label}) WHERE a.replaces IS NOT NULL AND a.author IS NOT NULL ` +
+      `MATCH (b:${label} {id: a.replaces}) WHERE b.author IS NOT NULL AND b.name = a.name ` +
+      `MERGE (a)-[:${R.replaces}]->(b)`,
   );
 }

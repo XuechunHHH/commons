@@ -23,10 +23,12 @@ import {
   type ProvenDeviceKeys,
   parseHlc,
   RELATIONSHIPS,
+  type SharedSkillView,
   type SOURCE_KINDS,
   type TASK_STATUSES,
   visibleNode,
 } from "@commons/core";
+import { proposedSkillFact, SetupError } from "@commons/core/setup";
 import {
   briefSourceItems,
   prepareUpdateProposal,
@@ -330,6 +332,25 @@ export class ProjectMemory {
     return this.#write("UpdateProposed", prepared.body, agent);
   }
 
+  /**
+   * Proposes a skill (LLD-13): a private fact on this device holding the
+   * skill, which a person here shares with `commons share skill <id>`. An
+   * agent never shares a skill itself; core refuses a SkillShared that
+   * names an agent.
+   */
+  async proposeSkill(
+    agent: string | undefined,
+    input: { name: string; description: string; body: string },
+  ): Promise<RecordedEvent> {
+    let body: EventBody<"FactAdded">;
+    try {
+      body = proposedSkillFact(input);
+    } catch (error) {
+      throw error instanceof SetupError ? new ToolError(error.message) : error;
+    }
+    return this.#write("FactAdded", body, agent);
+  }
+
   /** Opens a work item. Used by tests; no MCP tool writes it yet. */
   async openWorkItem(title: string, goal?: string): Promise<RecordedEvent> {
     return this.#write(
@@ -408,7 +429,23 @@ export class ProjectMemory {
       disagreements,
       // The open GitHub and Notion items in current milestones (LLD-10).
       open_items: limitRows(await briefSourceItems(this.#projector), limit),
+      // The project's shared skills (LLD-13): get one as the MCP prompt
+      // skill:<name> or the resource commons://skills/<name>.
+      skills: await this.skillSummaries(),
     };
+  }
+
+  /** The current version of each shared skill, sorted by name. */
+  sharedSkills(): Promise<SharedSkillView[]> {
+    return this.#projector.sharedSkills();
+  }
+
+  /** The shared skills by name and description, as brief lists them. */
+  async skillSummaries(): Promise<{ name: string; description: string }[]> {
+    return (await this.#projector.sharedSkills()).map(({ name, description }) => ({
+      name,
+      description,
+    }));
   }
 
   /**

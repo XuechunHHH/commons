@@ -145,6 +145,14 @@ describe("parseEvent", () => {
       }),
       makeEvent("UpdateDecided", { proposal: OTHER_ID, decision: "approved" }),
       makeEvent("UpdateSent", { proposal: OTHER_ID, outcome: "sent" }),
+      makeEvent("SkillShared", { name: "notes", description: "x", body: "y" }),
+      makeEvent("McpServerShared", {
+        name: "linear",
+        description: "x",
+        transport: { type: "http", url: "https://mcp.example.com/" },
+        env: [],
+      }),
+      makeEvent("SetupRemoved", { target: OTHER_ID }),
     ];
     expect(events.map((event) => event.kind)).toEqual([...EVENT_KINDS]);
   });
