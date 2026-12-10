@@ -51,6 +51,18 @@ const SCANS: Scan[] = [
     },
   },
   { name: "milestones", hash: `#/p/${SAMPLE}/milestones` },
+  { name: "updates", hash: `#/p/${SAMPLE}/updates` },
+  {
+    name: "updates, one approved without a write token",
+    hash: `#/p/${SAMPLE}/updates`,
+    prepare: async (page) => {
+      await page
+        .getByRole("article", { name: /Alert when a webhook event fails 6 times/ })
+        .getByRole("button", { name: "Approve" })
+        .click();
+      await expect(page.getByText("Needs a write token.")).toBeVisible();
+    },
+  },
   { name: "decisions", hash: `#/p/${SAMPLE}/decisions` },
   {
     name: "one decision",

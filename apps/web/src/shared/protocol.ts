@@ -2,7 +2,13 @@
 // project store. Requests and replies are plain structured-clone data, so
 // they cross a worker boundary or a BroadcastChannel unchanged.
 
-import type { SourceItemType, SourceSystem, TaskStatus } from "@commons/core";
+import type {
+  SourceItemType,
+  SourceSystem,
+  TaskStatus,
+  UpdateDecision,
+  UpdateProposalState,
+} from "@commons/core";
 import type { BoardColumn, Origin } from "@commons/core/sources";
 import type { AssistantProvider } from "./assistant";
 import type { SessionUpdate } from "./session";
@@ -179,6 +185,8 @@ export type ProjectHeader = {
   members: Person[];
   eventCount: number;
   lastChange: number | null;
+  /** Proposed updates to GitHub or Notion that are still open (LLD-12), for the Updates tab's badge. */
+  openUpdates: number;
 };
 
 /** A blocked task, and why. */
@@ -222,6 +230,11 @@ export type AskResult = {
   mode: AskMode;
   /** Why the vector model was not used, when mode is keyword. */
   modeNote: string | null;
+  /**
+   * The model is still loading, so this is an exact-match answer. Ask again
+   * with `wait` for the answer by meaning.
+   */
+  semanticPending: boolean;
   /** The decision chain that answers the question, newest first. Empty if none matched. */
   chain: ChainStep[];
   /** Other facts that match the question. */
@@ -270,6 +283,8 @@ export type BoardCardView = {
   facts: number;
   /** A task's status, which only a Commons task has. Only a Commons task can be moved. */
   status: TaskStatus | null;
+  /** Whether an open proposed update targets it (LLD-12). */
+  proposed: boolean;
   /** The source item a Commons task links to, shown on the same card. */
   linked: LinkedCardView | null;
 };
@@ -492,6 +507,59 @@ export type SourceConnection = {
   lastImport: SourceImportSummary | null;
 };
 
+/**
+ * One proposed update to a GitHub issue or PR, or a Notion row (LLD-12), as
+ * the Updates tab shows it. Every text in it is shown as text, never markup.
+ */
+export type UpdateRowView = {
+  id: string;
+  /** The source item's ID, as the board names its card. */
+  target: string;
+  system: SourceSystem;
+  /** "GitHub" or "Notion". */
+  systemName: string;
+  /** The item as agents cite it, such as `github:owner/repo#9`. */
+  ref: string;
+  /** The item's title, or its ref when the item is not visible here. */
+  title: string;
+  /** The item's page in its system, or null when it is not visible here. */
+  url: string | null;
+  /** The number its system shows, such as "#12". */
+  number: string | null;
+  /** The item's type, or null when it is not visible here. */
+  type: SourceItemType | null;
+  /** The state or status change in words, such as "State: open → closed". */
+  changes: string[];
+  /** The comment it adds, in full, or null. */
+  comment: string | null;
+  reason: string;
+  proposedBy: Person;
+  /** The agent that proposed it, or null when a person or Commons did. */
+  agent: string | null;
+  at: number;
+  state: UpdateProposalState;
+  decision: UpdateDecision | null;
+  decidedBy: Person | null;
+  /** Why a send was stale or failed, when it was. */
+  detail: string | null;
+  /** The comment's page on github.com, once sent. */
+  commentUrl: string | null;
+};
+
+/** The Updates tab: every proposal, newest first, and whether this browser can send. */
+export type UpdatesView = {
+  rows: UpdateRowView[];
+  /** How many are still open: proposed, or approved and not sent yet. */
+  open: number;
+  /** Whether this browser holds a GitHub write token for the project. */
+  githubWriteToken: boolean;
+};
+
+/** What one send from this browser did. `retry` recorded nothing, so Send can be tried again. */
+export type UpdateSendView =
+  | { outcome: "sent" | "stale" | "failed"; detail: string | null }
+  | { outcome: "retry"; detail: string };
+
 /** A project file the page downloads, and its name. */
 export type ExportedFile = { fileName: string; bytes: Uint8Array; eventCount: number };
 
@@ -544,7 +612,11 @@ export type Api = {
   brief: { params: { project: string; now: number }; result: Brief };
   /** Records that the person saw the brief, so the next visit shows what changed since. */
   visit: { params: { project: string; now: number }; result: Record<string, never> };
-  ask: { params: { project: string; question: string }; result: AskResult };
+  /**
+   * Answers at once: by meaning once the model has loaded, by keywords before.
+   * With `wait`, waits a bounded time for the model first (SEMANTIC_WAIT_MS).
+   */
+  ask: { params: { project: string; question: string; wait?: boolean }; result: AskResult };
   decision: { params: { project: string; id: string }; result: DecisionDetail };
   decisions: { params: { project: string }; result: DecisionCard[] };
   facts: { params: { project: string }; result: FactCard[] };
@@ -655,6 +727,22 @@ export type Api = {
   cancelSourceImport: { params: { project: string; repo: string }; result: { cancelled: boolean } };
   /** Disconnects a source and forgets its token. The items it imported stay. */
   removeSource: { params: { project: string; repo: string }; result: SourceConnection[] };
+  /** Every proposed update to GitHub or Notion (LLD-12), newest first. */
+  updates: { params: { project: string }; result: UpdatesView };
+  /** Approves or dismisses an open proposal. Any member may. */
+  decideUpdate: {
+    params: { project: string; proposal: string; decision: UpdateDecision };
+    result: { id: string };
+  };
+  /** Sends an approved GitHub update from this browser, with its write token. */
+  sendUpdate: { params: { project: string; proposal: string }; result: UpdateSendView };
+  /** Whether this browser holds a GitHub write token for the project. */
+  githubWriteToken: { params: { project: string }; result: { hasToken: boolean } };
+  /** Saves the GitHub write token, or forgets it when `token` is null. */
+  saveGitHubWriteToken: {
+    params: { project: string; token: string | null };
+    result: { hasToken: boolean };
+  };
 };
 
 /** A method name. */
@@ -711,6 +799,11 @@ export const METHOD_KINDS = {
   importGitHub: "write",
   cancelSourceImport: "write",
   removeSource: "write",
+  updates: "read",
+  decideUpdate: "write",
+  sendUpdate: "write",
+  githubWriteToken: "read",
+  saveGitHubWriteToken: "write",
 } as const satisfies Record<Method, "read" | "write">;
 
 /**
@@ -719,7 +812,7 @@ export const METHOD_KINDS = {
  * page asks the person to reload their other windows. Bump it on any change
  * to Api, Reply, or Notice that an older tab could misread.
  */
-export const PROTOCOL_VERSION = 9;
+export const PROTOCOL_VERSION = 12;
 
 /** The params of a method. */
 export type Params<M extends Method> = Api[M]["params"];

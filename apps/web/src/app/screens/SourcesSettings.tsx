@@ -3,7 +3,7 @@
 // remove it. Imports only read GitHub. What they write reaches teammates;
 // the connection and the token stay in this browser.
 
-import { checkGitHubToken } from "@commons/core/sources/github";
+import { checkGitHubToken, checkGitHubWriteToken } from "@commons/core/sources/github";
 import { type FormEvent, useState } from "react";
 import type { SourceConnection, SourceImportSummary, SourceProgress } from "../../shared/protocol";
 import { useApi, useClient, useNotices } from "../api";
@@ -134,6 +134,79 @@ function SourceRow({
   );
 }
 
+/**
+ * The optional GitHub write token (LLD-12), which sends approved updates
+ * from this browser. It is stored apart from the read tokens.
+ */
+function WriteToken({ project }: { project: string }) {
+  const client = useClient();
+  const saved = useApi("githubWriteToken", { project });
+  const [token, setToken] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const save = async (next: string | null) => {
+    setError(null);
+    if (next !== null) {
+      try {
+        checkGitHubWriteToken(next.trim());
+      } catch (failure) {
+        setError(failure instanceof Error ? failure.message : String(failure));
+        return;
+      }
+    }
+    setBusy(true);
+    try {
+      const saving = client.call("saveGitHubWriteToken", { project, token: next });
+      setToken("");
+      await saving;
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setBusy(false);
+      saved.reload();
+    }
+  };
+  const hasToken = saved.state === "ready" && saved.data.hasToken;
+  return (
+    <form
+      className={styles.form}
+      onSubmit={(event) => {
+        event.preventDefault();
+        void save(token);
+      }}
+    >
+      <Field
+        label="GitHub write token (optional)"
+        hint="Sends updates you approve. Use a fine-grained token with Issues read and write. Add Pull requests read and write to comment on PRs. Classic and OAuth tokens are refused. Sent only to https://api.github.com."
+        error={error}
+      >
+        {(props) => (
+          <input
+            {...props}
+            className={inputClass}
+            type="password"
+            value={token}
+            onChange={(event) => setToken(event.target.value)}
+            autoComplete="off"
+            spellCheck={false}
+          />
+        )}
+      </Field>
+      {hasToken ? <p className={styles.muted}>A write token is saved in this browser.</p> : null}
+      <div className={styles.formRow}>
+        <Button type="submit" disabled={busy || token.trim() === ""}>
+          {hasToken ? "Replace write token" : "Save write token"}
+        </Button>
+        {hasToken ? (
+          <Button variant="quiet" disabled={busy} onClick={() => save(null)}>
+            Remove write token
+          </Button>
+        ) : null}
+      </div>
+    </form>
+  );
+}
+
 /** The project's sources on this device, and a form to add a GitHub repo. */
 export function SourcesSettings({ project }: { project: string }) {
   const client = useClient();
@@ -198,8 +271,8 @@ export function SourcesSettings({ project }: { project: string }) {
     <div className={styles.form}>
       <p className={styles.muted}>
         Import a GitHub repo's issues, pull requests, milestones, docs, and Projects boards into
-        this project's memory, so teammates and their agents see them without a token. Commons only
-        reads GitHub. Imported items sync to teammates like any other change. The connection and its
+        this project's memory, so teammates and their agents see them without a token. Imports only
+        read GitHub. Imported items sync to teammates like any other change. The connection and its
         token stay in this browser.
       </p>
       {sources.state === "loading" ? (
@@ -259,6 +332,7 @@ export function SourcesSettings({ project }: { project: string }) {
           </Button>
         </div>
       </form>
+      <WriteToken project={project} />
     </div>
   );
 }

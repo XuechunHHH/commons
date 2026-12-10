@@ -4,7 +4,7 @@
 // `@commons/core/sources` decide the columns and the progress; this module
 // adds the names, titles, and numbers the screens show.
 
-import type { SourceItemView, TaskView } from "@commons/core";
+import type { Projector, SourceItemView, TaskView } from "@commons/core";
 import {
   BOARD_SOURCE_TYPES,
   type BoardCard,
@@ -12,6 +12,7 @@ import {
   fieldList,
   linkedSourceItem,
   milestones,
+  openUpdateProposals,
   SOURCE_BOARD_COLUMNS,
   SOURCE_FIELDS,
   TASK_BOARD_COLUMNS,
@@ -84,12 +85,18 @@ function linkedView(card: BoardCard, item: SourceItemView | undefined): LinkedCa
       };
 }
 
+/** The items an open proposed update targets (LLD-12), by ID. */
+export async function proposedTargets(projector: Projector): Promise<Set<string>> {
+  return new Set((await openUpdateProposals(projector)).map((proposal) => proposal.target));
+}
+
 function cardView(
   card: BoardCard,
   items: Map<string, SourceItemView>,
   task: TaskView | undefined,
   graph: ProjectGraph,
   person: (id: string) => Person,
+  proposed: Set<string>,
 ): BoardCardView {
   const item = items.get(card.id);
   return {
@@ -109,6 +116,7 @@ function cardView(
     facts: card.facts,
     status: card.movable && task !== undefined ? task.status : null,
     linked: linkedView(card, card.linked === null ? undefined : items.get(card.linked.id)),
+    proposed: proposed.has(card.id) || (card.linked !== null && proposed.has(card.linked.id)),
   };
 }
 
@@ -120,10 +128,11 @@ export async function boardView(
   me: Person,
 ): Promise<BoardView> {
   const projector = store.projector;
-  const [cards, items, tasks] = await Promise.all([
+  const [cards, items, tasks, proposed] = await Promise.all([
     boardCards(projector, now),
     projector.sourceItems(),
     projector.tasks(),
+    proposedTargets(projector),
   ]);
   const byId = new Map(items.map((item) => [item.id, item]));
   const tasksById = new Map(tasks.map((task) => [task.id, task]));
@@ -146,7 +155,9 @@ export async function boardView(
     }
   }
   return {
-    cards: cards.map((card) => cardView(card, byId, tasksById.get(card.id), graph, person)),
+    cards: cards.map((card) =>
+      cardView(card, byId, tasksById.get(card.id), graph, person, proposed),
+    ),
     containers: [...containers.values()].sort((a, b) => a.title.localeCompare(b.title)),
   };
 }
@@ -286,6 +297,7 @@ export async function boardItem(
                 state: item.state,
                 container: parent?.id ?? null,
               },
+        proposed: item !== null && (await proposedTargets(projector)).has(item.id),
       },
       excerpt: task.statusNote ?? item?.excerpt ?? null,
       updatedAt: item?.updatedAt ?? null,
@@ -342,6 +354,7 @@ export async function boardItem(
       facts: facts.length,
       status: null,
       linked: null,
+      proposed: (await proposedTargets(projector)).has(id),
     },
     excerpt: item.excerpt,
     updatedAt: item.updatedAt,

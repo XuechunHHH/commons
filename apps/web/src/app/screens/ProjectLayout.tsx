@@ -3,7 +3,7 @@
 // whole header; every other tab shows the name on one line.
 
 import type { ReactNode } from "react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ProjectSyncView } from "../../shared/protocol";
 import { useApi, useNotices, useNow } from "../api";
 import layout from "../layout.module.css";
@@ -16,6 +16,7 @@ const TAB_LABELS: Record<ProjectTab, string> = {
   brief: "Brief",
   work: "Work",
   board: "Board",
+  updates: "Updates",
   decisions: "Decisions",
   time: "Time",
   agent: "Agent",
@@ -42,6 +43,15 @@ export function ProjectLayout({
     }
   });
   const sync = liveSync ?? (header.state === "ready" ? header.data.sync : undefined);
+  // On a phone the tabs scroll sideways, so the current one is brought into view.
+  const current = useRef<HTMLAnchorElement>(null);
+  const ready = header.state === "ready";
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new tab moves the current link, so it scrolls again
+  useEffect(() => {
+    if (ready) {
+      current.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    }
+  }, [ready, tab]);
   return (
     <Shell
       now={now}
@@ -100,8 +110,17 @@ export function ProjectLayout({
                     className={layout.tab}
                     href={links.tab(project, name)}
                     aria-current={tab === name ? "page" : undefined}
+                    ref={tab === name ? current : undefined}
                   >
                     {TAB_LABELS[name]}
+                    {name === "updates" && header.data.openUpdates > 0 ? (
+                      <span className={layout.badge}>
+                        <span aria-hidden="true">{header.data.openUpdates}</span>
+                        <span className="visually-hidden">
+                          {count(header.data.openUpdates, "open proposal")}
+                        </span>
+                      </span>
+                    ) : null}
                   </a>
                 </li>
               ))}

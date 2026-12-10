@@ -10,10 +10,11 @@
 // holds means "being sent now", so it is skipped. A claim left by a process
 // that ended means a send may have half happened, so the sender runs in
 // recovery: it finds its own comment by the marker, and counts a state it
-// already set as its own. The claim goes once UpdateSent is written.
+// already set as its own. The claim goes once UpdateSent is written. Each
+// take or takeover creates the next numbered generation of the claim with
+// an exclusive create, so of the processes that saw a claim, one wins.
 
-import { randomBytes } from "node:crypto";
-import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
   EVENT_ID_PATTERN,
@@ -211,52 +212,87 @@ type ClaimFile = { pid: number | null; at: number };
 export class UpdateClaims {
   readonly #dir: string;
   readonly #now: () => number;
+  // The generation this process holds, by proposal.
+  readonly #held = new Map<string, number>();
 
   constructor(home: CommonsHome, project: string, now: () => number = Date.now) {
     this.#dir = join(home.projectDir(project), "update-claims");
     this.#now = now;
   }
 
-  #file(proposal: string): string {
+  #prefix(proposal: string): string {
     if (!EVENT_ID_PATTERN.test(proposal)) {
       throw new UpdateError("Not a proposal ID.");
     }
-    return join(this.#dir, `${proposal}.json`);
+    return `${proposal}.`;
   }
 
-  /**
-   * Takes the claim: `fresh` when no claim was there, `recovering` when an
-   * ended process left one, or `busy` when a live process holds it.
-   */
-  async take(proposal: string): Promise<"fresh" | "recovering" | "busy"> {
-    await mkdir(this.#dir, { recursive: true, mode: PRIVATE_DIR_MODE });
-    const path = this.#file(proposal);
-    if (await this.#create(path)) {
-      return "fresh";
-    }
-    const held = (await readJsonFile(path)) as Partial<ClaimFile> | undefined;
-    // A live holder keeps its claim however long its send waits, such as
-    // for GitHub's rate limit.
-    if (held === undefined || (typeof held.pid === "number" && isRunning(held.pid))) {
-      return "busy";
-    }
-    // A claim an ended process left: one rename wins it, so two processes
-    // never both recover the same proposal.
+  #file(proposal: string, generation: number): string {
+    return join(this.#dir, `${this.#prefix(proposal)}${generation}.json`);
+  }
+
+  // The generations of a proposal's claim on disk, oldest first.
+  async #generations(proposal: string): Promise<number[]> {
+    const prefix = this.#prefix(proposal);
+    let names: string[];
     try {
-      await rename(path, `${path}.${process.pid}.${randomBytes(6).toString("hex")}.stale`);
+      names = await readdir(this.#dir);
     } catch (error) {
       if (isNotFound(error)) {
-        return "busy";
+        return [];
       }
       throw error;
     }
-    return (await this.#create(path)) ? "recovering" : "busy";
+    return names
+      .filter((name) => name.startsWith(prefix) && name.endsWith(".json"))
+      .map((name) => Number(name.slice(prefix.length, -".json".length)))
+      .filter((generation) => Number.isSafeInteger(generation) && generation >= 0)
+      .sort((a, b) => a - b);
   }
 
-  // Creates the claim file only if none is there. True when this process made it.
-  async #create(path: string): Promise<boolean> {
+  /**
+   * What is on disk for a proposal: the newest generation of its claim
+   * (or -1 for none), and whether that claim is `free` (none), `live` (a
+   * running process holds it, however long its send waits), or `dead`
+   * (an ended process left it).
+   */
+  async inspect(
+    proposal: string,
+  ): Promise<{ generation: number; state: "free" | "live" | "dead" }> {
+    const generation = (await this.#generations(proposal)).at(-1);
+    if (generation === undefined) {
+      return { generation: -1, state: "free" };
+    }
+    let held: Partial<ClaimFile> | undefined;
     try {
-      const handle = await open(path, "wx", PRIVATE_FILE_MODE);
+      held = (await readJsonFile(this.#file(proposal, generation))) as
+        | Partial<ClaimFile>
+        | undefined;
+    } catch {
+      // Its creator is still writing it.
+      return { generation, state: "live" };
+    }
+    if (held === undefined) {
+      // Removed by a finish since the listing: as good as none.
+      return { generation, state: "dead" };
+    }
+    return {
+      generation,
+      state: typeof held.pid === "number" && isRunning(held.pid) ? "live" : "dead",
+    };
+  }
+
+  /**
+   * Takes the claim after `seen`, the generation `inspect` saw, by creating
+   * generation `seen + 1` with an exclusive create. Of any number of
+   * processes that saw the same generation, exactly one creates the next,
+   * and one that saw an older generation finds the next one there already.
+   */
+  async takeAfter(proposal: string, seen: number): Promise<boolean> {
+    await mkdir(this.#dir, { recursive: true, mode: PRIVATE_DIR_MODE });
+    const generation = seen + 1;
+    try {
+      const handle = await open(this.#file(proposal, generation), "wx", PRIVATE_FILE_MODE);
       try {
         await handle.writeFile(
           JSON.stringify({ pid: process.pid, at: this.#now() } satisfies ClaimFile),
@@ -265,18 +301,39 @@ export class UpdateClaims {
       } finally {
         await handle.close();
       }
-      return true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "EEXIST") {
         return false;
       }
       throw error;
     }
+    this.#held.set(proposal, generation);
+    // The older generations stay until `finish`: removing one would let a
+    // process that saw an even older one create it again.
+    return true;
+  }
+
+  /**
+   * Takes the claim: `fresh` when no claim was there, `recovering` when an
+   * ended process left one, or `busy` when a live process holds it or
+   * another process took it first.
+   */
+  async take(proposal: string): Promise<"fresh" | "recovering" | "busy"> {
+    const { generation, state } = await this.inspect(proposal);
+    if (state === "live" || !(await this.takeAfter(proposal, generation))) {
+      return "busy";
+    }
+    return state === "free" ? "fresh" : "recovering";
   }
 
   /** Lets go of a claim whose send ended without an outcome: the next send recovers. */
   async leave(proposal: string): Promise<void> {
-    await writePrivateJson(this.#file(proposal), {
+    const generation = this.#held.get(proposal);
+    if (generation === undefined) {
+      return;
+    }
+    this.#held.delete(proposal);
+    await writePrivateJson(this.#file(proposal, generation), {
       pid: null,
       at: this.#now(),
     } satisfies ClaimFile);
@@ -284,7 +341,10 @@ export class UpdateClaims {
 
   /** Removes a claim once its outcome is recorded. */
   async finish(proposal: string): Promise<void> {
-    await rm(this.#file(proposal), { force: true });
+    this.#held.delete(proposal);
+    for (const generation of await this.#generations(proposal)) {
+      await rm(this.#file(proposal, generation), { force: true });
+    }
   }
 }
 

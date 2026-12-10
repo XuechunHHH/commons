@@ -271,16 +271,47 @@ describe("sendApprovedUpdates", () => {
     expect((await project.projector.updateProposal(id))?.state).toBe("sent");
   });
 
-  it("lets only one of two processes recover a claim an ended process left", async () => {
+  it("lets only one of two processes recover a claim an ended process left, in any interleaving", async () => {
     const id = await propose();
-    const claims = new UpdateClaims(home, TEST_PROJECT_ID);
-    expect(await claims.take(id)).toBe("fresh");
-    await claims.leave(id);
-    const results = await Promise.all([
-      new UpdateClaims(home, TEST_PROJECT_ID).take(id),
-      new UpdateClaims(home, TEST_PROJECT_ID).take(id),
-    ]);
-    expect(results.sort()).toEqual(["busy", "recovering"]);
+    const crashed = new UpdateClaims(home, TEST_PROJECT_ID);
+    expect(await crashed.take(id)).toBe("fresh");
+    await crashed.leave(id);
+    // Both look before either takes over: the interleaving that let the old
+    // check-then-rename recover twice.
+    const first = new UpdateClaims(home, TEST_PROJECT_ID);
+    const second = new UpdateClaims(home, TEST_PROJECT_ID);
+    const seenByFirst = await first.inspect(id);
+    const seenBySecond = await second.inspect(id);
+    expect(seenByFirst).toEqual({ generation: 0, state: "dead" });
+    expect(seenBySecond).toEqual(seenByFirst);
+    expect(await first.takeAfter(id, seenByFirst.generation)).toBe(true);
+    expect(await second.takeAfter(id, seenBySecond.generation)).toBe(false);
+    // Anyone who looks now sees the winner's live claim.
+    expect(await new UpdateClaims(home, TEST_PROJECT_ID).inspect(id)).toEqual({
+      generation: 1,
+      state: "live",
+    });
+    expect(await new UpdateClaims(home, TEST_PROJECT_ID).take(id)).toBe("busy");
+    // A process that looked even earlier, at no claim, can't take it either.
+    expect(await new UpdateClaims(home, TEST_PROJECT_ID).takeAfter(id, -1)).toBe(false);
+    // Once the winner finishes, the proposal is free again.
+    await first.finish(id);
+    expect(await new UpdateClaims(home, TEST_PROJECT_ID).inspect(id)).toEqual({
+      generation: -1,
+      state: "free",
+    });
+  });
+
+  it("gives one recovery to many processes racing for a dead claim", async () => {
+    const id = await propose();
+    const crashed = new UpdateClaims(home, TEST_PROJECT_ID);
+    await crashed.take(id);
+    await crashed.leave(id);
+    const results = await Promise.all(
+      Array.from({ length: 8 }, () => new UpdateClaims(home, TEST_PROJECT_ID).take(id)),
+    );
+    expect(results.filter((result) => result === "recovering")).toHaveLength(1);
+    expect(results.filter((result) => result === "busy")).toHaveLength(7);
   });
 
   it("keeps the claim after a retry, so the next send recovers", async () => {

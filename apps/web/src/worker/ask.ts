@@ -55,6 +55,25 @@ export const RELATED_FACT_MARGIN = 0.15;
 /** A decision anchors the answer only above this cosine similarity. */
 export const MIN_DECISION_SCORE = 0.3;
 
+/**
+ * How long an `ask` with `wait` waits for the embedding model before it
+ * answers by keywords and says so. The model is 23 MB: on the hosted site at
+ * about 210 KB/s it took 109 s to download, and Ask must not wait for that.
+ */
+export const SEMANTIC_WAIT_MS = 20_000;
+
+/** The note on an exact-match answer while the model is still loading. */
+export const SEMANTIC_LOADING_NOTE = "Exact match. Semantic search is loading.";
+
+/** The note on an exact-match answer when the model took longer than SEMANTIC_WAIT_MS. */
+export const SEMANTIC_TIMEOUT_NOTE =
+  "Exact match. Semantic search took too long to load, so this answer matches keywords.";
+
+/** An embedder that answers by keywords now, with `note` saying why. */
+export function keywordsOnly(note: string): Embedder {
+  return { ready: async () => ({ available: false, note }), embed: async () => null };
+}
+
 /** The statements that create the vector indexes. Safe to run again. */
 export const VECTOR_INDEX_STATEMENTS = Object.entries(INDEX_LABELS).map(([index, label]) => {
   return (
@@ -303,6 +322,7 @@ export async function askProject(
     question,
     mode: vector === null ? "keyword" : "vector",
     modeNote: vector === null ? status.note : null,
+    semanticPending: false,
     chain,
     facts,
     items: itemHits,

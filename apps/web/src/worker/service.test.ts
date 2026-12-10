@@ -1,7 +1,8 @@
 import { formatHlc, GraphStoreError, InMemorySecretStore, parseEvent } from "@commons/core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { SAMPLE_ID } from "../shared/sample";
-import { NO_EMBEDDER } from "./embedder";
+import { SEMANTIC_LOADING_NOTE, SEMANTIC_TIMEOUT_NOTE, SEMANTIC_WAIT_MS } from "./ask";
+import { type Embedder, NO_EMBEDDER } from "./embedder";
 import { MAX_OPEN_STORES } from "./limits";
 import { WriteError } from "./project";
 import { plainProjectFile } from "./projectFile";
@@ -26,8 +27,10 @@ describe("the sample project", () => {
     const answer = await service.handle("ask", {
       project: SAMPLE_ID,
       question: "Why did we switch to Stripe invoices?",
+      wait: true,
     });
     expect(answer.mode).toBe("vector");
+    expect(answer.semanticPending).toBe(false);
     expect(answer.chain.map((step) => step.choice)).toEqual([
       "Use Stripe invoices, not our own PDFs",
       "Render invoice PDFs ourselves with headless Chromium",
@@ -53,6 +56,8 @@ describe("the sample project", () => {
     expect(answer.mode).toBe("keyword");
     expect(answer.modeNote).not.toBeNull();
     expect(answer.chain[0]?.choice).toBe("Use Stripe invoices, not our own PDFs");
+    // The model is known to be missing, so the page has nothing to wait for.
+    expect(answer.semanticPending).toBe(false);
     // Imported items are searched too (LLD-10).
     expect(answer.items).toContainEqual(
       expect.objectContaining({
@@ -61,6 +66,64 @@ describe("the sample project", () => {
         title: "Use Stripe invoices instead of our own PDFs",
       }),
     );
+  });
+
+  it("answers by keywords at once while the model loads, then by meaning", async () => {
+    let release = () => {};
+    const loaded = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const slow: Embedder = {
+      ready: async () => {
+        await loaded;
+        return wordEmbedder.ready();
+      },
+      embed: async (text) => {
+        await loaded;
+        return wordEmbedder.embed(text);
+      },
+    };
+    const { service } = await startTestService({ embedder: slow });
+    const question = { project: SAMPLE_ID, question: "Why did we switch to Stripe invoices?" };
+    const exact = await service.handle("ask", question);
+    expect(exact.mode).toBe("keyword");
+    expect(exact.semanticPending).toBe(true);
+    expect(exact.modeNote).toBe(SEMANTIC_LOADING_NOTE);
+    expect(exact.chain.map((step) => step.choice)).toEqual([
+      "Use Stripe invoices, not our own PDFs",
+      "Render invoice PDFs ourselves with headless Chromium",
+      "Email invoices as HTML, with no PDF",
+    ]);
+    const semantic = service.handle("ask", { ...question, wait: true });
+    release();
+    const answer = await semantic;
+    expect(answer.mode).toBe("vector");
+    expect(answer.semanticPending).toBe(false);
+    expect(answer.chain[0]?.choice).toBe("Use Stripe invoices, not our own PDFs");
+  });
+
+  it("keeps the exact-match answer, with a note, when the model takes too long", async () => {
+    const never: Embedder = {
+      ready: () => new Promise(() => {}),
+      embed: () => new Promise(() => {}),
+    };
+    const { service } = await startTestService({ embedder: never });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const waiting = service.handle("ask", {
+        project: SAMPLE_ID,
+        question: "Why did we switch to Stripe invoices?",
+        wait: true,
+      });
+      await vi.advanceTimersByTimeAsync(SEMANTIC_WAIT_MS);
+      const answer = await waiting;
+      expect(answer.mode).toBe("keyword");
+      expect(answer.semanticPending).toBe(false);
+      expect(answer.modeNote).toBe(SEMANTIC_TIMEOUT_NOTE);
+      expect(answer.chain[0]?.choice).toBe("Use Stripe invoices, not our own PDFs");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows the project before the switch on Dec 3", async () => {
@@ -229,7 +292,11 @@ describe("a new project", () => {
       });
     await expect(remember("word ".repeat(1500))).resolves.toHaveProperty("id");
     await expect(remember("A short fact after it.")).resolves.toHaveProperty("id");
-    const answer = await service.handle("ask", { project: SAMPLE_ID, question: "short fact" });
+    const answer = await service.handle("ask", {
+      project: SAMPLE_ID,
+      question: "short fact",
+      wait: true,
+    });
     expect(answer.mode).toBe("vector");
   });
 
