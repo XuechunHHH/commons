@@ -1,3 +1,5 @@
+<img src="assets/logo.svg" alt="Commons logo: two overlapping rings, ink and clay" width="72">
+
 # Commons on Relate
 
 **The shared memory under every agent your team runs.**
