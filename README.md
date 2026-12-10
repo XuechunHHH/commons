@@ -12,13 +12,11 @@ Claude Code, Codex, and Kiro each start from zero. Commons gives them one memory
 | A Relate graph in your browser. "Why" is one traversal. | A chat log or a vector dump. |
 | Yours. No account. The relay sees only ciphertext. | A hosted service that reads your project. |
 
+![What Commons is. The header reads "Commons: the shared memory under every agent your team runs." Claude Code, Codex, and Kiro each start with an empty memory. Commons appears as one memory under all three, learned from a GitHub issue and a Notion page. A fact that Ana's Claude Code writes shows up in Bob's Codex and Chen's Kiro. Asked "Why did we switch to Stripe invoices?", it answers with the decision and its three sources, from one graph query on Relate in 0.1 ms. The end card reads: Commons, the shared memory under every agent your team runs, commons-memory.pages.dev](assets/intro.gif)
+
 ![tests](https://img.shields.io/badge/tests-1375%20passing-brightgreen) ![relate](https://img.shields.io/badge/Relate-1.5%20WebAssembly%20and%20single%20file-blue) ![license](https://img.shields.io/badge/license-Apache--2.0-lightgrey)
 
 **[Website](https://commons-memory.pages.dev)** · **[Try the sample in your browser, nothing to install](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite)** · **[Full guide](docs/guide.md)**
-
-![The question "Why did we switch to Stripe invoices?" and its answer: the decision "Use Stripe invoices" replaced "Render PDFs ourselves", which replaced "Email HTML invoices", and it rests on GitHub issue #9 and two facts. One graph query on Relate, 0.1 ms.](assets/why.gif)
-
-The same animation as [an MP4 video](assets/why.mp4).
 
 ## Use case
 
@@ -51,6 +49,10 @@ Results, measured on the committed sample store, [`data/billing-rewrite.rl`](dat
 The sample time is the median of 200 runs after 20 warm-up runs, on an Apple M4 Pro laptop. [How to measure it](docs/guide.md#measure-the-why-traversal). The 100,000-event time is the median of 20 runs, with the first run in brackets, from [packages/bench/RESULTS.md](packages/bench/RESULTS.md).
 
 ## How it uses Relate
+
+![The question "Why did we switch to Stripe invoices?" and its answer: the decision "Use Stripe invoices" replaced "Render PDFs ourselves", which replaced "Email HTML invoices", and it rests on GitHub issue #9 and two facts. One graph query on Relate, 0.1 ms.](assets/why.gif)
+
+The "why" query on the sample graph: the decision chain, and what each decision is based on.
 
 - **Mode:** single file. Each project's memory is one Relate store. Picture: [The real graph inside data/billing-rewrite.rl](assets/sample-graph.png).
 - **Why this mode:**
@@ -248,7 +250,7 @@ node video/termcast.mjs kiro-before-1 /tmp/billing "kiro-cli chat --no-interacti
 TERM_HOLD_MS=400 node video/term_render.mjs before 120 kiro-before-1 kiro-before-2 kiro-before-3
 node video/test_count.mjs                        # runs the tests and counts them, for the evidence beat
 uv run --with manim --with networkx manim -qh --media_dir video/media video/presentation.py Story Product Scorecard RealGraph HowItWorks Future EndCard
-uv run --no-project --with pillow python video/assemble.py              # ~/Downloads/commons-video/commons-video.mp4 and video/presentation.srt
+uv run --no-project --with pillow python video/assemble.py              # the presentation video in ~/Downloads/commons-video/, and video/presentation.srt
 uv run --no-project --with faster-whisper python video/transcript_check.py   # the audio says what the captions say
 ```
 

@@ -231,15 +231,16 @@ console.log(`median of 200 runs: ${((t[99] + t[100]) / 2).toFixed(2)} ms`);
 
 On an Apple M4 Pro laptop, six runs on Node.js 22.22.2 and 24.14.1 gave medians from 0.09 to 0.13 ms.
 
-## Rebuild the README animation
+## Rebuild the README animations
 
-[`assets/why.gif`](../assets/why.gif) is the "why" scene from the presentation video. To rebuild it from a render of the video, with ffmpeg installed:
+The README has two animations, each a Manim scene: [`assets/intro.gif`](../assets/intro.gif), what Commons is, from `video/intro_scene.py`, and [`assets/why.gif`](../assets/why.gif), the "why" query on the sample graph, from `video/why_scene.py`. To rebuild them, with ffmpeg, uv, and Cairo and Pango installed, and after `npm ci`:
 
 ```sh
-sh video/gif.sh path/to/commons-video.mp4
+sh video/gif.sh          # both
+sh video/gif.sh intro    # one: intro or why
 ```
 
-The script cuts the scene, covers the on-screen time, drops the captions, and writes a looping GIF 960 pixels wide at 12 frames per second. Its comments say how to adjust the times for a new render.
+Each GIF is 1200 by 675 pixels at 24 frames per second, and loops.
 
 ## Where the data lives
 

@@ -1,9 +1,9 @@
 """The README animation: "Why did we switch to Stripe invoices?"
 
-    sh video/gif.sh
+    sh video/gif.sh why
 
 gif.sh makes the fonts, renders this scene with Manim Community Edition,
-and encodes assets/why.gif and assets/why.mp4.
+and encodes assets/why.gif.
 
 Every word on screen is the sample's own data (data/sample-events.json) or a
 short label for it. The chain and the reasons are the rows that the README's
