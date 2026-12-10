@@ -176,7 +176,7 @@ class Scorecard(Voiced):
         f = facts()
         ba = f["before_after"]
         qs = ba["questions"]
-        head = VGroup(sans("Agent, no memory", 22, MUTED), sans("Commons", 22, INK, bold=True))
+        head = VGroup(sans("An agent, no memory", 22, MUTED), sans("Commons' memory", 22, INK, bold=True))
         rows = VGroup()
         for q in qs:
             marks = VGroup(*[sans("✓" if side["counts"] else "✗", 34, INK if side["counts"] else MUTED) for side in (q["without"], q["with"])])

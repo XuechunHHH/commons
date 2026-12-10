@@ -11,17 +11,17 @@ The look is light, like the site: paper `#faf9f6`, ink `#1d1c1a`, white cards wi
 | 0:00 | "Why did we switch to Stripe invoices?" | Live site, the sample's Brief: the question is typed into Ask the project. |
 | 0:04 | "Commons answers from your team's memory, with its sources." | The answer: the decision "Use Stripe invoices, not our own PDFs", with its facts and their sources, then the decision it replaced. |
 | 0:08 | "Agents forget. So does your team." | A terminal: `kiro-cli chat --no-interactive`, in an empty folder, asked the same question. Real output, played 60× faster, as the window says. |
-| 0:11 | "Asked cold, an agent answered none of our three questions." | The other two questions; each answer says it found no source. |
+| 0:11 | "An agent with no memory answered none of our three questions." | The other two questions; each answer says it found no source. |
 | 0:17 | "Keep your agents. Commons is the memory under them." | The live landing page (`video/record_site.mjs landing`). |
 | 0:20 | "It's for developers running several agents, and their teammates." | The landing page. |
 | 0:24 | "Relate runs in the browser, and in Node.js from one .rl file." | A terminal: `node video/why.mjs` runs the why Cypher on `data/billing-rewrite.rl` through Relate's Node.js build, prints the 7 rows of the chain of three decisions, and times it. |
 | 0:30 | "One board holds your agents' work, GitHub, and Notion." | Live: the Board, "cards, from Commons, GitHub, and Notion". |
 | 0:33 | "Open issue #9. Its decision and the reasons are one click away." | Issue #9's panel, "What the memory knows", then its decision and what it is based on. |
-| 0:40 | "Agents propose updates. A person approves each one." | Live: the Updates tab, "Nothing is sent until someone approves it."; Approve on GitHub issue #15, "State: open → closed". With no write token, it shows "Needs a write token". |
+| 0:40 | "Commons proposes updates. A person approves each one." | Live: the Updates tab, "Nothing is sent until someone approves it."; Approve on GitHub issue #15, "State: open → closed". With no write token, it shows "Needs a write token". |
 | 0:46 | "Drag back to December 3, and see what the team knew." | Live: the Time slider moves back to Thu, Dec 3; the decisions, tasks, and facts of that hour. |
 | 0:53 | "Two teammates pause sync, and each records a decision." | Two browsers on a fresh project, joined by an invite through the live relay: both pause sync; Ana records "Launch on Friday", Bob "Keep the free plan". |
 | 1:01 | "Back online, both browsers merge, and nothing is lost." | Both resume, and each shows both decisions. |
-| 1:05 | "With Commons, two of the three come back with sources." | The score of the same three questions (`video/before_after.json`): the agent 0 of 3; Commons 2 of 3. Ask missed the refund blocker, and the card shows that. |
+| 1:05 | "Asking Commons' memory instead, two of the three come back sourced." | The score of the same three questions (`video/before_after.json`): the agent 0 of 3; Commons 2 of 3. Ask missed the refund blocker, and the card shows that. |
 | 1:09 | "The sample's real graph, read from its .rl file by Relate." | Every node and relationship in `data/billing-rewrite.rl` (353 and 221), read by `video/real_graph.mjs`, laid out by a seeded force layout, colored by label with a legend of counts. |
 | 1:14 | "Issue #9 reaches one decision, a closed PR, and an open issue." | The impact query: issue #9's `BASED_ON` and `REFERS_TO` neighbors, the Stripe decision, PR #10 (closed), and issue #11 (open), named. |
 | 1:19 | "The why chain is one traversal, in under a millisecond." | The view zooms in, and the chain lights up: three decisions, then what they rest on. The time measured on this render (such as 0.10 ms, the median of 200 runs), and the test count from `video/test_count.mjs` (1,359 pass) and the 13 known agents. |

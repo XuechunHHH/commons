@@ -208,7 +208,8 @@ npm ci --registry=https://registry.npmjs.org/ && npx tsc -b
 uv run --no-project --with fonttools --with brotli python video/fonts.py            # Newsreader as TTF, from the web app's copy
 uv run --no-project --with kokoro-onnx --with soundfile python video/narration.py   # the voice, local Kokoro TTS
 node video/record_site.mjs                       # the site takes, in video/media/site
-node video/termcast.mjs kiro-before-1 /tmp/billing 'kiro-cli chat --no-interactive "Why did we switch to Stripe invoices?"' -- kiro-cli chat --no-interactive --trust-tools= "Why did we switch to Stripe invoices? Answer in two sentences, and name your source."
+q="Why did we switch to Stripe invoices? Answer in two sentences, and name your source."
+node video/termcast.mjs kiro-before-1 /tmp/billing "kiro-cli chat --no-interactive --trust-tools= \"$q\"" -- kiro-cli chat --no-interactive --trust-tools= "$q"
 #   and kiro-before-2 and -3 with the other two questions in video/before_after.json, in an empty /tmp/billing
 TERMCAST_TITLE=commons node video/termcast.mjs relate-why . "node video/why.mjs" -- node video/why.mjs
 TERM_HOLD_MS=700 node video/term_render.mjs before 40 kiro-before-1 kiro-before-2 kiro-before-3

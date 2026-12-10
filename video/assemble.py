@@ -41,7 +41,7 @@ PAPER, INK, HAIRLINE = (250, 249, 246), (29, 28, 26), (230, 226, 218)
 RECORDED = {
     "cold": {"src": "site/answer", "pieces": [("ready", 0.5, "chain", 1.0)],
              "lines": [("cold", "o1", "ready", 0.5), ("cold", "o2", "answer", 0.05)]},
-    "before": {"src": "term/before", "pieces": [(None, 0.4, None, 8.9)],
+    "before": {"src": "term/before", "pieces": [(None, 0.4, None, None)],
                "lines": [("before", "p1", None, 0.6), ("before", "p2", None, 3.2)]},
     "position": {"src": "site/landing", "pieces": [("landing", 0.3, "landing", 7.2)],
                  "lines": [("position", "q1", "landing", 0.3), ("position", "q2", "landing", 3.9)]},
