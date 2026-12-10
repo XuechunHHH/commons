@@ -11,7 +11,7 @@
       },
       "with": {
         "counts": true,
-        "said": "Use Stripe invoices, not our own PDFs, based on issue #9, docs.stripe.com/invoicing, and the PDF spike"
+        "said": "Use Stripe invoices, not our own PDFs, with its facts and their sources: finance's Dec 7 billing review, docs.stripe.com/invoicing, and the PDF spike"
       }
     },
     {
@@ -22,7 +22,7 @@
       },
       "with": {
         "counts": false,
-        "said": "Its answer was issue #24, Credit notes for partial refunds. The blocker, waiting for finance's refund policy, is in the memory, but the answer missed it."
+        "said": "Its top answer was the integer-cents decision, which is wrong. The blocker, waiting for finance's refund policy, shows under Related facts with its source, so it is not counted."
       }
     },
     {
@@ -33,7 +33,7 @@
       },
       "with": {
         "counts": true,
-        "said": "Store money as integer cents, by Chen Wei on Nov 23, with the command that found 37 one-cent errors"
+        "said": "Store money as integer cents, by Chen Wei on Dec 7, with the command that found 37 one-cent errors"
       }
     }
   ]

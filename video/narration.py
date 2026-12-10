@@ -2,7 +2,7 @@
 
 Each entry is (caption, speed) or (caption, speed, spoken). `spoken` is what the voice reads when
 the caption's spelling would be misread. Every sentence is short, at most about 12 words. The parts
-follow the cut: the cold open, the agent without memory, what Commons is, the live demo, the
+follow the cut: the story, Commons in one breath, an agent with no memory, the live demo, the
 evidence, how it works, what comes next, and the end card.
 
     uv run --no-project --with kokoro-onnx --with soundfile python video/narration.py
@@ -20,55 +20,58 @@ RELATE = "re-late"
 SLIDER_DAY = 8
 ORDINAL = {3: "third", 7: "seventh", 8: "eighth", 9: "ninth"}
 
-# Recorded on the live site: the sample answers why.
-COLD = {
-    "o1": ("Why did we switch to Stripe invoices?", 1.0),
-    "o2": ("Commons answers from your team's memory, with its sources.", 1.05),
+# Part 1, the story, drawn: a team, its agents, and a decision one agent never hears about.
+STORY = {
+    "s1": ("Imagine a small team building a product.", 1.0),
+    "s2": ("Each person works with an AI agent.", 1.0),
+    "s3": ("One uses Claude Code. One uses Codex. One uses Kiro.", 1.0,
+           "One uses Claude Code. One uses Codex. One uses Keero."),
+    "s4": ("One day, Ana and her agent talk for an hour.", 1.0),
+    "s5": ("They decide to use Stripe invoices, not their own PDFs.", 1.0),
+    "s6": ("Bob's agent never hears about it.", 1.0),
+    "s7": ("The next day, it starts building PDFs again.", 1.0),
+    "s8": ("Then a new teammate asks: why did we switch?", 1.0),
+    "s9": ("The answer is lost in a chat, an issue, and a Notion page.", 1.0),
 }
 
-# A terminal: the same questions to an agent with no memory.
+# Part 2, the product in one breath.
+PRODUCT = {
+    "r1": ("Commons fixes this.", 1.0),
+    "r2": ("It's one shared memory under every agent on the team.", 1.0),
+    "r3": ("It also reads your GitHub and Notion.", 1.0),
+    "r4": ("Keep your agents. Commons is the memory under them.", 1.0),
+}
+
+# A terminal: the proof of s6, an agent with no memory.
 BEFORE = {
-    "p1": ("Agents forget. So does your team.", 1.05),
-    "p2": ("An agent with no memory answered none of our three questions.", 1.1),
+    "p2": ("An agent with no memory answered none of our three questions.", 1.05),
 }
 
-# What Commons is, and who it is for, over the live site.
-POSITION = {
-    "q1": ("Keep your agents. Commons is the memory under them.", 1.05),
-    "q2": ("It's for developers running several agents, and their teammates.", 1.1),
-    "q3": ("Relate runs in the browser, and in Node.js from one .rl file.", 1.1,
-           f"{RELATE.capitalize()} runs in the browser, and in Node.js from one dot R L file."),
-}
-
-# The live demo, recorded on the site.
+# Part 3, the demo, recorded on the live site. Each shot also has a label on screen.
 DEMO = {
-    "d1": ("One board holds your agents' work, GitHub, and Notion.", 1.05),
-    "d2": ("Open issue #9. Its decision and the reasons are one click away.", 1.1,
-           "Open issue number nine. Its decision and the reasons are one click away."),
+    "d0": ("Here is that same team, in Commons.", 1.0),
+    "o1": ("Ask why, and the answer comes with its sources.", 1.0),
+    "d1": ("The board holds everyone's work, with GitHub and Notion.", 1.05),
+    "d2": ("Issue #9 shows the decision it led to, and why.", 1.05,
+           "Issue number nine shows the decision it led to, and why."),
     "u1": ("Commons proposes updates. A person approves each one.", 1.05),
-    "d3": (f"Drag back to December {SLIDER_DAY}, and see what the team knew.", 1.05,
-           f"Drag back to December {ORDINAL[SLIDER_DAY]}, and see what the team knew."),
-    "d4": ("Two teammates pause sync, and each records a decision.", 1.05),
+    "d3": (f"The time slider shows what the team knew on December {SLIDER_DAY}.", 1.05,
+           f"The time slider shows what the team knew on December {ORDINAL[SLIDER_DAY]}."),
+    "d4": ("Two teammates go offline, and each records a decision.", 1.05),
     "d5": ("Back online, both browsers merge, and nothing is lost.", 1.05),
 }
 
-# The evidence: the same questions with Commons, the real graph, and measured numbers.
+# The evidence: the same questions with Commons, and the real graph.
 EVIDENCE = {
     "e1": ("Asking Commons' memory instead, two of the three come back sourced.", 1.05),
-    "e2": ("The sample's real graph, read from its .rl file by Relate.", 1.05,
-           f"The sample's real graph, read from its dot R L file by {RELATE}."),
-    "e3": ("Issue #9 reaches one decision, a closed PR, and an open issue.", 1.05,
-           "Issue number nine reaches one decision, a closed P R, and an open issue."),
+    "q3": ("Relate runs in the browser, and in Node.js from one .rl file.", 1.05,
+           f"{RELATE.capitalize()} runs in the browser, and in Node.js from one dot R L file."),
     "e4": ("The why chain is one traversal, in under a millisecond.", 1.0),
 }
 
-# How it works, 3Blue1Brown style.
+# How it works, in one line.
 HOW = {
-    "f1": ("Every change is an event, synced in a signed, encrypted envelope.", 1.0),
-    "f2": ("Events build a graph that links decisions, people, PRs, and docs.", 1.05,
-           "Events build a graph that links decisions, people, P Rs, and docs."),
     "f3": ("Commons turns \"why did we do this?\" into one graph traversal.", 0.95),
-    "f4": ("Merging is a set union, property-tested to give the same graph.", 1.05),
 }
 
 FUTURE = {
@@ -80,7 +83,7 @@ END = {
     "z1": ("Every agent, every tool, one memory your team owns.", 0.95),
 }
 
-SCRIPTS = {"cold": COLD, "before": BEFORE, "position": POSITION, "demo": DEMO, "evidence": EVIDENCE,
+SCRIPTS = {"story": STORY, "product": PRODUCT, "before": BEFORE, "demo": DEMO, "evidence": EVIDENCE,
            "how": HOW, "future": FUTURE, "end": END}
 VOICE = "am_michael"
 

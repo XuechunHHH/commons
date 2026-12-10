@@ -314,14 +314,18 @@ const SHOTS = {
     const A = a.page;
     const B = b.page;
     await A.goto(`${APP}#/new`);
-    const fields = A.locator("[role=dialog] input, dialog input");
-    await fields.nth(0).waitFor();
-    await fields.nth(0).fill("Launch plan");
-    await fields.nth(1).fill("Ship the beta on Friday");
+    await A.getByLabel("Name", { exact: true }).fill("Launch plan");
+    await A.getByLabel("Goal", { exact: true }).fill("Ship the beta on Friday");
     await A.getByRole("button", { name: "Create project" }).click();
+    // The new project opens by itself, or is listed with a link to it.
     await A.waitForTimeout(4000);
-    const href = await A.locator("a:has-text('Launch plan')").first().getAttribute("href");
-    const project = `${APP}${href}`;
+    let project;
+    if (/#\/p\/(?!sample)/.test(A.url())) {
+      project = A.url().replace(/(#\/p\/[^/?]+).*/, "$1");
+    } else {
+      const href = await A.locator("a:has-text('Launch plan')").first().getAttribute("href");
+      project = `${APP}${href}`;
+    }
     await A.goto(`${project}/settings`);
     await A.getByLabel("Your name").fill("Ana");
     await A.getByRole("button", { name: "Save" }).first().click();
@@ -342,6 +346,15 @@ const SHOTS = {
       glideClick(A, A.getByLabel("Pause sync on this device")),
       glideClick(B, B.getByLabel("Pause sync on this device")),
     ]);
+    // Both devices must really be paused, or the take shows nothing.
+    for (const page of [A, B]) {
+      const box = page.getByLabel("Pause sync on this device");
+      if (!(await box.isChecked())) await box.check();
+      await page
+        .getByText(/Sync paused/)
+        .first()
+        .waitFor({ timeout: 20000 });
+    }
     await A.waitForTimeout(1200);
     a.mark("paused");
     b.mark("paused");
@@ -363,12 +376,23 @@ const SHOTS = {
     await A.waitForTimeout(2500);
     a.mark("offline-writes");
     b.mark("offline-writes");
+    // Offline means offline: neither browser has the other's decision yet.
+    if (
+      (await B.getByText("Launch on Friday").count()) > 0 ||
+      (await A.getByText("Keep the free plan").count()) > 0
+    ) {
+      throw new Error("a decision crossed while both devices were paused");
+    }
     await Promise.all([A.goto(`${project}/settings`), B.goto(`${project}/settings`)]);
     await A.waitForTimeout(1000);
     await Promise.all([
       glideClick(A, A.getByLabel("Pause sync on this device")),
       glideClick(B, B.getByLabel("Pause sync on this device")),
     ]);
+    for (const page of [A, B]) {
+      const box = page.getByLabel("Pause sync on this device");
+      if (await box.isChecked()) await box.uncheck();
+    }
     a.mark("resumed");
     b.mark("resumed");
     await A.waitForTimeout(3000);

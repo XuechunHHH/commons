@@ -13,6 +13,7 @@ the cut is longer than the limit.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -39,25 +40,30 @@ PAPER, INK, HAIRLINE = (250, 249, 246), (29, 28, 26), (230, 226, 218)
 # line before it, whichever is later). A segment ends when its pieces end or its last line ends,
 # whichever is later; the last frame holds until then.
 RECORDED = {
-    "cold": {"src": "site/answer", "pieces": [("ready", 0.5, "chain", 1.0)],
-             "lines": [("cold", "o1", "ready", 0.5), ("cold", "o2", "answer", 0.05)]},
-    "before": {"src": "term/before", "pieces": [(None, 0.4, None, None)],
-               "lines": [("before", "p1", None, 0.6), ("before", "p2", None, 3.2)]},
-    "position": {"src": "site/landing", "pieces": [("landing", 0.3, "landing", 7.2)],
-                 "lines": [("position", "q1", "landing", 0.3), ("position", "q2", "landing", 3.9)]},
-    "relate": {"src": "term/relate", "pieces": [(None, 0.3, None, None)],
-               "lines": [("position", "q3", None, 0.5)]},
-    "board": {"src": "site/board", "pieces": [("cards", -0.8, "decision", 0.6)],
-              "lines": [("demo", "d1", "cards", -0.6), ("demo", "d2", "item", -0.6)]},
-    "updates": {"src": "site/updates", "pieces": [("updates", -0.3, "approved", 1.5)],
-                "lines": [("demo", "u1", "updates", 0.0)]},
-    "time": {"src": "site/time", "pieces": [("time", 0.3, "as-of", 1.0)],
-             "lines": [("demo", "d3", "time", 0.5)]},
-    "merge": {"src": "site/merge", "pieces": [("paused", -0.5, "offline-writes", -0.8), ("resumed", -0.3, "merged", 1.0)],
-              "lines": [("demo", "d4", "paused", -0.6), ("demo", "d5", "resumed", -0.2)]},
+    # The three runs, each cut to its command and its answer.
+    "before": {"src": "term/before", "pieces": [(None, 0.4, None, 4.0), (None, 6.0, None, 7.19), (None, 9.5, None, 10.44)],
+               "lines": [("before", "p2", None, 0.9)],
+               "labels": [(None, 0.0, "An agent with no memory, asked our three questions")]},
+    "answer": {"src": "site/answer", "pieces": [("ready", 0.3, "answer", 2.2)],
+               "lines": [("demo", "d0", "ready", 0.4), ("demo", "o1", "asked", -0.4)],
+               "labels": [("ready", 0.3, "The same team's project, in Commons"), ("asked", -0.4, "The team's memory, asked why")]},
+    "board": {"src": "site/board", "pieces": [("cards", -0.5, "cards", 3.3), ("item", -0.3, "item", 4.0)],
+              "lines": [("demo", "d1", "cards", -0.4), ("demo", "d2", "item", -0.2)],
+              "labels": [("cards", -0.5, "The team's board: Commons, GitHub, and Notion"),
+                         ("item", -0.3, "Issue #9, and what the memory knows")]},
+    "updates": {"src": "site/updates", "pieces": [("updates", -0.3, "approved", 1.0)],
+                "lines": [("demo", "u1", "updates", 0.0)],
+                "labels": [("updates", -0.3, "A proposed update, waiting for a person")]},
+    "time": {"src": "site/time", "pieces": [("time", 0.3, "dec3", 1.2)],
+             "lines": [("demo", "d3", "dec3", -3.0)],
+             "labels": [("time", 0.3, "The project as the team knew it, back in time")]},
+    "merge": {"src": "site/merge", "pieces": [("paused", -0.3, "paused", 1.0), ("offline-writes", -2.4, "offline-writes", 0.2),
+                                              ("resumed", -0.2, "merged", 0.8)],
+              "lines": [("demo", "d4", "paused", -0.2), ("demo", "d5", "resumed", -0.1)],
+              "labels": [("paused", -0.3, "Ana's browser and Bob's, offline"), ("resumed", -0.2, "Both back online")]},
 }
 # The order of the cut: recorded segments by name, Manim scenes by class name.
-ORDER = ("cold", "before", "position", "relate", "board", "updates", "time", "merge",
+ORDER = ("Story", "Product", "before", "answer", "board", "updates", "time", "merge",
          "Scorecard", "RealGraph", "HowItWorks", "Future", "EndCard")
 
 
@@ -84,7 +90,7 @@ def merge_source(tmp: Path) -> Path:
     return out
 
 
-def recorded(name: str, spec: dict, tmp: Path) -> tuple[Path, list[tuple[str, str, float]]]:
+def recorded(name: str, spec: dict, tmp: Path) -> tuple[Path, list[tuple[str, str, float]], list[tuple[float, str]]]:
     """Cuts one recorded segment to tmp/<name>.mp4. Returns it and its lines at their times in it."""
     if spec["src"] == "site/merge":
         src = merge_source(tmp)
@@ -125,12 +131,13 @@ def recorded(name: str, spec: dict, tmp: Path) -> tuple[Path, list[tuple[str, st
     filt += f"[c]tpad=stop_mode=clone:stop_duration={max(0.0, length - cut) + 0.1:.3f},trim=0:{length:.3f},format=yuv420p[v]"
     out = tmp / f"{name}.mp4"
     run(["-i", str(src), "-filter_complex", filt, "-map", "[v]", "-c:v", "libx264", "-crf", "16", "-preset", "fast", "-r", "60", str(out)])
-    return out, lines
+    labels = [(to_cut(mark, offset) if mark else offset, words) for mark, offset, words in spec.get("labels", [])]
+    return out, lines, labels
 
 
-def manim(scene: str) -> tuple[Path, list[tuple[str, str, float]]]:
+def manim(scene: str) -> tuple[Path, list[tuple[str, str, float]], list[tuple[float, str]]]:
     cues = json.loads((HERE / "srt" / f"{scene}.json").read_text())
-    return MANIM / f"{scene}.mp4", [(c["script"], c["key"], c["start"]) for c in cues]
+    return MANIM / f"{scene}.mp4", [(c["script"], c["key"], c["start"]) for c in cues], []
 
 
 def caption_png(words: str, path: Path) -> None:
@@ -138,7 +145,7 @@ def caption_png(words: str, path: Path) -> None:
     from PIL import Image, ImageDraw, ImageFont
 
     font = ImageFont.truetype(FONT, 40, index=0)
-    lines = textwrap.wrap(words, 66)
+    lines = textwrap.wrap(words, 72)
     probe = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
     widths = [probe.textlength(s, font=font) for s in lines]
     w, h = int(max(widths)) + 64, 52 * len(lines) + 30
@@ -147,6 +154,21 @@ def caption_png(words: str, path: Path) -> None:
     d.rounded_rectangle((0, 0, w - 1, h - 1), radius=22, fill=(*PAPER, 238), outline=(*HAIRLINE, 255), width=2)
     for i, (s, sw) in enumerate(zip(lines, widths)):
         d.text(((w - sw) / 2, 13 + 52 * i), s, font=font, fill=(*INK, 255))
+    img.save(path)
+
+
+def label_png(words: str, path: Path) -> None:
+    """A shot's label: small ink sans on a white tag with a hairline, for the top left of the frame."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    font = ImageFont.truetype(FONT, 30, index=0)
+    probe = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
+    w, h = int(probe.textlength(words, font=font)) + 44, 56
+    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle((0, 0, w - 1, h - 1), radius=14, fill=(255, 255, 255, 245), outline=(*HAIRLINE, 255), width=2)
+    d.rectangle((0, 12, 5, h - 12), fill=(111, 107, 100, 255))
+    d.text((24, 11), words, font=font, fill=(*INK, 255))
     img.save(path)
 
 
@@ -159,17 +181,22 @@ def main() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     # The time-slider line names the day the take reached.
     label = json.loads((MEDIA / "site" / "time.json").read_text()).get("label", "")
-    if f"Dec {SLIDER_DAY}," not in label or f"December {SLIDER_DAY}," not in text("demo", "d3"):
+    if f"Dec {SLIDER_DAY}," not in label or not re.search(rf"December {SLIDER_DAY}\b", text("demo", "d3")):
         sys.exit(f"the time take shows {label!r}, but the narration says December {SLIDER_DAY}: record the time shot again")
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)
-        parts, offset, voice = [], 0.0, []
+        parts, offset, voice, labels = [], 0.0, [], []
         for name in ORDER:
-            path, lines = recorded(name, RECORDED[name], tmp) if name in RECORDED else manim(name)
+            path, lines, marks = recorded(name, RECORDED[name], tmp) if name in RECORDED else manim(name)
             parts.append(path)
-            print(f"  {name}: {duration(path):.2f} s")
+            length = duration(path)
+            print(f"  {name}: {length:.2f} s")
             voice += [(script, key, offset + at) for script, key, at in lines]
-            offset += duration(path)
+            # Each label stays until the next label of its segment, or the segment's end.
+            for k, (at, words) in enumerate(marks):
+                end = marks[k + 1][0] if k + 1 < len(marks) else length
+                labels.append((offset + max(0.0, at), offset + end, words))
+            offset += length
         said = {(s, k) for s, k, _ in voice}
         missing = [(s, k) for s in SCRIPTS for k in SCRIPTS[s] if (s, k) not in said]
         if missing:
@@ -187,6 +214,12 @@ def main() -> None:
             caption_png(text(script, key), png)
             caps.append((png, at, at + clip_length(script, key)))
             args += ["-i", str(png)]
+        tags = []
+        for j, (a, b, words) in enumerate(labels):
+            png = tmp / f"label{j}.png"
+            label_png(words, png)
+            tags.append((png, a, b))
+            args += ["-i", str(png)]
         for script, key, _ in voice:
             args += ["-i", str(HERE / "audio" / script / f"{key}.wav")]
         fc = "".join(f"[{i}:v]fps=60,scale=1920:1080,setsar=1,format=yuv420p[v{i}];" for i in range(n))
@@ -195,7 +228,10 @@ def main() -> None:
         for j, (_, a, b) in enumerate(caps):
             fc += f"[{last}][{n + j}:v]overlay=x=(W-w)/2:y=H-h-46:enable='between(t,{a:.3f},{b:.3f})'[o{j}];"
             last = f"o{j}"
-        k0 = n + len(caps)
+        for j, (_, a, b) in enumerate(tags):
+            fc += f"[{last}][{n + len(caps) + j}:v]overlay=x=40:y=36:enable='between(t,{a:.3f},{b:.3f})'[t{j}];"
+            last = f"t{j}"
+        k0 = n + len(caps) + len(tags)
         fc += "".join(f"[{k0 + i}:a]aresample=48000,adelay={int(round(at * 1000))}:all=1[a{i}];" for i, (_, _, at) in enumerate(voice))
         fc += "".join(f"[a{i}]" for i in range(len(voice))) + f"amix=inputs={len(voice)}:normalize=0,apad[a]"
         args += ["-filter_complex", fc, "-map", f"[{last}]", "-map", "[a]", "-t", f"{offset:.3f}", "-c:v", "libx264",

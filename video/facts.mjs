@@ -106,26 +106,6 @@ async function main() {
     );
     const derivedId = await sourceEntityId(project, "github", WHY_ISSUE);
 
-    // An item two teammates imported: authors per external ID, from the events.
-    /** @type {Map<string, Set<string>>} */
-    const importers = new Map();
-    for (const event of sample.events) {
-      if (event.kind === "SourceItemSeen" && event.body.system === "github") {
-        const set = importers.get(event.body.externalId) ?? new Set();
-        set.add(event.author);
-        importers.set(event.body.externalId, set);
-      }
-    }
-    const shared = [...importers.entries()]
-      .filter(([, authors]) => authors.size >= 2)
-      .map(([ext, authors]) => ({ ext, authors: [...authors].sort() }))
-      .sort((a, b) => a.ext.localeCompare(b.ext, "en", { numeric: true }))[0];
-    const sharedNodes = rows(
-      c,
-      `MATCH (s:${L.sourceItem} {system: 'github', externalId: $ext}) RETURN s.id AS id, s.title AS title, s.type AS type`,
-      { ext: shared.ext },
-    );
-
     // The decision's own event, and its ID as the projector computes it.
     const decisionIndex = sample.events.findIndex(
       (event) => event.kind === "DecisionMade" && event.body.choice === QUESTION_CHOICE,
@@ -227,15 +207,6 @@ async function main() {
         nodes: issue.length,
         id: issue.length === 1 ? String(issue[0].id) : null,
         derivedId,
-      },
-      shared: {
-        ext: shared.ext,
-        authors: shared.authors,
-        nodes: sharedNodes.length,
-        title: String(sharedNodes[0]?.title),
-        type: String(sharedNodes[0]?.type),
-        id: String(sharedNodes[0]?.id),
-        derivedId: await sourceEntityId(project, "github", shared.ext),
       },
       traversal: {
         runtime: "Relate 1.5.0, Node.js build",

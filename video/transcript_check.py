@@ -22,6 +22,7 @@ SAME = {"129": {"one hundred twenty-nine", "one hundred and twenty-nine"},
         "#9": {"number nine", "number 9", "# 9"},
         "one": {"1"},
         "3": {"3rd", "third"},
+        "8": {"8th", "eighth"},
         # Spellings Whisper picks for a word the voice says right, or for words that sound the same.
         "claude": {"clawed", "cloud"},
         "kiros": {"kero's", "keros", "kiroz", "keeros"},
@@ -36,6 +37,7 @@ SAME = {"129": {"one hundred twenty-nine", "one hundred and twenty-nine"},
 def words(s: str) -> list[str]:
     s = s.lower().replace("’", "'")
     s = re.sub(r"node[.,]?\s+js", "node.js", s)
+    s = re.sub(r"(\w)\.rl\b", r"\1 .rl", s)
     for caption, heard in SAME.items():
         for h in heard:
             s = re.sub(rf"(?<![\w#]){re.escape(h)}(?!\w)", caption, s)
