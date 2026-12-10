@@ -30,10 +30,10 @@ describe("the Updates tab", () => {
     expect(within(issue).getByText("State: open → closed")).toBeTruthy();
     expect(within(issue).getByText("GitHub issue #15")).toBeTruthy();
     expect(
-      within(issue).getByText(`"${ISSUE_TITLE}" is done in Commons, set by Ana Ruiz.`),
+      within(issue).getByText(`"${ISSUE_TITLE}" is done in Commons, set by Bob Okafor.`),
     ).toBeTruthy();
     expect(
-      within(issue).getByText(/Task "Alert when .*" is done\. Proposed by Ana Ruiz/),
+      within(issue).getByText(/Task "Alert when .*" is done\. Proposed by Bob Okafor/),
     ).toBeTruthy();
     const link = within(issue).getByRole("link", { name: new RegExp(ISSUE_TITLE) });
     expect(link.getAttribute("href")).toBe("https://github.com/commons-sample/billing/issues/15");

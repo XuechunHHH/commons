@@ -2,7 +2,7 @@
 
 **One shared memory for every agent on a team, not a project hub.** It grows from what agents do, and from GitHub and Notion. No account, no server reading your data, and it works offline.
 
-![tests](https://img.shields.io/badge/tests-1296%20passing-brightgreen) ![relate](https://img.shields.io/badge/Relate-1.5%20WebAssembly%20and%20single%20file-blue) ![license](https://img.shields.io/badge/license-Apache--2.0-lightgrey)
+![tests](https://img.shields.io/badge/tests-1367%20passing-brightgreen) ![relate](https://img.shields.io/badge/Relate-1.5%20WebAssembly%20and%20single%20file-blue) ![license](https://img.shields.io/badge/license-Apache--2.0-lightgrey)
 
 **[▶ Video](https://commons-memory.pages.dev)** · **[Try the sample in your browser, nothing to install](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite)** · **[Full guide](docs/guide.md)**
 
@@ -29,11 +29,11 @@ Results, measured on the committed sample store, [`data/billing-rewrite.rl`](dat
 
 | What | Measured |
 | --- | ---: |
-| Events in the sample (two weeks of a team of 3 and its agents) | 129 |
-| Decisions, facts, tasks, work items | 9, 23, 15, 6 |
-| Source items: GitHub, Notion | 32, 6 |
+| Events in the sample (four days of a team of 3 and its agents) | 55 |
+| Decisions, facts, tasks, work items | 4, 11, 7, 1 |
+| Source items: GitHub, Notion | 9, 4 |
 | The "why" traversal, Relate 1.5.0 Node.js build | 0.10 ms, median of 200 runs |
-| Tests in `npm run check` | 1296 passing |
+| Tests in `npm run check` | 1367 passing |
 
 The time is the median of 200 runs after 20 warm-up runs, on an Apple M4 Pro laptop. [How to measure it](docs/guide.md#measure-the-why-traversal).
 
@@ -179,7 +179,7 @@ Every flag, the relay rules, `invite`, `rotate`, `remove`, `status`, and each ag
 
 ## Where the data lives
 
-The sample project "Billing rewrite" is two weeks of a team's history in [data/sample-events.json](data/sample-events.json). [data/billing-rewrite.rl](data/billing-rewrite.rl) is the same project as a single-file Relate store. Relate's Node.js build makes it from those events (`npm run sample -w apps/web`). The web app builds the sample from the same events on first visit.
+The sample project "Billing rewrite" is four days of a team's history, from Mon Dec 7 to the launch on Thu Dec 10, 2026, in [data/sample-events.json](data/sample-events.json). [data/billing-rewrite.rl](data/billing-rewrite.rl) is the same project as a single-file Relate store. Relate's Node.js build makes it from those events (`npm run sample -w apps/web`). The web app builds the sample from the same events on first visit, and replaces an older sample with the current one.
 
 On your machine, the `commons` command keeps everything in `~/.commons`. The folders are mode 0700 and the files 0600. `COMMONS_HOME` moves the folder.
 

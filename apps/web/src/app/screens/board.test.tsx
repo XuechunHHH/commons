@@ -6,7 +6,7 @@
 // the memory knows; the milestones show progress in words; and Home lists
 // what came in from the sources.
 
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { BoardCardView, BoardView, Method, Params, Result } from "../../shared/protocol";
@@ -19,8 +19,8 @@ import { COLUMN_LABELS } from "../ui/format";
 import { Board, BoardScreen, COLUMN_PAGE, Milestones } from "./Board";
 import { Home } from "./Home";
 
-/** The sample's time in the worker tests: Dec 4 2026, 10 PM UTC. */
-const SAMPLE_NOW = Date.UTC(2026, 11, 4, 22, 0);
+/** The sample's time in the worker tests: Dec 10 2026, 10 PM UTC, its launch day. */
+const SAMPLE_NOW = Date.UTC(2026, 11, 10, 22, 0);
 
 async function sampleBoard() {
   const { service } = await startTestService();
@@ -93,13 +93,10 @@ describe("the board", () => {
     expect(
       view.cards.filter((card) => card.title === "Tell finance about Stripe invoice PDFs"),
     ).toHaveLength(1);
-    // Closed is folded until asked for.
-    const closed = column("Closed");
-    expect(within(closed).queryByRole("link")).toBeNull();
-    await userEvent.click(within(closed).getByRole("button", { name: "Show 1 closed item" }));
-    expect(
-      within(closed).getByRole("link", { name: "Render invoice PDFs with headless Chromium" }),
-    ).toBeTruthy();
+    // A task linked to a PR is one card too: the closed PDF PR is on the done task.
+    const pdf = cardOf("Render invoice PDFs", "Commons");
+    expect(within(pdf).getByText("GitHub PR #10")).toBeTruthy();
+    expect(within(column("Closed")).queryByRole("link")).toBeNull();
   });
 
   it("filters by source and label, and keeps the filters in the address", async () => {
@@ -119,9 +116,11 @@ describe("the board", () => {
     await userEvent.selectOptions(screen.getByLabelText("Source"), "");
     await userEvent.selectOptions(screen.getByLabelText("Label"), "bug");
     await waitFor(() => expect(window.location.hash).toBe(boardHref(SAMPLE_ID, { label: "bug" })));
-    const done = column("Done");
-    expect(within(done).getByRole("link", { name: "Invoices off by one cent" })).toBeTruthy();
-    expect(within(done).queryByRole("link", { name: "CSV import for line items" })).toBeNull();
+    const todo = column("To do");
+    expect(
+      within(todo).getByRole("link", { name: "Webhook handler times out on invoice.paid" }),
+    ).toBeTruthy();
+    expect(within(todo).queryByRole("link", { name: "Webhook retries" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Clear filters" }));
     await waitFor(() => expect(window.location.hash).toBe(links.board(SAMPLE_ID)));
   });
@@ -170,10 +169,10 @@ describe("the board", () => {
     renderWith(client, <Board project={SAMPLE_ID} />);
     await screen.findByRole("region", { name: "To do" });
     const before = (await service.handle("header", { project: SAMPLE_ID })).eventCount;
-    const card = cardOf("Delete the old cron job", "Commons");
+    const card = cardOf("Webhook retries", "Commons");
     expect(card.getAttribute("draggable")).toBe("true");
     const user = userEvent.setup();
-    within(card).getByRole("button", { name: "Actions for Delete the old cron job" }).focus();
+    within(card).getByRole("button", { name: "Actions for Webhook retries" }).focus();
     await user.keyboard("{Enter}");
     // The menu puts focus on its first move, so Tab and Enter reach every one.
     expect(document.activeElement?.textContent).toBe("Move to In progress");
@@ -181,32 +180,30 @@ describe("the board", () => {
     expect(document.activeElement?.textContent).toBe("Move to Done");
     await user.keyboard("{Enter}");
     await waitFor(() =>
-      expect(
-        within(column("Done")).getByRole("link", { name: "Delete the old cron job" }),
-      ).toBeTruthy(),
+      expect(within(column("Done")).getByRole("link", { name: "Webhook retries" })).toBeTruthy(),
     );
-    expect(screen.getByRole("status").textContent).toBe("Moved Delete the old cron job to Done.");
+    expect(screen.getByRole("status").textContent).toBe("Moved Webhook retries to Done.");
     // Focus follows the card to its new column, so the keyboard user keeps their place.
     await waitFor(() =>
       expect(document.activeElement?.getAttribute("aria-label")).toBe(
-        "Actions for Delete the old cron job",
+        "Actions for Webhook retries",
       ),
     );
     expect(
-      within(column("Done")).getByRole("button", { name: "Actions for Delete the old cron job" }),
+      within(column("Done")).getByRole("button", { name: "Actions for Webhook retries" }),
     ).toBe(document.activeElement);
     expect(calls.filter((method) => method === "setTaskStatus")).toHaveLength(1);
     expect((await service.handle("header", { project: SAMPLE_ID })).eventCount).toBe(before + 1);
     const tasks = await service.handle("tasks", { project: SAMPLE_ID, now: SAMPLE_NOW });
-    expect(tasks.find((task) => task.title === "Delete the old cron job")?.status).toBe("done");
+    expect(tasks.find((task) => task.title === "Webhook retries")?.status).toBe("done");
   });
 
   it("closes a card's menu on Escape and puts focus back on its button", async () => {
     const { client } = await sampleBoard();
     renderWith(client, <Board project={SAMPLE_ID} />);
     await screen.findByRole("region", { name: "To do" });
-    const card = cardOf("Handle failed payments", "Commons");
-    const button = within(card).getByRole("button", { name: "Actions for Handle failed payments" });
+    const card = cardOf("Webhook retries", "Commons");
+    const button = within(card).getByRole("button", { name: "Actions for Webhook retries" });
     await userEvent.click(button);
     expect(button.getAttribute("aria-expanded")).toBe("true");
     await userEvent.keyboard("{Escape}");
@@ -219,18 +216,18 @@ describe("the board", () => {
     renderWith(client, <Board project={SAMPLE_ID} />);
     await screen.findByRole("region", { name: "To do" });
     const dataTransfer = { setData: () => undefined, effectAllowed: "", dropEffect: "" };
-    const card = cardOf("Handle failed payments", "Commons");
+    const card = cardOf("Webhook retries", "Commons");
     fireEvent.dragStart(card, { dataTransfer });
     fireEvent.dragOver(column("In progress"), { dataTransfer });
     fireEvent.drop(column("In progress"), { dataTransfer });
     await waitFor(() =>
       expect(
-        within(column("In progress")).getByRole("link", { name: "Handle failed payments" }),
+        within(column("In progress")).getByRole("link", { name: "Webhook retries" }),
       ).toBeTruthy(),
     );
     expect(calls.filter((method) => method === "setTaskStatus")).toHaveLength(1);
     // A GitHub card starts no drag, so a drop moves nothing.
-    const issue = cardOf("Archive the legacy billing scripts", "GitHub");
+    const issue = cardOf("Webhook handler times out on invoice.paid", "GitHub");
     fireEvent.dragStart(issue, { dataTransfer });
     fireEvent.drop(column("Done"), { dataTransfer });
     expect(calls.filter((method) => method === "setTaskStatus")).toHaveLength(1);
@@ -265,6 +262,19 @@ describe("the board", () => {
     expect(within(todo).getAllByRole("link")).toHaveLength(COLUMN_PAGE);
     await userEvent.click(within(todo).getByRole("button", { name: "Show more (50 left)" }));
     expect(within(todo).getAllByRole("link")).toHaveLength(COLUMN_PAGE + 50);
+    // Closed is folded until asked for.
+    cleanup();
+    renderWith(
+      loadingClient,
+      <BoardScreen
+        project={SAMPLE_ID}
+        view={{ cards: [{ ...card(0), column: "closed", state: "closed" }], containers: [] }}
+      />,
+    );
+    const closed = column("Closed");
+    expect(within(closed).queryByRole("link")).toBeNull();
+    await userEvent.click(within(closed).getByRole("button", { name: "Show 1 closed item" }));
+    expect(within(closed).getByRole("link", { name: "Issue 0" })).toBeTruthy();
   });
 
   it("is empty calmly in a project with nothing on it", async () => {
@@ -340,33 +350,44 @@ describe("the item panel", () => {
 
   it("shows a Commons task's facts, decisions, and actions", async () => {
     const { client, view } = await sampleBoard();
-    const task = view.cards.find(
-      (card) => card.title === "Read the legacy invoice scripts",
-    ) as BoardCardView;
+    const task = view.cards.find((card) => card.title === "Render invoice PDFs") as BoardCardView;
     window.location.hash = boardHref(SAMPLE_ID, { item: task.id });
     renderWith(client, <Board project={SAMPLE_ID} />);
     const panel = await screen.findByRole("dialog", { name: task.title });
     await within(panel).findByRole("heading", { name: "What the memory knows" });
     expect(within(panel).getByText("Commons task")).toBeTruthy();
-    expect(within(panel).getByLabelText("Status of Read the legacy invoice scripts")).toBeTruthy();
+    expect(within(panel).getByLabelText("Status of Render invoice PDFs")).toBeTruthy();
     expect(within(panel).getByRole("region", { name: "Decisions based on it" })).toBeTruthy();
     expect(
       within(
         within(panel).getByRole("region", { name: "Facts learned while doing it" }),
       ).getAllByRole("listitem").length,
-    ).toBeGreaterThanOrEqual(2);
-    expect(within(panel).queryByRole("link", { name: /Change it on/ })).toBeNull();
+    ).toBeGreaterThanOrEqual(1);
+    // It is linked to its PR, so the panel offers to change that on GitHub.
+    expect(within(panel).getByRole("link", { name: /^Change it on GitHub/ })).toBeTruthy();
   });
 
   it("offers a task in a closed work item the Work screen's Move to, not Claim", async () => {
-    const { client, view } = await sampleBoard();
-    const task = view.cards.find(
-      (card) => card.title === "Delete the old cron job",
-    ) as BoardCardView;
+    const { client, service, view } = await sampleBoard();
+    // The sample's one work item, closed with its open tasks left in it, and
+    // a new one they can move to.
+    const [workItem] = await service.handle("workItems", { project: SAMPLE_ID, now: SAMPLE_NOW });
+    await service.handle("openWorkItem", {
+      project: SAMPLE_ID,
+      title: "After launch",
+      goal: "",
+      sections: [],
+    });
+    await service.handle("closeWorkItem", {
+      project: SAMPLE_ID,
+      workItem: workItem?.id as string,
+      moves: [],
+    });
+    const task = view.cards.find((card) => card.title === "Webhook retries") as BoardCardView;
     window.location.hash = boardHref(SAMPLE_ID, { item: task.id });
     renderWith(client, <Board project={SAMPLE_ID} />);
     const panel = await screen.findByRole("dialog", { name: task.title });
-    expect(await within(panel).findByLabelText("Move Delete the old cron job to")).toBeTruthy();
+    expect(await within(panel).findByLabelText("Move Webhook retries to")).toBeTruthy();
     expect(within(panel).queryByRole("button", { name: /^Claim / })).toBeNull();
   });
 
@@ -386,15 +407,15 @@ describe("the milestones", () => {
     const title = await screen.findByRole("heading", { name: "Invoices v1" });
     const row = title.closest("li") as HTMLElement;
     expect(within(row).getByText("GitHub milestone")).toBeTruthy();
-    expect(within(row).getByText("Due Dec 18")).toBeTruthy();
-    expect(within(row).getByText("9 of 15 done, 60%")).toBeTruthy();
-    expect(within(row).getByRole("link", { name: "See all 6 open on the board" })).toBeTruthy();
-    const work = (await screen.findByRole("heading", { name: "Invoice generation" })).closest(
+    expect(within(row).getByText("Due Dec 10")).toBeTruthy();
+    expect(within(row).getByText("4 of 8 done, 50%")).toBeTruthy();
+    expect(within(row).getByRole("link", { name: "See it on the board" })).toBeTruthy();
+    const work = (await screen.findByRole("heading", { name: "Launch invoices" })).closest(
       "li",
     ) as HTMLElement;
     expect(within(work).getByText("Commons work item")).toBeTruthy();
     expect(within(work).getByText("No due date")).toBeTruthy();
-    expect(within(work).getByText("3 of 6 done, 50%")).toBeTruthy();
+    expect(within(work).getByText("3 of 7 done, 43%")).toBeTruthy();
   });
 
   it("is empty calmly in a project with no milestones or work items", async () => {
@@ -435,9 +456,9 @@ describe("Home's From your sources", () => {
     const strip = await screen.findByRole("region", { name: "From your sources" });
     expect(within(strip).getByText("The latest")).toBeTruthy();
     const link = within(strip).getByRole("link", {
-      name: "Drop duplicate usage events by event id",
+      name: "Create Stripe invoice items from usage",
     });
     expect(boardQuery(link.getAttribute("href") ?? "").item).toMatch(/^[0-9a-f]{64}$/);
-    expect(within(strip).getByText("GitHub issue #18")).toBeTruthy();
+    expect(within(strip).getByText("GitHub PR #12")).toBeTruthy();
   });
 });

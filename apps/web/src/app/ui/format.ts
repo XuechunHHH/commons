@@ -35,12 +35,12 @@ export const COLUMN_LABELS = {
   closed: "Closed",
 } as const satisfies Record<BoardColumn, string>;
 
-/** "Dec 4". */
+/** "Dec 9". */
 export function formatDay(ms: number): string {
   return new Date(ms).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
 
-/** "Thu, Dec 3". */
+/** "Tue, Dec 8". */
 export function formatWeekday(ms: number): string {
   return new Date(ms).toLocaleDateString("en-US", {
     weekday: "short",
@@ -58,7 +58,7 @@ export function formatTime(ms: number): string {
   });
 }
 
-/** "Dec 4, 3:40 PM". */
+/** "Dec 9, 8:35 AM". */
 export function formatDateTime(ms: number): string {
   return `${formatDay(ms)}, ${formatTime(ms)}`;
 }

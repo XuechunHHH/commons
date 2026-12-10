@@ -53,6 +53,11 @@ export type RegistryData = {
   myName: string;
   /** True once the sample project was created, so deleting it later won't bring it back. */
   sampleCreated: boolean;
+  /**
+   * The sample edition (SAMPLE_EDITION) this device created. Absent in
+   * registries from before editions, which hold edition 1.
+   */
+  sampleEdition?: number;
   assistantProvider: AssistantProvider | null;
   /** The relay every project syncs through; null for the default. */
   relayUrl?: string | null;

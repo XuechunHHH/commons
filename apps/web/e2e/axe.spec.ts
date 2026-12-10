@@ -31,7 +31,7 @@ const SCANS: Scan[] = [
     name: "board, a card's menu open",
     hash: `#/p/${SAMPLE}/board`,
     prepare: async (page) => {
-      await page.getByRole("button", { name: "Actions for Handle failed payments" }).click();
+      await page.getByRole("button", { name: "Actions for Webhook retries" }).click();
       await expect(page.getByRole("button", { name: /^Move to / }).first()).toBeVisible();
     },
   },

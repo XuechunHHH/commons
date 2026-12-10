@@ -95,7 +95,7 @@ export const CRITERIA: {
   {
     name: "Usefulness",
     points: 20,
-    action: "See two weeks of a team's work in one memory.",
+    action: "See four days of a team's work in one memory.",
     link: { href: sampleUrl("work"), label: "See the work" },
   },
   {

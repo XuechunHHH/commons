@@ -29,7 +29,7 @@ Everything below runs at https://commons-memory.pages.dev with nothing to instal
 2. On the sample's brief, ask "Why did we switch to Stripe invoices?".
 3. Vector search over facts and decisions finds the decision.
 4. One Cypher traversal then follows `SUPERSEDES` back through the decisions it replaced, and `BASED_ON` to the facts and their sources. All of it runs in the page, through Relate's WebAssembly build.
-5. Open the Time tab and drag the slider to Dec 3. It shows what the team knew before the switch.
+5. Open the Time tab and drag the slider to Dec 8. It shows what the team knew before the switch to Stripe on Dec 9.
 
 The same chain is in the committed store, through Relate's Node.js build:
 
@@ -48,7 +48,7 @@ node --input-type=module -e 'import { Database } from "@relate/relate"; const db
 
 ### Usefulness
 
-The sample is two weeks of a team and its Claude and Codex agents in one memory. It has work items with their requirements, tasks with claims and handoffs, and a decision that replaced another, with the reason.
+The sample is four days of a team of 3 and its Claude, Codex, and Kiro agents in one memory, from Mon Dec 7 to the launch on Thu Dec 10, 2026. It has a work item with its requirements, tasks with a claim and a handoff, and a decision that replaced another, with the reason.
 
 1. Open its Work tab, then its Decisions tab.
 2. On the Agent tab, "Play a recorded example" shows an agent's plan, tool calls, and memory actions.
@@ -216,7 +216,7 @@ console.log(`median of 200 runs: ${((t[99] + t[100]) / 2).toFixed(2)} ms`);
 '
 ```
 
-On an Apple M4 Pro laptop, six runs on Node.js 22.22.2 and 24.14.1 gave medians from 0.09 to 0.11 ms.
+On an Apple M4 Pro laptop, six runs on Node.js 22.22.2 and 24.14.1 gave medians from 0.09 to 0.13 ms.
 
 ## Rebuild the README animation
 
