@@ -1,6 +1,7 @@
-// Settings: your name, members and invites, sources, sync, export and
-// import, and the optional assistant's provider and key. The key is kept in this browser,
-// encrypted with a key scripts cannot export, and never shown again.
+// Settings: your name, members and invites, shared setup, sources, sync,
+// export and import, and the optional assistant's provider and key. The key
+// is kept in this browser, encrypted with a key scripts cannot export, and
+// never shown again.
 
 import { type FormEvent, useState } from "react";
 import { DEFAULT_SITE_URL } from "../../shared/relay";
@@ -9,6 +10,7 @@ import { AssistantSettings } from "../assistant/AssistantSettings";
 import { count, formatDateTime } from "../ui/format";
 import { Button, Field, inputClass, Note, Skeleton } from "../ui/ui";
 import { ImportButton } from "./ImportButton";
+import { SetupSettings } from "./SetupSettings";
 import { SourcesSettings } from "./SourcesSettings";
 import styles from "./screens.module.css";
 
@@ -313,6 +315,11 @@ export function Settings({ project }: { project: string }) {
           </ul>
         </section>
       ) : null}
+
+      <section className={styles.section} aria-labelledby="setup-title">
+        <h2 id="setup-title">Shared setup</h2>
+        <SetupSettings project={project} />
+      </section>
 
       <section className={styles.section} aria-labelledby="sources-title">
         <h2 id="sources-title">Sources</h2>

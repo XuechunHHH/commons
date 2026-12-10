@@ -71,3 +71,44 @@ export async function openCard(page: Page, title: string, column: string): Promi
   // The panel slides in and fades up; a scan mid-animation reads faded text.
   await page.waitForFunction(() => document.getAnimations().length === 0);
 }
+
+/** A skill the shared setup specs share. */
+export const SETUP_SKILL = [
+  "---",
+  "name: release-notes",
+  "description: How we write release notes",
+  "---",
+  "",
+  "# Release notes",
+  "",
+  "- Lead with what changed for the reader.",
+  "- One line per change, in plain words.",
+].join("\n");
+
+/** Shares the skill above through the Share a skill dialog. */
+export async function shareSkill(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Share a skill" }).click();
+  const dialog = page.getByRole("dialog", { name: "Share a skill" });
+  await expect(dialog.getByText("Share only skills you trust.")).toBeVisible();
+  await dialog.getByLabel("SKILL.md").fill(SETUP_SKILL);
+  await dialog.getByRole("button", { name: "Share skill" }).click();
+  await expect(page.getByText("Shared release-notes.")).toBeVisible();
+}
+
+/**
+ * Shares a stdio MCP server through the Share an MCP server dialog, saving
+ * a picture of the filled dialog in `shots` when given.
+ */
+export async function shareServer(page: Page, shots?: string): Promise<void> {
+  await page.getByRole("button", { name: "Share an MCP server" }).click();
+  const dialog = page.getByRole("dialog", { name: "Share an MCP server" });
+  await dialog.getByLabel("Name").fill("linear");
+  await dialog.getByLabel("Description").fill("Our Linear workspace");
+  await dialog.getByLabel("Command or URL").fill("npx -y @acme/linear-mcp");
+  await dialog.getByLabel("Environment variables").fill("LINEAR_API_KEY");
+  if (shots !== undefined) {
+    await dialog.screenshot({ path: `${shots}/share-server-dialog.png` });
+  }
+  await dialog.getByRole("button", { name: "Share server" }).click();
+  await expect(page.getByText("Shared linear.")).toBeVisible();
+}

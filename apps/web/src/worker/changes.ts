@@ -10,8 +10,8 @@ import { claimView, type ProjectGraph, personOf } from "./project";
 /**
  * The lines for `events` whose clock time is in `[from, to)`, newest first.
  * Each event comes with its ID, because a line looks up what the event made.
- * Members, devices, keys, releases, retractions, template choices, and kinds
- * this code doesn't know make no line.
+ * Members, devices, keys, releases, retractions, template choices, imports,
+ * proposed updates, and kinds this code doesn't know make no line.
  */
 export function changeLines(
   events: readonly { event: Event | UnknownEvent; id: string }[],
@@ -141,11 +141,40 @@ export function changeLines(
       case "UpdateProposed":
       case "UpdateDecided":
       case "UpdateSent":
-      // Shared setup reaches the change feed with the Setup section (LLD-13).
-      case "SkillShared":
-      case "McpServerShared":
-      case "SetupRemoved":
         break;
+      // Shared setup (LLD-13): a share names its version; a removal the version it removed.
+      case "SkillShared":
+      case "McpServerShared": {
+        lines.push({
+          kind: "setup",
+          at,
+          id,
+          what: known.kind === "SkillShared" ? "skill" : "server",
+          change: known.body.replaces === undefined ? "shared" : "updated",
+          name: known.body.name,
+          author: person(known.author),
+        });
+        break;
+      }
+      case "SetupRemoved": {
+        const target = graph.setup.get(known.body.target);
+        // A removal by someone who may not remove it hides nothing, so it makes no line.
+        if (
+          target !== undefined &&
+          (known.author === target.author || known.author === graph.creator)
+        ) {
+          lines.push({
+            kind: "setup",
+            at,
+            id,
+            what: target.what,
+            change: "removed",
+            name: target.name,
+            author: person(known.author),
+          });
+        }
+        break;
+      }
       default: {
         const unhandled: never = known;
         void unhandled;

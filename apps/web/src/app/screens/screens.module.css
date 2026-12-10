@@ -367,3 +367,111 @@ a.card:hover {
     font-size: var(--t-3xl);
   }
 }
+
+/* Shared setup (LLD-13): one item per skill or MCP server, in the content column. */
+.setupHeading {
+  margin: 0;
+  font-size: var(--t-md);
+  font-weight: 600;
+}
+
+.setupGroup {
+  display: grid;
+  gap: var(--s-3);
+  margin-top: var(--s-2);
+}
+
+/* Plain rows with hairline dividers, as the other Settings lists are. */
+.setupList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--line);
+}
+
+.setupItem {
+  display: grid;
+  gap: var(--s-2);
+  padding: var(--s-4) 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.setupItem p {
+  margin: 0;
+}
+
+.setupName {
+  font-family: var(--font-mono);
+  font-size: var(--t-sm);
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.setupText {
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.setupCommand {
+  font-family: var(--font-mono);
+  font-size: var(--t-xs);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.setupRemove {
+  display: inline-flex;
+  gap: var(--s-2);
+  align-items: center;
+}
+
+.setupError {
+  color: var(--accent-strong);
+  font-size: var(--t-xs);
+}
+
+.setupCommand {
+  display: block;
+  padding: var(--s-2) var(--s-3);
+  background: var(--sunk);
+  border-radius: var(--radius-sm);
+}
+
+.setupChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.setupDetails summary {
+  cursor: pointer;
+  color: var(--ink-2);
+  font-size: var(--t-sm);
+  font-weight: 550;
+}
+
+.setupBody {
+  max-height: 360px;
+  margin: var(--s-2) 0 0;
+  padding: var(--s-3);
+  overflow: auto;
+  background: var(--sunk);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: var(--t-xs);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+
+.setupTextarea {
+  min-height: 220px;
+  font-family: var(--font-mono);
+  font-size: var(--t-xs);
+  line-height: 1.5;
+}

@@ -13,6 +13,9 @@ import {
   isClockPlausible,
   loadDeviceKeys,
   MAX_NAME_LENGTH,
+  MAX_SHARED_MCP_SERVERS,
+  MAX_SHARED_SKILLS,
+  MAX_SKILL_BYTES,
   MAX_TEXT_LENGTH,
   memberIdOf,
   OPEN_UPDATE_PROPOSAL_STATES,
@@ -28,6 +31,12 @@ import {
   UPDATE_DECISIONS,
   type UpdateDecision,
 } from "@commons/core";
+import {
+  mcpServerSharedBody,
+  parseSkillFile,
+  SetupError,
+  skillSharedBody,
+} from "@commons/core/setup";
 import { EVENT_LOG_EXTENSION, HOUR_MS, readEventLog } from "@commons/core/snapshots";
 import {
   automaticUpdateProposal,
@@ -128,6 +137,7 @@ import {
   type RegistryStorage,
   withDefaultName,
 } from "./registry";
+import { type AssistantSkill, assistantSkills, canRemoveSetup, setupView } from "./setup";
 import {
   connectionOf,
   type GitHubDeps,
@@ -792,7 +802,116 @@ export class CommonsService {
       bytes.fill(0);
       return { hasToken: true };
     },
+    setup: async ({ project }) => {
+      const store = await this.#project(project);
+      const graph = await store.graph(this.#deps.now());
+      return setupView(
+        store.projector,
+        (id) => personOf(graph.names, id, this.me),
+        this.#me.id,
+        store.creator,
+      );
+    },
+    shareSkill: async ({ project, text }) => this.#shareSkill(project, text),
+    shareMcpServer: async (params) => this.#shareMcpServer(params),
+    removeSetup: async ({ project, id }) => this.#removeSetup(project, String(id)),
   };
+
+  // A skill shared from this browser (LLD-13): parsed, checked, and scrubbed
+  // by core, as the daemon's `commons share skill` is, and named as the new
+  // version of a skill of the same name.
+  async #shareSkill(
+    project: string,
+    text: string,
+  ): Promise<{ id: string; name: string; removed: number; replaced: boolean }> {
+    if (typeof text !== "string" || text.length > MAX_SKILL_TEXT_LENGTH) {
+      throw new ServiceError("invalid", `A skill is at most ${MAX_SKILL_BYTES / 1024} KB.`);
+    }
+    const store = await this.#project(project);
+    const skill = setupChecked(() => parseSkillFile(text));
+    const current = await store.projector.sharedSkills();
+    const replaced = current.find((item) => item.name === skill.name);
+    if (replaced === undefined && current.length >= MAX_SHARED_SKILLS) {
+      throw new ServiceError(
+        "invalid",
+        `The project has ${MAX_SHARED_SKILLS} shared skills, the most it can have.`,
+      );
+    }
+    const { body, removed } = setupChecked(() =>
+      skillSharedBody({ ...skill, ...(replaced === undefined ? {} : { replaces: replaced.id }) }),
+    );
+    const id = await this.#write(store, "SkillShared", body);
+    return { id, name: skill.name, removed, replaced: replaced !== undefined };
+  }
+
+  // An MCP server config shared from this browser. Core refuses one that
+  // holds a secret, naming where. The browser never runs it.
+  async #shareMcpServer(
+    params: Params<"shareMcpServer">,
+  ): Promise<{ id: string; replaced: boolean }> {
+    const { project, name, description, transport, env } = params;
+    const words = (value: unknown): value is string[] =>
+      Array.isArray(value) && value.every((item) => typeof item === "string");
+    if (
+      typeof name !== "string" ||
+      typeof description !== "string" ||
+      !words(env) ||
+      typeof transport !== "object" ||
+      transport === null ||
+      !(
+        (transport.type === "stdio" &&
+          typeof transport.command === "string" &&
+          words(transport.args)) ||
+        (transport.type === "http" && typeof transport.url === "string")
+      )
+    ) {
+      throw new ServiceError("invalid", "Give a name, a description, and a command or a URL.");
+    }
+    const store = await this.#project(project);
+    const current = await store.projector.sharedMcpServers();
+    const replaced = current.find((item) => item.name === name);
+    if (replaced === undefined && current.length >= MAX_SHARED_MCP_SERVERS) {
+      throw new ServiceError(
+        "invalid",
+        `The project has ${MAX_SHARED_MCP_SERVERS} shared MCP servers, the most it can have.`,
+      );
+    }
+    const body = setupChecked(() =>
+      mcpServerSharedBody({
+        name,
+        description,
+        transport:
+          transport.type === "stdio"
+            ? { type: "stdio", command: transport.command, args: [...transport.args] }
+            : { type: "http", url: transport.url },
+        env,
+        ...(replaced === undefined ? {} : { replaces: replaced.id }),
+      }),
+    );
+    const id = await this.#write(store, "McpServerShared", body);
+    return { id, replaced: replaced !== undefined };
+  }
+
+  // Removes a shared skill or server. The Projector ignores a removal by
+  // anyone but the version's author or the project's creator, so this
+  // device refuses one before writing it.
+  async #removeSetup(project: string, id: string): Promise<{ id: string }> {
+    const store = await this.#project(project);
+    const current = [
+      ...(await store.projector.sharedSkills()),
+      ...(await store.projector.sharedMcpServers()),
+    ].find((item) => item.id === id);
+    if (current === undefined) {
+      throw new ServiceError("not-found", "That shared item isn't in this project.");
+    }
+    if (!canRemoveSetup(current.author, this.#me.id, store.creator)) {
+      throw new ServiceError(
+        "invalid",
+        "Only the person who shared it, or the project's creator, can remove it.",
+      );
+    }
+    return { id: await this.#write(store, "SetupRemoved", { target: id }) };
+  }
 
   // The update Commons proposes when a linked task's status changes (LLD-12),
   // written right after the status change. The status change is saved
@@ -1178,6 +1297,7 @@ export class CommonsService {
     let key: string;
     let store: ProjectStore;
     let provider: AssistantProvider;
+    let skills: AssistantSkill[];
     try {
       store = await this.#project(project);
       const chosen = this.#registry.assistantProvider;
@@ -1185,6 +1305,9 @@ export class CommonsService {
         throw new ServiceError("unavailable", "Set up the assistant in Settings to use it.");
       }
       provider = chosen;
+      // The shared skills as the turn starts: a skill shared during the turn waits for the next one.
+      const graph = await store.graph(this.#deps.now());
+      skills = await assistantSkills(store.projector, (id) => personOf(graph.names, id, this.me));
       if (PROVIDER_INFO[chosen].needsKey) {
         const bytes = await this.#deps.secrets.get(ASSISTANT_KEY_SECRET);
         if (bytes === undefined) {
@@ -1202,7 +1325,7 @@ export class CommonsService {
     }
     void this.#sessions.start(reservation, {
       session,
-      project: { id: record.id, name: record.name, goal: record.goal, store },
+      project: { id: record.id, name: record.name, goal: record.goal, store, skills },
       prompt: request,
       provider,
       model: modelOf(provider, this.#registry.assistantModel ?? null),
@@ -1817,7 +1940,11 @@ export class CommonsService {
         me: this.me,
       });
       await past.applyAll(events);
-      graph = atTime(await readGraph(past.store, past.projector, this.me), at, this.me);
+      graph = atTime(
+        await readGraph(past.store, past.projector, this.me, record.creator),
+        at,
+        this.me,
+      );
     } finally {
       // A past hour's store holds a whole copy of the graph, so free it at once.
       memory.close();
@@ -2020,6 +2147,21 @@ export const RECENT_DECISIONS = 5;
  * Relate's retryable conflict, still there after every retry, is a conflict;
  * anything else is the engine's, so the page doesn't blame the input.
  */
+/**
+ * The longest SKILL.md text the worker reads: a skill's most bytes, with
+ * room for its front matter. Longer text is refused before it is parsed.
+ */
+export const MAX_SKILL_TEXT_LENGTH = MAX_SKILL_BYTES + 2 * 1024;
+
+/** Runs a core setup check, and turns its SetupError into an `invalid` reply with the same words. */
+function setupChecked<T>(check: () => T): T {
+  try {
+    return check();
+  } catch (error) {
+    throw error instanceof SetupError ? new ServiceError("invalid", error.message) : error;
+  }
+}
+
 export function writeFailure(error: unknown): ServiceError {
   const message = error instanceof Error ? error.message : String(error);
   if (error instanceof WriteError || error instanceof EventValidationError) {
