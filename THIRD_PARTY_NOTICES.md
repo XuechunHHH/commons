@@ -15,7 +15,7 @@ Commons uses the components below. Each one is used under its own license, and c
 | [ws](https://github.com/websockets/ws) | The live view WebSocket in `apps/daemon`, and the relay's WebSocket server in `apps/relay` | MIT |
 | [@types/ws](https://github.com/DefinitelyTyped/DefinitelyTyped) | Types for ws in `apps/daemon` and `apps/relay` (dev dependency) | MIT |
 | [workerd](https://github.com/cloudflare/workerd) (`workerd` and its `@cloudflare/workerd-<platform>` binary packages) | Runs the Cloudflare Worker relay locally in its tests, in `apps/relay-worker` (dev dependency). It declares an install script, which never runs because `.npmrc` sets `ignore-scripts=true`; its binary comes from the platform package instead. | Apache-2.0 |
-| [esbuild](https://github.com/evanw/esbuild) (`esbuild` and its `@esbuild/<platform>` binary packages) | Bundles the Worker relay in `apps/relay-worker` (dev dependency). Its install script never runs, as for workerd. | MIT |
+| [esbuild](https://github.com/evanw/esbuild) (`esbuild` and its `@esbuild/<platform>` binary packages) | Bundles the Worker relay in `apps/relay-worker`, and the published CLI in `apps/daemon` (dev dependency). Its install script never runs, as for workerd. The CLI bundle holds only Commons code. | MIT |
 | [workers-types](https://github.com/cloudflare/workerd/tree/main/types) (`@cloudflare/workers-types`) | Types for the Workers runtime in `apps/relay-worker` (dev dependency) | MIT OR Apache-2.0 |
 | [fast-check](https://github.com/dubzzz/fast-check) | Property tests in `@commons/core` (dev dependency) | MIT |
 | [pure-rand](https://github.com/dubzzz/pure-rand) | Random numbers for fast-check (dev dependency) | MIT |

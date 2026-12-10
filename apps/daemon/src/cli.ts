@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The `commons` command line.
 
-import { readFileSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { AdapterInstallError } from "./acp/launch.js";
@@ -27,6 +27,7 @@ import { SOURCE_REFRESH_MINUTES, SOURCE_TOKEN_ENV } from "./connected-sources.js
 import { CommonsHome } from "./home.js";
 import { IdentityFileError } from "./identity.js";
 import { StoreBusyError, StoreOpenError } from "./open-project.js";
+import { PACKAGE_VERSION } from "./package-dir.js";
 import { ProjectError } from "./project.js";
 import { UPDATE_TOKEN_ENV } from "./updates.js";
 import { updatesCommand } from "./updates-command.js";
@@ -153,10 +154,7 @@ const MAX_WAIT_MINUTES = 24 * 60;
 
 /** This package's version. */
 export function version(): string {
-  const manifest = JSON.parse(
-    readFileSync(new URL("../package.json", import.meta.url), "utf8"),
-  ) as { version: string };
-  return manifest.version;
+  return PACKAGE_VERSION;
 }
 
 /** Runs the CLI with `args` (without node and the script) and returns the exit code. */

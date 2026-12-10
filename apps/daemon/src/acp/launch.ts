@@ -31,9 +31,9 @@ import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
 import { ndJsonStream, type Stream } from "@agentclientprotocol/sdk";
 import { type CommonsHome, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE, readJsonFile } from "../home.js";
+import { PACKAGE_DIR } from "../package-dir.js";
 
 /** Thrown for an agent with no known adapter and no --adapter command. */
 export class UnknownAgentError extends Error {
@@ -211,7 +211,7 @@ function isRunnableFile(path: string, windows: boolean): boolean {
 export const NPM_REGISTRY = "https://registry.npmjs.org/";
 
 /** The folder that holds each adapter's package.json and lockfile. */
-export const BUNDLED_ADAPTERS_DIR = fileURLToPath(new URL("../../adapters/", import.meta.url));
+export const BUNDLED_ADAPTERS_DIR = join(PACKAGE_DIR, "adapters");
 
 /** The file in an installed adapter folder that records which lockfile it was installed from. */
 export const INSTALLED_MARKER = ".commons-installed";
