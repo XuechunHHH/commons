@@ -5,7 +5,7 @@
 
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
-import { open, openCard, SAMPLE } from "./support";
+import { open, openCard, SAMPLE, shareServer, shareSkill } from "./support";
 
 /** The rule sets the scan runs: WCAG 2.0 to 2.2 A and AA, and axe's best practices. */
 const AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"];
@@ -101,6 +101,31 @@ const SCANS: Scan[] = [
     },
   },
   { name: "settings", hash: `#/p/${SAMPLE}/settings` },
+  {
+    name: "settings, a shared skill and MCP server",
+    hash: `#/p/${SAMPLE}/settings`,
+    prepare: async (page) => {
+      await shareSkill(page);
+      await shareServer(page);
+      await page.getByRole("list", { name: "Shared skills" }).getByText("View").click();
+    },
+  },
+  {
+    name: "settings, the share a skill dialog",
+    hash: `#/p/${SAMPLE}/settings`,
+    prepare: async (page) => {
+      await page.getByRole("button", { name: "Share a skill" }).click();
+      await expect(page.getByRole("dialog", { name: "Share a skill" })).toBeVisible();
+    },
+  },
+  {
+    name: "settings, the share an MCP server dialog",
+    hash: `#/p/${SAMPLE}/settings`,
+    prepare: async (page) => {
+      await page.getByRole("button", { name: "Share an MCP server" }).click();
+      await expect(page.getByRole("dialog", { name: "Share an MCP server" })).toBeVisible();
+    },
+  },
   {
     name: "new project dialog",
     hash: "#/",

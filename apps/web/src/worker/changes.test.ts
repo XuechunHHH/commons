@@ -45,6 +45,8 @@ function graph(current: string[] = []): ProjectGraph {
     claims: [],
     handoffs: [],
     contradictions: [],
+    creator: "ana",
+    setup: new Map(),
   };
 }
 

@@ -154,6 +154,17 @@ export type ChangeItem =
       target: "workItem" | "task";
       item: { id: string; title: string };
       author: Person;
+    }
+  | {
+      /** A skill or MCP server shared, shared again in a new version, or removed (LLD-13). */
+      kind: "setup";
+      at: number;
+      /** The event's ID. */
+      id: string;
+      what: "skill" | "server";
+      change: "shared" | "updated" | "removed";
+      name: string;
+      author: Person;
     };
 
 /** The project brief. */
@@ -560,6 +571,49 @@ export type UpdateSendView =
   | { outcome: "sent" | "stale" | "failed"; detail: string | null }
   | { outcome: "retry"; detail: string };
 
+/** A shared skill (LLD-13), as Settings shows it. Every text is shown as text, never markup. */
+export type SharedSkillRow = {
+  /** The event ID of this version. A removal names it. */
+  id: string;
+  name: string;
+  description: string;
+  /** The markdown instructions, scrubbed of secrets. */
+  body: string;
+  sharedBy: Person;
+  at: number;
+  /** Whether this device may remove it: its author and the project's creator may. */
+  canRemove: boolean;
+};
+
+/** A shared MCP server (LLD-13). The browser shows it and never runs it. */
+export type SharedServerRow = {
+  id: string;
+  name: string;
+  description: string;
+  transport: "stdio" | "http";
+  /** The exact command and arguments, or the URL, on one line. */
+  command: string;
+  /** The names of the environment variables it needs. Never values. */
+  env: string[];
+  sharedBy: Person;
+  at: number;
+  canRemove: boolean;
+};
+
+/** The project's shared setup, and the limits a share is checked against. */
+export type SetupView = {
+  skills: SharedSkillRow[];
+  servers: SharedServerRow[];
+  /** Core's SKILL_TRUST_NOTE, shown where skills are shared. */
+  trustNote: string;
+  limits: { skills: number; servers: number; skillBytes: number; description: number };
+};
+
+/** How a shared MCP server is reached, as the share form sends it. */
+export type ServerTransportInput =
+  | { type: "stdio"; command: string; args: string[] }
+  | { type: "http"; url: string };
+
 /** A project file the page downloads, and its name. */
 export type ExportedFile = { fileName: string; bytes: Uint8Array; eventCount: number };
 
@@ -743,6 +797,30 @@ export type Api = {
     params: { project: string; token: string | null };
     result: { hasToken: boolean };
   };
+  /** The project's shared skills and MCP servers (LLD-13). */
+  setup: { params: { project: string }; result: SetupView };
+  /**
+   * Shares a SKILL.md-style text: front matter with a name and a
+   * description, then markdown. Secrets in the body are removed first;
+   * `removed` says how many. A skill of the same name is replaced.
+   */
+  shareSkill: {
+    params: { project: string; text: string };
+    result: { id: string; name: string; removed: number; replaced: boolean };
+  };
+  /** Shares an MCP server config. A config that holds a secret is refused, naming where. */
+  shareMcpServer: {
+    params: {
+      project: string;
+      name: string;
+      description: string;
+      transport: ServerTransportInput;
+      env: string[];
+    };
+    result: { id: string; replaced: boolean };
+  };
+  /** Removes a shared skill or server. Only its author and the project's creator may. */
+  removeSetup: { params: { project: string; id: string }; result: { id: string } };
 };
 
 /** A method name. */
@@ -804,6 +882,10 @@ export const METHOD_KINDS = {
   sendUpdate: "write",
   githubWriteToken: "read",
   saveGitHubWriteToken: "write",
+  setup: "read",
+  shareSkill: "write",
+  shareMcpServer: "write",
+  removeSetup: "write",
 } as const satisfies Record<Method, "read" | "write">;
 
 /**
@@ -812,7 +894,7 @@ export const METHOD_KINDS = {
  * page asks the person to reload their other windows. Bump it on any change
  * to Api, Reply, or Notice that an older tab could misread.
  */
-export const PROTOCOL_VERSION = 12;
+export const PROTOCOL_VERSION = 13;
 
 /** The params of a method. */
 export type Params<M extends Method> = Api[M]["params"];

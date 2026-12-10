@@ -14,6 +14,8 @@ const STATUS_LABELS = {
   done: "Done",
 } as const;
 
+const SETUP_CHANGES = { shared: "Shared", updated: "Updated", removed: "Removed" } as const;
+
 function Line({
   label,
   accent = false,
@@ -154,6 +156,21 @@ export function ChangeLine({ item, project }: { item: ChangeItem; project: strin
           at={item.at}
         />
       );
+    case "setup":
+      return (
+        <Line
+          label={`${SETUP_CHANGES[item.change]} ${item.what === "skill" ? "skill" : "MCP server"}`}
+          title={
+            item.change === "removed" ? (
+              item.name
+            ) : (
+              <a href={links.tab(project, "settings")}>{item.name}</a>
+            )
+          }
+          who={item.author.name}
+          at={item.at}
+        />
+      );
   }
 }
 
@@ -192,5 +209,7 @@ function keyOf(item: ChangeItem): string {
       return `${item.workItem.id}-${item.change}`;
     case "renamed":
       return `${item.item.id}-renamed`;
+    case "setup":
+      return item.id;
   }
 }
