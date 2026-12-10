@@ -20,6 +20,9 @@ import {
 } from "./config";
 import styles from "./landing.module.css";
 
+/** Every link off the landing page opens in a new tab, so the pitch stays open. */
+const NEW_TAB = { target: "_blank", rel: "noopener noreferrer" } as const;
+
 /** A screen of the sample project in the app, through the app's own links. */
 export function sampleUrl(tab: ProjectTab = "brief"): string {
   return `${APP_PATH}${links.tab(SAMPLE_ID, tab)}`;
@@ -144,10 +147,10 @@ export function Landing() {
           Commons
         </a>
         <nav className={styles.nav} aria-label="Site">
-          <a className={styles.navLink} href={REPO_URL}>
+          <a className={styles.navLink} href={REPO_URL} {...NEW_TAB}>
             GitHub
           </a>
-          <a className={styles.outline} href={TRY_URL}>
+          <a className={styles.outline} href={TRY_URL} {...NEW_TAB}>
             Try Commons
           </a>
         </nav>
@@ -160,10 +163,10 @@ export function Landing() {
           </h1>
           <p className={styles.pitch}>{PITCH}</p>
           <div className={styles.actions}>
-            <a className={styles.button} href={TRY_URL}>
+            <a className={styles.button} href={TRY_URL} {...NEW_TAB}>
               Try the sample
             </a>
-            <a className={styles.quiet} href={START_URL}>
+            <a className={styles.quiet} href={START_URL} {...NEW_TAB}>
               Start a project
             </a>
             {VIDEO_EMBED_URL === null ? null : (
@@ -270,7 +273,7 @@ export function Landing() {
                   <td className={styles.points}>{criterion.points}</td>
                   <td className={styles.criterionAction}>{criterion.action}</td>
                   <td className={styles.criterionCell}>
-                    <a className={styles.criterionLink} href={criterion.link.href}>
+                    <a className={styles.criterionLink} href={criterion.link.href} {...NEW_TAB}>
                       {criterion.link.label}
                     </a>
                   </td>
@@ -284,9 +287,15 @@ export function Landing() {
       <footer className={styles.footer}>
         <p>Open source, Apache-2.0. A beta, not yet audited.</p>
         <nav className={styles.footerLinks} aria-label="More">
-          <a href={REPO_URL}>Source on GitHub</a>
-          <a href={LICENSES_PATH}>Third-party licenses</a>
-          <a href={APP_PATH}>The app</a>
+          <a href={REPO_URL} {...NEW_TAB}>
+            Source on GitHub
+          </a>
+          <a href={LICENSES_PATH} {...NEW_TAB}>
+            Third-party licenses
+          </a>
+          <a href={APP_PATH} {...NEW_TAB}>
+            The app
+          </a>
         </nav>
       </footer>
     </div>
