@@ -14,6 +14,8 @@ You need Node.js 22.12 or later.
 npm i -g @commons-memory/cli
 ```
 
+`npm i -g --ignore-scripts @commons-memory/cli` also works. It skips the install script of koffi, which loads the native Relate library and comes with a prebuilt binary.
+
 Or run it without installing:
 
 ```sh
