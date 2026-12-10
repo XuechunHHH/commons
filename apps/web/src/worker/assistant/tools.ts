@@ -1,4 +1,4 @@
-// The assistant's tools: the same eleven Commons tools as the daemon's MCP
+// The assistant's tools: the same twelve Commons tools as the daemon's MCP
 // server, run in-process against the worker's project store. Their names,
 // descriptions, argument shapes, row limits, secret scanner, time arguments,
 // and event sentences come from `@commons/core/tools`, which the daemon's
@@ -140,7 +140,7 @@ function jsonSchema(schema: z.ZodType): Record<string, unknown> {
   return rest;
 }
 
-/** Every tool the model is offered: the eleven Commons tools and the plan tool. */
+/** Every tool the model is offered: the twelve Commons tools and the plan tool. */
 export function toolSpecs(): ToolSpec[] {
   return [
     ...TOOL_NAMES.map((name) => ({

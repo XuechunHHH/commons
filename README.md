@@ -10,7 +10,7 @@ Claude Code, Codex, and Kiro each start from zero. Commons gives them one memory
 | A Relate graph in your browser. "Why" is one traversal. | A chat log or a vector dump. |
 | Yours. No account. The relay sees only ciphertext. | A hosted service that reads your project. |
 
-![tests](https://img.shields.io/badge/tests-1339%20passing-brightgreen) ![relate](https://img.shields.io/badge/Relate-1.5%20WebAssembly%20and%20single%20file-blue) ![license](https://img.shields.io/badge/license-Apache--2.0-lightgrey)
+![tests](https://img.shields.io/badge/tests-1375%20passing-brightgreen) ![relate](https://img.shields.io/badge/Relate-1.5%20WebAssembly%20and%20single%20file-blue) ![license](https://img.shields.io/badge/license-Apache--2.0-lightgrey)
 
 **[Website](https://commons-memory.pages.dev)** · **[Try the sample in your browser, nothing to install](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite)** · **[Full guide](docs/guide.md)**
 
@@ -37,12 +37,12 @@ Results, measured on the committed sample store, [`data/billing-rewrite.rl`](dat
 
 | What | Measured |
 | --- | ---: |
-| Events in the sample (two weeks of a team of 3 and its agents) | 135 |
+| Events in the sample (two weeks of a team of 3 and its agents) | 136 |
 | Decisions, facts, tasks, work items | 9, 23, 17, 6 |
 | Source items: GitHub, Notion | 32, 6 |
-| The 3-hop "why" traversal on the 135-event sample, Relate 1.5.0 Node.js build | 0.10 ms, median of 200 runs |
+| The 3-hop "why" traversal on the 136-event sample, Relate 1.5.0 Node.js build | 0.10 to 0.11 ms, median of 200 runs |
 | `SUPERSEDES` chain, 50 hops, with each decision's facts, on 100,000 events, Node.js | 0.83 ms (1.6 ms) |
-| Tests in `npm run check` | 1339 passing |
+| Tests in `npm run check` | 1375 passing |
 
 The sample time is the median of 200 runs after 20 warm-up runs, on an Apple M4 Pro laptop. [How to measure it](docs/guide.md#measure-the-why-traversal). The 100,000-event time is the median of 20 runs, with the first run in brackets, from [packages/bench/RESULTS.md](packages/bench/RESULTS.md).
 
@@ -62,7 +62,7 @@ The sample time is the median of 200 runs after 20 warm-up runs, on an Apple M4 
 (:Fact)-[:CONTRADICTS]->(:Fact)           (:SourceItem)-[:IN|REFERS_TO]->(:SourceItem)
 ```
 
-"Why did we switch to Stripe invoices?" is one traversal. On the 135-event sample, Relate answers it in about 0.10 ms (median of 200 runs). It returns all 3 hops, including the first decision, which rests on no evidence:
+"Why did we switch to Stripe invoices?" is one traversal. On the 136-event sample, Relate answers it in about 0.1 ms (median of 200 runs). It returns all 3 hops, including the first decision, which rests on no evidence:
 
 ```cypher
 MATCH p=(d:Decision {choice:$choice})-[:SUPERSEDES*0..]->(old:Decision)
@@ -124,7 +124,7 @@ How each connector works: [GitHub](docs/guide.md#commons-connect-github) and [No
 
 ### Updates
 
-Agents and Commons propose updates to GitHub and Notion. A person approves each one. A proposal can close or reopen an issue, set a Notion row's Status to an option it already has, and add one comment. It never closes or merges a pull request, and never changes a title or a body. When a task linked to an issue is done, Commons proposes closing the issue.
+A proposal can close or reopen an issue, set a Notion row's Status to an option it already has, and add one comment. It never closes or merges a pull request, and never changes a title or a body. When a task linked to an issue is done, Commons proposes closing the issue.
 
 - `commons updates` lists the open proposals with the exact change. `commons updates approve <id>` shows it again and asks you to type yes. `commons updates dismiss <id>` dismisses it.
 - `commons run` and `commons connect` send approved updates while `GITHUB_WRITE_TOKEN` or `NOTION_WRITE_TOKEN` is set. `commons updates send --token-stdin` sends them once. `commons run` keeps both tokens out of the agent's environment.

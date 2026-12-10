@@ -124,7 +124,7 @@ describe("the assistant with Anthropic", () => {
     expect(JSON.stringify(notices)).not.toContain(KEY);
     expect(JSON.stringify(await service.handle("assistant", {}))).not.toContain(KEY);
 
-    // The request: the default model, the eleven tools and the plan tool, adaptive thinking.
+    // The request: the default model, the twelve tools and the plan tool, adaptive thinking.
     const first = fake.requests[0]?.body ?? {};
     expect(first.model).toBe("claude-sonnet-5-5");
     expect(first.stream).toBe(true);

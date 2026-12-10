@@ -36,6 +36,7 @@ import {
   TRY_URL,
   WORKS_WITH,
 } from "./Landing";
+import { isExternal, linkTarget, NEW_TAB } from "./links";
 import { landingPolicy, videoOrigin } from "./policy";
 import { appAddress, isAppRoute } from "./redirect";
 import { MAX_SENTENCE_WORDS, sentences, words } from "./sentences";
@@ -148,6 +149,23 @@ describe("the landing page", () => {
     expect(how.textContent).toContain(AGENTS_ASK_WHY);
     expect(document.body.textContent).toContain(ROADMAP);
     expect(document.body.textContent).not.toMatch(/pric|\$\d|per seat|free tier/i);
+  });
+
+  it("opens only external links in a new tab", () => {
+    expect(isExternal(README_URL)).toBe(true);
+    expect(linkTarget(README_URL)).toEqual(NEW_TAB);
+    for (const href of [TRY_URL, START_URL, APP_PATH, "/", "#video", "/licenses/"]) {
+      expect(linkTarget(href), href).toEqual({});
+    }
+    expect(isExternal(`${window.location.origin}/app/`)).toBe(false);
+    render(<Landing />);
+    const main = screen.getByRole("main");
+    expect(
+      within(main).getByRole("link", { name: "Try the sample" }).getAttribute("target"),
+    ).toBeNull();
+    expect(screen.getByRole("link", { name: "Source on GitHub" }).getAttribute("target")).toBe(
+      "_blank",
+    );
   });
 
   it("maps each judging criterion to its points, one short action, and a button", () => {

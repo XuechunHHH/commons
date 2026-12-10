@@ -201,7 +201,7 @@ The assistant can't use other OpenAI-compatible servers. The site's security pol
 
 ## Measure the why traversal
 
-The README's time comes from this command, run from a clone after `npm ci`. It opens the committed 135-event store read-only through Relate's Node.js build. It prints the 7 rows of the 3 hops, then times 200 runs after 20 warm-up runs and prints the median.
+The README's time comes from this command, run from a clone after `npm ci`. It opens the committed 136-event store read-only through Relate's Node.js build. It prints the 7 rows of the 3 hops, then times 200 runs after 20 warm-up runs and prints the median.
 
 ```sh
 node --input-type=module -e '
@@ -220,7 +220,7 @@ console.log(`median of 200 runs: ${((t[99] + t[100]) / 2).toFixed(2)} ms`);
 '
 ```
 
-On an Apple M4 Pro laptop, four runs on Node.js 22.22.2 and 24.14.1 gave medians from 0.10 to 0.11 ms.
+On an Apple M4 Pro laptop, six runs on Node.js 22.22.2 and 24.14.1 gave medians from 0.10 to 0.11 ms.
 
 ## Rebuild the README animation
 

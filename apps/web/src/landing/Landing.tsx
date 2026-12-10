@@ -19,9 +19,7 @@ import {
   VIDEO_EMBED_URL,
 } from "./config";
 import styles from "./landing.module.css";
-
-/** Every link off the landing page opens in a new tab, so the pitch stays open. */
-const NEW_TAB = { target: "_blank", rel: "noopener noreferrer" } as const;
+import { linkTarget } from "./links";
 
 /** A screen of the sample project in the app, through the app's own links. */
 export function sampleUrl(tab: ProjectTab = "brief"): string {
@@ -167,15 +165,15 @@ export function Landing() {
   return (
     <div className={styles.page}>
       <header className={styles.top}>
-        <a className={styles.wordmark} href="/">
+        <a className={styles.wordmark} href="/" {...linkTarget("/")}>
           <Mark />
           Commons
         </a>
         <nav className={styles.nav} aria-label="Site">
-          <a className={styles.navLink} href={REPO_URL} {...NEW_TAB}>
+          <a className={styles.navLink} href={REPO_URL} {...linkTarget(REPO_URL)}>
             GitHub
           </a>
-          <a className={styles.outline} href={TRY_URL} {...NEW_TAB}>
+          <a className={styles.outline} href={TRY_URL} {...linkTarget(TRY_URL)}>
             Try Commons
           </a>
         </nav>
@@ -188,14 +186,14 @@ export function Landing() {
           </h1>
           <p className={styles.pitch}>{PITCH}</p>
           <div className={styles.actions}>
-            <a className={styles.button} href={TRY_URL} {...NEW_TAB}>
+            <a className={styles.button} href={TRY_URL} {...linkTarget(TRY_URL)}>
               Try the sample
             </a>
-            <a className={styles.quiet} href={START_URL} {...NEW_TAB}>
+            <a className={styles.quiet} href={START_URL} {...linkTarget(START_URL)}>
               Start a project
             </a>
             {VIDEO_EMBED_URL === null ? null : (
-              <a className={styles.quiet} href="#video">
+              <a className={styles.quiet} href="#video" {...linkTarget("#video")}>
                 Watch the video
               </a>
             )}
@@ -322,7 +320,11 @@ export function Landing() {
                   <td className={styles.points}>{criterion.points}</td>
                   <td className={styles.criterionAction}>{criterion.action}</td>
                   <td className={styles.criterionCell}>
-                    <a className={styles.criterionLink} href={criterion.link.href} {...NEW_TAB}>
+                    <a
+                      className={styles.criterionLink}
+                      href={criterion.link.href}
+                      {...linkTarget(criterion.link.href)}
+                    >
                       {criterion.link.label}
                     </a>
                   </td>
@@ -336,13 +338,13 @@ export function Landing() {
       <footer className={styles.footer}>
         <p>Open source, Apache-2.0. A beta, not yet audited.</p>
         <nav className={styles.footerLinks} aria-label="More">
-          <a href={REPO_URL} {...NEW_TAB}>
+          <a href={REPO_URL} {...linkTarget(REPO_URL)}>
             Source on GitHub
           </a>
-          <a href={LICENSES_PATH} {...NEW_TAB}>
+          <a href={LICENSES_PATH} {...linkTarget(LICENSES_PATH)}>
             Third-party licenses
           </a>
-          <a href={APP_PATH} {...NEW_TAB}>
+          <a href={APP_PATH} {...linkTarget(APP_PATH)}>
             The app
           </a>
         </nav>
