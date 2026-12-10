@@ -40,7 +40,7 @@ run() {
     --with "brotli==$BROTLI_VERSION" "$@"
 }
 
-run python "$HERE/fonts.py" "$WORK/fonts"
+run python "$HERE/gif_fonts.py" "$WORK/fonts"
 (cd "$WORK" && COMMONS_FONTS="$WORK/fonts" run manim render --format mov --transparent \
   --fps "$FPS" -r "$RENDER_SIZE" --media_dir "$WORK/media" \
   --disable_caching --progress_bar none "$HERE/why_scene.py" Why)

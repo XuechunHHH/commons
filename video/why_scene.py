@@ -42,7 +42,7 @@ from manim import (
     rate_functions,
 )
 
-# Fonts: static instances that video/fonts.py makes from the site's fonts.
+# Fonts: static instances that video/gif_fonts.py makes from the site's fonts.
 for font_file in sorted(Path(os.environ["COMMONS_FONTS"]).glob("*.ttf")):
     manimpango.register_font(str(font_file))
 SANS = "Commons Sans"
