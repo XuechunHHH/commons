@@ -1,0 +1,8 @@
+# Built by the steps in the README's "The video" section; never committed.
+media/
+audio/
+facts.json
+__pycache__/
+srt/
+graph.json
+tests.json
