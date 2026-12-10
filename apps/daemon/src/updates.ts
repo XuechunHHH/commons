@@ -12,10 +12,12 @@
 // recovery: it finds its own comment by the marker, and counts a state it
 // already set as its own. The claim goes once UpdateSent is written.
 
-import { mkdir, open, readFile, rm } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
   EVENT_ID_PATTERN,
+  SOURCE_SYSTEMS,
   type SourceSystem,
   type UpdateDecision,
   type UpdateOutcome,
@@ -38,6 +40,7 @@ import {
   sendGitHubUpdate,
 } from "@commons/core/sources/github";
 import { terminalSafe } from "./acp/render.js";
+import { NOTION_TEST_API_ENV } from "./connected-sources.js";
 import { EventRejectedError } from "./event-writer.js";
 import {
   type CommonsHome,
@@ -61,14 +64,6 @@ export const UPDATE_TOKEN_ENV = {
  * http on 127.0.0.1 is refused, so a token cannot be sent anywhere else.
  */
 export const GITHUB_TEST_API_ENV = "COMMONS_TEST_GITHUB_API";
-
-/** For tests only: a fake Notion API on this machine, as the import uses. */
-export { NOTION_TEST_API_ENV } from "./connected-sources.js";
-
-import { NOTION_TEST_API_ENV } from "./connected-sources.js";
-
-/** How long a claim held by a live process blocks another send of the same proposal. */
-export const UPDATE_CLAIM_MS = 10 * 60 * 1000;
 
 /** The window MAX_UPDATE_SENDS_PER_MINUTE counts in. */
 const SEND_WINDOW_MS = 60_000;
@@ -236,32 +231,47 @@ export class UpdateClaims {
   async take(proposal: string): Promise<"fresh" | "recovering" | "busy"> {
     await mkdir(this.#dir, { recursive: true, mode: PRIVATE_DIR_MODE });
     const path = this.#file(proposal);
-    const mine: ClaimFile = { pid: process.pid, at: this.#now() };
+    if (await this.#create(path)) {
+      return "fresh";
+    }
+    const held = (await readJsonFile(path)) as Partial<ClaimFile> | undefined;
+    // A live holder keeps its claim however long its send waits, such as
+    // for GitHub's rate limit.
+    if (held === undefined || (typeof held.pid === "number" && isRunning(held.pid))) {
+      return "busy";
+    }
+    // A claim an ended process left: one rename wins it, so two processes
+    // never both recover the same proposal.
+    try {
+      await rename(path, `${path}.${process.pid}.${randomBytes(6).toString("hex")}.stale`);
+    } catch (error) {
+      if (isNotFound(error)) {
+        return "busy";
+      }
+      throw error;
+    }
+    return (await this.#create(path)) ? "recovering" : "busy";
+  }
+
+  // Creates the claim file only if none is there. True when this process made it.
+  async #create(path: string): Promise<boolean> {
     try {
       const handle = await open(path, "wx", PRIVATE_FILE_MODE);
       try {
-        await handle.writeFile(JSON.stringify(mine));
+        await handle.writeFile(
+          JSON.stringify({ pid: process.pid, at: this.#now() } satisfies ClaimFile),
+        );
         await handle.sync();
       } finally {
         await handle.close();
       }
-      return "fresh";
+      return true;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
-        throw error;
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+        return false;
       }
+      throw error;
     }
-    const held = (await readJsonFile(path)) as Partial<ClaimFile> | undefined;
-    if (
-      typeof held?.pid === "number" &&
-      typeof held.at === "number" &&
-      isRunning(held.pid) &&
-      this.#now() - held.at < UPDATE_CLAIM_MS
-    ) {
-      return "busy";
-    }
-    await writePrivateJson(path, mine);
-    return "recovering";
   }
 
   /** Lets go of a claim whose send ended without an outcome: the next send recovers. */
@@ -342,13 +352,21 @@ export type SendContext = {
  */
 export async function sendApprovedUpdates(context: SendContext): Promise<SendReport[]> {
   const env = context.env ?? process.env;
+  // A token of the wrong kind never reaches a claim or a request.
+  const tokens: WriteTokens = {};
+  for (const system of SOURCE_SYSTEMS) {
+    const token = context.tokens[system];
+    if (token !== undefined && writeTokenProblem(system, token) === null) {
+      tokens[system] = token;
+    }
+  }
   const claims = new UpdateClaims(context.home, context.projectId, context.now);
   const limit = new SendLimit(context.home, context.now);
   await context.home.ensure();
   const rows = (await context.store.rows()).filter(
     (row) =>
       row.proposal.state === "approved" &&
-      context.tokens[row.proposal.system] !== undefined &&
+      tokens[row.proposal.system] !== undefined &&
       (context.only === undefined || row.proposal.id === context.only),
   );
   const reports: SendReport[] = [];
@@ -357,16 +375,23 @@ export async function sendApprovedUpdates(context: SendContext): Promise<SendRep
       break;
     }
     const { proposal } = row;
-    const token = context.tokens[proposal.system] as string;
+    const token = tokens[proposal.system] as string;
     const claim = await claims.take(proposal.id);
     if (claim === "busy") {
       reports.push({ row, result: { outcome: "busy" } });
       continue;
     }
     if (!(await limit.take())) {
-      await claims.leave(proposal.id);
+      // Nothing was sent, so the next send is not a recovery.
+      await claims.finish(proposal.id);
       reports.push({ row, result: { outcome: "limited" } });
       break;
+    }
+    // Another process may have sent it since the list was read.
+    const current = (await context.store.rows()).find((item) => item.proposal.id === proposal.id);
+    if (current?.proposal.state !== "approved") {
+      await claims.finish(proposal.id);
+      continue;
     }
     let result: UpdateSendResult;
     try {

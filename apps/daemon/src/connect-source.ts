@@ -54,7 +54,13 @@ import { StoreBusyError } from "./open-project.js";
 import { resolveProject } from "./project.js";
 import { remoteUpdateStore } from "./remote-updates.js";
 import { pollUntil } from "./sync/join.js";
-import { localUpdateStore, sendApprovedUpdates, sendLine, takeWriteTokens } from "./updates.js";
+import {
+  localUpdateStore,
+  sendApprovedUpdates,
+  sendLine,
+  takeWriteTokens,
+  UpdateError,
+} from "./updates.js";
 
 /** The systems `commons connect` takes as its first word. */
 export const SOURCE_COMMAND_SYSTEMS = ["notion", "github"] as const;
@@ -260,16 +266,23 @@ export async function connectSourceCommand(
           ? await remoteUpdateStore(home, settings.id)
           : localUpdateStore(host.project);
       if (updates !== undefined) {
-        const reports = await sendApprovedUpdates({
-          home,
-          projectId: settings.id,
-          store: updates,
-          tokens: { [source.system]: writeToken },
-          env,
-          signal: cancel.signal,
-        });
-        for (const report of reports) {
-          out(sendLine(report));
+        try {
+          const reports = await sendApprovedUpdates({
+            home,
+            projectId: settings.id,
+            store: updates,
+            tokens: { [source.system]: writeToken },
+            env,
+            signal: cancel.signal,
+          });
+          for (const report of reports) {
+            out(sendLine(report));
+          }
+        } catch (error) {
+          // The import is done; a send that could not run waits for the next one.
+          out(
+            `Approved updates were not sent: ${error instanceof UpdateError ? terminalSafe(error.message) : "the send failed"}`,
+          );
         }
       }
     }

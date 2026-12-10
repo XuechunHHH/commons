@@ -271,6 +271,18 @@ describe("sendApprovedUpdates", () => {
     expect((await project.projector.updateProposal(id))?.state).toBe("sent");
   });
 
+  it("lets only one of two processes recover a claim an ended process left", async () => {
+    const id = await propose();
+    const claims = new UpdateClaims(home, TEST_PROJECT_ID);
+    expect(await claims.take(id)).toBe("fresh");
+    await claims.leave(id);
+    const results = await Promise.all([
+      new UpdateClaims(home, TEST_PROJECT_ID).take(id),
+      new UpdateClaims(home, TEST_PROJECT_ID).take(id),
+    ]);
+    expect(results.sort()).toEqual(["busy", "recovering"]);
+  });
+
   it("keeps the claim after a retry, so the next send recovers", async () => {
     const id = await propose();
     const down = await fakeGitHub({ [`GET ${ISSUE_PATH}`]: { status: 503, body: {} } });

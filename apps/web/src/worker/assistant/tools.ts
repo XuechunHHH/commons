@@ -445,7 +445,7 @@ class BrowserMemory {
   }
 
   // A proposal reaches the whole project, but sends nothing: a person
-  // approves it in the Updates tab (LLD-12).
+  // approves it before anything is sent (LLD-12).
   async proposeUpdate(input: UpdateProposalInput) {
     const prepared = await prepareUpdateProposal(this.#projector, input);
     if (!prepared.ok) {

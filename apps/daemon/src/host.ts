@@ -301,6 +301,10 @@ async function answerControl(
     return answerSource(request as Partial<SourceControlCall>, project);
   }
   if (request?.op === "updates") {
+    // An agent session's connection never decides or records a send.
+    if (connection.session !== undefined) {
+      return { ok: false, error: "Not a control request." };
+    }
     return answerUpdates(request as Partial<UpdateControlCall>, project);
   }
   if (sync === undefined) {

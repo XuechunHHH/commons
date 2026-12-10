@@ -7,6 +7,7 @@
 import type { SourceSystem } from "@commons/core";
 import { terminalSafe } from "./acp/render.js";
 import {
+  checkedWriteTokens,
   type Io,
   isTerminal,
   NotReadyError,
@@ -89,11 +90,13 @@ export async function updatesCommand(
   // Before anything opens: a person approves at a terminal, or not at all.
   if (options.action === "approve" && !isTerminal(io.stdin)) {
     throw new UsageError(
-      "approve needs a person at a terminal: it shows the exact change and asks you to type yes. Run it yourself, or approve in the web app's Updates tab.",
+      "approve needs a person at a terminal: it shows the exact change and asks you to type yes. Run it yourself in a terminal.",
     );
   }
   const tokens =
-    options.action === "send" ? await sendTokens(options, io, env) : takeWriteTokens({ ...env });
+    options.action === "send"
+      ? await sendTokens(options, io, env)
+      : checkedWriteTokens(takeWriteTokens({ ...env }), out);
   if (options.action === "send" && tokens.github === undefined && tokens.notion === undefined) {
     throw new NotReadyError(
       `Sending needs a write token: set ${UPDATE_TOKEN_ENV.github} or ${UPDATE_TOKEN_ENV.notion}, or pass one with --token-stdin.`,
