@@ -250,7 +250,7 @@ node video/termcast.mjs kiro-before-1 /tmp/billing "kiro-cli chat --no-interacti
 TERM_HOLD_MS=400 node video/term_render.mjs before 120 kiro-before-1 kiro-before-2 kiro-before-3
 node video/test_count.mjs                        # runs the tests and counts them, for the evidence beat
 uv run --with manim --with networkx manim -qh --media_dir video/media video/presentation.py Story Product Scorecard RealGraph HowItWorks Future EndCard
-uv run --no-project --with pillow python video/assemble.py              # ~/Downloads/commons-video/commons-video.mp4 and video/presentation.srt
+uv run --no-project --with pillow python video/assemble.py              # the presentation video in ~/Downloads/commons-video/, and video/presentation.srt
 uv run --no-project --with faster-whisper python video/transcript_check.py   # the audio says what the captions say
 ```
 
