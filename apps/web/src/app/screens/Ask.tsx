@@ -14,7 +14,14 @@ export function howFound(result: AskResult): string {
   const total = (result.timings.embedMs ?? 0) + result.timings.searchMs + result.timings.traverseMs;
   return result.mode === "vector"
     ? `Found by meaning with an embedding model running in this browser, then a graph traversal, in ${total} ms.`
-    : `${result.modeNote ?? "Matched by keywords."} Then a graph traversal, in ${total} ms.`;
+    : `Matched by keywords, then a graph traversal, in ${total} ms.`;
+}
+
+/** Why an answer matched keywords, such as the model still loading, above the answer. */
+function ModeNote({ result }: { result: AskResult }) {
+  return result.mode === "keyword" && result.modeNote !== null ? (
+    <p className={styles.modeNote}>{result.modeNote}</p>
+  ) : null;
 }
 
 /** An answer. */
@@ -22,6 +29,7 @@ export function Answer({ project, result }: { project: string; result: AskResult
   if (result.chain.length === 0 && result.facts.length === 0 && result.items.length === 0) {
     return (
       <div className={styles.answer}>
+        <ModeNote result={result} />
         <p>Nothing in this project matches that yet.</p>
         <p className={styles.how}>{howFound(result)}</p>
       </div>
@@ -29,6 +37,7 @@ export function Answer({ project, result }: { project: string; result: AskResult
   }
   return (
     <div className={styles.answer}>
+      <ModeNote result={result} />
       {result.chain.length > 0 ? (
         <Chain project={project} chain={result.chain} label="Decision chain" />
       ) : null}
@@ -85,16 +94,32 @@ export function AskBox({ project, suggestions }: { project: string; suggestions:
     const asked = ++latest.current;
     setState({ state: "asking" });
     try {
-      const result = await client.call("ask", { project, question: text });
+      // The exact-match answer comes at once. While the model loads, ask
+      // again with `wait`, which answers by meaning once the model is ready,
+      // or by keywords with a note after the worker's time limit.
+      const exact = await client.call("ask", { project, question: text });
+      if (asked !== latest.current) {
+        return;
+      }
+      setState({ state: "done", result: exact });
+      if (!exact.semanticPending) {
+        return;
+      }
+      const result = await client.call("ask", { project, question: text, wait: true });
       if (asked === latest.current) {
         setState({ state: "done", result });
       }
     } catch (error) {
       if (asked === latest.current) {
-        setState({
-          state: "error",
-          message: error instanceof Error ? error.message : String(error),
-        });
+        setState((current) =>
+          // A failed semantic pass keeps the exact-match answer already shown.
+          current.state === "done"
+            ? current
+            : {
+                state: "error",
+                message: error instanceof Error ? error.message : String(error),
+              },
+        );
       }
     }
   };

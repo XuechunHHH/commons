@@ -82,7 +82,15 @@ import type {
 } from "../shared/protocol";
 import { ASSISTANT_PROVIDERS } from "../shared/protocol";
 import { localDayBefore, localHourStart } from "../shared/time";
-import { askProject, embedMissing, VECTOR_INDEX_STATEMENTS } from "./ask";
+import {
+  askProject,
+  embedMissing,
+  keywordsOnly,
+  SEMANTIC_LOADING_NOTE,
+  SEMANTIC_TIMEOUT_NOTE,
+  SEMANTIC_WAIT_MS,
+  VECTOR_INDEX_STATEMENTS,
+} from "./ask";
 import {
   ASSISTANT_AGENT,
   type AssistantDeps,
@@ -290,8 +298,11 @@ export class CommonsService {
   // The proposed updates this worker is sending now, by project and proposal.
   readonly #sending = new Set<string>();
   readonly #sendLimiter = new SendLimiter();
-  // Loads the model and embeds what has no embedding yet. Ask waits for it.
+  // Loads the model and embeds what has no embedding yet. Ask answers by
+  // keywords until it is done, and waits for it only when asked to, for at
+  // most SEMANTIC_WAIT_MS.
   #modelTask: Promise<void> = Promise.resolve();
+  #modelDone = false;
   #model: { available: boolean; note: string | null } = {
     available: false,
     note: "Loading the search model.",
@@ -394,7 +405,11 @@ export class CommonsService {
     if (!registry.sampleCreated) {
       await service.#createSample();
     }
-    service.#modelTask = service.#track(() => service.#loadModel());
+    service.#modelTask = service
+      .#track(() => service.#loadModel())
+      .finally(() => {
+        service.#modelDone = true;
+      });
     return service;
   }
 
@@ -477,12 +492,21 @@ export class CommonsService {
       await this.#saveRegistry();
       return {};
     },
-    ask: async ({ project, question }) => {
+    ask: async ({ project, question, wait }) => {
       const text = requireText(question, "A question", MAX_QUESTION_LENGTH);
-      await this.#modelTask;
+      if (wait === true && !this.#modelDone) {
+        await this.#modelOrTimeout();
+      }
       const store = await this.#project(project);
       const graph = await store.graph(this.#deps.now());
-      return askProject(store.store, graph, this.#deps.embedder, text);
+      // Until the model and the first embedding pass are done, answer by
+      // keywords at once: the model can take minutes on a slow network.
+      const pending = !this.#modelDone;
+      const embedder = this.#modelDone
+        ? this.#deps.embedder
+        : keywordsOnly(wait === true ? SEMANTIC_TIMEOUT_NOTE : SEMANTIC_LOADING_NOTE);
+      const answer = await askProject(store.store, graph, embedder, text);
+      return { ...answer, semanticPending: pending && wait !== true };
     },
     decision: async ({ project, id }) => this.#decision(project, id),
     decisions: async ({ project }) => {
@@ -1025,6 +1049,18 @@ export class CommonsService {
   #template(record: ProjectRecord): TemplateSummary | null {
     const template = BUILT_IN_TEMPLATES.find((item) => item.id === record.template);
     return template === undefined ? null : templateSummary(template);
+  }
+
+  // Waits for the model task, or SEMANTIC_WAIT_MS, whichever ends first.
+  async #modelOrTimeout(): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      this.#modelTask,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, SEMANTIC_WAIT_MS);
+      }),
+    ]);
+    clearTimeout(timer);
   }
 
   async #loadModel(): Promise<void> {

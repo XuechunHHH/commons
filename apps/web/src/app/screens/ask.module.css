@@ -75,3 +75,8 @@
   color: var(--ink-3);
   font-size: var(--t-xs);
 }
+
+.modeNote {
+  color: var(--ink-2);
+  font-size: var(--t-sm);
+}

@@ -230,6 +230,11 @@ export type AskResult = {
   mode: AskMode;
   /** Why the vector model was not used, when mode is keyword. */
   modeNote: string | null;
+  /**
+   * The model is still loading, so this is an exact-match answer. Ask again
+   * with `wait` for the answer by meaning.
+   */
+  semanticPending: boolean;
   /** The decision chain that answers the question, newest first. Empty if none matched. */
   chain: ChainStep[];
   /** Other facts that match the question. */
@@ -594,7 +599,11 @@ export type Api = {
   brief: { params: { project: string; now: number }; result: Brief };
   /** Records that the person saw the brief, so the next visit shows what changed since. */
   visit: { params: { project: string; now: number }; result: Record<string, never> };
-  ask: { params: { project: string; question: string }; result: AskResult };
+  /**
+   * Answers at once: by meaning once the model has loaded, by keywords before.
+   * With `wait`, waits a bounded time for the model first (SEMANTIC_WAIT_MS).
+   */
+  ask: { params: { project: string; question: string; wait?: boolean }; result: AskResult };
   decision: { params: { project: string; id: string }; result: DecisionDetail };
   decisions: { params: { project: string }; result: DecisionCard[] };
   facts: { params: { project: string }; result: FactCard[] };
@@ -790,7 +799,7 @@ export const METHOD_KINDS = {
  * page asks the person to reload their other windows. Bump it on any change
  * to Api, Reply, or Notice that an older tab could misread.
  */
-export const PROTOCOL_VERSION = 10;
+export const PROTOCOL_VERSION = 11;
 
 /** The params of a method. */
 export type Params<M extends Method> = Api[M]["params"];
