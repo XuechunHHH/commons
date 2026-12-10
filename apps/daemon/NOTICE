@@ -1,0 +1,8 @@
+Commons
+Copyright 2026 Xuechun Hua
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This package bundles only Commons code. npm installs its dependencies
+separately, each under its own license, listed in THIRD_PARTY_NOTICES.md at
+https://github.com/XuechunHHH/commons/blob/main/THIRD_PARTY_NOTICES.md

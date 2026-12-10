@@ -1,30 +1,66 @@
 {
   "name": "@commons-memory/cli",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
+  "description": "The commons command: one shared, end-to-end encrypted project memory for your team's AI agents.",
   "type": "module",
   "license": "Apache-2.0",
-  "bin": {
-    "commons": "./dist/cli.js"
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/XuechunHHH/commons.git",
+    "directory": "apps/daemon"
   },
+  "homepage": "https://github.com/XuechunHHH/commons#readme",
+  "bugs": {
+    "url": "https://github.com/XuechunHHH/commons/issues"
+  },
+  "keywords": [
+    "ai-agents",
+    "memory",
+    "mcp",
+    "acp",
+    "local-first",
+    "end-to-end-encryption",
+    "claude",
+    "codex"
+  ],
+  "engines": {
+    "node": "^22.12.0 || >=24"
+  },
+  "bin": {
+    "commons": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "adapters",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
   "exports": {
     "./invite": {
-      "@commons/source": "./src/sync/invite-payload.ts",
-      "types": "./dist/sync/invite-payload.d.ts",
-      "import": "./dist/sync/invite-payload.js",
-      "default": "./dist/sync/invite-payload.js"
+      "@commons/source": "./src/sync/invite-payload.ts"
     }
+  },
+  "scripts": {
+    "bundle": "node scripts/bundle.mjs",
+    "prepack": "node scripts/bundle.mjs"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": false
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "2.12.1",
-    "@commons/core": "*",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@relate/relate": "1.5.0",
+    "libsodium-wrappers-sumo": "0.8.4",
     "ws": "8.23.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@commons/core": "*",
     "@commons/relay": "*",
-    "@types/ws": "^8.18.2"
+    "@types/ws": "^8.18.2",
+    "esbuild": "0.28.2"
   }
 }

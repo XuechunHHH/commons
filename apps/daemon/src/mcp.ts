@@ -20,12 +20,13 @@ import {
   McpError,
 } from "@modelcontextprotocol/sdk/types.js";
 import { type ProjectMemory, ToolError, withOrigin } from "./memory.js";
+import { PACKAGE_VERSION } from "./package-dir.js";
 
 /** The MCP server name agents see, so Claude Code names tools `mcp__commons__<tool>`. */
 export const MCP_SERVER_NAME = COMMONS_MCP_SERVER_NAME;
 
-/** The server version reported to agents. */
-export const MCP_SERVER_VERSION = "0.0.0";
+/** The server version reported to agents: the package's own. */
+export const MCP_SERVER_VERSION = PACKAGE_VERSION;
 
 /** The brief cursor of agents started without --agent. They share it. */
 export const UNNAMED_AGENT = "unnamed";

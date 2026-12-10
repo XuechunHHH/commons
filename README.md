@@ -16,7 +16,9 @@ Claude Code, Codex, and Kiro each start from zero. Commons gives them one memory
 
 **[Website](https://commons-memory.pages.dev)** · **[Try the sample in your browser, nothing to install](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite)** · **[Full guide](docs/guide.md)**
 
-![The answer to "Why did we switch to Stripe invoices?": the decisions back to issue #9 and its facts](assets/why.gif)
+![The question "Why did we switch to Stripe invoices?" and its answer: the decision "Use Stripe invoices" replaced "Render PDFs ourselves", which replaced "Email HTML invoices", and it rests on GitHub issue #9 and two facts. One graph query on Relate, 0.1 ms.](assets/why.gif)
+
+The same animation as [an MP4 video](assets/why.mp4).
 
 ## Use case
 
@@ -50,7 +52,7 @@ The sample time is the median of 200 runs after 20 warm-up runs, on an Apple M4 
 
 ## How it uses Relate
 
-- **Mode:** single file. Each project's memory is one Relate store.
+- **Mode:** single file. Each project's memory is one Relate store. Picture: [The real graph inside data/billing-rewrite.rl](assets/sample-graph.png).
 - **Why this mode:**
   - In Node.js the store is one `.rl` file, which the sample commits to git.
   - The browser runs the same graph through Relate's WebAssembly build, kept in OPFS.
@@ -79,10 +81,19 @@ Agents ask why with one MCP call, `why`, which runs Cypher on Relate. It takes a
 
 You need Node.js 22.12 or later.
 
+After the first publish of `@commons-memory/cli` to npm, install the command with:
+
+```sh
+npm i -g @commons-memory/cli     # or run it once with: npx @commons-memory/cli agents
+commons connect --new "Billing rewrite" --as Ana
+```
+
+Until then, run it from a clone:
+
 ```sh
 git clone https://github.com/XuechunHHH/commons && cd commons
 npm ci --registry=https://registry.npmjs.org/ && npx tsc -b
-alias commons="node $PWD/apps/daemon/dist/cli.js"   # until @commons-memory/cli is on npm
+alias commons="node $PWD/apps/daemon/dist/cli.js"
 commons connect --new "Billing rewrite" --as Ana
 ```
 
@@ -165,7 +176,7 @@ The first three run on the website, with nothing to install. The last two need a
 
 ## Terminal agents
 
-The `commons` command connects Claude Code, Codex, Kiro, Gemini CLI, and any other ACP or MCP agent to a project. It ships as the npm package `@commons-memory/cli`, which is not published yet. Until then, run it from a clone, as in [Setup and run](#setup-and-run).
+The `commons` command connects Claude Code, Codex, Kiro, Gemini CLI, and any other ACP or MCP agent to a project. It ships as the npm package `@commons-memory/cli`. After its first publish, `npm i -g @commons-memory/cli` installs it. Until then, run it from a clone, as in [Setup and run](#setup-and-run).
 
 ```sh
 commons connect --new "Billing rewrite" --goal "Move invoicing to Stripe" --as Ana
@@ -210,7 +221,7 @@ commons setup approve linear   # shows the exact command, then asks you to type 
 - **One browser holds a project's recent history.** The web app keeps up to 100,000 events per project, in OPFS. A browser that refuses persistent storage may clear it, and the status bar says so. Export keeps a copy.
 - **The sample doesn't sync.** It stays in the browser it was made in. Invites, sync, and offline merging work on a project you create.
 - **The browser can't open a `.rl` file.** Relate's WebAssembly build keeps its own layout in OPFS. The browser moves projects as `.commons` files.
-- **Terminal agents need a clone for now.** `@commons-memory/cli` isn't on npm yet.
+- **Terminal agents need a clone until the first publish.** After `@commons-memory/cli` is on npm, `npm i -g @commons-memory/cli` or `npx @commons-memory/cli` runs them with no clone.
 - **Approvals trust the machine.** An agent that runs code as you can also approve its own proposals. Keep write tokens off machines where agents run unattended.
 - **Sync needs a relay.** The hosted relay holds only ciphertext and keeps idle projects for 30 days. Its abuse limits are in `apps/relay-worker/DEPLOY.md`.
 

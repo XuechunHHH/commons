@@ -276,7 +276,9 @@ export function Landing() {
             ))}
           </ul>
           <p className={styles.note}>Built on Relate. It runs in your browser with WebAssembly.</p>
-          <p className={styles.note}>Terminal agents run from a clone for now.</p>
+          <p className={styles.note}>
+            Terminal agents run from a clone until the first npm release of the CLI.
+          </p>
           <p className={styles.note}>{ROADMAP}</p>
         </section>
 
