@@ -17,7 +17,7 @@ describe("the sample project", () => {
     const { service } = await startTestService();
     const header = await service.handle("header", { project: SAMPLE_ID });
     expect(header.name).toBe("Billing rewrite");
-    expect(header.eventCount).toBe(129);
+    expect(header.eventCount).toBe(135);
     expect(header.members.map((m) => m.name)).toEqual(["Ana Ruiz", "Bob Okafor", "Chen Wei"]);
   });
 

@@ -137,6 +137,10 @@ export function changeLines(
       case "Retracted":
       // Imports reach the change feed with the Sources screen (LLD-11).
       case "SourceItemSeen":
+      // Proposed updates reach the change feed with the Updates tab (LLD-12).
+      case "UpdateProposed":
+      case "UpdateDecided":
+      case "UpdateSent":
         break;
       default: {
         const unhandled: never = known;

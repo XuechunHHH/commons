@@ -79,6 +79,16 @@ export function describeEvent(
       return `Rotated the project key (epoch ${event.body.epoch})`;
     case "SourceItemSeen":
       return `Imported ${SOURCE_SYSTEM_NAMES[event.body.system]} ${SOURCE_TYPE_NAMES[event.body.type]}: ${event.body.title}`;
+    case "UpdateProposed":
+      return `Proposed an update to ${SOURCE_SYSTEM_NAMES[event.body.system]} ${event.body.externalId}: ${event.body.reason}`;
+    case "UpdateDecided":
+      return `${event.body.decision === "approved" ? "Approved" : "Dismissed"} a proposed update`;
+    case "UpdateSent":
+      return event.body.outcome === "sent"
+        ? "Sent an approved update"
+        : event.body.outcome === "stale"
+          ? "Did not send an approved update: the item changed since"
+          : "Could not send an approved update";
     default:
       // A kind from a newer version of Commons, stored but not projected.
       return `Recorded a ${(event as { kind: string }).kind} event`;
@@ -105,6 +115,8 @@ function describeWithoutText(event: Event, names: ReadonlyMap<string, string>): 
       return "Renamed a task";
     case "SourceItemSeen":
       return "Imported an item";
+    case "UpdateProposed":
+      return "Proposed an update";
     case "TaskStatusChanged":
     case "Claimed":
     case "Released":
@@ -114,6 +126,8 @@ function describeWithoutText(event: Event, names: ReadonlyMap<string, string>): 
     case "DeviceAdded":
     case "DeviceRemoved":
     case "KeyRotated":
+    case "UpdateDecided":
+    case "UpdateSent":
       // These sentences hold no text an author wrote.
       return describeEvent(event, names, new Map());
     default: {

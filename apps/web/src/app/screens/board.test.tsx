@@ -339,7 +339,7 @@ describe("the milestones", () => {
     ) as HTMLElement;
     expect(within(work).getByText("Commons work item")).toBeTruthy();
     expect(within(work).getByText("No due date")).toBeTruthy();
-    expect(within(work).getByText("2 of 5 done, 40%")).toBeTruthy();
+    expect(within(work).getByText("3 of 6 done, 50%")).toBeTruthy();
   });
 
   it("is empty calmly in a project with no milestones or work items", async () => {
