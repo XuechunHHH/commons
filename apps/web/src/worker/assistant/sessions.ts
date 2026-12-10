@@ -15,6 +15,7 @@ import type {
   StopReason,
 } from "../../shared/session";
 import { type ProjectStore, WriteError } from "../project";
+import { type AssistantSkill, skillInstructions } from "../setup";
 import { ANTHROPIC_MESSAGES_PATH, anthropicConversation } from "./anthropic";
 import {
   chatConversation,
@@ -77,7 +78,14 @@ export type AssistantDeps = {
 /** One turn to start. */
 export type TurnRequest = {
   session: string;
-  project: { id: string; name: string; goal: string | null; store: ProjectStore };
+  project: {
+    id: string;
+    name: string;
+    goal: string | null;
+    store: ProjectStore;
+    /** The project's shared skills (LLD-13), which the turn gets as extra instructions. */
+    skills?: readonly AssistantSkill[];
+  };
   prompt: string;
   provider: AssistantProvider;
   model: string;
@@ -95,8 +103,12 @@ export type Reservation = { session: string; controller: AbortController };
  * The instructions every turn starts with, as the daemon gives an MCP agent.
  * The project's name and goal come from whoever created the project, or from
  * an imported file, so they are quoted as data, never written as instructions.
+ * The project's shared skills follow, each marked as shared by a teammate.
  */
-export function systemPrompt(project: { name: string; goal: string | null }, now: number): string {
+export function systemPrompt(
+  project: { name: string; goal: string | null; skills?: readonly AssistantSkill[] },
+  now: number,
+): string {
   return [
     "You are the assistant built into Commons, the shared memory of one project.",
     `The time now is ${new Date(now).toISOString()}.`,
@@ -108,6 +120,7 @@ export function systemPrompt(project: { name: string; goal: string | null }, now
     "Answer in a few plain sentences.",
     "",
     `Project (JSON data): ${JSON.stringify({ name: project.name, goal: project.goal })}`,
+    ...skillInstructions(project.skills ?? []),
   ].join("\n");
 }
 

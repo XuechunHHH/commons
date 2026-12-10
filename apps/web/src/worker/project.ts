@@ -9,6 +9,7 @@ import {
   type EventBody,
   type EventKind,
   eventId,
+  GRAPH_LABELS,
   type GraphStore,
   GraphStoreError,
   HybridClock,
@@ -96,6 +97,10 @@ export type ProjectGraph = {
   claims: ClaimRow[];
   handoffs: HandoffView[];
   contradictions: { fact: string; contradicts: string }[];
+  /** The project's creator, who may remove any shared setup (LLD-13). */
+  creator: string;
+  /** Every shared skill and MCP server version by event ID, removed ones too (LLD-13). */
+  setup: Map<string, { what: "skill" | "server"; name: string; author: string }>;
 };
 
 function text(value: unknown): string {
@@ -268,7 +273,7 @@ export class ProjectStore {
    * worked out on every call, so an expired claim never shows as live.
    */
   async graph(now: number): Promise<ProjectGraph> {
-    this.#graph ??= readGraph(this.store, this.projector, this.#me);
+    this.#graph ??= readGraph(this.store, this.projector, this.#me, this.creator);
     return atTime(await this.#graph, now, this.#me);
   }
 }
@@ -302,6 +307,7 @@ export async function readGraph(
   store: GraphStore,
   projector: Projector,
   me: Person,
+  creator: string,
 ): Promise<ProjectGraph> {
   const names = new Map<string, string>();
   for (const member of await projector.members()) {
@@ -417,6 +423,21 @@ export async function readGraph(
       at: Number(row.at),
     }));
 
+  // Every version of shared setup, so a removal's line can name what it removed.
+  const setup: ProjectGraph["setup"] = new Map();
+  for (const [label, what] of [
+    [GRAPH_LABELS.skill, "skill"],
+    [GRAPH_LABELS.mcpServer, "server"],
+  ] as const) {
+    const rows = await store.run(
+      `MATCH (s:${label}) WHERE s.author IS NOT NULL ` +
+        "RETURN s.id AS id, s.name AS name, s.author AS author",
+    );
+    for (const row of rows) {
+      setup.set(text(row.id), { what, name: text(row.name), author: text(row.author) });
+    }
+  }
+
   // Contradictions don't depend on the time; only claim overlaps do.
   const { contradictions } = await projector.disagreements(0);
 
@@ -434,6 +455,8 @@ export async function readGraph(
     claims,
     handoffs,
     contradictions,
+    creator,
+    setup,
   };
 }
 
