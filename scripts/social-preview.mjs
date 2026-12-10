@@ -2,9 +2,15 @@
 // Run from the repo root after npm ci: node scripts/social-preview.mjs
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+
 const require = createRequire(new URL("../apps/web/package.json", import.meta.url));
 const { chromium } = require("playwright");
-const font = readFileSync(new URL("../node_modules/@fontsource-variable/newsreader/files/newsreader-latin-wght-normal.woff2", import.meta.url)).toString("base64");
+const font = readFileSync(
+  new URL(
+    "../node_modules/@fontsource-variable/newsreader/files/newsreader-latin-wght-normal.woff2",
+    import.meta.url,
+  ),
+).toString("base64");
 const logo = readFileSync(new URL("../assets/logo.svg", import.meta.url), "utf8");
 const html = `<!doctype html><html><head><style>
 @font-face { font-family: Newsreader; src: url(data:font/woff2;base64,${font}) format("woff2"); font-weight: 200 800; }
@@ -21,7 +27,10 @@ p { margin: 0; font-size: 28px; color: #5b5853; }
 <p>Built from their work, GitHub, and Notion. On <span class="accent">Relate</span>, in your browser.</p>
 </main></body></html>`;
 const browser = await chromium.launch();
-const page = await browser.newPage({ viewport: { width: 1280, height: 640 }, deviceScaleFactor: 1 });
+const page = await browser.newPage({
+  viewport: { width: 1280, height: 640 },
+  deviceScaleFactor: 1,
+});
 await page.setContent(html);
 await page.evaluate("document.fonts.ready");
 await page.screenshot({ path: new URL("../assets/social-preview.png", import.meta.url).pathname });
