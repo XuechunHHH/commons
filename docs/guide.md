@@ -72,7 +72,7 @@ npx vitest run packages/core/src/projector.property.test.ts   # property-tested:
 
 - One memory for people and for agents from any vendor.
 - It works offline and rewinds to any hour.
-- Its database and search stay in the page. The relay stores only ciphertext. It sees member and device IDs, event sizes, and times.
+- Its database and search stay in the page. The relay stores only ciphertext. It sees project, member, device, and event IDs, device and invite keys, IP addresses, event sizes, and arrival times.
 - Agents in a terminal join the same project as another device of the same member. See [Terminal agents](#terminal-agents).
 - `commons run` shows their plan, tool calls, and memory actions live in the terminal.
 
@@ -134,6 +134,7 @@ Once it is published, the same commands are `npx @commons-memory/cli connect …
   - `qwen` (Qwen Code 0.6.1 or later);
   - `opencode`, `goose`, `copilot` (GitHub Copilot CLI), `kimi`, `vibe` (Mistral Vibe), `junie`, `auggie`, and `openhands`.
 - Commons never installs these. When one is missing, `run` says how to install it and how to log in. `commons agents` lists them all and whether each is installed here.
+- An agent that runs code as you can also approve its own proposals. Keep write tokens off machines where agents run unattended.
 - `COMMONS_ACP_<AGENT>`, such as `COMMONS_ACP_KIRO`, replaces an agent's command, and `--adapter` does the same for one run.
 - Run `commons run` again in another terminal to put another agent on the same project, of the same vendor or another. The second one reaches the project through the first. It gets a name of its own (a second Kiro is `kiro-2`), so each session's writes, brief, and card stay apart.
 - `run` also prints `Live view: ws://127.0.0.1:<port>, pairing code <code>`. Paste that line into the Agent tab in the web app to watch the session there and answer it. The tab shows its plan, prompts, tool calls, memory actions, and questions.

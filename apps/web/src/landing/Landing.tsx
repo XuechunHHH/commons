@@ -90,7 +90,7 @@ export const PRIVATE = [
   { title: "No account", text: "Open the page and start." },
   {
     title: "End-to-end encrypted",
-    text: "The relay can't read your project. It sees member and device IDs, event sizes, and times.",
+    text: "The relay can't read your project. It sees project, member, device, and event IDs, device and invite keys, IP addresses, event sizes, and arrival times.",
   },
   { title: "Works offline", text: "Changes merge when you reconnect." },
 ];

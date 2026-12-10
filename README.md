@@ -12,7 +12,7 @@ Claude Code, Codex, and Kiro each start from zero. Commons gives them one memory
 
 ![tests](https://img.shields.io/badge/tests-1339%20passing-brightgreen) ![relate](https://img.shields.io/badge/Relate-1.5%20WebAssembly%20and%20single%20file-blue) ![license](https://img.shields.io/badge/license-Apache--2.0-lightgrey)
 
-**[▶ Video](https://commons-memory.pages.dev)** · **[Try the sample in your browser, nothing to install](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite)** · **[Full guide](docs/guide.md)**
+**[Website](https://commons-memory.pages.dev)** · **[Try the sample in your browser, nothing to install](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite)** · **[Full guide](docs/guide.md)**
 
 ![The answer to "Why did we switch to Stripe invoices?": the decisions back to issue #9 and its facts](assets/why.gif)
 
@@ -52,7 +52,7 @@ The sample time is the median of 200 runs after 20 warm-up runs, on an Apple M4 
 - **Why this mode:**
   - In Node.js the store is one `.rl` file, which the sample commits to git.
   - The browser runs the same graph through Relate's WebAssembly build, kept in OPFS.
-  - No server holds a database. The relay stores only ciphertext. It sees member and device IDs, event sizes, and times.
+  - No server holds a database. The relay stores only ciphertext. It sees project, member, device, and event IDs, device and invite keys, IP addresses, event sizes, and arrival times.
 - **What the graph models:**
 
 ```text
@@ -189,6 +189,7 @@ Every flag, the relay rules, `invite`, `rotate`, `remove`, `status`, and each ag
 - **The sample doesn't sync.** It stays in the browser it was made in. Invites, sync, and offline merging work on a project you create.
 - **The browser can't open a `.rl` file.** Relate's WebAssembly build keeps its own layout in OPFS. The browser moves projects as `.commons` files.
 - **Terminal agents need a clone for now.** `@commons-memory/cli` isn't on npm yet.
+- **Approvals trust the machine.** An agent that runs code as you can also approve its own proposals. Keep write tokens off machines where agents run unattended.
 - **Sync needs a relay.** The hosted relay holds only ciphertext and keeps idle projects for 30 days. Its abuse limits are in `apps/relay-worker/DEPLOY.md`.
 
 ## What Commons uses
