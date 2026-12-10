@@ -7,6 +7,7 @@ that is always labeled in text too. Every icon is drawn here, from lines and sha
 
 from __future__ import annotations
 
+import json
 import textwrap
 import wave
 from contextlib import contextmanager
@@ -226,10 +227,12 @@ def edge_label(word: str, relate: str) -> VGroup:
 class Voiced(Scene):
     """A scene narrated by one part of video/narration.py. Each `line(key)` block shows that sentence
     as a caption, runs the animations inside it, then waits for the sentence's clip to end. tear_down
-    writes video/<SCRIPT>.srt, and video/assemble.py lays the clips onto the render at those times."""
+    writes video/srt/<scene>.srt, and video/assemble.py lays the clips onto the render at those times."""
 
     SCRIPT = ""
     GAP = 0.25  # silence after each sentence
+    # video/assemble.py lays every caption on the whole cut, so the scenes draw none.
+    CAPTIONS = False
 
     def setup(self):
         import sys
@@ -247,12 +250,13 @@ class Voiced(Scene):
                 dur = w.getnframes() / w.getframerate()
             start = self.renderer.time
             words = text(self.SCRIPT, key)
-            cap = sans(textwrap.fill(words, 74), 26, INK).to_edge(DOWN, buff=0.32)
-            cap.set_z_index(20)
-            if holder[0] is not None:
-                self.remove(holder[0])
-            self.add(cap)
-            holder[0] = self.caption = cap
+            if self.CAPTIONS:
+                cap = sans(textwrap.fill(words, 74), 26, INK).to_edge(DOWN, buff=0.32)
+                cap.set_z_index(20)
+                if holder[0] is not None:
+                    self.remove(holder[0])
+                self.add(cap)
+                holder[0] = self.caption = cap
             yield
             rest = dur - (self.renderer.time - start)
             if rest > 0:
@@ -279,4 +283,6 @@ class Voiced(Scene):
 
         srt = "\n".join(f"{i}\n{ts(a)} --> {ts(b)}\n{t}\n" for i, (_, a, b, t) in enumerate(self.cues, 1))
         (HERE / "srt").mkdir(exist_ok=True)
-        (HERE / "srt" / f"{self.SCRIPT}.srt").write_text(srt)
+        (HERE / "srt" / f"{type(self).__name__}.srt").write_text(srt)
+        cues = [{"script": self.SCRIPT, "key": k, "start": a, "end": b} for k, a, b, _ in self.cues]
+        (HERE / "srt" / f"{type(self).__name__}.json").write_text(json.dumps(cues, indent=1))

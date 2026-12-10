@@ -1,0 +1,363 @@
+// Records the live site for the video: real browser sessions on
+// https://commons-memory.pages.dev, one take per shot, with Playwright.
+//
+//   node video/record_site.mjs [shot ...]     shots: answer board time merge (default: all)
+//
+// Each take writes video/media/site/<shot>.webm and <shot>.json, the times
+// (in seconds from the start of the take) of the moments the edit cuts on.
+// Nothing is staged: the sample is the site's own, and the merge shot makes a
+// fresh project, an invite, and two browsers that sync through the live relay.
+// A drawn cursor shows where each click lands, since headless video has none.
+
+import { mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const require = createRequire(join(HERE, "..", "apps", "web", "package.json"));
+const { chromium } = require("@playwright/test");
+
+const SITE = process.env.COMMONS_SITE ?? "https://commons-memory.pages.dev";
+const APP = `${SITE}/app/`;
+const SAMPLE = `${APP}#/p/sample-billing-rewrite`;
+const OUT = join(HERE, "media", "site");
+const QUESTION = "Why did we switch to Stripe invoices?";
+// Issue #9's derived ID in the sample (video/facts.json: issue.id).
+const ISSUE_9 = "1c5db6cdf1c93c45359b1a692598d66366dea3c8cdefe3c80a388eb6648019ea";
+
+// A visible cursor and a soft ring on each click.
+const CURSOR = `
+  addEventListener("DOMContentLoaded", () => {
+    const c = document.createElement("div");
+    c.id = "rec-cursor";
+    c.style.cssText = "position:fixed;left:-40px;top:-40px;width:22px;height:22px;border-radius:50%;" +
+      "background:rgba(29,28,26,.18);border:2px solid #1d1c1a;z-index:2147483647;pointer-events:none;" +
+      "transform:translate(-50%,-50%);transition:width .15s,height .15s";
+    document.body.append(c);
+    addEventListener("mousemove", (e) => { c.style.left = e.clientX + "px"; c.style.top = e.clientY + "px"; }, true);
+    addEventListener("mousedown", () => { c.style.width = "34px"; c.style.height = "34px"; }, true);
+    addEventListener("mouseup", () => { c.style.width = "22px"; c.style.height = "22px"; }, true);
+  });
+`;
+
+/**
+ * One take: a browser context that records video, and the markers the edit uses.
+ * @param {any} browser
+ * @param {string} name
+ * @param {{ width: number, height: number, scale?: number }} size  the layout size, and the zoom to the video size
+ */
+async function take(browser, name, size) {
+  const dir = join(OUT, `.${name}`);
+  rmSync(dir, { recursive: true, force: true });
+  // Playwright records CSS pixels, so the window is the video size and the page is zoomed in,
+  // which lays it out as a smaller window would, at full sharpness.
+  const zoom = size.scale ?? 1;
+  const width = Math.round(size.width * zoom);
+  const height = Math.round(size.height * zoom);
+  const ctx = await browser.newContext({
+    viewport: { width, height },
+    recordVideo: { dir, size: { width, height } },
+  });
+  await ctx.addInitScript(`document.documentElement.style.zoom = "${zoom}";`);
+  await ctx.addInitScript(CURSOR);
+  const page = await ctx.newPage();
+  const t0 = Date.now();
+  /** @type {Record<string, number>} */
+  const marks = {};
+  const mark = (key) => {
+    marks[key] = (Date.now() - t0) / 1000;
+    console.log(`  ${name}: ${key} at ${marks[key].toFixed(2)} s`);
+  };
+  const finish = async () => {
+    await ctx.close();
+    const file = readdirSync(dir).find((f) => f.endsWith(".webm"));
+    renameSync(join(dir, file), join(OUT, `${name}.webm`));
+    rmSync(dir, { recursive: true, force: true });
+    writeFileSync(join(OUT, `${name}.json`), `${JSON.stringify(marks, null, 2)}\n`);
+  };
+  return { page, mark, finish };
+}
+
+/** Moves the drawn cursor to an element in small steps, then clicks it. */
+async function glideClick(page, locator, pause = 250) {
+  await locator.scrollIntoViewIfNeeded();
+  const box = await locator.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 25 });
+  await page.waitForTimeout(pause);
+  await locator.click();
+}
+
+/** Scrolls smoothly so an element's top sits `offset` pixels below the top of the window. */
+async function scrollTo(page, locator, offset = 90, ms = 900) {
+  const box = await locator.boundingBox();
+  await page.evaluate(([dy]) => window.scrollBy({ top: dy, behavior: "smooth" }), [box.y - offset]);
+  await page.waitForTimeout(ms);
+}
+
+async function waitForAnswer(page) {
+  await page.waitForTimeout(800);
+  await page.waitForFunction(
+    () =>
+      !document.querySelector("[class*=skeleton], [class*=Skeleton]") &&
+      !document.body.innerText.includes("Searching the project"),
+    null,
+    { timeout: 600000 },
+  );
+}
+
+const SHOTS = {
+  // The cold open and the demo's first beat: the sample answers why, with its chain.
+  async answer(browser) {
+    const { page, mark, finish } = await take(browser, "answer", {
+      width: 1200,
+      height: 675,
+      scale: 1.6,
+    });
+    await page.goto(SITE);
+    await page.getByRole("link", { name: "Try the sample" }).first().waitFor();
+    await page.waitForTimeout(1500);
+    mark("landing");
+    await page.waitForTimeout(2500);
+    // The landing page opens the app in a new tab; the take keeps one tab.
+    await page.evaluate(() => {
+      for (const link of document.querySelectorAll("a[target]")) link.removeAttribute("target");
+    });
+    await glideClick(page, page.getByRole("link", { name: "Try the sample" }).first());
+    await page.getByRole("heading", { name: "Billing rewrite" }).waitFor();
+    mark("brief");
+    await page.waitForTimeout(2500);
+    // Warm the in-page search with another question, so the take shows a real answer, not a
+    // model download. The edit cuts this wait out.
+    let box = page.getByRole("textbox").first();
+    await box.fill("How do we handle webhook retries?");
+    await page.getByRole("button", { name: "Ask", exact: true }).click();
+    await waitForAnswer(page);
+    // Leave the Brief and come back, so it opens with an empty question and no answer.
+    await page.getByRole("link", { name: "Board", exact: true }).first().click();
+    await page.waitForTimeout(1500);
+    await page.getByRole("link", { name: "Brief", exact: true }).first().click();
+    await page.getByRole("heading", { name: "Billing rewrite" }).waitFor();
+    await page.evaluate(() => window.scrollTo({ top: 0 }));
+    await page.waitForTimeout(1500);
+    mark("ready");
+    box = page.getByRole("textbox").first();
+    await page.waitForTimeout(800);
+    await glideClick(page, box);
+    await box.pressSequentially(QUESTION, { delay: 45 });
+    await page.waitForTimeout(300);
+    mark("asked");
+    await glideClick(page, page.getByRole("button", { name: "Ask", exact: true }), 150);
+    await waitForAnswer(page);
+    mark("answer");
+    await page.waitForTimeout(1500);
+    await scrollTo(page, page.getByText("Ask the project").first(), 40, 1200);
+    mark("chain");
+    await page.waitForTimeout(3500);
+    await page.mouse.wheel(0, 380);
+    await page.waitForTimeout(1200);
+    mark("replaced");
+    await page.waitForTimeout(2500);
+    // The other two questions of the before-and-after, each held on its first answer.
+    for (const [key, q] of [
+      ["refund", "What blocks the refund flow?"],
+      ["cents", "Who decided to store money as integer cents?"],
+    ]) {
+      await page.evaluate(() => window.scrollTo({ top: 0, behavior: "smooth" }));
+      await page.waitForTimeout(900);
+      await box.fill("");
+      await glideClick(page, box, 100);
+      await box.pressSequentially(q, { delay: 35 });
+      await page.getByRole("button", { name: "Ask", exact: true }).click();
+      await waitForAnswer(page);
+      await scrollTo(page, page.getByText("Ask the project").first(), 40, 900);
+      mark(key);
+      await page.waitForTimeout(3500);
+    }
+    mark("end");
+    await finish();
+  },
+
+  // The board across Commons, GitHub, and Notion; issue #9; its decision and what it rests on.
+  async board(browser) {
+    const { page, mark, finish } = await take(browser, "board", {
+      width: 1200,
+      height: 675,
+      scale: 1.6,
+    });
+    await page.goto(`${SAMPLE}/board`);
+    await page.getByText("cards, from").first().waitFor({ timeout: 120000 });
+    await page.waitForTimeout(1000);
+    mark("board");
+    await page.waitForTimeout(1200);
+    await scrollTo(page, page.getByText("cards, from").first(), 70, 1200);
+    mark("cards");
+    await page.waitForTimeout(2500);
+    const card = page.locator(`a[href*="item=${ISSUE_9}"]`).first();
+    await glideClick(page, card, 400);
+    await page.getByText("What the memory knows").waitFor();
+    mark("item");
+    await page.waitForTimeout(3500);
+    await glideClick(
+      page,
+      page.getByRole("link", { name: "Use Stripe invoices, not our own PDFs" }).first(),
+      400,
+    );
+    await page.getByRole("heading", { name: "Based on" }).waitFor();
+    await page.waitForTimeout(600);
+    mark("decision");
+    await page.waitForTimeout(2500);
+    await scrollTo(
+      page,
+      page.getByRole("heading", { name: "Use Stripe invoices, not our own PDFs" }).first(),
+      60,
+      1200,
+    );
+    mark("based-on");
+    await page.waitForTimeout(3500);
+    mark("end");
+    await finish();
+  },
+
+  // The time slider, from Dec 4 back to Dec 3.
+  async time(browser) {
+    const { page, mark, finish } = await take(browser, "time", {
+      width: 1200,
+      height: 675,
+      scale: 1.6,
+    });
+    await page.goto(`${SAMPLE}/time`);
+    const slider = page.getByRole("slider").first();
+    await slider.waitFor({ timeout: 120000 });
+    await slider.focus();
+    await page.keyboard.press("End");
+    await page.waitForTimeout(800);
+    await scrollTo(page, page.getByRole("heading", { name: "Time slider" }), 60, 800);
+    mark("time");
+    await page.waitForTimeout(1500);
+    const box = await slider.boundingBox();
+    await page.mouse.move(box.x + box.width - 10, box.y + box.height / 2, { steps: 20 });
+    await page.waitForTimeout(300);
+    // Step back one marked hour at a time until the label reads Dec 3.
+    // The slider says the hour it shows in aria-valuetext, such as "Thu, Dec 3, 2 PM".
+    const asOf = async () => (await slider.getAttribute("aria-valuetext")) ?? "";
+    // Drag the handle back one step at a time, as a person would, until the view is Dec 3.
+    for (let i = 0; i < 400 && !/Dec 3/.test(await asOf()); i++) {
+      await slider.evaluate((el) => {
+        const input = /** @type {HTMLInputElement} */ (el);
+        const step = Number(input.step) || 1;
+        const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+        set.call(input, String(Number(input.value) - step));
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      const b = await slider.boundingBox();
+      const value = await slider.evaluate((el) => {
+        const input = /** @type {HTMLInputElement} */ (el);
+        return (Number(input.value) - Number(input.min)) / (Number(input.max) - Number(input.min));
+      });
+      await page.mouse.move(b.x + b.width * value, b.y + b.height / 2);
+      await page.waitForTimeout(70);
+    }
+    if (!/Dec 3/.test(await asOf())) throw new Error("the time slider never reached Dec 3");
+    mark("dec3");
+    await page.waitForTimeout(1500);
+    await scrollTo(page, page.locator("text=/As of /").first(), 120, 1200);
+    mark("as-of");
+    await page.waitForTimeout(3500);
+    mark("end");
+    await finish();
+  },
+
+  // Two browsers on a fresh project: both pause sync, each records a decision, then both merge.
+  async merge(browser) {
+    const size = { width: 680, height: 765, scale: 1.4118 };
+    const a = await take(browser, "merge-a", size);
+    const b = await take(browser, "merge-b", size);
+    const A = a.page;
+    const B = b.page;
+    await A.goto(`${APP}#/new`);
+    const fields = A.locator("[role=dialog] input, dialog input");
+    await fields.nth(0).waitFor();
+    await fields.nth(0).fill("Launch plan");
+    await fields.nth(1).fill("Ship the beta on Friday");
+    await A.getByRole("button", { name: "Create project" }).click();
+    await A.waitForTimeout(4000);
+    const href = await A.locator("a:has-text('Launch plan')").first().getAttribute("href");
+    const project = `${APP}${href}`;
+    await A.goto(`${project}/settings`);
+    await A.getByLabel("Your name").fill("Ana");
+    await A.getByRole("button", { name: "Save" }).first().click();
+    await A.getByRole("button", { name: "Make an invite link" }).click();
+    const link = await A.getByLabel("Invite link").inputValue();
+    await B.goto(link);
+    await B.getByRole("button", { name: "Join the project" }).click();
+    await B.waitForURL(/#\/p\//, { timeout: 120000 });
+    await B.goto(`${project}/settings`);
+    await B.getByLabel("Your name").fill("Bob");
+    await B.getByRole("button", { name: "Save" }).first().click();
+    await A.waitForTimeout(3000);
+    // The take starts here: both browsers on Settings, in sync.
+    a.mark("start");
+    b.mark("start");
+    await A.waitForTimeout(1500);
+    await Promise.all([
+      glideClick(A, A.getByLabel("Pause sync on this device")),
+      glideClick(B, B.getByLabel("Pause sync on this device")),
+    ]);
+    await A.waitForTimeout(1200);
+    a.mark("paused");
+    b.mark("paused");
+    await Promise.all([A.goto(`${project}/decisions`), B.goto(`${project}/decisions`)]);
+    await A.waitForTimeout(1500);
+    const write = async (page, choice, reason) => {
+      const decision = page.getByRole("textbox", { name: "Decision" });
+      await glideClick(page, decision);
+      await decision.pressSequentially(choice, { delay: 40 });
+      const why = page.getByRole("textbox", { name: "Reason" });
+      await glideClick(page, why, 100);
+      await why.pressSequentially(reason, { delay: 25 });
+      await glideClick(page, page.getByRole("button", { name: "Record decision" }));
+    };
+    await Promise.all([
+      write(A, "Launch on Friday", "The pricing page is ready, and support is staffed."),
+      write(B, "Keep the free plan", "Most beta users said they would leave without it."),
+    ]);
+    await A.waitForTimeout(2500);
+    a.mark("offline-writes");
+    b.mark("offline-writes");
+    await Promise.all([A.goto(`${project}/settings`), B.goto(`${project}/settings`)]);
+    await A.waitForTimeout(1000);
+    await Promise.all([
+      glideClick(A, A.getByLabel("Pause sync on this device")),
+      glideClick(B, B.getByLabel("Pause sync on this device")),
+    ]);
+    a.mark("resumed");
+    b.mark("resumed");
+    await A.waitForTimeout(3000);
+    await Promise.all([A.goto(`${project}/decisions`), B.goto(`${project}/decisions`)]);
+    await Promise.all([
+      A.getByText("Keep the free plan").first().waitFor({ timeout: 60000 }),
+      B.getByText("Launch on Friday").first().waitFor({ timeout: 60000 }),
+    ]);
+    a.mark("merged");
+    b.mark("merged");
+    await A.waitForTimeout(4000);
+    a.mark("end");
+    b.mark("end");
+    await Promise.all([a.finish(), b.finish()]);
+  },
+};
+
+mkdirSync(OUT, { recursive: true });
+const browser = await chromium.launch();
+try {
+  for (const name of process.argv.slice(2).length > 0
+    ? process.argv.slice(2)
+    : Object.keys(SHOTS)) {
+    console.log(`recording ${name}`);
+    await SHOTS[name](browser);
+  }
+} finally {
+  await browser.close();
+}

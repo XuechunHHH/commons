@@ -190,21 +190,27 @@ On your machine, the `commons` command keeps everything in `~/.commons`. The fol
 
 ## The video
 
-The presentation video is built from `video/`. [video/presentation.md](video/presentation.md) has the script and what each shot shows. Every number and name on screen comes from the committed sample. `video/facts.mjs` reads `data/billing-rewrite.rl` through Relate's Node.js build and times the "why" traversal. The render stops if the narration disagrees with what it found. Part 4, the live site, is a 22-second slot until it is recorded.
+The presentation video is built from `video/`. [video/presentation.md](video/presentation.md) has the script and what each shot shows. Most of it is recorded, not drawn: `video/record_site.mjs` drives the live site with Playwright, and `video/termcast.mjs` records real terminal runs that `video/term_render.mjs` replays in a window. The animated parts read the committed sample. `video/facts.mjs` and `video/real_graph.mjs` read `data/billing-rewrite.rl` through Relate's Node.js build and time the "why" traversal. The render stops if the narration disagrees with what they found.
 
 The steps need Node.js 22.12 or later, [uv](https://docs.astral.sh/uv/), and ffmpeg, cairo, and pango (macOS: `brew install ffmpeg cairo pango pkgconf`). Run them from the repo root:
 
 ```sh
-npm ci --registry=https://registry.npmjs.org/
-npx tsc -b packages/core                                                   # @commons/core's dist, for video/facts.mjs
-uv run --no-project --with fonttools --with brotli python video/fonts.py   # Newsreader as TTF, from the web app's copy
+npm ci --registry=https://registry.npmjs.org/ && npx tsc -b
+uv run --no-project --with fonttools --with brotli python video/fonts.py            # Newsreader as TTF, from the web app's copy
 uv run --no-project --with kokoro-onnx --with soundfile python video/narration.py   # the voice, local Kokoro TTS
-uv run --with manim manim -qh --media_dir video/media video/presentation.py Part1 Part2 Part3 Part4Slot EndCard
-uv run --no-project python video/assemble.py          # ~/Downloads/commons-video/commons-video.mp4 and video/presentation.srt
+node video/record_site.mjs                       # the site takes, in video/media/site
+node video/termcast.mjs kiro-before-1 /tmp/billing 'kiro-cli chat --no-interactive "Why did we switch to Stripe invoices?"' -- kiro-cli chat --no-interactive --trust-tools= "Why did we switch to Stripe invoices? Answer in two sentences, and name your source."
+#   and kiro-before-2 and -3 with the other two questions in video/before_after.json, in an empty /tmp/billing
+TERMCAST_TITLE=commons node video/termcast.mjs relate-why . "node video/why.mjs" -- node video/why.mjs
+TERM_HOLD_MS=700 node video/term_render.mjs before 40 kiro-before-1 kiro-before-2 kiro-before-3
+node video/term_render.mjs relate 1 relate-why
+node video/test_count.mjs                        # runs the tests and counts them, for the evidence beat
+uv run --with manim --with networkx manim -qh --media_dir video/media video/presentation.py Scorecard RealGraph HowItWorks Future EndCard
+uv run --no-project --with pillow python video/assemble.py              # ~/Downloads/commons-video/commons-video.mp4 and video/presentation.srt
 uv run --no-project --with faster-whisper python video/transcript_check.py   # the audio says what the captions say
 ```
 
-`presentation.py` runs `facts.mjs` with the `node` on PATH, or with `$NODE`. The renders, the voice clips, and `facts.json` are not committed.
+`presentation.py` runs `facts.mjs` and `real_graph.mjs` with the `node` on PATH, or with `$NODE`. The recordings, renders, voice clips, and generated JSON are not committed.
 
 ## Prior work
 

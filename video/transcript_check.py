@@ -16,24 +16,30 @@ from pathlib import Path
 HERE = Path(__file__).parent
 CUT = Path.home() / "Downloads" / "commons-video" / "commons-video.mp4"
 MODEL = "small.en"
+VOCABULARY = "Commons, Relate, Stripe invoices, GitHub issue, Notion, Kiro, PR, the why chain, a .rl file."
 # Spellings that are the same word: the caption's form, then what Whisper may write for it.
 SAME = {"129": {"one hundred twenty-nine", "one hundred and twenty-nine"},
         "#9": {"number nine", "number 9", "# 9"},
-        # Spellings Whisper picks for a word the voice says right: "Claude" sounds like "clawed", and
-        # Whisper does not know Kiro, which the voice reads as "Keeros".
+        "one": {"1"},
+        "3": {"3rd", "third"},
+        # Spellings Whisper picks for a word the voice says right, or for words that sound the same.
         "claude": {"clawed", "cloud"},
         "kiros": {"kero's", "keros", "kiroz", "keeros"},
         "ciphertext": {"cipher text", "cipher-text"},
-        # "agents" and "agent's" sound the same.
-        "agents": {"agent's"}}
+        "agents": {"agent's", "agents'"},
+        "records": {"record's"},
+        "why": {"y"},
+        "prs": {"pr's"},
+        "node.js": {"node. js", "node js", "node.js"}}
 
 
 def words(s: str) -> list[str]:
     s = s.lower().replace("’", "'")
+    s = re.sub(r"node[.,]?\s+js", "node.js", s)
     for caption, heard in SAME.items():
         for h in heard:
             s = re.sub(rf"(?<![\w#]){re.escape(h)}(?!\w)", caption, s)
-    return re.findall(r"[#\w']+", s)
+    return [w.strip("'").rstrip(".") for w in re.findall(r"[#\w'.]+", s.replace(". ", " ")) if w.strip("'.")]
 
 
 def main() -> None:
@@ -52,7 +58,8 @@ def main() -> None:
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(CUT), "-ac", "1", "-ar", "16000", str(wav)], check=True)
         with wave.open(str(wav)) as w:
             audio = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(np.float32) / 32768
-    segments, _ = model.transcribe(audio, language="en", beam_size=5, vad_filter=True)
+    # The product's own words, so Whisper spells names it can't know; the audio itself is unchanged.
+    segments, _ = model.transcribe(audio, language="en", beam_size=5, vad_filter=True, initial_prompt=VOCABULARY)
     heard = " ".join(seg.text for seg in segments)
     print("transcript:", heard.strip())
     a, b = words(" ".join(captions)), words(heard)

@@ -1,7 +1,9 @@
 """The narration of the Commons video, one sentence per line, in order (plan: video/presentation.md).
 
 Each entry is (caption, speed) or (caption, speed, spoken). `spoken` is what the voice reads when
-the caption's spelling would be misread. Every sentence is short, at most about 12 words.
+the caption's spelling would be misread. Every sentence is short, at most about 12 words. The parts
+follow the cut: the cold open, the agent without memory, what Commons is, the live demo, the
+evidence, how it works, what comes next, and the end card.
 
     uv run --no-project --with kokoro-onnx --with soundfile python video/narration.py
 
@@ -11,60 +13,70 @@ files go to ~/.cache/querymem-tts on the first run.
 
 from __future__ import annotations
 
-# Part 1 is quick, about 1.15x.
-PART1 = {
-    "a1": ("You don't work with one AI agent anymore.", 1.15),
-    "a2": ("Claude Code on Monday. Codex on Tuesday. Two Kiros on Wednesday.", 1.1,
-           "Claude Code, on Monday. Codex, on Tuesday. Two Keeros, on Wednesday."),
-    "a3": ("Each one starts from zero.", 1.15),
-    "a4": ("The reasons live in issues, docs, and chats.", 1.15),
-    "a5": ("So everyone asks again.", 1.15),
-    "a6": ("Why did we do this?", 1.0),
+RELATE = "re-late"
+
+# Recorded on the live site: the sample answers why.
+COLD = {
+    "o1": ("Why did we switch to Stripe invoices?", 1.0),
+    "o2": ("Commons answers from your team's memory, with its sources.", 1.05),
 }
 
-PART2 = {
-    "b1": ("Meet Commons.", 1.0),
-    "b2": ("Open a URL. Every agent on your team shares one memory.", 1.1),
-    "b3": ("It reads your GitHub and Notion too.", 1.05),
-    "b4": ("No account. No server reads your data.", 1.1),
-    "b5": ("It runs on Relate, in your browser.", 1.05, "It runs on re-late, in your browser."),
+# A terminal: the same questions to an agent with no memory.
+BEFORE = {
+    "p1": ("Agents forget. So does your team.", 1.05),
+    "p2": ("Asked cold, an agent answered none of our three questions.", 1.1),
 }
 
-# Part 3 is slower and clear.
-PART3 = {
-    "c1": ("Each decision, fact, or task becomes one small signed event.", 1.05),
-    "c2": ("Its ID is a hash of its content.", 1.0),
-    "c3": ("The sample project's 129 events build one Relate graph.", 1.0,
-           "The sample project's 129 events build one re-late graph."),
-    "c4": ("Decisions, facts, tasks, issues, and pages, all linked.", 1.0),
-    "c5": ("Two teammates import the same issue.", 1.0),
-    "c6": ("It lands on one node, so every agent sees it.", 1.0),
-    "c7": ("Now ask: why did we switch to Stripe invoices?", 1.0),
-    "c8": ("It's one traversal.", 0.9),
-    "c9": ("Back through two older decisions, to issue #9 and four facts.", 0.95,
-           "Back through two older decisions, to issue number nine, and four facts."),
-    "c10": ("Work offline. A memory is a set of events.", 1.0),
-    "c11": ("Merging is just union. Any order, same graph.", 1.0),
-    "c12": ("The relay only sees ciphertext.", 1.0),
+# What Commons is, and who it is for, over the live site.
+POSITION = {
+    "q1": ("Keep your agents. Commons is the memory under them.", 1.05),
+    "q2": ("It's for developers running several agents, and their teammates.", 1.1),
+    "q3": ("Relate runs in the browser, and in Node.js from one .rl file.", 1.1,
+           f"{RELATE.capitalize()} runs in the browser, and in Node.js from one dot R L file."),
+}
+
+# The live demo, recorded on the site.
+DEMO = {
+    "d1": ("One board holds your agents' work, GitHub, and Notion.", 1.05),
+    "d2": ("Open issue #9. Its decision and the reasons are one click away.", 1.1,
+           "Open issue number nine. Its decision and the reasons are one click away."),
+    "d3": ("Drag back to December 3, and see what the team knew.", 1.05,
+           "Drag back to December third, and see what the team knew."),
+    "d4": ("Two teammates pause sync, and each records a decision.", 1.05),
+    "d5": ("Back online, both browsers merge, and nothing is lost.", 1.05),
+}
+
+# The evidence: the same questions with Commons, the real graph, and measured numbers.
+EVIDENCE = {
+    "e1": ("With Commons, two of the three come back with sources.", 1.05),
+    "e2": ("The sample's real graph, read from its .rl file by Relate.", 1.05,
+           f"The sample's real graph, read from its dot R L file by {RELATE}."),
+    "e3": ("Issue #9 reaches one decision, a closed PR, and an open issue.", 1.05,
+           "Issue number nine reaches one decision, a closed P R, and an open issue."),
+    "e4": ("The why chain is one traversal, in under a millisecond.", 1.0),
+}
+
+# How it works, 3Blue1Brown style.
+HOW = {
+    "f1": ("Every change is an event, synced in a signed, encrypted envelope.", 1.0),
+    "f2": ("Events build a graph that links decisions, people, PRs, and docs.", 1.05,
+           "Events build a graph that links decisions, people, P Rs, and docs."),
+    "f3": ("Commons turns \"why did we do this?\" into one graph traversal.", 0.95),
+    "f4": ("Merging is a set union, property-tested to give the same graph.", 1.05),
+}
+
+FUTURE = {
+    "g1": ("Next: Google Docs, Obsidian, Linear, Jira, and Slack.", 1.05),
+    "g2": ("Updates back to GitHub and Notion, approved by a person.", 1.05),
+    "g3": ("Later, a hosted platform for teams.", 1.05),
 }
 
 END = {
-    "e1": ("Commons, on Relate. One memory for every agent on your team.", 1.0,
-           "Commons, on re-late. One memory for every agent on your team."),
+    "z1": ("Every agent, every tool, one memory your team owns.", 0.95),
 }
 
-# Part 4, drafted for the live recording of the site (video/presentation.md). Not voiced yet:
-# issue #N is the issue the recorded proposal closes, filled in from the sample when it is recorded.
-PART4_DRAFT = {
-    "d1": ("This is the real site, on the sample project.", 1.05),
-    "d2": ("Agents, GitHub, and Notion, together on one board.", 1.05),
-    "d3": ("Open an issue. See the decision it led to, and why.", 1.05),
-    "d4": ("An agent finished the task, so Commons proposes closing issue #N.", 1.05),
-    "d5": ("Nothing is sent on its own. A person approves each update.", 1.05),
-    "d6": ("Approve it, and the issue closes on GitHub.", 1.05),
-}
-
-SCRIPTS = {"part1": PART1, "part2": PART2, "part3": PART3, "end": END}
+SCRIPTS = {"cold": COLD, "before": BEFORE, "position": POSITION, "demo": DEMO, "evidence": EVIDENCE,
+           "how": HOW, "future": FUTURE, "end": END}
 VOICE = "am_michael"
 
 

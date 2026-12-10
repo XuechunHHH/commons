@@ -4,3 +4,5 @@ audio/
 facts.json
 __pycache__/
 srt/
+graph.json
+tests.json
