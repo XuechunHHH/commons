@@ -17,6 +17,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CommonsHome } from "./home.js";
 import { type ControlRequest, controlRequest } from "./host.js";
+import { PACKAGE_VERSION } from "./package-dir.js";
 import { isRunning } from "./processes.js";
 import { temporaryHome } from "./test-support.js";
 
@@ -176,7 +177,7 @@ describe("commons CLI", () => {
       'Commons does not know the agent "mistral". Run commons agents for the list, or pass --adapter with an ACP command.\n',
     );
     expect((await cli(["mcp", "--agent", "bad name"])).code).toBe(2);
-    expect((await cli(["--version"])).stdout).toBe("0.0.0\n");
+    expect((await cli(["--version"])).stdout).toBe(`${PACKAGE_VERSION}\n`);
     const help = await cli(["run", "--help"]);
     expect(help.code).toBe(0);
     expect(help.stdout).toContain("commons run <agent>");

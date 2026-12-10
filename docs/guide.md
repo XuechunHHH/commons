@@ -97,7 +97,16 @@ Without the model, "ask the project" matches keywords instead and says so.
 
 ## Terminal agents
 
-The `commons` command connects Claude Code, Codex, Kiro, Gemini CLI, and any other ACP or MCP agent to a project. It ships as the npm package `@commons-memory/cli`, which is not published yet. Until then, run it from a clone with Node.js 22.12 or later:
+The `commons` command connects Claude Code, Codex, Kiro, Gemini CLI, and any other ACP or MCP agent to a project. It ships as the npm package `@commons-memory/cli`. It needs Node.js 22.12 or later. After the first publish to npm, install it with:
+
+```sh
+npm i -g @commons-memory/cli
+commons connect --new "Billing rewrite" --goal "Move invoicing to Stripe" --as Ana
+commons run claude     # or run codex, kiro, gemini; `commons agents` lists the rest
+commons invite         # prints a one-time link for a teammate
+```
+
+`npx @commons-memory/cli <command>` runs it without installing. Until the first publish, run it from a clone:
 
 ```sh
 npm ci --registry=https://registry.npmjs.org/
@@ -109,7 +118,7 @@ node apps/daemon/dist/cli.js invite         # prints a one-time link for a teamm
 
 The teammate runs `commons connect - --as Bo` on their machine and pastes the link, so it stays out of the shell history. If the project uses its own relay, `invite` prints the `--relay` to add.
 
-Once it is published, the same commands are `npx @commons-memory/cli connect …` and `commons run claude`. Any other MCP agent can use a project through `commons mcp --project <id>` over stdio.
+Any other MCP agent can use a project through `commons mcp --project <id>` over stdio.
 
 - `connect` creates this device's keys. It then creates a project (`--new`) or joins one by invite link. Joining waits for an admin's device to let the new device in. So an admin needs a Commons process running for the project, such as `commons sync`.
 - Projects sync end-to-end encrypted through a relay. It is the one `--relay` names at `connect`, else `COMMONS_RELAY`, else the hosted one at `wss://commons-relay.commons-memory.workers.dev`. A project keeps the relay it was created or joined with. The relay holds only ciphertext.
