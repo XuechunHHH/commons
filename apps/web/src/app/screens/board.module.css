@@ -191,6 +191,14 @@
   flex: 1 1 0;
 }
 
+/* A task and the item it links to: both chips, one per line when narrow. */
+.marks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px var(--s-3);
+  min-width: 0;
+}
+
 .cardTitle {
   color: var(--ink);
   font-weight: 550;
@@ -330,14 +338,23 @@
   max-width: 60ch;
 }
 
-.external {
-  display: grid;
-  gap: var(--s-1);
-  font-size: var(--t-sm);
+.panelMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-1) var(--s-4);
 }
 
-.external a {
-  font-weight: 550;
+/* Changing an item happens in its own system, so the link stays quiet. */
+.changeLink {
+  color: var(--ink-3);
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 3px;
+}
+
+.changeLink:hover {
+  color: var(--ink-2);
+  text-decoration-color: currentColor;
 }
 
 .memorySection {

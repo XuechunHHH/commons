@@ -73,3 +73,21 @@
   color: var(--ink-2);
   min-height: 1.4em;
 }
+
+/* "How the assistant works": the providers, models, and where data goes. */
+.how {
+  display: grid;
+  gap: var(--s-2);
+}
+
+.howSummary {
+  width: fit-content;
+  color: var(--ink-2);
+  font-size: var(--t-sm);
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.how[open] .howSummary {
+  margin-bottom: var(--s-2);
+}

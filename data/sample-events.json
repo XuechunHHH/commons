@@ -49,7 +49,11 @@
       "hlc": "001795194360000-000000-ana",
       "body": {
         "title": "Audit legacy discount codes",
-        "workItem": "75121968a7a00928b5378ebdafa94f797356d122a23c6767f74e496d0ea4cb36"
+        "workItem": "75121968a7a00928b5378ebdafa94f797356d122a23c6767f74e496d0ea4cb36",
+        "source": {
+          "kind": "other",
+          "ref": "github:commons-sample/billing#3"
+        }
       }
     },
     {
@@ -751,7 +755,7 @@
         "about": [
           "Discounts"
         ],
-        "task": "5277401bf05417d43bb9a7fc6c845a36d3201d427e28dd45b6c8fbf3fcc02837",
+        "task": "ffe57405e70920de817bbea2644af3a60ff4e3343980360347d378e39778d724",
         "scope": "project"
       }
     },
@@ -966,7 +970,7 @@
         "workItem": "75121968a7a00928b5378ebdafa94f797356d122a23c6767f74e496d0ea4cb36",
         "moves": [
           {
-            "task": "5277401bf05417d43bb9a7fc6c845a36d3201d427e28dd45b6c8fbf3fcc02837",
+            "task": "ffe57405e70920de817bbea2644af3a60ff4e3343980360347d378e39778d724",
             "to": "c46f8a4c32d28e34e63e908c6540ee58845ead8170a4ffbbe686816cc9e173d2"
           }
         ]
@@ -1889,7 +1893,11 @@
       "hlc": "001796402700000-000000-ana",
       "body": {
         "title": "Create Stripe invoice items from usage",
-        "workItem": "c46f8a4c32d28e34e63e908c6540ee58845ead8170a4ffbbe686816cc9e173d2"
+        "workItem": "c46f8a4c32d28e34e63e908c6540ee58845ead8170a4ffbbe686816cc9e173d2",
+        "source": {
+          "kind": "other",
+          "ref": "github:commons-sample/billing#12"
+        }
       }
     },
     {
@@ -1940,6 +1948,33 @@
           "assignees": "ana"
         },
         "parent": "commons-sample/billing/milestone/2",
+        "via": "daemon"
+      }
+    },
+    {
+      "v": 1,
+      "kind": "SourceItemSeen",
+      "project": "sample-billing-rewrite",
+      "author": "ana",
+      "hlc": "001796403090000-000000-ana",
+      "body": {
+        "system": "github",
+        "externalId": "commons-sample/billing#11",
+        "type": "issue",
+        "url": "https://github.com/commons-sample/billing/issues/11",
+        "title": "Use Stripe invoices instead of our own PDFs",
+        "status": "done",
+        "state": "closed",
+        "updatedAt": "2026-12-04T16:47:30Z",
+        "excerpt": "Stripe Invoicing groups line items and attaches a PDF, which covers what finance asked for in #9.",
+        "fields": {
+          "labels": "invoices",
+          "assignees": "ana"
+        },
+        "parent": "commons-sample/billing/milestone/2",
+        "links": [
+          "commons-sample/billing#9"
+        ],
         "via": "daemon"
       }
     },
@@ -2343,7 +2378,7 @@
       "agent": "codex",
       "hlc": "001796418000000-000000-bob",
       "body": {
-        "task": "1c06e6734acdd101a1d4cfe51338d6bfb546fe3f8e991f864c1b3e01fae08486",
+        "task": "a10d43b8d5a28aafef8260b59d940a5f8777fdf4008a88328b6fbc66930338c0",
         "status": "doing"
       }
     },

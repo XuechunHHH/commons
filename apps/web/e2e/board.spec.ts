@@ -33,7 +33,9 @@ test("filters stay in the address, and a task moves with the keyboard", async ({
   await open(page, `#/p/${SAMPLE}/board`);
   await page.getByLabel("Source").selectOption("commons");
   await expect(page).toHaveURL(/board\?source=commons$/);
-  await expect(page.getByText("Notion row")).toHaveCount(0);
+  // An imported item leaves, and a task linked to one stays with both chips.
+  await expect(page.getByText("GitHub issue #9")).toHaveCount(0);
+  await expect(page.getByText("Notion row")).toHaveCount(1);
   await page.reload();
   await expect(page.getByLabel("Source")).toHaveValue("commons");
 

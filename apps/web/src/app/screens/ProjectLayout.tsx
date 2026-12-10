@@ -1,5 +1,6 @@
 // The frame of every project screen: the project's name and goal, its tabs,
-// and the status bar with the time of its last change.
+// and the status bar with the time of its last change. The Brief shows the
+// whole header; every other tab shows the name on one line.
 
 import type { ReactNode } from "react";
 import { useState } from "react";
@@ -46,6 +47,7 @@ export function ProjectLayout({
       now={now}
       lastChange={header.state === "ready" ? header.data.lastChange : null}
       sync={sync}
+      sample={header.state === "ready" && header.data.sample}
     >
       {header.state === "loading" ? (
         <Skeleton lines={3} label="Opening the project" />
@@ -55,26 +57,33 @@ export function ProjectLayout({
         </Note>
       ) : (
         <>
-          <div className={layout.projectHead}>
-            <span className={layout.eyebrow}>
-              {header.data.sample
-                ? "Sample project"
-                : header.data.imported
-                  ? "Imported from a file, not signed"
-                  : "Project"}
-            </span>
-            <h1>{header.data.name}</h1>
-            {header.data.goal ? <p className={layout.goal}>{header.data.goal}</p> : null}
-            <p className={layout.headMeta}>
-              <span>
-                {header.data.members.map((member) => member.name).join(", ") || "Just you"}
+          {tab === "brief" ? (
+            <div className={layout.projectHead}>
+              <span className={layout.eyebrow}>
+                {header.data.sample
+                  ? "Sample project"
+                  : header.data.imported
+                    ? "Imported from a file, not signed"
+                    : "Project"}
               </span>
-              <span>{count(header.data.eventCount, "event")}</span>
-              {header.data.lastChange ? (
-                <span>Last change {formatDay(header.data.lastChange)}</span>
-              ) : null}
-            </p>
-          </div>
+              <h1>{header.data.name}</h1>
+              {header.data.goal ? <p className={layout.goal}>{header.data.goal}</p> : null}
+              <p className={layout.headMeta}>
+                <span>
+                  {header.data.members.map((member) => member.name).join(", ") || "Just you"}
+                </span>
+                <span>{count(header.data.eventCount, "event")}</span>
+                {header.data.lastChange ? (
+                  <span>Last change {formatDay(header.data.lastChange)}</span>
+                ) : null}
+              </p>
+            </div>
+          ) : (
+            // Every other tab keeps the screen for its work: the name on one line.
+            <div className={layout.projectHeadCompact}>
+              <h1 className={layout.compactTitle}>{header.data.name}</h1>
+            </div>
+          )}
           {sync?.state === "waiting" || sync?.state === "joining" ? (
             <div style={{ marginBottom: "var(--s-6)" }}>
               <Note title="Waiting to be let in">

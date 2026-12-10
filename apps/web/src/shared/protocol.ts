@@ -270,6 +270,19 @@ export type BoardCardView = {
   facts: number;
   /** A task's status, which only a Commons task has. Only a Commons task can be moved. */
   status: TaskStatus | null;
+  /** The source item a Commons task links to, shown on the same card. */
+  linked: LinkedCardView | null;
+};
+
+/** The source item a task's card stands for too: its mark, its page, and its container. */
+export type LinkedCardView = {
+  id: string;
+  origin: SourceSystem;
+  type: SourceItemType;
+  number: string | null;
+  url: string | null;
+  state: string | null;
+  container: string | null;
 };
 
 /** A milestone, work item, or database that board cards are in. */

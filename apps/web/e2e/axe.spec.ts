@@ -42,6 +42,14 @@ const SCANS: Scan[] = [
       await openCard(page, "Finance needs a PDF attached to each invoice", "Done");
     },
   },
+  {
+    name: "item panel, a task linked to an issue",
+    hash: `#/p/${SAMPLE}/board`,
+    prepare: async (page) => {
+      await openCard(page, "Alert when a webhook event fails 6 times", "Done");
+      await expect(page.getByRole("link", { name: /^Change it on GitHub/ })).toBeVisible();
+    },
+  },
   { name: "milestones", hash: `#/p/${SAMPLE}/milestones` },
   { name: "decisions", hash: `#/p/${SAMPLE}/decisions` },
   {
@@ -70,6 +78,14 @@ const SCANS: Scan[] = [
       await page.getByRole("button", { name: "Play a recorded example" }).click();
       await page.getByRole("button", { name: "Allow once" }).click();
       await expect(page.getByText(/Share them with the project/)).toBeVisible();
+    },
+  },
+  {
+    name: "agent, how the assistant works open",
+    hash: `#/p/${SAMPLE}/agent`,
+    prepare: async (page) => {
+      await page.getByText("How the assistant works").click();
+      await expect(page.getByRole("link", { name: "privacy policy" })).toBeVisible();
     },
   },
   { name: "settings", hash: `#/p/${SAMPLE}/settings` },

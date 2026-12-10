@@ -139,8 +139,11 @@ export function AssistantPanel({
       <h2 id="assistant-panel-title" className={styles.title}>
         Built-in assistant
       </h2>
-      <AssistantSetup />
       {body}
+      <details className={styles.how}>
+        <summary className={styles.howSummary}>How the assistant works</summary>
+        <AssistantSetup />
+      </details>
     </section>
   );
 }
