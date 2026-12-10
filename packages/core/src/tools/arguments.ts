@@ -192,10 +192,10 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
   handoff: "Record what you finished on a task and what is left, for the next agent.",
   timeline:
     "How something changed over time: the events that name an entity (an ID or a name), or every event since a time.",
-  propose_skill:
-    "Propose a skill (markdown instructions) for the project's agents. It is kept on this device only, as a proposal: a person reads it and shares it with commons share skill <id>, and you cannot share it. Nothing reaches teammates until then.",
   propose_update:
     "Propose an update to an imported GitHub issue or PR, or a Notion row: close or reopen an issue, set a row's status to an existing option, and add one comment. A person must approve every update in Commons before anything is sent, and you cannot approve it. It never closes or merges a pull request, and never changes a title, a body, or any other field.",
+  propose_skill:
+    "Propose a skill (markdown instructions) for the project's agents. It is kept on this device only, as a proposal: a person reads it and shares it with commons share skill <id>, and you cannot share it. Nothing reaches teammates until then.",
 };
 
 // Core's event fields by the tool argument that carries them.
