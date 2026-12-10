@@ -34,6 +34,28 @@ export const TRY_URL = sampleUrl();
 /** "Start a project": the app, with the new-project dialog open. */
 export const START_URL = `${APP_PATH}${NEW_PROJECT_HASH}`;
 
+/** What Commons is, and what it is not (owner decision): one row per pair. */
+export const IS_AND_IS_NOT: { is: string; isNot: string }[] = [
+  {
+    is: "A memory layer. Any MCP agent reads and writes it.",
+    isNot: "An agent harness. Your agents run where they already run.",
+  },
+  {
+    is: 'A Relate graph in your browser. "Why" is one traversal.',
+    isNot: "A chat log or a vector dump.",
+  },
+  {
+    is: "Yours. No account. The relay sees only ciphertext.",
+    isNot: "A hosted service that reads your project.",
+  },
+];
+
+/** What agents get from the graph, under How it works. */
+export const AGENTS_ASK_WHY = "Agents ask why with one MCP call, why, which runs Cypher on Relate.";
+
+/** What comes next (owner decision): no pricing. */
+export const ROADMAP = "Next: more sources, updates you approve, then Commons for teams.";
+
 /** The problem, one short line each. */
 export const PROBLEM = [
   "Each agent starts from zero.",
@@ -66,7 +88,10 @@ export const WORKS_WITH = [
 /** Private by design: three facts. */
 export const PRIVATE = [
   { title: "No account", text: "Open the page and start." },
-  { title: "End-to-end encrypted", text: "The relay can't read your project." },
+  {
+    title: "End-to-end encrypted",
+    text: "The relay can't read your project. It sees member and device IDs, event sizes, and times.",
+  },
   { title: "Works offline", text: "Changes merge when you reconnect." },
 ];
 
@@ -190,6 +215,28 @@ export function Landing() {
 
         {VIDEO_EMBED_URL === null ? null : <Video url={VIDEO_EMBED_URL} />}
 
+        <section className={styles.section} aria-labelledby="is-title">
+          <h2 id="is-title" className={styles.heading}>
+            What Commons is
+          </h2>
+          <table className={styles.criteria}>
+            <thead>
+              <tr>
+                <th scope="col">Commons is</th>
+                <th scope="col">Commons is not</th>
+              </tr>
+            </thead>
+            <tbody>
+              {IS_AND_IS_NOT.map((row) => (
+                <tr key={row.is}>
+                  <td>{row.is}</td>
+                  <td>{row.isNot}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+
         <section className={styles.section} aria-labelledby="problem-title">
           <h2 id="problem-title" className={styles.label}>
             The problem
@@ -216,6 +263,7 @@ export function Landing() {
               </li>
             ))}
           </ol>
+          <p className={styles.note}>{AGENTS_ASK_WHY}</p>
         </section>
 
         <section className={styles.section} aria-labelledby="with-title">
@@ -231,6 +279,7 @@ export function Landing() {
           </ul>
           <p className={styles.note}>Built on Relate. It runs in your browser with WebAssembly.</p>
           <p className={styles.note}>Terminal agents run from a clone for now.</p>
+          <p className={styles.note}>{ROADMAP}</p>
         </section>
 
         <section className={styles.section} aria-labelledby="private-title">

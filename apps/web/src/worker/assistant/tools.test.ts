@@ -293,6 +293,50 @@ describe("the assistant's tools", () => {
     expect(work.rows).toEqual([expect.objectContaining({ title: "Webhook work", open_tasks: 2 })]);
   });
 
+  it("why walks a decision back through what it replaced, with each step's facts", async () => {
+    const p = await project(true);
+    const fact = (
+      await p.run("remember", {
+        text: "Webhook handlers time out after 10 seconds",
+        source: { kind: "url", ref: "https://example.com/webhooks" },
+      })
+    ).value as { id: string };
+    const first = (await p.run("decide", { choice: "Queue webhooks", reason: "Timeouts" }))
+      .value as { id: string };
+    p.advance(60_000);
+    await p.run("decide", {
+      choice: "Queue webhooks in Redis",
+      reason: "Durable",
+      supersedes: first.id,
+      based_on: [fact.id],
+    });
+    const found = (await p.run("why", { decision: first.id })).value as {
+      chain: {
+        rows: {
+          hop: number;
+          choice: string;
+          asked: boolean;
+          based_on: { facts: { text: string; sources: string[] }[] };
+        }[];
+      };
+    };
+    expect(found.chain.rows.map((hop) => [hop.hop, hop.choice, hop.asked])).toEqual([
+      [0, "Queue webhooks in Redis", false],
+      [1, "Queue webhooks", true],
+    ]);
+    expect(found.chain.rows[0]?.based_on.facts).toEqual([
+      expect.objectContaining({
+        text: "Webhook handlers time out after 10 seconds",
+        sources: ["url: https://example.com/webhooks"],
+      }),
+    ]);
+    // The fact is private, so the turn now asks before any shared write.
+    expect(p.context.turn.readPrivate).toBe(true);
+    await expect(p.run("why", { decision: "carrier pigeons" })).rejects.toThrow(
+      "No decision's choice holds",
+    );
+  });
+
   it("refuses an unknown tool, arguments that aren't JSON, and arguments of the wrong shape", async () => {
     const p = await project();
     await expect(p.run("delete_everything", {})).rejects.toThrow(

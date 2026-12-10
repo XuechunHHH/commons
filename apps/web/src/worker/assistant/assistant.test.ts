@@ -132,6 +132,7 @@ describe("the assistant with Anthropic", () => {
     expect((first.tools as { name: string }[]).map((tool) => tool.name)).toEqual([
       "brief",
       "recall",
+      "why",
       "remember",
       "decide",
       "work",
@@ -144,7 +145,9 @@ describe("the assistant with Anthropic", () => {
       "update_plan",
     ]);
     expect(first.temperature).toBeUndefined();
-    const remember = (first.tools as { name: string; input_schema: Record<string, unknown> }[])[2];
+    const remember = (
+      first.tools as { name: string; input_schema: Record<string, unknown> }[]
+    ).find((tool) => tool.name === "remember");
     expect(remember?.input_schema).toMatchObject({
       type: "object",
       required: ["text", "source"],

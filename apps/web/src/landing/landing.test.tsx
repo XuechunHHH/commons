@@ -22,11 +22,14 @@ import {
   VIDEO_EMBED_URL,
 } from "./config";
 import {
+  AGENTS_ASK_WHY,
   ASSISTANT_NOTE,
   CRITERIA,
+  IS_AND_IS_NOT,
   Landing,
   PRIVATE,
   PROBLEM,
+  ROADMAP,
   START_URL,
   STEPS,
   sampleUrl,
@@ -126,6 +129,25 @@ describe("the landing page", () => {
     // Commons reads GitHub and Notion; the copy never says they write.
     expect(how.textContent).toContain("GitHub and Notion are read in.");
     expect(how.textContent).not.toMatch(/Notion write/);
+  });
+
+  it("says what Commons is and is not, what agents get, and what comes next, with no pricing", () => {
+    render(<Landing />);
+    const table = screen.getByRole("region", { name: "What Commons is" });
+    const rows = within(table).getAllByRole("row");
+    expect(rows[0]?.textContent).toBe("Commons isCommons is not");
+    expect(
+      rows.slice(1).map((row) =>
+        within(row)
+          .getAllByRole("cell")
+          .map((cell) => cell.textContent),
+      ),
+    ).toEqual(IS_AND_IS_NOT.map((row) => [row.is, row.isNot]));
+    expect(table.textContent).toContain("The relay sees only ciphertext.");
+    const how = screen.getByRole("region", { name: "How it works" });
+    expect(how.textContent).toContain(AGENTS_ASK_WHY);
+    expect(document.body.textContent).toContain(ROADMAP);
+    expect(document.body.textContent).not.toMatch(/pric|\$\d|per seat|free tier/i);
   });
 
   it("maps each judging criterion to its points, one short action, and a button", () => {

@@ -10,6 +10,7 @@ The [README](../README.md) is the short version. This guide has every step and o
 - [The built-in assistant](#the-built-in-assistant)
 - [Measure the why traversal](#measure-the-why-traversal)
 - [Rebuild the README animation](#rebuild-the-readme-animation)
+- [Where the data lives](#where-the-data-lives)
 
 ## For judges, step by step
 
@@ -27,9 +28,10 @@ Everything below runs at https://commons-memory.pages.dev with nothing to instal
 
 1. Click "Try the sample" on the website.
 2. On the sample's brief, ask "Why did we switch to Stripe invoices?".
-3. Vector search over facts and decisions finds the decision.
-4. One Cypher traversal then follows `SUPERSEDES` back through the decisions it replaced, and `BASED_ON` to the facts and their sources. All of it runs in the page, through Relate's WebAssembly build.
+3. The answer comes from vector search, then a graph traversal. Vector search over facts and decisions finds the decision.
+4. A Cypher traversal follows `SUPERSEDES` back through the decisions it replaced, and `BASED_ON` to the facts and their sources. All of it runs in the page, through Relate's WebAssembly build.
 5. Open the Time tab and drag the slider to Dec 3. It shows what the team knew before the switch.
+6. Agents ask why with one MCP call, `why`, which runs Cypher on Relate. Pass `decision` (an ID or words from its choice) for the chain, or `source` (such as `github:owner/repo#9`) for what rests on an item.
 
 The same chain is in the committed store, through Relate's Node.js build:
 
@@ -63,14 +65,14 @@ npm ci --registry=https://registry.npmjs.org/
 npm run check                       # types, lint, and every unit and integration test
 npm run assets -w apps/web          # the embedding model, once
 npm run dev -w apps/web             # the site on http://127.0.0.1:5173, the app at /app/
-npx vitest run packages/core/src/projector.property.test.ts   # merging gives one graph, in every order
+npx vitest run packages/core/src/projector.property.test.ts   # property-tested: random event sets, any order, same graph
 ```
 
 ### Creativity
 
 - One memory for people and for agents from any vendor.
 - It works offline and rewinds to any hour.
-- Its database and search stay in the page, so no server reads the project.
+- Its database and search stay in the page. The relay stores only ciphertext. It sees member and device IDs, event sizes, and times.
 - Agents in a terminal join the same project as another device of the same member. See [Terminal agents](#terminal-agents).
 - `commons run` shows their plan, tool calls, and memory actions live in the terminal.
 
@@ -198,14 +200,15 @@ The assistant can't use other OpenAI-compatible servers. The site's security pol
 
 ## Measure the why traversal
 
-The README's time comes from this command, run from a clone after `npm ci`. It opens the committed store read-only through Relate's Node.js build. It prints the 6 rows, then times 200 runs after 20 warm-up runs and prints the median.
+The README's time comes from this command, run from a clone after `npm ci`. It opens the committed 135-event store read-only through Relate's Node.js build. It prints the 7 rows of the 3 hops, then times 200 runs after 20 warm-up runs and prints the median.
 
 ```sh
 node --input-type=module -e '
 import { Database } from "@relate/relate";
 const c = Database.open("data/billing-rewrite.rl", { readOnly: true }).connect();
-const why = "MATCH (d:Decision {choice: $choice})-[:SUPERSEDES*0..]->(old:Decision)-[:BASED_ON]->(why) " +
-  "RETURN old.choice AS decision, labels(why) AS kind, coalesce(why.title, why.text) AS why, why.externalId AS ref";
+const why = "MATCH p=(d:Decision {choice:$choice})-[:SUPERSEDES*0..]->(old:Decision) " +
+  "OPTIONAL MATCH (old)-[:BASED_ON]->(why) " +
+  "RETURN length(p) AS hop, old.choice, coalesce(why.title, why.text) AS why, why.externalId AS ref ORDER BY hop";
 const p = { choice: "Use Stripe invoices, not our own PDFs" };
 console.table(c.query(why, p).rows);
 for (let i = 0; i < 20; i++) c.query(why, p);
@@ -216,7 +219,7 @@ console.log(`median of 200 runs: ${((t[99] + t[100]) / 2).toFixed(2)} ms`);
 '
 ```
 
-On an Apple M4 Pro laptop, six runs on Node.js 22.22.2 and 24.14.1 gave medians from 0.09 to 0.11 ms.
+On an Apple M4 Pro laptop, four runs on Node.js 22.22.2 and 24.14.1 gave medians from 0.10 to 0.11 ms.
 
 ## Rebuild the README animation
 
@@ -227,3 +230,17 @@ sh video/gif.sh path/to/commons-video.mp4
 ```
 
 The script cuts the scene, covers the on-screen time, drops the captions, and writes a looping GIF 960 pixels wide at 12 frames per second. Its comments say how to adjust the times for a new render.
+
+## Where the data lives
+
+The sample project "Billing rewrite" is two weeks of a team's history in [data/sample-events.json](../data/sample-events.json). [data/billing-rewrite.rl](../data/billing-rewrite.rl) is the same project as a single-file Relate store. Relate's Node.js build makes it from those events (`npm run sample -w apps/web`). The web app builds the sample from the same events on first visit.
+
+On your machine, the `commons` command keeps everything in `~/.commons`. The folders are mode 0700 and the files 0600. `COMMONS_HOME` moves the folder.
+
+- `keys.json` holds this device's keys, its name, and its project keys.
+- `projects/<id>.rl` is a project's store.
+- `projects/<id>.json` holds the project's name, goal, creator, template, and relay.
+- `projects/<id>.sources.json` holds the connected Notion pages and GitHub repos and their cursors, never a token.
+- `projects/<id>/sync/` holds what sync keeps: the sealed envelopes, the outbox, tombstones of retracted events, the verified manifest chain, the invite ledger, and `status.json`.
+- `live.json` holds the token for the local live view.
+- `run/` holds the socket other local Commons processes use to reach an open project.

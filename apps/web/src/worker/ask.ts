@@ -12,8 +12,9 @@ import {
   visibleNode,
 } from "@commons/core";
 import { SOURCE_SYSTEM_NAMES, SOURCE_TYPE_NAMES, sourceItemText } from "@commons/core/sources";
+import { headOf } from "@commons/core/tools";
 import type { AskResult, FactCard, SourceItemHit } from "../shared/protocol";
-import { chainFromHead, headOf } from "./chain";
+import { chainFromHead } from "./chain";
 import { EMBEDDING_DIMENSIONS, type Embedder } from "./embedder";
 import type { ProjectGraph } from "./project";
 import { retryOutdated } from "./project";

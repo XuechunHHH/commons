@@ -1,7 +1,8 @@
 // `@commons/core/tools`: what every Commons agent tool implementation shares,
 // the daemon's MCP server and the web app's built-in assistant alike. Their
 // names, descriptions, and argument shapes, the row limits, the secret
-// scanner, time arguments, and the sentence that describes an event.
+// scanner, time arguments, the sentence that describes an event, and the
+// Cypher reads behind `recall` and `why`.
 
 export { AGENT_DISPLAY_NAMES, agentDisplayName } from "./agents.js";
 export {
@@ -14,5 +15,16 @@ export {
   type ToolName,
 } from "./arguments.js";
 export { describeEvent, isRename, nameOf } from "./describe.js";
+export { type RecalledDecision, type RecalledFact, recallMatches } from "./recall.js";
 export { findSecret, SECRET_PLACEHOLDER, scrubSecrets } from "./secrets.js";
 export { parseTime, parseUntil, showDate, showTime, TimeArgumentError } from "./time.js";
+export {
+  type ChainHop,
+  chainFromHead,
+  headOf,
+  MAX_CHAIN_HOPS,
+  type WhyFact,
+  type WhyItem,
+  type WhyResult,
+  why,
+} from "./why.js";

@@ -7,11 +7,12 @@ import { APP_PATH } from "../shared/routes";
 /** The app's folder without its trailing slash, which the host redirects to APP_PATH. */
 export const APP_FOLDER = APP_PATH.slice(0, -1);
 
-/** The landing page's display headline (owner decision, #39). */
-export const HEADLINE = "One memory for every agent on your team.";
+/** The landing page's display headline (owner decision, December 2026). */
+export const HEADLINE = "The shared memory under every agent your team runs.";
 
-/** The one short line under the headline. The meta description is HEADLINE, then PITCH. */
-export const PITCH = "Your agents and your team share it. From any vendor, even offline.";
+/** The short lines under the headline. The meta description is HEADLINE, then PITCH. */
+export const PITCH =
+  "Claude Code, Codex, and Kiro each start from zero. Commons gives them one memory. It learns from their work, GitHub, and Notion. Ask why, and one graph query answers.";
 
 /** The product image under the hero: the sample's why chain, from `npm run hero-image`. */
 export const HERO_IMAGE = "/why-chain.png";
