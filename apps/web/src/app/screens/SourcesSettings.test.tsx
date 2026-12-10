@@ -72,4 +72,27 @@ describe("Settings, Sources", () => {
     );
     service.stop();
   });
+  it("saves an optional GitHub write token apart, and refuses a classic one", async () => {
+    const { service } = await startTestService({ github: fakeGitHub() });
+    renderWith(serviceClient(service), <SourcesSettings project={SAMPLE_ID} />);
+    const user = userEvent.setup();
+    const field = await screen.findByLabelText("GitHub write token (optional)");
+    expect(field.getAttribute("type")).toBe("password");
+    expect(screen.getByText(/Issues read and write/)).toBeTruthy();
+    await user.type(field, `ghp_${"a".repeat(36)}`);
+    await user.click(screen.getByRole("button", { name: "Save write token" }));
+    expect(await screen.findByText(/classic GitHub token/)).toBeTruthy();
+    await user.clear(field);
+    await user.type(field, `${TOKEN}_write`);
+    await user.click(screen.getByRole("button", { name: "Save write token" }));
+    expect(await screen.findByText("A write token is saved in this browser.")).toBeTruthy();
+    expect((field as HTMLInputElement).value).toBe("");
+    expect(document.body.textContent).not.toContain(TOKEN);
+    expect(await service.handle("sources", { project: SAMPLE_ID })).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Remove write token" }));
+    await waitFor(() =>
+      expect(screen.queryByText("A write token is saved in this browser.")).toBeNull(),
+    );
+    service.stop();
+  });
 });

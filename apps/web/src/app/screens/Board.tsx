@@ -302,6 +302,9 @@ function CardMenu({
   );
 }
 
+/** The mark on a card that an open proposed update targets (LLD-12). */
+const UPDATE_PROPOSED = "Update proposed";
+
 // The source's own word for an item's state, when it says more than the column does.
 const PLAIN_STATES = new Set(["open", "closed", "done"]);
 
@@ -384,6 +387,7 @@ function Card({
       ) : card.state === "blocked" ? (
         <span className={board.state}>{STATUS_LABELS.blocked}</span>
       ) : null}
+      {card.proposed ? <span className={board.proposed}>{UPDATE_PROPOSED}</span> : null}
       {card.labels.length > 0 ? (
         <span className={board.labels}>
           {card.labels.map((label) => (
@@ -792,6 +796,12 @@ function ItemBody({
             </Tag>
           ))}
         </span>
+      ) : null}
+      {card.proposed ? (
+        <p className={board.external}>
+          <span className={board.proposed}>{UPDATE_PROPOSED}</span>
+          <a href={links.tab(project, "updates")}>Review it in Updates</a>
+        </p>
       ) : null}
       {detail.excerpt !== null && detail.excerpt !== "" ? (
         <p className={board.excerpt}>{detail.excerpt}</p>

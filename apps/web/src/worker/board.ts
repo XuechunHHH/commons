@@ -4,13 +4,14 @@
 // `@commons/core/sources` decide the columns and the progress; this module
 // adds the names, titles, and numbers the screens show.
 
-import type { SourceItemView, TaskView } from "@commons/core";
+import type { Projector, SourceItemView, TaskView } from "@commons/core";
 import {
   BOARD_SOURCE_TYPES,
   type BoardCard,
   boardCards,
   fieldList,
   milestones,
+  openUpdateProposals,
   SOURCE_BOARD_COLUMNS,
   SOURCE_FIELDS,
   TASK_BOARD_COLUMNS,
@@ -45,11 +46,17 @@ export function itemNumber(item: Pick<SourceItemView, "system" | "externalId">):
   return match === null ? null : `#${match[1]}`;
 }
 
+/** The items an open proposed update targets (LLD-12), by ID. */
+export async function proposedTargets(projector: Projector): Promise<Set<string>> {
+  return new Set((await openUpdateProposals(projector)).map((proposal) => proposal.target));
+}
+
 function cardView(
   card: BoardCard,
   item: SourceItemView | undefined,
   task: TaskView | undefined,
   person: (id: string) => Person,
+  proposed: Set<string>,
 ): BoardCardView {
   return {
     id: card.id,
@@ -67,6 +74,7 @@ function cardView(
     decisions: card.decisions,
     facts: card.facts,
     status: card.movable && task !== undefined ? task.status : null,
+    proposed: proposed.has(card.id),
   };
 }
 
@@ -78,10 +86,11 @@ export async function boardView(
   me: Person,
 ): Promise<BoardView> {
   const projector = store.projector;
-  const [cards, items, tasks] = await Promise.all([
+  const [cards, items, tasks, proposed] = await Promise.all([
     boardCards(projector, now),
     projector.sourceItems(),
     projector.tasks(),
+    proposedTargets(projector),
   ]);
   const byId = new Map(items.map((item) => [item.id, item]));
   const tasksById = new Map(tasks.map((task) => [task.id, task]));
@@ -104,7 +113,9 @@ export async function boardView(
     }
   }
   return {
-    cards: cards.map((card) => cardView(card, byId.get(card.id), tasksById.get(card.id), person)),
+    cards: cards.map((card) =>
+      cardView(card, byId.get(card.id), tasksById.get(card.id), person, proposed),
+    ),
     containers: [...containers.values()].sort((a, b) => a.title.localeCompare(b.title)),
   };
 }
@@ -203,6 +214,7 @@ export async function boardItem(
         decisions: based.length,
         facts: learned.size,
         status: task.status,
+        proposed: false,
       },
       excerpt: task.statusNote,
       updatedAt: null,
@@ -262,6 +274,7 @@ export async function boardItem(
       decisions: decisions.length,
       facts: facts.length,
       status: null,
+      proposed: (await proposedTargets(projector)).has(id),
     },
     excerpt: item.excerpt,
     updatedAt: item.updatedAt,
