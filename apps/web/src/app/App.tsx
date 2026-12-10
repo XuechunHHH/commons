@@ -15,6 +15,7 @@ import { Join } from "./screens/Join";
 import { ProjectLayout } from "./screens/ProjectLayout";
 import { Settings } from "./screens/Settings";
 import { Time } from "./screens/Time";
+import { Updates } from "./screens/Updates";
 import { Work } from "./screens/Work";
 import { ButtonLink, Empty, Note, Skeleton } from "./ui/ui";
 
@@ -50,6 +51,7 @@ function Screens() {
           {route.tab === "brief" ? <Brief project={route.project} /> : null}
           {route.tab === "work" ? <Work project={route.project} /> : null}
           {route.tab === "board" ? <Board project={route.project} /> : null}
+          {route.tab === "updates" ? <Updates project={route.project} /> : null}
           {route.tab === "decisions" ? <Decisions project={route.project} /> : null}
           {route.tab === "time" ? <Time project={route.project} /> : null}
           {route.tab === "agent" ? <Agent project={route.project} /> : null}

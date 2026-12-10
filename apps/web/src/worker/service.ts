@@ -15,6 +15,7 @@ import {
   MAX_NAME_LENGTH,
   MAX_TEXT_LENGTH,
   memberIdOf,
+  OPEN_UPDATE_PROPOSAL_STATES,
   type Projector,
   parseHlc,
   relayOrigin,
@@ -24,14 +25,23 @@ import {
   sha256Hex,
   TASK_STATUSES,
   type TaskStatus,
+  UPDATE_DECISIONS,
+  type UpdateDecision,
 } from "@commons/core";
 import { EVENT_LOG_EXTENSION, HOUR_MS, readEventLog } from "@commons/core/snapshots";
 import {
+  automaticUpdateProposal,
+  openUpdateProposals,
+  UpdateNotApprovedError,
+} from "@commons/core/sources";
+import {
   checkGitHubToken,
+  checkGitHubWriteToken,
   GitHubImportError,
   importGitHub,
   parseGitHubRepo,
   repoFullName,
+  sendGitHubUpdate,
 } from "@commons/core/sources/github";
 import type { SocketFactory } from "@commons/core/sync";
 import {
@@ -66,6 +76,8 @@ import type {
   TaskCard,
   TemplateSummary,
   Timeline,
+  UpdateSendView,
+  UpdatesView,
   WorkItemDetail,
 } from "../shared/protocol";
 import { ASSISTANT_PROVIDERS } from "../shared/protocol";
@@ -116,6 +128,7 @@ import {
 } from "./sources";
 import type { SummarySource } from "./stubs";
 import { DEFAULT_RELAY_URL, InviteError, SyncHub, type SyncPlace } from "./sync/syncHub";
+import { githubWriteTokenSecret, SendLimiter, updateRows } from "./updates";
 
 /** One day, in milliseconds: 24 of snapshots' HOUR_MS. */
 export const DAY_MS = 24 * HOUR_MS;
@@ -274,6 +287,9 @@ export class CommonsService {
   readonly #sessions: AssistantSessions;
   // The GitHub imports running now, by project and repo, so Cancel can stop one.
   readonly #imports = new Map<string, AbortController>();
+  // The proposed updates this worker is sending now, by project and proposal.
+  readonly #sending = new Set<string>();
+  readonly #sendLimiter = new SendLimiter();
   // Loads the model and embeds what has no embedding yet. Ask waits for it.
   #modelTask: Promise<void> = Promise.resolve();
   #model: { available: boolean; note: string | null } = {
@@ -558,6 +574,7 @@ export class CommonsService {
         status,
         ...(trimmed === "" ? {} : { note: trimmed }),
       });
+      await this.#proposeFor(store, task, status);
       return { id };
     },
     tasks: async ({ project, now }) => {
@@ -721,7 +738,171 @@ export class CommonsService {
       await this.#saveRegistry();
       return this.#sources(project);
     },
+    updates: async ({ project }) => this.#updates(project),
+    decideUpdate: async ({ project, proposal, decision }) =>
+      this.#decideUpdate(project, String(proposal), decision),
+    sendUpdate: async ({ project, proposal }) => this.#sendUpdate(project, String(proposal)),
+    githubWriteToken: async ({ project }) => {
+      this.#record(project);
+      return { hasToken: await this.#hasWriteToken(project) };
+    },
+    saveGitHubWriteToken: async ({ project, token }) => {
+      this.#record(project);
+      const secret = githubWriteTokenSecret(project);
+      const typed = typeof token === "string" ? token.trim() : "";
+      if (typed === "") {
+        await this.#deps.secrets.delete(secret);
+        return { hasToken: false };
+      }
+      try {
+        checkGitHubWriteToken(typed);
+      } catch (error) {
+        throw githubFailure(error);
+      }
+      const bytes = new TextEncoder().encode(typed);
+      await this.#deps.secrets.put(secret, bytes);
+      bytes.fill(0);
+      return { hasToken: true };
+    },
   };
+
+  // The update Commons proposes when a linked task's status changes (LLD-12),
+  // written right after the status change. The status change is saved
+  // either way: a proposal that can't be written is only left out.
+  async #proposeFor(store: ProjectStore, task: string, status: TaskStatus): Promise<void> {
+    try {
+      const body = await automaticUpdateProposal(store.projector, {
+        task,
+        status,
+        author: this.#me.id,
+      });
+      if (body !== null) {
+        await this.#write(store, "UpdateProposed", body);
+      }
+    } catch {
+      // No proposal this time. A person or an agent can still propose it.
+    }
+  }
+
+  async #hasWriteToken(project: string): Promise<boolean> {
+    const token = await this.#deps.secrets.get(githubWriteTokenSecret(project));
+    token?.fill(0);
+    return token !== undefined;
+  }
+
+  async #updates(project: string): Promise<UpdatesView> {
+    const store = await this.#project(project);
+    const graph = await store.graph(this.#deps.now());
+    const rows = await updateRows(store.projector, (id) => personOf(graph.names, id, this.me));
+    return {
+      rows,
+      open: rows.filter((row) => OPEN_UPDATE_PROPOSAL_STATES.includes(row.state)).length,
+      githubWriteToken: await this.#hasWriteToken(project),
+    };
+  }
+
+  async #decideUpdate(
+    project: string,
+    id: string,
+    decision: UpdateDecision,
+  ): Promise<{ id: string }> {
+    if (!(UPDATE_DECISIONS as readonly string[]).includes(decision)) {
+      throw new ServiceError("invalid", "Approve or dismiss the update.");
+    }
+    const store = await this.#project(project);
+    const proposal = await store.projector.updateProposal(id);
+    if (proposal === null) {
+      throw new ServiceError("not-found", "That proposed update isn't in this project.");
+    }
+    if (proposal.state !== "proposed") {
+      throw new ServiceError("conflict", "Someone already decided this update.");
+    }
+    return { id: await this.#write(store, "UpdateDecided", { proposal: id, decision }) };
+  }
+
+  /**
+   * Sends one approved GitHub update with this browser's write token, and
+   * records what GitHub did. Before the send, a local claim keyed by the
+   * proposal goes into the registry, so a worker that stopped mid-send, in
+   * this tab or the next one to own the worker, sends again only as a
+   * recovery: core's sender finds its comment by the marker and does not
+   * post it twice. A `retry` records nothing and keeps the claim.
+   */
+  async #sendUpdate(project: string, id: string): Promise<UpdateSendView> {
+    const record = this.#record(project);
+    // The lock comes before the proposal is read, so a second click can't
+    // read "approved" while the first send records its outcome.
+    const key = `${project}\n${id}`;
+    if (this.#sending.has(key)) {
+      throw new ServiceError("conflict", "This update is sending now.");
+    }
+    this.#sending.add(key);
+    try {
+      const store = await this.#project(project);
+      const proposal = await store.projector.updateProposal(id);
+      if (proposal === null) {
+        throw new ServiceError("not-found", "That proposed update isn't in this project.");
+      }
+      if (proposal.system !== "github") {
+        throw new ServiceError("unavailable", "Waiting for a computer with the Notion connector.");
+      }
+      if (proposal.state !== "approved") {
+        throw new ServiceError(
+          "conflict",
+          proposal.state === "proposed" ? "Approve the update first." : "This update is done.",
+        );
+      }
+      const saved = await this.#deps.secrets.get(githubWriteTokenSecret(project));
+      if (saved === undefined) {
+        throw new ServiceError("unavailable", "Needs a write token. Add one in Settings, Sources.");
+      }
+      const token = new TextDecoder().decode(saved);
+      saved.fill(0);
+      if (!this.#sendLimiter.take(this.#deps.now())) {
+        throw new ServiceError(
+          "unavailable",
+          "This browser sent the most updates it sends in a minute. Try again soon.",
+        );
+      }
+      const recovering = (record.sendClaims ?? []).includes(id);
+      if (!recovering) {
+        record.sendClaims = [...(record.sendClaims ?? []), id];
+        await this.#saveRegistry();
+      }
+      let result: Awaited<ReturnType<typeof sendGitHubUpdate>>;
+      try {
+        result = await sendGitHubUpdate({
+          proposal,
+          item: await store.projector.sourceItem(proposal.target),
+          token,
+          // Core's sender takes the browser's fetch type and calls it as GitHubDeps' Fetch.
+          fetch: this.#deps.github.fetch as typeof fetch,
+          recovering,
+          ...(this.#deps.github.apiOrigin === undefined
+            ? {}
+            : { origin: this.#deps.github.apiOrigin }),
+        });
+      } catch (error) {
+        if (error instanceof UpdateNotApprovedError) {
+          throw new ServiceError("conflict", "Only an approved update is sent.");
+        }
+        throw githubFailure(error);
+      }
+      if (result.outcome === "retry") {
+        return { outcome: "retry", detail: `${result.reason}. Nothing was recorded. Try again.` };
+      }
+      await this.#write(store, "UpdateSent", {
+        proposal: id,
+        outcome: result.outcome,
+        ...(result.detail === undefined ? {} : { detail: result.detail }),
+      });
+      record.sendClaims = (record.sendClaims ?? []).filter((claimed) => claimed !== id);
+      await this.#saveRegistry();
+      return { outcome: result.outcome, detail: result.detail ?? null };
+    } finally {
+      this.#sending.delete(key);
+    }
+  }
 
   async #sources(project: string): Promise<SourceConnection[]> {
     const record = this.#record(project);
@@ -1211,6 +1392,7 @@ export class CommonsService {
       members: members.sort((a, b) => a.name.localeCompare(b.name)),
       eventCount: counts.events,
       lastChange: counts.last === null ? null : parseHlc(counts.last).ms,
+      openUpdates: (await openUpdateProposals(store.projector)).length,
     };
   }
 

@@ -232,6 +232,7 @@ describe("the board", () => {
       decisions: 0,
       facts: 0,
       status: null,
+      proposed: false,
     });
     const view: BoardView = {
       cards: Array.from({ length: COLUMN_PAGE + 50 }, (_, index) => card(index)),

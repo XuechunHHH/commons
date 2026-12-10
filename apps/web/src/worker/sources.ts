@@ -8,7 +8,14 @@ import type { SourceConnection, SourceImportSummary } from "../shared/protocol";
 import type { SourceRecord } from "./registry";
 
 /** How the worker reaches GitHub: the browser's fetch, which the worker's CSP limits. */
-export type GitHubDeps = { fetch: Fetch };
+export type GitHubDeps = {
+  fetch: Fetch;
+  /**
+   * The API origin updates are sent to, for tests only: a fake API on
+   * 127.0.0.1. The browser always uses https://api.github.com.
+   */
+  apiOrigin?: string;
+};
 
 /** The prefix of the secret a source's token is stored under. */
 export const GITHUB_TOKEN_SECRET_PREFIX = "github-token:";

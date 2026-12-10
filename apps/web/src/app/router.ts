@@ -11,6 +11,7 @@ export const PROJECT_TABS = [
   "brief",
   "work",
   "board",
+  "updates",
   "decisions",
   "time",
   "agent",
