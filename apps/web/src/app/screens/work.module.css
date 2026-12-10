@@ -17,7 +17,6 @@
 
 .goal {
   color: var(--ink-2);
-  max-width: 62ch;
 }
 
 .block {
@@ -26,7 +25,6 @@
 }
 
 .sectionText {
-  max-width: 62ch;
   color: var(--ink);
 }
 
@@ -76,10 +74,7 @@
 }
 
 .select {
-  min-height: 34px;
   width: auto;
-  padding: 2px var(--s-2);
-  font-size: var(--t-sm);
 }
 
 .status {
@@ -115,7 +110,6 @@
 .addTask input {
   flex: 1;
   min-width: 180px;
-  min-height: 38px;
 }
 
 .closedTitle {

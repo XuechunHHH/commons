@@ -121,6 +121,15 @@
   color: var(--ink);
 }
 
+/*
+ * The tab row scrolls, so an outer ring would be clipped. The ring sits inside
+ * the tab instead, rounded and clear of the 2 px underline.
+ */
+.tab:focus-visible {
+  outline-offset: -4px;
+  border-radius: 10px 10px 2px 2px;
+}
+
 .badge {
   display: inline-block;
   min-width: 18px;
@@ -199,10 +208,10 @@
   }
   /* Eight tabs and a count don't fit at 390 px, so the row scrolls, and the current tab scrolls into view. */
   .tabs {
-    gap: var(--s-2);
+    gap: 0;
   }
   .tab {
-    padding: var(--s-3) 3px;
+    padding: var(--s-3) var(--s-2);
     font-size: 0.8125rem;
   }
   .goal {

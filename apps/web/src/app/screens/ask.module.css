@@ -13,24 +13,9 @@
   gap: var(--s-2);
 }
 
+/* The field's look is the shared one in global.css. */
 .input {
   flex: 1;
-  min-width: 0;
-  min-height: 48px;
-  padding: 0 var(--s-4);
-  border: 1px solid var(--line-strong);
-  border-radius: 999px;
-  background: var(--paper);
-  font-size: var(--t-md);
-  transition:
-    border-color var(--fast) var(--ease),
-    box-shadow var(--fast) var(--ease);
-}
-
-.input:focus-visible {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-wash);
 }
 
 .label {
