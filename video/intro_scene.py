@@ -252,8 +252,8 @@ class Intro(Scene):
         self.swap(heading, heading_2)
         self.play(
             FadeOut(nothing),
-            FadeIn(VGroup(memory_shade, memory), shift=UP * 0.12),
-            FadeIn(m_label, shift=UP * 0.12),
+            FadeIn(VGroup(memory_shade, memory)),
+            FadeIn(m_label),
             *[FadeOut(b) for b in blanks],
             run_time=0.6,
             rate_func=EASE,
@@ -268,7 +268,7 @@ class Intro(Scene):
 
         # It learns from GitHub and Notion: the two items slide in from the edges.
         shelf_x = SHELF_X
-        learned = sans("learned from", LABEL, INK_2)
+        learned = sans("learned from", LABEL + 0.8, INK_2)
         learned.move_to([shelf_x + learned.width / 2, MEMORY_Y + 0.29, 0])
         held = [pill("GitHub  #9", GITHUB_WASH), pill("Notion  Billing launch tasks", NOTION_WASH)]
         held[0].next_to(learned, RIGHT, buff=0.24)
@@ -288,7 +288,7 @@ class Intro(Scene):
         heading_3 = title(TITLES[2])
         writes = fact_row("Claude Code wrote", FACT).move_to(windows[0].slot(1))
         reads = [fact_row(f"from Ana's {AGENTS[0][0]}", FACT).move_to(w.slot(1)) for w in windows[1:]]
-        written = sans("written by agents", LABEL, INK_2)
+        written = sans("written by agents", LABEL + 0.8, INK_2)
         written.move_to([shelf_x + written.width / 2, MEMORY_Y - 0.29, 0])
         stored = pill("fact  " + FACT, FACT_WASH)
         stored.next_to(written, RIGHT, buff=0.24)
@@ -340,7 +340,7 @@ class Intro(Scene):
 
         cards = []
         for tag, text, wash in SOURCES:
-            m = sans(tag, META, INK_2)
+            m = sans(tag, LABEL, INK_2)
             t = sans(text, BODY - 0.4, INK)
             b = VGroup(m, t).arrange(DOWN, aligned_edge=LEFT, buff=0.07)
             cards.append((m, t, b, wash))
@@ -376,8 +376,11 @@ class Intro(Scene):
             rate_func=EASE,
         )
         self.play(FadeIn(heading_4), run_time=0.3, rate_func=EASE)
-        self.play(FadeIn(ask, shift=UP * 0.12), run_time=0.4, rate_func=EASE_OUT)
-        self.play(FadeIn(decision, shift=UP * 0.12), run_time=0.4, rate_func=EASE_OUT)
+        self.play(
+            LaggedStart(FadeIn(ask, shift=UP * 0.12), FadeIn(decision, shift=UP * 0.12), lag_ratio=0.5),
+            run_time=0.6,
+            rate_func=EASE_OUT,
+        )
         self.play(
             LaggedStart(
                 *[AnimationGroup(Create(b), FadeIn(s, shift=LEFT * 0.12), lag_ratio=0.4) for b, s in zip(branches, sources)],
