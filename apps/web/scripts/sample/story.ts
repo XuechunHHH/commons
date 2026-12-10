@@ -88,6 +88,9 @@ function step(
   return { at, author, kind, body, ...options };
 }
 
+// The made-up GitHub repo the team imported.
+const REPO = "commons-sample/billing";
+
 // Each step's time is UTC. The team works in Pacific time, so 17:00Z is 9 AM.
 const STEPS: Step[] = [
   // Nov 20: the project starts with discovery.
@@ -113,7 +116,11 @@ const STEPS: Step[] = [
     "2026-11-20T17:06:00Z",
     "ana",
     "TaskCreated",
-    { title: "Audit legacy discount codes", workItem: r("w-discovery") },
+    {
+      title: "Audit legacy discount codes",
+      workItem: r("w-discovery"),
+      source: { kind: "other", ref: `github:${REPO}#3` },
+    },
     { name: "t-discounts" },
   ),
   step("2026-11-20T17:40:00Z", "bob", "MemberAdded", { member: "bob", name: "Bob Okafor" }),
@@ -691,7 +698,11 @@ const STEPS: Step[] = [
     "2026-12-04T16:45:00Z",
     "ana",
     "TaskCreated",
-    { title: "Create Stripe invoice items from usage", workItem: r("w-invoices") },
+    {
+      title: "Create Stripe invoice items from usage",
+      workItem: r("w-invoices"),
+      source: { kind: "other", ref: `github:${REPO}#12` },
+    },
     { name: "t-stripe-items" },
   ),
   step(
@@ -789,8 +800,7 @@ const STEPS: Step[] = [
   ),
 ];
 
-// The made-up GitHub repo and Notion task database the team imported.
-const REPO = "commons-sample/billing";
+// The GitHub repo's pages, and the Notion task database the team imported.
 const GITHUB = `https://github.com/${REPO}`;
 const NOTION_DATABASE = "6f1c2a9e-4b7d-4e2a-9c3f-1d8e5b0a7c21";
 const NOTION_DATABASE_URL =
@@ -1184,7 +1194,8 @@ const SOURCE_STEPS: Step[] = [
       "Stripe Invoicing groups line items and attaches a PDF, which covers what finance asked for in #9.",
       { milestone: 2, labels: "invoices", assignees: "ana", links: [9] },
     ),
-    [{ at: "2026-12-04T16:40:30Z" }],
+    // Closed once the Dec 4 decision settles it.
+    [{ at: "2026-12-04T16:40:30Z" }, { at: "2026-12-04T16:51:30Z", ...done }],
   ),
   ...item(
     "gh-stripe-adr",

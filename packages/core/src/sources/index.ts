@@ -118,6 +118,7 @@ export {
   boardCards,
   type CurrentSourceItem,
   currentSourceItems,
+  type LinkedCardItem,
   type MilestoneView,
   milestones,
   ORIGINS,

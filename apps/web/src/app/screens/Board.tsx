@@ -4,7 +4,7 @@
 // read, never changed: each one links to its page, where it is managed.
 
 import type { TaskStatus } from "@commons/core";
-import { BOARD_COLUMNS, type BoardColumn, ORIGINS } from "@commons/core/sources";
+import { BOARD_COLUMNS, type BoardColumn, ORIGINS, type Origin } from "@commons/core/sources";
 import { type DragEvent, useEffect, useId, useRef, useState } from "react";
 import type { BoardCardView, BoardItemDetail, BoardView, LinkedItem } from "../../shared/protocol";
 import { useApi, useClient, useNow } from "../api";
@@ -31,8 +31,10 @@ export const COLUMN_PAGE = 200;
 /** Whether a card passes the board's filters. */
 export function matches(card: BoardCardView, query: BoardQuery): boolean {
   return (
-    (query.source === null || card.origin === query.source) &&
-    (query.in === null || card.container === query.in) &&
+    (query.source === null ||
+      card.origin === query.source ||
+      card.linked?.origin === query.source) &&
+    (query.in === null || card.container === query.in || card.linked?.container === query.in) &&
     (query.assignee === null ||
       card.assignees.includes(query.assignee) ||
       card.claims.some((claim) => claim.member.name === query.assignee)) &&
@@ -55,7 +57,16 @@ export function formatDue(due: string): string {
     : formatDay(new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])).getTime());
 }
 
-/** Board and Milestones, the two views under the Board tab. */
+/** Every origin the cards come from, a task's linked item included. */
+function cardOrigins(cards: BoardCardView[]): Set<string> {
+  return new Set(
+    cards.flatMap((card) =>
+      card.linked === null ? [card.origin] : [card.origin, card.linked.origin],
+    ),
+  );
+}
+
+/** Cards and Milestones, the two views under the Board tab. */
 function ViewSwitch({ project, current }: { project: string; current: "board" | "milestones" }) {
   return (
     <nav aria-label="Board views">
@@ -66,7 +77,7 @@ function ViewSwitch({ project, current }: { project: string; current: "board" | 
             href={links.board(project)}
             aria-current={current === "board" ? "page" : undefined}
           >
-            Board
+            Cards
           </a>
         </li>
         <li>
@@ -152,7 +163,7 @@ function Filters({
     [...new Set(values)]
       .sort((a, b) => a.localeCompare(b))
       .map((value) => ({ value, label: value }));
-  const origins = new Set(view.cards.map((card) => card.origin));
+  const origins = cardOrigins(view.cards);
   return (
     <fieldset className={board.filters}>
       <legend className="visually-hidden">Filter the board</legend>
@@ -243,6 +254,10 @@ function CardMenu({
     button.current?.focus();
   };
   const system = card.origin === "commons" ? null : ORIGIN_NAMES[card.origin];
+  const linkedUrl =
+    card.linked !== null && card.linked.url !== null && isSafeLink(card.linked.url)
+      ? card.linked.url
+      : null;
   if (card.status === null && (card.url === null || !isSafeLink(card.url))) {
     return null;
   }
@@ -267,22 +282,37 @@ function CardMenu({
       {open ? (
         <ul ref={list} id={menuId} className={board.menuList}>
           {card.status !== null ? (
-            BOARD_COLUMNS.filter((to) => to !== column && COLUMN_STATUSES[to] !== undefined).map(
-              (to) => (
-                <li key={to}>
-                  <button
-                    type="button"
+            <>
+              {BOARD_COLUMNS.filter((to) => to !== column && COLUMN_STATUSES[to] !== undefined).map(
+                (to) => (
+                  <li key={to}>
+                    <button
+                      type="button"
+                      className={board.menuItem}
+                      onClick={() => {
+                        close();
+                        onMove(to);
+                      }}
+                    >
+                      Move to {COLUMN_LABELS[to]}
+                    </button>
+                  </li>
+                ),
+              )}
+              {linkedUrl !== null && card.linked !== null ? (
+                <li>
+                  <a
                     className={board.menuItem}
-                    onClick={() => {
-                      close();
-                      onMove(to);
-                    }}
+                    href={linkedUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => setOpen(false)}
                   >
-                    Move to {COLUMN_LABELS[to]}
-                  </button>
+                    Change it on {ORIGIN_NAMES[card.linked.origin]}
+                  </a>
                 </li>
-              ),
-            )
+              ) : null}
+            </>
           ) : card.url !== null && isSafeLink(card.url) ? (
             <li>
               <a
@@ -323,6 +353,26 @@ function telling(card: BoardCardView, column: BoardColumn): boolean {
   return !PLAIN_STATES.has(state) && state !== COLUMN_LABELS[column].toLowerCase();
 }
 
+// Source states that agree with a finished column.
+const FINISHED_STATES = new Set(["closed", "done", "merged", "complete", "completed"]);
+
+/**
+ * What a task's linked item says, when it disagrees with the task's column,
+ * such as "Open on GitHub" for a done task. Null when the two agree.
+ */
+export function linkedStateNote(card: BoardCardView): string | null {
+  const state = card.linked?.state?.trim();
+  if (card.linked === null || state === undefined || state === "") {
+    return null;
+  }
+  const word = state.toLowerCase();
+  const finished = card.column === "done" || card.column === "closed";
+  if (word === COLUMN_LABELS[card.column].toLowerCase() || finished === FINISHED_STATES.has(word)) {
+    return null;
+  }
+  return `${sentenceCase(state)} on ${ORIGIN_NAMES[card.linked.origin]}`;
+}
+
 function CardMeta({ card }: { card: BoardCardView }) {
   const people = [
     ...card.claims.map((claim) => byline(claim.member, claim.agent)),
@@ -339,6 +389,19 @@ function CardMeta({ card }: { card: BoardCardView }) {
     <span className={board.cardMeta}>
       {people.length > 0 ? <span>{people.join(", ")}</span> : null}
       {memory.length > 0 ? <span className={board.memory}>{memory.join(", ")}</span> : null}
+    </span>
+  );
+}
+
+/** A card's source chips: its own, then the item a task links to, if any. */
+function CardMarks({ card }: { card: BoardCardView }) {
+  if (card.linked === null) {
+    return <SourceMark origin={card.origin} type={card.type} number={card.number} />;
+  }
+  return (
+    <span className={board.marks}>
+      <SourceMark origin={card.origin} type={card.type} number={card.number} />
+      <SourceMark origin={card.linked.origin} type={card.linked.type} number={card.linked.number} />
     </span>
   );
 }
@@ -376,7 +439,7 @@ function Card({
       onDragEnd={movable ? () => onDrag(null) : undefined}
     >
       <div className={board.cardHead}>
-        <SourceMark origin={card.origin} type={card.type} number={card.number} />
+        <CardMarks card={card} />
         <CardMenu card={card} column={column} onMove={(to) => onMove(card, to)} />
       </div>
       <a className={board.cardTitle} href={boardHref(project, { ...query, item: card.id })}>
@@ -386,6 +449,9 @@ function Card({
         <span className={board.state}>{sentenceCase(card.state ?? "")}</span>
       ) : card.state === "blocked" ? (
         <span className={board.state}>{STATUS_LABELS.blocked}</span>
+      ) : null}
+      {linkedStateNote(card) !== null ? (
+        <span className={board.state}>{linkedStateNote(card)}</span>
       ) : null}
       {card.proposed ? <span className={board.proposed}>{UPDATE_PROPOSED}</span> : null}
       {card.labels.length > 0 ? (
@@ -560,7 +626,7 @@ export function BoardScreen({ project, view }: { project: string; view: BoardVie
       const column = moved[card.id];
       return column === undefined ? card : { ...card, column };
     });
-  const origins = new Set(view.cards.map((card) => card.origin));
+  const origins = cardOrigins(view.cards);
   return (
     <div className={board.page}>
       <div className={board.top}>
@@ -765,6 +831,19 @@ function MemoryKnows({
   );
 }
 
+/** The link to change an item in its own system: quiet, gray, and in a new tab. */
+function ChangeLink({ origin, url }: { origin: Origin; url: string | null }) {
+  if (origin === "commons" || url === null || !isSafeLink(url)) {
+    return null;
+  }
+  return (
+    <a className={board.changeLink} href={url} target="_blank" rel="noopener noreferrer">
+      Change it on {ORIGIN_NAMES[origin]}
+      <span className="visually-hidden"> (opens in a new tab)</span>
+    </a>
+  );
+}
+
 function ItemBody({
   project,
   detail,
@@ -775,10 +854,10 @@ function ItemBody({
   hrefOf: (id: string) => string;
 }) {
   const { card } = detail;
-  const system = card.origin === "commons" ? null : ORIGIN_NAMES[card.origin];
   const facts = [
     COLUMN_LABELS[card.column],
     telling(card, card.column) ? sentenceCase(card.state ?? "") : "",
+    linkedStateNote(card) ?? "",
     detail.containerTitle !== null ? `In ${detail.containerTitle}` : "",
     ...card.assignees,
     detail.updatedAt !== null && !Number.isNaN(Date.parse(detail.updatedAt))
@@ -787,7 +866,14 @@ function ItemBody({
   ].filter(Boolean);
   return (
     <>
-      <p className={board.panelMeta}>{facts.join(" · ")}</p>
+      <p className={board.panelMeta}>
+        <span>{facts.join(" · ")}</span>
+        {card.linked !== null ? (
+          <ChangeLink origin={card.linked.origin} url={card.linked.url} />
+        ) : (
+          <ChangeLink origin={card.origin} url={card.url} />
+        )}
+      </p>
       {card.labels.length > 0 ? (
         <span className={board.labels}>
           {card.labels.map((label) => (
@@ -812,13 +898,6 @@ function ItemBody({
           task={detail.task}
           closedIn={detail.closedIn ?? undefined}
         />
-      ) : card.url !== null && isSafeLink(card.url) ? (
-        <p className={board.external}>
-          <a href={card.url} target="_blank" rel="noopener noreferrer">
-            Change it on {system}
-          </a>
-          <span className={styles.muted}>Read only in Commons.</span>
-        </p>
       ) : null}
       <MemoryKnows project={project} detail={detail} hrefOf={hrefOf} />
     </>
@@ -851,15 +930,7 @@ export function ItemPanel({
       title={title}
       onClose={onClose}
       placement="side"
-      eyebrow={
-        detail.state === "ready" ? (
-          <SourceMark
-            origin={detail.data.card.origin}
-            type={detail.data.card.type}
-            number={detail.data.card.number}
-          />
-        ) : undefined
-      }
+      eyebrow={detail.state === "ready" ? <CardMarks card={detail.data.card} /> : undefined}
     >
       {detail.state === "loading" ? (
         <Skeleton lines={5} label="Opening the item" />

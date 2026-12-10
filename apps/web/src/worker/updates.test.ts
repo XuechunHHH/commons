@@ -139,16 +139,20 @@ describe("the sample's proposed updates", () => {
     });
     expect(github?.url).toBe(`https://github.com/${REPO}/issues/15`);
     expect(notion?.changes).toEqual(["Status: In progress → Done"]);
-    // The board marks both cards.
+    // The board marks both cards. Each target shares a card with its linked task.
     const board = await service.handle("board", { project: SAMPLE_ID, now: Date.now() });
-    const marked = board.cards.filter((card) => card.proposed).map((card) => card.id);
-    expect(marked.sort()).toEqual([github?.target, notion?.target].sort());
-    const panel = await service.handle("boardItem", {
-      project: SAMPLE_ID,
-      id: marked[0] as string,
-      now: Date.now(),
-    });
-    expect(panel.card.proposed).toBe(true);
+    const marked = board.cards.filter((card) => card.proposed);
+    expect(marked.map((card) => card.linked?.id ?? card.id).sort()).toEqual(
+      [github?.target, notion?.target].sort(),
+    );
+    for (const id of [marked[0]?.id, github?.target]) {
+      const panel = await service.handle("boardItem", {
+        project: SAMPLE_ID,
+        id: id as string,
+        now: Date.now(),
+      });
+      expect(panel.card.proposed).toBe(true);
+    }
   });
 
   it("proposes the matching update right after a linked task's status changes", async () => {

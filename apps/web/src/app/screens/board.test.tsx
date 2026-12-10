@@ -77,9 +77,22 @@ describe("the board", () => {
       expect(within(region).getAllByRole("link", { name: card.title }).length).toBeGreaterThan(0);
     }
     // Each card says where it comes from in words, not by color.
-    expect(within(column("In progress")).getByText("Notion row")).toBeTruthy();
+    expect(within(column("Done")).getAllByText("Notion row").length).toBeGreaterThan(0);
     expect(within(column("Done")).getByText("GitHub issue #9")).toBeTruthy();
     expect(within(column("To do")).getAllByText("Commons task").length).toBeGreaterThan(0);
+    // A task linked to an imported item is one card with both chips.
+    const alerts = screen.getAllByRole("link", {
+      name: "Alert when a webhook event fails 6 times",
+    });
+    expect(alerts).toHaveLength(1);
+    const alert = alerts[0]?.closest("li") as HTMLElement;
+    expect(within(alert).getByText("Commons task")).toBeTruthy();
+    expect(within(alert).getByText("GitHub issue #15")).toBeTruthy();
+    // The task is done and the issue is still open, so the card says so.
+    expect(within(alert).getByText("Open on GitHub")).toBeTruthy();
+    expect(
+      view.cards.filter((card) => card.title === "Tell finance about Stripe invoice PDFs"),
+    ).toHaveLength(1);
     // Closed is folded until asked for.
     const closed = column("Closed");
     expect(within(closed).queryByRole("link")).toBeNull();
@@ -94,7 +107,9 @@ describe("the board", () => {
     renderWith(client, <Board project={SAMPLE_ID} />);
     await userEvent.selectOptions(await screen.findByLabelText("Source"), "notion");
     await waitFor(() => expect(boardQuery(window.location.hash).source).toBe("notion"));
-    const notion = view.cards.filter((card) => card.origin === "notion");
+    const notion = view.cards.filter(
+      (card) => card.origin === "notion" || card.linked?.origin === "notion",
+    );
     expect(
       screen.getByText(
         `${notion.length} cards of ${view.cards.length}, from Commons, GitHub, and Notion`,
@@ -116,15 +131,21 @@ describe("the board", () => {
     const invoices = view.containers.find(
       (container) => container.title === "Invoices v1" && container.origin === "github",
     );
-    window.location.hash = boardHref(SAMPLE_ID, { in: invoices?.id ?? "", assignee: "bob" });
+    window.location.hash = boardHref(SAMPLE_ID, {
+      in: invoices?.id ?? "",
+      assignee: "Bob Okafor",
+    });
     renderWith(client, <Board project={SAMPLE_ID} />);
     const expected = view.cards.filter(
-      (card) => card.container === invoices?.id && card.assignees.includes("bob"),
+      (card) =>
+        (card.container === invoices?.id || card.linked?.container === invoices?.id) &&
+        card.assignees.includes("Bob Okafor"),
     );
     expect(
       await screen.findByText(`${expected.length} cards of ${view.cards.length}`, { exact: false }),
     ).toBeTruthy();
-    expect((screen.getByLabelText("Assignee") as HTMLSelectElement).value).toBe("bob");
+    expect(expected.length).toBeGreaterThan(0);
+    expect((screen.getByLabelText("Assignee") as HTMLSelectElement).value).toBe("Bob Okafor");
   });
 
   it("gives an imported card no move, only a link to change it on GitHub", async () => {
@@ -232,6 +253,7 @@ describe("the board", () => {
       decisions: 0,
       facts: 0,
       status: null,
+      linked: null,
       proposed: false,
     });
     const view: BoardView = {
@@ -264,8 +286,15 @@ describe("the item panel", () => {
     await within(panel).findByRole("heading", { name: "What the memory knows" });
     expect(within(panel).getByText("GitHub issue #9")).toBeTruthy();
     expect(
-      within(panel).getByRole("link", { name: "Change it on GitHub" }).getAttribute("href"),
+      within(panel)
+        .getByRole("link", { name: /^Change it on GitHub/ })
+        .getAttribute("href"),
     ).toBe(issue.url);
+    // The memory comes straight after the body.
+    const memory = within(panel)
+      .getByRole("heading", { name: "What the memory knows" })
+      .closest("section");
+    expect(memory?.previousElementSibling?.textContent).toContain("Finance's accounting system");
     const decisions = within(panel).getByRole("region", { name: "Decisions based on it" });
     const stripe = within(decisions).getByRole("link", {
       name: "Use Stripe invoices, not our own PDFs",
@@ -282,6 +311,31 @@ describe("the item panel", () => {
     await userEvent.click(within(panel).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(boardQuery(window.location.hash).item).toBeNull());
     expect(boardQuery(window.location.hash).label).toBe("finance");
+  });
+
+  it("shows a task linked to an issue as one item, with the issue's page and people", async () => {
+    const { client, view } = await sampleBoard();
+    const task = view.cards.find(
+      (card) => card.title === "Alert when a webhook event fails 6 times",
+    ) as BoardCardView;
+    expect(task.origin).toBe("commons");
+    expect(task.linked?.number).toBe("#15");
+    expect(task.labels).toEqual(["webhooks"]);
+    // A GitHub login shows as the member's name.
+    const stripe = view.cards.find((card) => card.linked?.number === "#12");
+    expect(stripe?.assignees).toEqual(["Bob Okafor"]);
+    expect(view.cards.some((card) => card.assignees.includes("bob"))).toBe(false);
+    window.location.hash = boardHref(SAMPLE_ID, { item: task.id });
+    renderWith(client, <Board project={SAMPLE_ID} />);
+    const panel = await screen.findByRole("dialog", { name: task.title });
+    await within(panel).findByRole("heading", { name: "What the memory knows" });
+    expect(within(panel).getByText("Commons task")).toBeTruthy();
+    expect(within(panel).getByText("GitHub issue #15")).toBeTruthy();
+    const change = within(panel).getByRole("link", { name: /^Change it on GitHub/ });
+    expect(change.getAttribute("href")).toBe(task.linked?.url);
+    expect(change.getAttribute("target")).toBe("_blank");
+    expect(within(panel).getByText("webhooks")).toBeTruthy();
+    expect(within(panel).getByLabelText(`Status of ${task.title}`)).toBeTruthy();
   });
 
   it("shows a Commons task's facts, decisions, and actions", async () => {
@@ -333,8 +387,8 @@ describe("the milestones", () => {
     const row = title.closest("li") as HTMLElement;
     expect(within(row).getByText("GitHub milestone")).toBeTruthy();
     expect(within(row).getByText("Due Dec 18")).toBeTruthy();
-    expect(within(row).getByText("8 of 15 done, 53%")).toBeTruthy();
-    expect(within(row).getByRole("link", { name: "See all 7 open on the board" })).toBeTruthy();
+    expect(within(row).getByText("9 of 15 done, 60%")).toBeTruthy();
+    expect(within(row).getByRole("link", { name: "See all 6 open on the board" })).toBeTruthy();
     const work = (await screen.findByRole("heading", { name: "Invoice generation" })).closest(
       "li",
     ) as HTMLElement;

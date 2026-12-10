@@ -55,6 +55,18 @@
   padding-bottom: var(--s-5);
 }
 
+.projectHeadCompact {
+  padding-bottom: var(--s-3);
+}
+
+.compactTitle {
+  font-size: 1.375rem;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .eyebrow {
   font-size: var(--t-sm);
   font-weight: 500;

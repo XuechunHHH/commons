@@ -365,7 +365,7 @@ function WorkItemPanel({
           {item.status === "closed" ? <Tag>Closed</Tag> : null}
           {item.status === "open" ? (
             <Button size="small" variant="quiet" onClick={() => setClosing(true)}>
-              Close
+              Mark closed
             </Button>
           ) : null}
         </div>

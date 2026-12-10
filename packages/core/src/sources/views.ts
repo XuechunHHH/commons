@@ -14,6 +14,7 @@ import {
 } from "../events.js";
 import type { Projector, SourceItemView } from "../projector.js";
 import { fieldList, SOURCE_FIELDS } from "./item.js";
+import { linkedSourceItem } from "./updates.js";
 
 /** The board's columns, in order: To do, In progress, Done, and Closed. */
 export const BOARD_COLUMNS = ["todo", "doing", "done", "closed"] as const;
@@ -80,6 +81,24 @@ export type BoardCard = {
   facts: number;
   /** Only a Commons task can be moved; an imported card is changed in its system. */
   movable: boolean;
+  /**
+   * The source item a Commons task links to through its `source.ref`, when
+   * that item is a board card. The two show as this one card, so the item
+   * has no card of its own.
+   */
+  linked: LinkedCardItem | null;
+};
+
+/** The source item a task's card stands for too. */
+export type LinkedCardItem = {
+  id: string;
+  system: SourceSystem;
+  type: SourceItemType;
+  url: string | null;
+  /** The source system's own word for its state, such as "open". */
+  state: string | null;
+  /** The milestone or database it is in, if that is visible. */
+  container: string | null;
 };
 
 /** One milestone or work item, with its progress. */
@@ -106,7 +125,12 @@ export type CurrentSourceItem = {
 
 const isFinished = (column: BoardColumn) => column === "done" || column === "closed";
 
-/** Every card on the board: visible Commons tasks and the board's kinds of source item. */
+/**
+ * Every card on the board: visible Commons tasks and the board's kinds of
+ * source item. A task linked to a source item (its `source.ref`) and that
+ * item are one card: the task's, with the item's labels and assignees, and
+ * what the memory knows about either.
+ */
 export async function boardCards(projector: Projector, now: number): Promise<BoardCard[]> {
   const [tasks, items, facts, decisions, claims] = await Promise.all([
     projector.tasks(),
@@ -117,9 +141,28 @@ export async function boardCards(projector: Projector, now: number): Promise<Boa
   ]);
   const visibleItems = new Set(items.map((item) => item.id));
   const workItems = new Set((await projector.workItems()).map((item) => item.id));
+  const containerOf = (item: SourceItemView) =>
+    item.parent !== null && visibleItems.has(item.parent) ? item.parent : null;
+  const merged = new Set<string>();
   const cards: BoardCard[] = [];
   for (const task of tasks) {
+    const found = await linkedSourceItem(projector, task);
+    const item = found !== null && BOARD_SOURCE_TYPES.includes(found.type) ? found : null;
     const learned = new Set(facts.filter((fact) => fact.task === task.id).map((fact) => fact.id));
+    const based = new Set(
+      decisions
+        .filter((decision) => decision.basedOn.some((id) => learned.has(id)))
+        .map((decision) => decision.id),
+    );
+    if (item !== null) {
+      merged.add(item.id);
+      for (const id of item.facts) {
+        learned.add(id);
+      }
+      for (const id of item.decisions) {
+        based.add(id);
+      }
+    }
     cards.push({
       id: task.id,
       origin: "commons",
@@ -129,19 +172,29 @@ export async function boardCards(projector: Projector, now: number): Promise<Boa
       state: task.status,
       url: null,
       container: task.workItem !== null && workItems.has(task.workItem) ? task.workItem : null,
-      labels: [],
-      assignees: [],
+      labels: item === null ? [] : fieldList(item.fields, SOURCE_FIELDS.labels),
+      assignees: item === null ? [] : fieldList(item.fields, SOURCE_FIELDS.assignees),
       claims: claims
         .filter((claim) => claim.task === task.id)
         .map(({ member, agent, until }) => ({ member, agent, until })),
-      decisions: decisions.filter((decision) => decision.basedOn.some((id) => learned.has(id)))
-        .length,
+      decisions: based.size,
       facts: learned.size,
       movable: true,
+      linked:
+        item === null
+          ? null
+          : {
+              id: item.id,
+              system: item.system,
+              type: item.type,
+              url: item.url,
+              state: item.state,
+              container: containerOf(item),
+            },
     });
   }
   for (const item of items) {
-    if (!BOARD_SOURCE_TYPES.includes(item.type)) {
+    if (!BOARD_SOURCE_TYPES.includes(item.type) || merged.has(item.id)) {
       continue;
     }
     cards.push({
@@ -152,13 +205,14 @@ export async function boardCards(projector: Projector, now: number): Promise<Boa
       column: SOURCE_BOARD_COLUMNS[item.status],
       state: item.state,
       url: item.url,
-      container: item.parent !== null && visibleItems.has(item.parent) ? item.parent : null,
+      container: containerOf(item),
       labels: fieldList(item.fields, SOURCE_FIELDS.labels),
       assignees: fieldList(item.fields, SOURCE_FIELDS.assignees),
       claims: [],
       decisions: item.decisions.length,
       facts: item.facts.length,
       movable: false,
+      linked: null,
     });
   }
   return cards.sort(

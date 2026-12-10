@@ -59,6 +59,7 @@ const SHOTS: Shot[] = [
       await expect(page.getByRole("list", { name: "Differences" })).toBeVisible();
     },
   },
+  { name: "agent-start", hash: `#/p/${SAMPLE}/agent` },
   {
     name: "agent",
     hash: `#/p/${SAMPLE}/agent`,

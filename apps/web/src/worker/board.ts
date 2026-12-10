@@ -10,6 +10,7 @@ import {
   type BoardCard,
   boardCards,
   fieldList,
+  linkedSourceItem,
   milestones,
   openUpdateProposals,
   SOURCE_BOARD_COLUMNS,
@@ -21,6 +22,7 @@ import type {
   BoardContainer,
   BoardItemDetail,
   BoardView,
+  LinkedCardView,
   LinkedItem,
   MilestoneRow,
   Person,
@@ -46,6 +48,43 @@ export function itemNumber(item: Pick<SourceItemView, "system" | "externalId">):
   return match === null ? null : `#${match[1]}`;
 }
 
+/**
+ * The name a source system's assignee shows as: the member whose ID is that
+ * login, or whose first name it is (GitHub login "ana" is "Ana Ruiz"), or
+ * the assignee as the system gives it.
+ */
+export function assigneeName(names: Map<string, string>, assignee: string): string {
+  const key = assignee.trim().toLowerCase();
+  const byId = names.get(assignee);
+  if (byId !== undefined) {
+    return byId;
+  }
+  const matching = [...names.values()].filter(
+    (name) => name.trim().split(/\s+/)[0]?.toLowerCase() === key,
+  );
+  return matching.length === 1 && matching[0] !== undefined ? matching[0] : assignee;
+}
+
+/** Every assignee by name, each once, in the order the system gives them. */
+function assigneeNames(names: Map<string, string>, assignees: readonly string[]): string[] {
+  return [...new Set(assignees.map((assignee) => assigneeName(names, assignee)))];
+}
+
+function linkedView(card: BoardCard, item: SourceItemView | undefined): LinkedCardView | null {
+  const linked = card.linked;
+  return linked === null
+    ? null
+    : {
+        id: linked.id,
+        origin: linked.system,
+        type: linked.type,
+        number: item === undefined ? null : itemNumber(item),
+        url: linked.url,
+        state: linked.state,
+        container: linked.container,
+      };
+}
+
 /** The items an open proposed update targets (LLD-12), by ID. */
 export async function proposedTargets(projector: Projector): Promise<Set<string>> {
   return new Set((await openUpdateProposals(projector)).map((proposal) => proposal.target));
@@ -53,11 +92,13 @@ export async function proposedTargets(projector: Projector): Promise<Set<string>
 
 function cardView(
   card: BoardCard,
-  item: SourceItemView | undefined,
+  items: Map<string, SourceItemView>,
   task: TaskView | undefined,
+  graph: ProjectGraph,
   person: (id: string) => Person,
   proposed: Set<string>,
 ): BoardCardView {
+  const item = items.get(card.id);
   return {
     id: card.id,
     origin: card.origin,
@@ -69,12 +110,13 @@ function cardView(
     number: item === undefined ? null : itemNumber(item),
     container: card.container,
     labels: card.labels,
-    assignees: card.assignees,
+    assignees: assigneeNames(graph.names, card.assignees),
     claims: card.claims.map((claim) => ({ member: person(claim.member), agent: claim.agent })),
     decisions: card.decisions,
     facts: card.facts,
     status: card.movable && task !== undefined ? task.status : null,
-    proposed: proposed.has(card.id),
+    linked: linkedView(card, card.linked === null ? undefined : items.get(card.linked.id)),
+    proposed: proposed.has(card.id) || (card.linked !== null && proposed.has(card.linked.id)),
   };
 }
 
@@ -96,25 +138,25 @@ export async function boardView(
   const tasksById = new Map(tasks.map((task) => [task.id, task]));
   const person = (id: string) => personOf(graph.names, id, me);
   const containers = new Map<string, BoardContainer>();
-  for (const card of cards) {
-    if (card.container === null || containers.has(card.container)) {
+  for (const container of cards.flatMap((card) => [card.container, card.linked?.container])) {
+    if (container === null || container === undefined || containers.has(container)) {
       continue;
     }
-    const workItem = graph.workItems.get(card.container);
-    const parent = byId.get(card.container);
+    const workItem = graph.workItems.get(container);
+    const parent = byId.get(container);
     if (workItem !== undefined) {
-      containers.set(card.container, {
+      containers.set(container, {
         id: workItem.id,
         title: workItem.title,
         origin: "commons",
       });
     } else if (parent !== undefined) {
-      containers.set(card.container, { id: parent.id, title: parent.title, origin: parent.system });
+      containers.set(container, { id: parent.id, title: parent.title, origin: parent.system });
     }
   }
   return {
     cards: cards.map((card) =>
-      cardView(card, byId.get(card.id), tasksById.get(card.id), person, proposed),
+      cardView(card, byId, tasksById.get(card.id), graph, person, proposed),
     ),
     containers: [...containers.values()].sort((a, b) => a.title.localeCompare(b.title)),
   };
@@ -185,11 +227,37 @@ export async function boardItem(
 ): Promise<BoardItemDetail | null> {
   const projector = store.projector;
   const person = (member: string) => personOf(graph.names, member, me);
+  const lookup = async (ids: readonly string[]) =>
+    (await Promise.all(ids.slice(0, MAX_PANEL_LINKS).map((other) => projector.sourceItem(other))))
+      .filter((other): other is SourceItemView => other !== null)
+      .map(linkedSource);
   const task = graph.tasks.get(id);
   if (task !== undefined) {
-    const [facts, decisions] = await Promise.all([projector.facts(), projector.decisions()]);
+    const [facts, decisions, taskViews] = await Promise.all([
+      projector.facts(),
+      projector.decisions(),
+      projector.tasks(),
+    ]);
+    const view = taskViews.find((candidate) => candidate.id === id);
+    const found = view === undefined ? null : await linkedSourceItem(projector, view);
+    // The item the task links to shares its card, so the panel shows both.
+    const item = found !== null && BOARD_SOURCE_TYPES.includes(found.type) ? found : null;
     const learned = new Set(facts.filter((fact) => fact.task === id).map((fact) => fact.id));
-    const based = decisions.filter((decision) => decision.basedOn.some((f) => learned.has(f)));
+    const based = decisions.filter(
+      (decision) =>
+        decision.basedOn.some((f) => learned.has(f)) || item?.decisions.includes(decision.id),
+    );
+    for (const fact of item?.facts ?? []) {
+      learned.add(fact);
+    }
+    const [parent, links, referredBy] =
+      item === null
+        ? [null, [], []]
+        : await Promise.all([
+            item.parent === null ? null : projector.sourceItem(item.parent),
+            lookup(item.links),
+            lookup(item.referredBy),
+          ]);
     const claims = graph.claims
       .filter((claim) => claim.task === id)
       .map((claim) => claimView(claim, person))
@@ -206,18 +274,33 @@ export async function boardItem(
         url: null,
         number: null,
         container: workItem?.id ?? null,
-        labels: [],
-        assignees: [],
+        labels: item === null ? [] : fieldList(item.fields, SOURCE_FIELDS.labels),
+        assignees:
+          item === null
+            ? []
+            : assigneeNames(graph.names, fieldList(item.fields, SOURCE_FIELDS.assignees)),
         claims: claims
           .filter((claim) => claim.live)
           .map((claim) => ({ member: claim.member, agent: claim.agent })),
         decisions: based.length,
         facts: learned.size,
         status: task.status,
-        proposed: false,
+        linked:
+          item === null
+            ? null
+            : {
+                id: item.id,
+                origin: item.system,
+                type: item.type,
+                number: itemNumber(item),
+                url: item.url,
+                state: item.state,
+                container: parent?.id ?? null,
+              },
+        proposed: item !== null && (await proposedTargets(projector)).has(item.id),
       },
-      excerpt: task.statusNote,
-      updatedAt: null,
+      excerpt: task.statusNote ?? item?.excerpt ?? null,
+      updatedAt: item?.updatedAt ?? null,
       containerTitle: workItem?.title ?? null,
       decisions: cards(
         based.map((decision) => decision.id),
@@ -226,8 +309,8 @@ export async function boardItem(
       facts: cards([...learned], graph.facts),
       claims,
       handoffs: graph.handoffs.filter((handoff) => handoff.task.id === id).sort(newestFirst),
-      links: [],
-      referredBy: [],
+      links,
+      referredBy,
       task,
       closedIn:
         workItem?.status === "closed"
@@ -244,17 +327,13 @@ export async function boardItem(
   if (item === null) {
     return null;
   }
-  const lookup = async (ids: readonly string[]) =>
-    (await Promise.all(ids.slice(0, MAX_PANEL_LINKS).map((other) => projector.sourceItem(other))))
-      .filter((other): other is SourceItemView => other !== null)
-      .map(linkedSource);
   const [parent, links, referredBy] = await Promise.all([
     item.parent === null ? null : projector.sourceItem(item.parent),
     lookup(item.links),
     lookup(item.referredBy),
   ]);
   const labels = fieldList(item.fields, SOURCE_FIELDS.labels);
-  const assignees = fieldList(item.fields, SOURCE_FIELDS.assignees);
+  const assignees = assigneeNames(graph.names, fieldList(item.fields, SOURCE_FIELDS.assignees));
   const decisions = cards(item.decisions, graph.decisions);
   const facts = cards(item.facts, graph.facts);
   return {
@@ -274,6 +353,7 @@ export async function boardItem(
       decisions: decisions.length,
       facts: facts.length,
       status: null,
+      linked: null,
       proposed: (await proposedTargets(projector)).has(id),
     },
     excerpt: item.excerpt,
