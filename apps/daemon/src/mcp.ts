@@ -41,6 +41,7 @@ export function createMcpServer(
     {
       instructions:
         `Project memory for "${memory.settings.name}". Call brief first. ` +
+        "To learn why a decision was made, call why. " +
         "Record facts with remember (always with a source) and decisions with decide (always with a reason). " +
         "Claim a task before working on it, and hand it off when you stop. " +
         "To change a GitHub issue or a Notion row, call propose_update: a person approves every update before Commons sends it.\n" +
@@ -66,6 +67,23 @@ export function createMcpServer(
       annotations: { readOnlyHint: true },
     },
     (args) => run(() => memory.recall(args.query, args.as_of, args.limit)),
+  );
+
+  server.registerTool(
+    "why",
+    {
+      description: TOOL_DESCRIPTIONS.why,
+      inputSchema: TOOL_ARGUMENTS.why,
+      annotations: { readOnlyHint: true },
+    },
+    (args) =>
+      run(() =>
+        memory.why({
+          ...(args.decision === undefined ? {} : { decision: args.decision }),
+          ...(args.source === undefined ? {} : { source: args.source }),
+          ...(args.limit === undefined ? {} : { limit: args.limit }),
+        }),
+      ),
   );
 
   server.registerTool(

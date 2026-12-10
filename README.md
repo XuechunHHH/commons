@@ -1,12 +1,20 @@
 # Commons on Relate
 
-**One shared memory for every agent on a team, not a project hub.** It grows from what agents do, and from GitHub and Notion. No account, no server reading your data, and it works offline.
+**The shared memory under every agent your team runs.**
 
-![tests](https://img.shields.io/badge/tests-1296%20passing-brightgreen) ![relate](https://img.shields.io/badge/Relate-1.5%20WebAssembly%20and%20single%20file-blue) ![license](https://img.shields.io/badge/license-Apache--2.0-lightgrey)
+Claude Code, Codex, and Kiro each start from zero. Commons gives them one memory. It learns from their work, GitHub, and Notion. Ask why, and one graph query answers.
 
-**[▶ Video](https://commons-memory.pages.dev)** · **[Try the sample in your browser, nothing to install](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite)** · **[Full guide](docs/guide.md)**
+| Commons is | Commons is not |
+| --- | --- |
+| A memory layer. Any MCP agent reads and writes it. | An agent harness. Your agents run where they already run. |
+| A Relate graph in your browser. "Why" is one traversal. | A chat log or a vector dump. |
+| Yours. No account. The relay sees only ciphertext. | A hosted service that reads your project. |
 
-![The question "Why did we switch to Stripe invoices?" runs as one Cypher traversal: the newest decision lights up, then the two decisions it replaced, then issue #9 and the facts each decision rests on](assets/why.gif)
+![tests](https://img.shields.io/badge/tests-1375%20passing-brightgreen) ![relate](https://img.shields.io/badge/Relate-1.5%20WebAssembly%20and%20single%20file-blue) ![license](https://img.shields.io/badge/license-Apache--2.0-lightgrey)
+
+**[Website](https://commons-memory.pages.dev)** · **[Try the sample in your browser, nothing to install](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite)** · **[Full guide](docs/guide.md)**
+
+![The answer to "Why did we switch to Stripe invoices?": the decisions back to issue #9 and its facts](assets/why.gif)
 
 ## Use case
 
@@ -29,13 +37,14 @@ Results, measured on the committed sample store, [`data/billing-rewrite.rl`](dat
 
 | What | Measured |
 | --- | ---: |
-| Events in the sample (two weeks of a team of 3 and its agents) | 129 |
-| Decisions, facts, tasks, work items | 9, 23, 15, 6 |
+| Events in the sample (two weeks of a team of 3 and its agents) | 136 |
+| Decisions, facts, tasks, work items | 9, 23, 17, 6 |
 | Source items: GitHub, Notion | 32, 6 |
-| The "why" traversal, Relate 1.5.0 Node.js build | 0.10 ms, median of 200 runs |
-| Tests in `npm run check` | 1296 passing |
+| The 3-hop "why" traversal on the 136-event sample, Relate 1.5.0 Node.js build | 0.10 to 0.11 ms, median of 200 runs |
+| `SUPERSEDES` chain, 50 hops, with each decision's facts, on 100,000 events, Node.js | 0.83 ms (1.6 ms) |
+| Tests in `npm run check` | 1375 passing |
 
-The time is the median of 200 runs after 20 warm-up runs, on an Apple M4 Pro laptop. [How to measure it](docs/guide.md#measure-the-why-traversal).
+The sample time is the median of 200 runs after 20 warm-up runs, on an Apple M4 Pro laptop. [How to measure it](docs/guide.md#measure-the-why-traversal). The 100,000-event time is the median of 20 runs, with the first run in brackets, from [packages/bench/RESULTS.md](packages/bench/RESULTS.md).
 
 ## How it uses Relate
 
@@ -43,7 +52,7 @@ The time is the median of 200 runs after 20 warm-up runs, on an Apple M4 Pro lap
 - **Why this mode:**
   - In Node.js the store is one `.rl` file, which the sample commits to git.
   - The browser runs the same graph through Relate's WebAssembly build, kept in OPFS.
-  - No server holds a database, so no server reads the project.
+  - No server holds a database. The relay stores only ciphertext. It sees project, member, device, and event IDs, device and invite keys, IP addresses, event sizes, and arrival times.
 - **What the graph models:**
 
 ```text
@@ -53,13 +62,16 @@ The time is the median of 200 runs after 20 warm-up runs, on an Apple M4 Pro lap
 (:Fact)-[:CONTRADICTS]->(:Fact)           (:SourceItem)-[:IN|REFERS_TO]->(:SourceItem)
 ```
 
-"Why did we switch to Stripe invoices?" is one traversal. Relate answers it in about 0.10 ms (median of 200 runs):
+"Why did we switch to Stripe invoices?" is one traversal. On the 136-event sample, Relate answers it in about 0.1 ms (median of 200 runs). It returns all 3 hops, including the first decision, which rests on no evidence:
 
 ```cypher
-MATCH (d:Decision {choice: $choice})-[:SUPERSEDES*0..]->(old:Decision)-[:BASED_ON]->(why)
-RETURN old.choice AS decision, labels(why) AS kind,
-       coalesce(why.title, why.text) AS why, why.externalId AS ref
+MATCH p=(d:Decision {choice:$choice})-[:SUPERSEDES*0..]->(old:Decision)
+OPTIONAL MATCH (old)-[:BASED_ON]->(why)
+RETURN length(p) AS hop, old.choice, coalesce(why.title, why.text) AS why, why.externalId AS ref
+ORDER BY hop
 ```
+
+Agents ask why with one MCP call, `why`, which runs Cypher on Relate. It takes a decision's ID or words from its choice, and returns the chain hop by hop, with each hop's reason, facts, and their sources. Given an imported item such as `github:owner/repo#9`, it returns the decisions, facts, and items that rest on it. `recall` finds its facts, decisions, and items with a Cypher text match on Relate, and `as_of` is a condition in that query. The daemon has no embeddings, so `recall` doesn't use the vector index. Vector search runs in the web app.
 
 ## Setup and run
 
@@ -101,7 +113,7 @@ More setup options are in the [guide](docs/guide.md#setup-variants).
 
 ## Sources
 
-Commons reads GitHub and Notion, and sends them only the updates a person approves.
+Agents propose updates to GitHub and Notion. A person approves each one.
 
 | Source | Where it runs | Access |
 | --- | --- | --- |
@@ -112,7 +124,7 @@ How each connector works: [GitHub](docs/guide.md#commons-connect-github) and [No
 
 ### Updates
 
-Agents and Commons propose updates to GitHub and Notion. A person approves each one. A proposal can close or reopen an issue, set a Notion row's Status to an option it already has, and add one comment. It never closes or merges a pull request, and never changes a title or a body. When a task linked to an issue is done, Commons proposes closing the issue.
+A proposal can close or reopen an issue, set a Notion row's Status to an option it already has, and add one comment. It never closes or merges a pull request, and never changes a title or a body. When a task linked to an issue is done, Commons proposes closing the issue.
 
 - `commons updates` lists the open proposals with the exact change. `commons updates approve <id>` shows it again and asks you to type yes. `commons updates dismiss <id>` dismisses it.
 - `commons run` and `commons connect` send approved updates while `GITHUB_WRITE_TOKEN` or `NOTION_WRITE_TOKEN` is set. `commons updates send --token-stdin` sends them once. `commons run` keeps both tokens out of the agent's environment.
@@ -135,6 +147,8 @@ None of these work yet. This is how each would connect.
 
 Each source becomes the same kind of item in the graph, so agents, the board, and "why" work across all of them.
 
+Next: more sources, updates you approve, then Commons for teams.
+
 ## For judges
 
 The first three run on the website, with nothing to install. The last two need a clone. The [guide](docs/guide.md#for-judges-step-by-step) has every step.
@@ -145,7 +159,7 @@ The first three run on the website, with nothing to install. The last two need a
 | Functionality and completeness | 25 | [Start a project](https://commons-memory.pages.dev/app/), invite yourself in a private window, and watch it sync |
 | Usefulness | 20 | Open the [sample](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite)'s Work and Decisions tabs |
 | Documentation and reproducibility | 15 | Follow [Setup and run](#setup-and-run), then run `npm run check` |
-| Creativity | 10 | Put two [terminal agents](#terminal-agents) on one project |
+| Creativity | 10 | Pause sync, write on both sides, merge. Property-tested: random event sets, any order, same graph. |
 
 ## Terminal agents
 
@@ -175,27 +189,14 @@ Every flag, the relay rules, `invite`, `rotate`, `remove`, `status`, and each ag
 - **The sample doesn't sync.** It stays in the browser it was made in. Invites, sync, and offline merging work on a project you create.
 - **The browser can't open a `.rl` file.** Relate's WebAssembly build keeps its own layout in OPFS. The browser moves projects as `.commons` files.
 - **Terminal agents need a clone for now.** `@commons-memory/cli` isn't on npm yet.
+- **Approvals trust the machine.** An agent that runs code as you can also approve its own proposals. Keep write tokens off machines where agents run unattended.
 - **Sync needs a relay.** The hosted relay holds only ciphertext and keeps idle projects for 30 days. Its abuse limits are in `apps/relay-worker/DEPLOY.md`.
-
-## Where the data lives
-
-The sample project "Billing rewrite" is two weeks of a team's history in [data/sample-events.json](data/sample-events.json). [data/billing-rewrite.rl](data/billing-rewrite.rl) is the same project as a single-file Relate store. Relate's Node.js build makes it from those events (`npm run sample -w apps/web`). The web app builds the sample from the same events on first visit.
-
-On your machine, the `commons` command keeps everything in `~/.commons`. The folders are mode 0700 and the files 0600. `COMMONS_HOME` moves the folder.
-
-- `keys.json` holds this device's keys, its name, and its project keys.
-- `projects/<id>.rl` is a project's store.
-- `projects/<id>.json` holds the project's name, goal, creator, template, and relay.
-- `projects/<id>.sources.json` holds the connected Notion pages and GitHub repos and their cursors, never a token.
-- `projects/<id>/sync/` holds what sync keeps: the sealed envelopes, the outbox, tombstones of retracted events, the verified manifest chain, the invite ledger, and `status.json`.
-- `live.json` holds the token for the local live view.
-- `run/` holds the socket other local Commons processes use to reach an open project.
 
 ## What Commons uses
 
-- **Relate capabilities:** single-file stores, the WebAssembly build in the browser, the Node.js build, Cypher, vector search combined with traversals, and transactions for concurrent writes.
+- **Relate capabilities:** single-file stores, the WebAssembly build in the browser, the Node.js build, Cypher, vector search, then a graph traversal, and transactions for concurrent writes.
 - **Third-party tools:** listed with their licenses in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-- **AI use:** AI coding agents build Commons, and a person directs and reviews them. A full statement ships with the launch.
+- **AI use:** Commons was built with AI coding agents (Claude Code), directed and reviewed by the author. Every change had a written design first and a review by four reviewer agents. The author made every product, security, and licensing decision.
 
 ## Prior work
 

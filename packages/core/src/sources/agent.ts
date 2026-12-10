@@ -127,8 +127,7 @@ export async function recallSourceItems(
   words: readonly string[],
   at: number,
 ): Promise<(SourceItemRow & { excerpt: string | null })[]> {
-  return (await projector.sourceItems())
-    .filter((item) => item.at <= at)
+  return (await projector.sourceItemsMatching(words, at))
     .map((item) => {
       const text = sourceItemText(item.title, item.excerpt).toLowerCase();
       return { item, score: words.filter((word) => text.includes(word)).length };

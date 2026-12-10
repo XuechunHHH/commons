@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
 import { HEADLINE, HERO_IMAGE, PITCH, REPO_URL, VIDEO_EMBED_URL } from "../src/landing/config";
+import { isExternal } from "../src/landing/links";
 import { videoOrigin } from "../src/landing/policy";
 import { MAX_SENTENCE_WORDS, splitSentences, words } from "../src/landing/sentences";
 import { APP_PATH, NEW_PROJECT_HASH } from "../src/shared/routes";
@@ -99,7 +100,7 @@ test(`no sentence the page shows is over ${MAX_SENTENCE_WORDS} words`, async ({ 
   }
 });
 
-test("every link off the landing page opens in a new tab", async ({ page }) => {
+test("external links open in a new tab, and internal links stay in this tab", async ({ page }) => {
   await openLanding(page);
   const links = await page.locator("a[href]").evaluateAll((nodes) =>
     nodes.map((node) => ({
@@ -108,41 +109,43 @@ test("every link off the landing page opens in a new tab", async ({ page }) => {
       rel: node.getAttribute("rel"),
     })),
   );
-  const away = links.filter((link) => link.href !== "/" && !link.href.startsWith("#"));
-  expect(away.length).toBeGreaterThan(0);
-  for (const link of away) {
+  const external = links.filter((link) => isExternal(link.href));
+  const internal = links.filter((link) => !isExternal(link.href));
+  // The source on GitHub and the README are external; the sample, Start, the app, and licenses are not.
+  expect(external.map((link) => link.href)).toEqual(expect.arrayContaining([REPO_URL]));
+  expect(internal.map((link) => link.href)).toEqual(
+    expect.arrayContaining([LICENSES_PATH, APP_PATH, "/"]),
+  );
+  for (const link of external) {
     expect(link, link.href).toMatchObject({ target: "_blank", rel: "noopener noreferrer" });
+  }
+  for (const link of internal) {
+    expect(link, link.href).toMatchObject({ target: null, rel: null });
   }
 });
 
-test("Try the sample opens the sample project in a new tab", async ({ page }) => {
+test("Try the sample opens the sample project", async ({ page }) => {
   await openLanding(page);
-  const [app] = await Promise.all([
-    page.waitForEvent("popup"),
-    page.getByRole("main").getByRole("link", { name: "Try the sample" }).click(),
-  ]);
-  await expect(app).toHaveURL(new RegExp(`${APP_PATH}#/p/${SAMPLE}$`));
-  await expect(app.getByRole("heading", { name: "Billing rewrite", level: 1 })).toBeVisible();
+  await page.getByRole("main").getByRole("link", { name: "Try the sample" }).click();
+  await expect(page).toHaveURL(new RegExp(`${APP_PATH}#/p/${SAMPLE}$`));
+  await expect(page.getByRole("heading", { name: "Billing rewrite", level: 1 })).toBeVisible();
 });
 
-test("Start a project opens the app in a new tab with a new project's dialog, closing it leaves the home screen, and #/new opens it again", async ({
+test("Start a project opens the app with a new project's dialog, closing it leaves the home screen, and #/new opens it again", async ({
   page,
 }) => {
   await openLanding(page);
-  const [app] = await Promise.all([
-    page.waitForEvent("popup"),
-    page
-      .getByRole("region", { name: HEADLINE })
-      .getByRole("link", { name: "Start a project" })
-      .click(),
-  ]);
-  const dialog = app.getByRole("dialog", { name: "New project" });
+  await page
+    .getByRole("region", { name: HEADLINE })
+    .getByRole("link", { name: "Start a project" })
+    .click();
+  const dialog = page.getByRole("dialog", { name: "New project" });
   await expect(dialog).toBeVisible();
-  await app.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
-  await expect(app).toHaveURL(new RegExp(`${APP_PATH}#/$`));
+  await expect(page).toHaveURL(new RegExp(`${APP_PATH}#/$`));
   // Later, in the same tab, #/new opens the dialog again without a reload.
-  await app.evaluate((hash) => {
+  await page.evaluate((hash) => {
     window.location.hash = hash;
   }, NEW_PROJECT_HASH);
   await expect(dialog).toBeVisible();

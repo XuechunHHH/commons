@@ -1,4 +1,4 @@
-// L1 tests of the assistant's eleven Commons tools, run directly against a
+// L1 tests of the assistant's twelve Commons tools, run directly against a
 // project store on Relate's WebAssembly build: the success path of each
 // tool, and the errors the daemon's MCP server gives for the same calls.
 
@@ -70,7 +70,7 @@ async function project(answer: boolean | "never" = "never") {
 }
 
 describe("the assistant's tools", () => {
-  it("offers the eleven Commons tools in the daemon's order, and the plan tool", () => {
+  it("offers the twelve Commons tools in the daemon's order, and the plan tool", () => {
     expect(toolSpecs().map((tool) => tool.name)).toEqual([...TOOL_NAMES, PLAN_TOOL]);
   });
 
@@ -291,6 +291,50 @@ describe("the assistant's tools", () => {
       rows: { title: string; open_tasks: number }[];
     };
     expect(work.rows).toEqual([expect.objectContaining({ title: "Webhook work", open_tasks: 2 })]);
+  });
+
+  it("why walks a decision back through what it replaced, with each step's facts", async () => {
+    const p = await project(true);
+    const fact = (
+      await p.run("remember", {
+        text: "Webhook handlers time out after 10 seconds",
+        source: { kind: "url", ref: "https://example.com/webhooks" },
+      })
+    ).value as { id: string };
+    const first = (await p.run("decide", { choice: "Queue webhooks", reason: "Timeouts" }))
+      .value as { id: string };
+    p.advance(60_000);
+    await p.run("decide", {
+      choice: "Queue webhooks in Redis",
+      reason: "Durable",
+      supersedes: first.id,
+      based_on: [fact.id],
+    });
+    const found = (await p.run("why", { decision: first.id })).value as {
+      chain: {
+        rows: {
+          hop: number;
+          choice: string;
+          asked: boolean;
+          based_on: { facts: { text: string; sources: string[] }[] };
+        }[];
+      };
+    };
+    expect(found.chain.rows.map((hop) => [hop.hop, hop.choice, hop.asked])).toEqual([
+      [0, "Queue webhooks in Redis", false],
+      [1, "Queue webhooks", true],
+    ]);
+    expect(found.chain.rows[0]?.based_on.facts).toEqual([
+      expect.objectContaining({
+        text: "Webhook handlers time out after 10 seconds",
+        sources: ["url: https://example.com/webhooks"],
+      }),
+    ]);
+    // The fact is private, so the turn now asks before any shared write.
+    expect(p.context.turn.readPrivate).toBe(true);
+    await expect(p.run("why", { decision: "carrier pigeons" })).rejects.toThrow(
+      "No decision's choice holds",
+    );
   });
 
   it("refuses an unknown tool, arguments that aren't JSON, and arguments of the wrong shape", async () => {
