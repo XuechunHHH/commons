@@ -7,7 +7,7 @@
 // approve a server for itself.
 
 import { readFile, stat } from "node:fs/promises";
-import type { SharedMcpServerView } from "@commons/core";
+import { MAX_SKILL_BYTES, type SharedMcpServerView } from "@commons/core";
 import {
   describeTransport,
   type McpServerInput,
@@ -44,7 +44,7 @@ import {
 } from "./setup.js";
 import { pollUntil } from "./sync/join.js";
 
-/** The largest skill file `commons share skill` reads. Core refuses a body over 32 KB. */
+/** The largest skill file `commons share skill` reads. Core refuses a body over MAX_SKILL_BYTES. */
 const MAX_SKILL_FILE_BYTES = 1024 * 1024;
 
 /** How long a share waits to reach the relay, as `commons updates` waits. */
@@ -140,7 +140,9 @@ async function skillFrom(source: string, view: SetupView): Promise<SkillFile> {
     );
   }
   if (size > MAX_SKILL_FILE_BYTES) {
-    throw new NotReadyError("That file is too big for a skill, which is at most 32 KB.");
+    throw new NotReadyError(
+      `That file is too big for a skill, which is at most ${MAX_SKILL_BYTES / 1024} KB.`,
+    );
   }
   try {
     return parseSkillFile(await readFile(source, "utf8"));

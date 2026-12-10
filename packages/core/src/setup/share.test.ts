@@ -117,6 +117,13 @@ describe("mcpServerSharedBody", () => {
     ).toThrow(SetupError);
   });
 
+  it("refuses a line break in an argument or the description", () => {
+    expect(() =>
+      mcpServerSharedBody({ ...base, transport: { ...base.transport, args: ["a\n  Runs: x"] } }),
+    ).toThrow(/Argument 1 has a control character/);
+    expect(() => mcpServerSharedBody({ ...base, description: "a\nb" })).toThrow(/one line/);
+  });
+
   it("refuses an env value, the name commons, and plain http", () => {
     expect(() => mcpServerSharedBody({ ...base, env: ["LINEAR_API_KEY=lin_123"] })).toThrow(
       /name only/,

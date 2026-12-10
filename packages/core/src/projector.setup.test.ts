@@ -72,6 +72,28 @@ describe("the setup events", () => {
     }
   });
 
+  it("refuse a line break or other control character a person would read before approving", () => {
+    for (const bad of ["two\nlines", "escape \u001b[2J", "bidi \u202e"]) {
+      expect(() => makeEvent("McpServerShared", { ...server("linear"), description: bad })).toThrow(
+        /body.description/,
+      );
+      expect(() => makeEvent("McpServerShared", server("linear", ["-y", bad]))).toThrow(
+        /body.transport.args/,
+      );
+      expect(() =>
+        makeEvent("McpServerShared", {
+          ...server("linear"),
+          transport: { type: "stdio", command: bad, args: [] },
+        }),
+      ).toThrow(/body.transport.command/);
+      expect(() => makeEvent("SkillShared", { ...skill("notes"), description: bad })).toThrow(
+        /body.description/,
+      );
+    }
+    // A skill's body is markdown: lines are fine there.
+    expect(() => makeEvent("SkillShared", skill("notes", "one\ntwo"))).not.toThrow();
+  });
+
   it("hold a skill of at most 32 KB of UTF-8", () => {
     expect(() => makeEvent("SkillShared", skill("big", "a".repeat(MAX_SKILL_BYTES)))).not.toThrow();
     expect(() =>

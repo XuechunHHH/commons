@@ -277,9 +277,17 @@ const httpsUrl = unicode.max(MAX_SOURCE_URL_LENGTH).refine(isPlainHttpsUrl, "mus
 const setupName = z
   .string()
   .regex(SETUP_NAME_PATTERN, "must be lowercase letters, digits, and -, at most 63");
+// A control or format character, such as a line break, an escape, or a
+// bidi override. A person reads a shared server's description, command, and
+// arguments before approving it, so none may hold one: a peer's event could
+// otherwise print fake lines on the approval screen.
+export const CONTROL_CHARACTER = /[\p{Cc}\p{Cf}]/u;
+const hasNoControl = (value: string) => !CONTROL_CHARACTER.test(value);
 const setupDescription = unicode
   .max(MAX_SETUP_DESCRIPTION_LENGTH)
-  .refine(isNotBlank, "must not be blank");
+  .refine(isNotBlank, "must not be blank")
+  .refine(hasNoControl, "must be one line with no control characters");
+const setupWord = name.refine(hasNoControl, "must have no control characters");
 const utf8 = new TextEncoder();
 const skillBody = unicode
   .refine(isNotBlank, "must not be blank")
@@ -519,8 +527,8 @@ const bodies = {
     transport: z.discriminatedUnion("type", [
       z.strictObject({
         type: z.literal("stdio"),
-        command: name,
-        args: z.array(name).max(MAX_MCP_ARGS),
+        command: setupWord,
+        args: z.array(setupWord).max(MAX_MCP_ARGS),
       }),
       z.strictObject({ type: z.literal("http"), url: httpsUrl }),
     ]),

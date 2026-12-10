@@ -6,6 +6,7 @@
 // configs.
 
 import {
+  CONTROL_CHARACTER,
   ENV_NAME_PATTERN,
   type EventBody,
   MAX_MCP_ARGS,
@@ -106,8 +107,8 @@ function checkDescription(description: string, what: string): void {
       `A ${what} needs a description of one line, at most ${MAX_SETUP_DESCRIPTION_LENGTH} characters.`,
     );
   }
-  if (/[\r\n]/.test(description)) {
-    throw new SetupError(`A ${what} description is one line.`);
+  if (CONTROL_CHARACTER.test(description)) {
+    throw new SetupError(`A ${what} description is one line, with no control characters.`);
   }
   refuseSecret(description, "The description");
 }
@@ -216,11 +217,17 @@ function checkStdio(command: string, args: readonly string[]): void {
   if (args.length > MAX_MCP_ARGS) {
     throw new SetupError(`A server may have at most ${MAX_MCP_ARGS} arguments.`);
   }
+  if (CONTROL_CHARACTER.test(command)) {
+    throw new SetupError("The command has a control character, such as a line break.");
+  }
   refuseSecret(command, "The command");
   args.forEach((arg, index) => {
     const where = `Argument ${index + 1}`;
     if (arg.trim() === "" || arg.length > MAX_NAME_LENGTH) {
       throw new SetupError(`${where} must be 1 to ${MAX_NAME_LENGTH} characters.`);
+    }
+    if (CONTROL_CHARACTER.test(arg)) {
+      throw new SetupError(`${where} has a control character, such as a line break.`);
     }
     refuseSecret(arg, where);
     const option = /^--?([\w.-]+)(=(.*))?$/.exec(arg);
