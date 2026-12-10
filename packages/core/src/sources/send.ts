@@ -16,6 +16,7 @@
 // A refusal by the system is `failed`. A network error, a rate limit, or a
 // server error records nothing (`retry`), so the next refresh tries again.
 
+import { compareCodeUnits } from "../canonical.js";
 import { MAX_UPDATE_COMMENT_LENGTH, type UpdateOutcome } from "../events.js";
 import type { SourceItemView, UpdateChange, UpdateProposalView } from "../projector.js";
 import { ImportStoppedError } from "./importer.js";
@@ -27,7 +28,7 @@ import {
   NotionError,
   type NotionPage,
 } from "./notion.js";
-import { notionProposalMarker, scrubUpdateComment } from "./updates.js";
+import { NOTION_STATUS_PROPERTY, notionProposalMarker, scrubUpdateComment } from "./updates.js";
 
 /** What one send did. `retry` records nothing: a later refresh sends it. */
 export type UpdateSendResult =
@@ -38,6 +39,15 @@ export type UpdateSendResult =
 export class UpdateNotApprovedError extends Error {
   override readonly name = "UpdateNotApprovedError";
 }
+
+/** How much of a property or option name a send's detail quotes. */
+const MAX_DETAIL_NAME_LENGTH = 64;
+
+/** Notion's status for an edit that conflicted with another, which it says to retry. */
+const CONFLICT_STATUS = 409;
+
+// A Notion ID as the connector stores it: a dashed lowercase UUID.
+const NOTION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** The most pages of comments a sender reads looking for the marker. */
 export const MAX_MARKER_PAGES = 10;
@@ -79,8 +89,14 @@ export function planSend(proposal: UpdateProposalView): PlannedSend {
   let comment: string | null = null;
   for (const change of proposal.change) {
     if (change.op === "comment") {
+      if (comment !== null) {
+        throw new UpdateNotApprovedError("an update holds at most one comment");
+      }
       comment = cutText(scrubUpdateComment(change.text), MAX_UPDATE_COMMENT_LENGTH);
     } else {
+      if (state !== null) {
+        throw new UpdateNotApprovedError("an update holds at most one state change");
+      }
       state = change;
     }
   }
@@ -88,43 +104,45 @@ export function planSend(proposal: UpdateProposalView): PlannedSend {
 }
 
 /**
- * Whether a state change is stale: the item moved since the proposal. The
- * base state is the project's state of the item when its version is still
- * the proposal's base, else unknown. A later version whose state is the
- * base state changed only other fields, so the change still holds.
+ * Whether a state change is stale: the item's state or status is no longer
+ * the one the proposal was made against (`baseState`), whatever its clock
+ * says, so a change made in the same minute counts and a change of other
+ * fields does not. A device recovering from a crash counts a state already
+ * at the target as its own write. A proposal with no base state is stale
+ * unless the item is already at the target.
  */
 export function stateIsStale(options: {
   proposal: UpdateProposalView;
-  item: SourceItemView | null;
-  liveUpdatedAt: string;
   liveState: string | null;
   target: string;
   recovering: boolean;
 }): boolean {
-  const { proposal, item, liveUpdatedAt, liveState, target, recovering } = options;
+  const { proposal, liveState, target, recovering } = options;
   if (recovering && liveState === target) {
     return false;
   }
-  if (Date.parse(liveUpdatedAt) <= Date.parse(proposal.baseUpdatedAt)) {
-    return false;
-  }
-  const baseState = item !== null && item.updatedAt === proposal.baseUpdatedAt ? item.state : null;
-  return baseState === null || liveState !== baseState;
+  return proposal.baseState === null || liveState !== proposal.baseState;
 }
 
-/** The Notion page's status or select property a proposal sets, read from the page. */
-function notionPropertyState(
+/**
+ * The row's status as the importer reads it: its first status property by
+ * name, or, with none, a select property named NOTION_STATUS_PROPERTY.
+ * Only that property is ever set, so a proposal can't change another field.
+ */
+function notionStatusProperty(
   page: NotionPage,
-  property: string,
-): { type: "status" | "select"; name: string | null } | null {
-  const value = page.properties?.[property];
-  if (value?.type === "status") {
-    return { type: "status", name: value.status?.name ?? null };
+): { property: string; type: "status" | "select"; name: string | null } | null {
+  const properties = Object.entries(page.properties ?? {}).sort(([a], [b]) =>
+    compareCodeUnits(a, b),
+  );
+  const status = properties.find(([, value]) => value.type === "status");
+  if (status !== undefined) {
+    return { property: status[0], type: "status", name: status[1].status?.name ?? null };
   }
-  if (value?.type === "select") {
-    return { type: "select", name: value.select?.name ?? null };
-  }
-  return null;
+  const select = page.properties?.[NOTION_STATUS_PROPERTY];
+  return select?.type === "select"
+    ? { property: NOTION_STATUS_PROPERTY, type: "select", name: select.select?.name ?? null }
+    : null;
 }
 
 // The options of a data source's status or select property.
@@ -188,7 +206,7 @@ export async function sendNotionUpdate(
     throw new UpdateNotApprovedError("not a Notion update");
   }
   const id = proposal.externalId;
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) {
+  if (!NOTION_UUID.test(id)) {
     return { outcome: "failed", detail: "The proposal does not name a Notion page." };
   }
   const client = new NotionClient(
@@ -222,18 +240,16 @@ export async function sendNotionUpdate(
       if (plan.state.op !== "set-status" || item?.type === "page") {
         return { outcome: "failed", detail: "Commons sets the status of a Notion row only." };
       }
-      const live = notionPropertyState(page, plan.state.property);
-      if (live === null) {
+      const live = notionStatusProperty(page);
+      if (live === null || live.property !== plan.state.property) {
         return {
           outcome: "failed",
-          detail: `The row has no status or select property named "${cutText(plan.state.property, 64)}".`,
+          detail: `Commons sets only the row's status property, and "${cutText(plan.state.property, MAX_DETAIL_NAME_LENGTH)}" is not it.`,
         };
       }
       if (
         stateIsStale({
           proposal,
-          item,
-          liveUpdatedAt: page.last_edited_time ?? proposal.baseUpdatedAt,
           liveState: live.name,
           target: plan.state.to,
           recovering: options.recovering,
@@ -244,14 +260,14 @@ export async function sendNotionUpdate(
       if (live.name !== plan.state.to) {
         const source =
           page.parent?.type === "data_source_id" ? page.parent.data_source_id : undefined;
-        if (source === undefined || !/^[0-9a-f-]{32,36}$/.test(source)) {
+        if (source === undefined || !NOTION_UUID.test(source)) {
           return { outcome: "failed", detail: "The row's database could not be read." };
         }
         const schema = await client.call<NotionDataSource>("GET", `/v1/data_sources/${source}`);
         if (!propertyOptions(schema, plan.state.property).includes(plan.state.to)) {
           return {
             outcome: "failed",
-            detail: `The database has no option "${cutText(plan.state.to, 64)}". Commons never adds one.`,
+            detail: `The database has no option "${cutText(plan.state.to, MAX_DETAIL_NAME_LENGTH)}". Commons never adds one.`,
           };
         }
         setStatus = { property: plan.state.property, to: plan.state.to, type: live.type };
@@ -299,7 +315,13 @@ export async function sendNotionUpdate(
             "Notion refused the change. The write connection needs Update content and Insert comments, and access to the page.",
         };
       }
-      if (error.status !== undefined && error.status >= 400 && error.status < 500) {
+      // A 409 is Notion's "conflict, try again".
+      if (
+        error.status !== undefined &&
+        error.status >= 400 &&
+        error.status < 500 &&
+        error.status !== CONFLICT_STATUS
+      ) {
         return { outcome: "failed", detail: `Notion refused the change (status ${error.status}).` };
       }
       return { outcome: "retry", reason: "Notion could not be reached" };

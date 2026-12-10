@@ -431,6 +431,8 @@ export type UpdateProposalView = {
   system: SourceSystem;
   externalId: string;
   baseUpdatedAt: string;
+  /** The item's state or status when the proposal was made, if it had one. */
+  baseState: string | null;
   change: UpdateChange[];
   /** The visible tasks, decisions, and facts it names as its reason, sorted. */
   because: string[];
@@ -1035,7 +1037,8 @@ export class Projector {
     const rows = await this.#store.run(
       `MATCH (p:${L.updateProposal} ${match}) WHERE p.author IS NOT NULL AND p.refused IS NULL ` +
         "RETURN p.id AS id, p.target AS target, p.system AS system, p.externalId AS externalId, " +
-        "p.baseUpdatedAt AS baseUpdatedAt, p.change AS change, p.reason AS reason, " +
+        "p.baseUpdatedAt AS baseUpdatedAt, p.baseState AS baseState, p.change AS change, " +
+        "p.reason AS reason, " +
         "p.author AS author, p.agent AS agent, p.at AS at, p.hlc AS hlc, p.state AS state, " +
         "p.decision AS decision, p.decidedBy AS decidedBy, p.decidedAt AS decidedAt, " +
         "p.detail AS detail, p.sentBy AS sentBy, p.sentAt AS sentAt, " +
@@ -1049,6 +1052,7 @@ export class Projector {
         system: String(row.system) as SourceSystem,
         externalId: String(row.externalId),
         baseUpdatedAt: String(row.baseUpdatedAt),
+        baseState: nullableString(row.baseState),
         change: JSON.parse(String(row.change)) as UpdateChange[],
         because: strings(row.because).sort(compareCodeUnits),
         reason: String(row.reason),
@@ -2282,8 +2286,8 @@ const PROPOSAL_REASON_LABELS = [L.task, L.decision, L.fact] as const;
 // arrival order.
 async function linkProposalReasons(run: GraphRun, label: string, id: string): Promise<void> {
   await run(
-    `MATCH (p:${L.updateProposal}) WHERE p.because IS NOT NULL AND $id IN p.because ` +
-      `MATCH (n:${label} {id: $id}) MERGE (p)-[:${R.because}]->(n)`,
+    `MATCH (p:${L.updateProposal}) WHERE p.because IS NOT NULL AND p.valid = true ` +
+      `AND $id IN p.because MATCH (n:${label} {id: $id}) MERGE (p)-[:${R.because}]->(n)`,
     { id },
   );
 }
@@ -2291,36 +2295,46 @@ async function linkProposalReasons(run: GraphRun, label: string, id: string): Pr
 async function updateProposed(run: GraphRun, event: EventOf<"UpdateProposed">, base: Base) {
   const { body } = event;
   // The target must be the item it names, so a proposal cannot show one
-  // item to the person and change another.
+  // item to the person and change another. A proposal that names another
+  // makes no link and no source item node.
   const valid = (await sourceEntityId(event.project, body.system, body.externalId)) === body.target;
+  const because = body.because ?? [];
   await run(
     `MERGE (p:${L.updateProposal} {id: $id}) ` +
       "SET p.target = $target, p.system = $system, p.externalId = $externalId, " +
-      "p.baseUpdatedAt = $baseUpdatedAt, p.change = $change, p.changeKey = $changeKey, " +
-      "p.because = $because, p.reason = $reason, p.author = $author, p.agent = $agent, " +
-      "p.at = $at, p.hlc = $hlc, p.valid = $valid " +
-      AUTHORED_BY("p") +
-      ` WITH p MERGE (s:${L.sourceItem} {id: $target}) MERGE (p)-[:${R.for}]->(s)`,
+      "p.baseUpdatedAt = $baseUpdatedAt, p.baseState = $baseState, p.change = $change, " +
+      "p.changeKey = $changeKey, p.because = $because, p.reason = $reason, " +
+      "p.author = $author, p.agent = $agent, p.at = $at, p.hlc = $hlc, p.valid = $valid " +
+      AUTHORED_BY("p"),
     {
       ...base,
       target: body.target,
       system: body.system,
       externalId: body.externalId,
       baseUpdatedAt: body.baseUpdatedAt,
+      baseState: body.baseState ?? null,
       change: canonicalJson(body.change),
       changeKey: updateChangeKey(body.target, body.change),
-      because: body.because ?? [],
+      // Null when empty, so a new task, decision, or fact skips it quickly.
+      because: because.length === 0 ? null : because,
       reason: body.reason,
       valid,
     },
   );
-  await adoptFactStubs(run, [body.target]);
-  for (const label of PROPOSAL_REASON_LABELS) {
+  if (valid) {
     await run(
-      `MATCH (p:${L.updateProposal} {id: $id}) UNWIND $because AS reason ` +
-        `MATCH (n:${label} {id: reason}) WHERE n.author IS NOT NULL MERGE (p)-[:${R.because}]->(n)`,
-      { id: base.id, because: body.because ?? [] },
+      `MATCH (p:${L.updateProposal} {id: $id}) MERGE (s:${L.sourceItem} {id: $target}) ` +
+        `MERGE (p)-[:${R.for}]->(s)`,
+      { id: base.id, target: body.target },
     );
+    await adoptFactStubs(run, [body.target]);
+    for (const label of PROPOSAL_REASON_LABELS) {
+      await run(
+        `MATCH (p:${L.updateProposal} {id: $id}) UNWIND $because AS reason ` +
+          `MATCH (n:${label} {id: reason}) WHERE n.author IS NOT NULL MERGE (p)-[:${R.because}]->(n)`,
+        { id: base.id, because },
+      );
+    }
   }
   await placeProposals(run);
 }
@@ -2351,6 +2365,15 @@ async function updateSent(run: GraphRun, event: EventOf<"UpdateSent">, base: Bas
 
 type Ordered = { id: string; hlc: string };
 
+// Decisions or sends, by the proposal each names.
+function groupBy<T extends { proposal: string }>(items: readonly T[]): Map<string, T[]> {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    groups.set(item.proposal, [...(groups.get(item.proposal) ?? []), item]);
+  }
+  return groups;
+}
+
 function earliest<T extends Ordered>(items: readonly T[]): T | undefined {
   return [...items].sort(compareEventOrder)[0];
 }
@@ -2366,7 +2389,10 @@ function earliest<T extends Ordered>(items: readonly T[]): T | undefined {
  * - In clock order, a proposal is refused when its target is not the item
  *   it names, when an open proposal has the same change (`updateChangeKey`),
  *   or when MAX_OPEN_UPDATE_PROPOSALS are open. A proposal is open from its
- *   own clock until the event that made it final.
+ *   own clock until the event that made it final. A proposal that a member
+ *   decided, or a device sent, is never refused for a duplicate or the
+ *   limit: a peer that wrote those saw it open, and the history keeps what
+ *   was really sent (an offline peer's earlier proposal can arrive later).
  */
 async function placeProposals(run: GraphRun): Promise<void> {
   const proposals = (
@@ -2416,9 +2442,11 @@ async function placeProposals(run: GraphRun): Promise<void> {
     sent: (typeof outcomes)[number] | undefined;
     final: Ordered | null;
   };
+  const decisionsOf = groupBy(decisions);
+  const outcomesOf = groupBy(outcomes);
   const place = (id: string): Placed => {
-    const decided = earliest(decisions.filter((item) => item.proposal === id));
-    const mine = outcomes.filter((item) => item.proposal === id);
+    const decided = earliest(decisionsOf.get(id) ?? []);
+    const mine = outcomesOf.get(id) ?? [];
     const sent = earliest(mine.filter((item) => item.outcome === "sent"));
     if (sent !== undefined) {
       return { state: "sent", decided, sent, final: sent };
@@ -2440,13 +2468,16 @@ async function placeProposals(run: GraphRun): Promise<void> {
     const open = accepted.filter(
       (item) => item.final === null || compareEventOrder(item.final, proposal) > 0,
     );
+    const acted = decisionsOf.has(proposal.id) || outcomesOf.has(proposal.id);
     const refused = !proposal.valid
       ? "target"
-      : open.some((item) => item.changeKey === proposal.changeKey)
-        ? "duplicate"
-        : open.length >= MAX_OPEN_UPDATE_PROPOSALS
-          ? "limit"
-          : null;
+      : acted
+        ? null
+        : open.some((item) => item.changeKey === proposal.changeKey)
+          ? "duplicate"
+          : open.length >= MAX_OPEN_UPDATE_PROPOSALS
+            ? "limit"
+            : null;
     if (refused !== null) {
       results.push({ id: proposal.id, refused, state: null });
       continue;

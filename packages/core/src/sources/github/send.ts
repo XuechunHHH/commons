@@ -66,7 +66,7 @@ export async function sendGitHubUpdate(
   const client = new GitHubClient({
     origin: options.origin ?? GITHUB_API_ORIGIN,
     token: options.token,
-    fetch: options.fetch as Fetch,
+    fetch: options.fetch,
     usage: freshUsage(),
     signal: options.signal,
     sleep: options.sleep ?? sleepFor,
@@ -96,9 +96,6 @@ export async function sendGitHubUpdate(
       if (
         stateIsStale({
           proposal,
-          item,
-          liveUpdatedAt:
-            typeof issue.updated_at === "string" ? issue.updated_at : proposal.baseUpdatedAt,
           liveState,
           target: plan.state.to,
           recovering: options.recovering,

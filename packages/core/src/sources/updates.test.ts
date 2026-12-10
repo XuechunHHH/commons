@@ -17,6 +17,7 @@ import {
 } from "../events.js";
 import type { Projector, UpdateProposalView } from "../projector.js";
 import {
+  makeEvent,
   makeEventWithId,
   nodeMemoryStore,
   openTestProjector,
@@ -125,6 +126,7 @@ function closeBody(target: string, extra: Partial<EventBody<"UpdateProposed">> =
     system: "github" as const,
     externalId: ISSUE,
     baseUpdatedAt: BASE,
+    baseState: "open",
     change: [
       { op: "set-state" as const, to: "closed" as const },
       { op: "comment" as const, text: "Done in Commons." },
@@ -317,11 +319,60 @@ describe("the Projector's proposals", () => {
     const first = await write(projector, "UpdateProposed", closeBody(issue));
     const second = await write(projector, "UpdateProposed", closeBody(issue, { reason: "Again" }));
     expect((await projector.updateProposals()).map((p) => p.id)).toEqual([first]);
-    await write(projector, "UpdateDecided", { proposal: second, decision: "approved" });
     expect(await projector.updateProposal(second)).toBeNull();
     await write(projector, "UpdateDecided", { proposal: first, decision: "dismissed" });
     const third = await write(projector, "UpdateProposed", closeBody(issue));
     expect((await projector.updateProposals()).map((p) => p.id)).toEqual([first, third]);
+  });
+
+  it("never hides a proposal that was decided or sent when an earlier duplicate arrives late", async () => {
+    const issue = await sourceEntityId(TEST_PROJECT, "github", ISSUE);
+    // Bob proposed first while offline; Ana proposed, approved, and sent hers later.
+    const offline = await makeEventWithId("UpdateProposed", closeBody(issue, { reason: "Bob" }), {
+      author: "bob",
+      ms: TEST_EPOCH_MS + 1,
+    });
+    const mine = await makeEventWithId("UpdateProposed", closeBody(issue), {
+      ms: TEST_EPOCH_MS + 2,
+    });
+    const later = [
+      makeEvent(
+        "UpdateDecided",
+        { proposal: mine.id, decision: "approved" },
+        { ms: TEST_EPOCH_MS + 3 },
+      ),
+      makeEvent("UpdateSent", { proposal: mine.id, outcome: "sent" }, { ms: TEST_EPOCH_MS + 4 }),
+    ];
+    const events = [offline.event, mine.event, ...later];
+    const dumps = new Set<string>();
+    await fc.assert(
+      fc.asyncProperty(fc.shuffledSubarray(events, { minLength: events.length }), async (order) => {
+        const projector = await openTestProjector(nodeMemoryStore());
+        for (const event of order) {
+          await projector.apply(event);
+        }
+        const views = await projector.updateProposals();
+        expect(views.find((view) => view.id === mine.id)?.state).toBe("sent");
+        dumps.add(await projector.dump());
+      }),
+      { numRuns: 10 },
+    );
+    expect(dumps.size).toBe(1);
+  });
+
+  it("links BECAUSE to a task that arrives after the proposal", async () => {
+    const projector = await openTestProjector();
+    await write(projector, "SourceItemSeen", githubItem(ISSUE));
+    const task = await makeEventWithId(
+      "TaskCreated",
+      { title: "Later" },
+      { ms: TEST_EPOCH_MS + 900_000 },
+    );
+    const issue = await sourceEntityId(TEST_PROJECT, "github", ISSUE);
+    await write(projector, "UpdateProposed", closeBody(issue, { because: [task.id] }));
+    expect((await projector.updateProposals())[0]?.because).toEqual([]);
+    await projector.apply(task.event);
+    expect((await projector.updateProposals())[0]?.because).toEqual([task.id]);
   });
 
   it("refuses a proposal whose target is not the item it names", async () => {
@@ -396,6 +447,13 @@ describe("prepareUpdateProposal", () => {
     ).toContain("No task, decision, or fact");
     expect(
       await refused({
+        target: `notion:${ROW}`,
+        change: [{ op: "set-status", property: "Priority", to: "Low" }],
+        reason: "x",
+      }),
+    ).toContain('sets only the row\'s "Status" property');
+    expect(
+      await refused({
         target: `github:${PULL}`,
         change: [{ op: "comment", text: "x" }],
         reason: "x",
@@ -441,6 +499,7 @@ describe("automatic proposals", () => {
       system: "github",
       externalId: ISSUE,
       baseUpdatedAt: BASE,
+      baseState: "open",
       change: [
         { op: "set-state", to: "closed" },
         {
@@ -453,6 +512,26 @@ describe("automatic proposals", () => {
     });
     expect(JSON.stringify(body)).not.toContain("IMPORTED EXCERPT");
     expect(JSON.stringify(body)).not.toContain("Issue 9");
+  });
+
+  it("propose reopening a closed issue when its task is reopened", async () => {
+    const { projector, issueTask } = await project();
+    await write(
+      projector,
+      "SourceItemSeen",
+      githubItem(ISSUE, {
+        state: "closed",
+        status: "closed",
+        updatedAt: "2026-12-03T11:00:00.000Z",
+      }),
+    );
+    const body = await automaticUpdateProposal(projector, {
+      task: issueTask,
+      status: "doing",
+      author: "ana",
+    });
+    expect(body?.change[0]).toEqual({ op: "set-state", to: "open" });
+    expect(body?.baseState).toBe("closed");
   });
 
   it("propose a Notion status by name, and none when no option matches", async () => {
@@ -646,6 +725,29 @@ describe("sendGitHubUpdate", () => {
     ).toBe("stale");
   });
 
+  it("sends a state change when only other fields changed since, and after a crash between the comment and the state", async () => {
+    const { projector, issue } = await project();
+    const proposal = await approved(projector, closeBody(issue));
+    const api = await fakeApi({
+      // Someone commented: updated_at moved, the state did not.
+      [`GET ${ISSUE_PATH}`]: { body: { state: "open", updated_at: "2026-12-04T09:00:00Z" } },
+      [`GET ${ISSUE_PATH}/comments`]: {
+        body: [{ body: `Done in Commons.\n\n${githubProposalMarker(proposal.id)}` }],
+      },
+      [`PATCH ${ISSUE_PATH}`]: { body: { state: "closed" } },
+    });
+    const result = await sendGitHubUpdate({
+      proposal,
+      item: await projector.sourceItem(issue),
+      token: GITHUB_TOKEN,
+      fetch,
+      origin: api.origin,
+      recovering: true,
+    });
+    expect(result).toEqual({ outcome: "sent" });
+    expect(api.seen.map((request) => request.method)).toEqual(["GET", "GET", "PATCH"]);
+  });
+
   it("after a crash, finds the marker and posts nothing again", async () => {
     const { projector, issue } = await project();
     const proposal = await approved(projector, closeBody(issue));
@@ -754,6 +856,7 @@ describe("sendNotionUpdate", () => {
       system: "notion",
       externalId: ROW,
       baseUpdatedAt: BASE,
+      baseState: "In progress",
       change: [
         { op: "set-status", property: "Status", to: "Done" },
         { op: "comment", text: "Done in Commons." },
@@ -846,6 +949,48 @@ describe("sendNotionUpdate", () => {
     });
     expect((await send(moved.origin)).outcome).toBe("stale");
     expect(moved.seen).toHaveLength(1);
+  });
+
+  it("records a status change in the same minute as the base stale", async () => {
+    const { projector, row } = await project();
+    const proposal = await notionProposal(projector, row);
+    const api = await fakeApi({ [`GET ${PAGE}`]: { body: page("Blocked", BASE) } });
+    const result = await sendNotionUpdate({
+      proposal,
+      item: await projector.sourceItem(row),
+      token: NOTION_TOKEN,
+      fetch,
+      apiOrigin: api.origin,
+      recovering: false,
+    });
+    expect(result.outcome).toBe("stale");
+    expect(api.seen).toHaveLength(1);
+  });
+
+  it("sets only the row's status property, never another select", async () => {
+    const { projector, row } = await project();
+    const proposal = await notionProposal(projector, row);
+    const api = await fakeApi({
+      [`GET ${PAGE}`]: {
+        body: {
+          ...page("In progress"),
+          properties: {
+            Stage: { type: "status", status: { name: "In progress" } },
+            Status: { type: "select", select: { name: "In progress" } },
+          },
+        },
+      },
+    });
+    const result = await sendNotionUpdate({
+      proposal,
+      item: await projector.sourceItem(row),
+      token: NOTION_TOKEN,
+      fetch,
+      apiOrigin: api.origin,
+      recovering: false,
+    });
+    expect(result.outcome).toBe("failed");
+    expect(api.seen).toHaveLength(1);
   });
 
   it("after a crash, finds the short marker and records sent once", async () => {

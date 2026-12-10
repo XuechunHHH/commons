@@ -45,6 +45,12 @@ export const MAX_COMMENT_CHOICE_LENGTH = 200;
 /** The most decisions an automatic comment lists. */
 export const MAX_COMMENT_DECISIONS = 5;
 
+/** How much of a target or ID a refusal message quotes. */
+const MAX_QUOTED_LENGTH = 80;
+
+/** How much of a task's title an automatic proposal's reason quotes. */
+const MAX_REASON_TITLE_LENGTH = 120;
+
 /** The longest proposal reason: one short line. */
 export const MAX_UPDATE_REASON_LENGTH = MAX_NAME_LENGTH;
 
@@ -116,7 +122,7 @@ export async function prepareUpdateProposal(
   if (item === null) {
     return {
       ok: false,
-      message: `No imported GitHub or Notion item is "${cutText(input.target, 80)}". Name it as github:owner/repo#12 or notion:<page id>, and import it first.`,
+      message: `No imported GitHub or Notion item is "${cutText(input.target, MAX_QUOTED_LENGTH)}". Name it as github:owner/repo#12 or notion:<page id>, and import it first.`,
     };
   }
   if (input.change.length === 0 || input.change.length > 2) {
@@ -167,8 +173,11 @@ export async function prepareUpdateProposal(
       }
       change.push({ op: "set-state", to: wanted.to });
     } else {
-      if (wanted.property.trim() === "" || wanted.to.trim() === "") {
-        return { ok: false, message: "A status change names the property and the option." };
+      if (wanted.property !== NOTION_STATUS_PROPERTY || wanted.to.trim() === "") {
+        return {
+          ok: false,
+          message: `A Notion change sets only the row's "${NOTION_STATUS_PROPERTY}" property, to an option its database has.`,
+        };
       }
       if (item.state === wanted.to) {
         return { ok: false, message: `${formatSourceRef(item)} is already ${wanted.to}.` };
@@ -186,7 +195,7 @@ export async function prepareUpdateProposal(
   if (unknown !== undefined) {
     return {
       ok: false,
-      message: `No task, decision, or fact has id "${cutText(unknown, 80)}". Call tasks or recall to find its id.`,
+      message: `No task, decision, or fact has id "${cutText(unknown, MAX_QUOTED_LENGTH)}". Call tasks or recall to find its id.`,
     };
   }
   const open = await openUpdateProposals(projector);
@@ -211,6 +220,7 @@ export async function prepareUpdateProposal(
       system: item.system,
       externalId: item.externalId,
       baseUpdatedAt: item.updatedAt,
+      ...(item.state === null ? {} : { baseState: item.state }),
       change,
       ...(because.length === 0 ? {} : { because }),
       reason: cutText(reason, MAX_UPDATE_REASON_LENGTH),
@@ -333,7 +343,7 @@ export async function automaticUpdateProposal(
       stateChange,
       { op: "comment", text: cutText(lines.join("\n"), MAX_UPDATE_COMMENT_LENGTH) },
     ],
-    reason: `Task "${cutText(task.title, 120)}" is ${STATUS_WORDS[change.status]}`,
+    reason: `Task "${cutText(task.title, MAX_REASON_TITLE_LENGTH)}" is ${STATUS_WORDS[change.status]}`,
     because: [task.id, ...decisions.map((decision) => decision.id)],
   });
   return prepared.ok ? prepared.body : null;
@@ -385,10 +395,14 @@ async function matchingNotionOption(
 
 /**
  * One change as the person approving it reads it, such as
- * "State: open → closed", "Status: In progress → Done", or the comment.
+ * "State: open → closed", "Status: In progress → Done", or the comment. The
+ * "from" is the state the proposal was made against.
  */
-export function describeUpdateChange(change: UpdateChange, item: SourceItemView | null): string {
-  const from = item?.state ?? "?";
+export function describeUpdateChange(
+  change: UpdateChange,
+  base: { baseState: string | null } | null,
+): string {
+  const from = base?.baseState ?? "?";
   switch (change.op) {
     case "set-state":
       return `State: ${from} → ${change.to}`;
@@ -428,8 +442,8 @@ export async function updateProposalRows(
       proposal,
       item,
       ref: formatSourceRef({ system: proposal.system, externalId: proposal.externalId }),
-      systemName: SOURCE_SYSTEM_NAMES[proposal.system as SourceSystem],
-      changes: proposal.change.map((change) => describeUpdateChange(change, item)),
+      systemName: SOURCE_SYSTEM_NAMES[proposal.system],
+      changes: proposal.change.map((change) => describeUpdateChange(change, proposal)),
     });
   }
   return rows;

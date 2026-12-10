@@ -1351,6 +1351,7 @@ const SOURCE_STEPS: Step[] = [
     system: "github",
     externalId: `${REPO}#15`,
     baseUpdatedAt: "2026-12-04T19:07:30Z",
+    baseState: "open",
     change: [
       { op: "set-state", to: "closed" },
       {
@@ -1370,6 +1371,7 @@ const SOURCE_STEPS: Step[] = [
     system: "notion",
     externalId: "b4e5f607-1829-43a4-9b5c-6d7e8f901234",
     baseUpdatedAt: "2026-12-04T16:56:30Z",
+    baseState: "In progress",
     change: [
       { op: "set-status", property: "Status", to: "Done" },
       {

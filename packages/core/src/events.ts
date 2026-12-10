@@ -415,6 +415,9 @@ const bodies = {
     // The item's `updatedAt` when the proposal was made, so a send can tell
     // whether the item changed since.
     baseUpdatedAt: z.iso.datetime(),
+    // The item's state or status then, such as "open" or "In progress", so
+    // a send can tell whether it changed since, whatever the clocks say.
+    baseState: unicode.min(1).max(MAX_STATE_LENGTH).optional(),
     change: z
       .array(
         z.discriminatedUnion("op", [
@@ -433,7 +436,7 @@ const bodies = {
     // The task, decisions, or facts behind it.
     because: entityIds.optional(),
     // One short line for the person who approves it.
-    reason: text,
+    reason: name,
   }),
   // A person's decision. The first by clock, then the lowest event ID, wins.
   UpdateDecided: z.strictObject({
@@ -567,6 +570,14 @@ export const eventSchema = z
     }
     if (event.kind === "UpdateProposed") {
       updateChangeIssues(event.body.system, event.body.change, context);
+      // A base after the event would make every later version look older.
+      if (Date.parse(event.body.baseUpdatedAt) > parseHlc(event.hlc).ms + MAX_CLOCK_DRIFT_MS) {
+        context.addIssue({
+          code: "custom",
+          path: ["body", "baseUpdatedAt"],
+          message: "must not be later than the event's own time",
+        });
+      }
     }
     // A person decides: an agent's decision is refused, so no prompt can
     // make an agent approve what it proposed.
