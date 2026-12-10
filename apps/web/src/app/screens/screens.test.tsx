@@ -76,7 +76,7 @@ describe("Home", () => {
     renderWith(await sample(), <Home />);
     expect((await screen.findAllByText("Billing rewrite")).length).toBeGreaterThan(0);
     expect(screen.getByText("Refund flow")).toBeTruthy();
-    expect(screen.getByText("Delete the old cron job")).toBeTruthy();
+    expect(screen.getByText("Settle VAT rounding")).toBeTruthy();
     expect(screen.getByText("Ana Ruiz's Claude")).toBeTruthy();
   });
 
@@ -169,13 +169,12 @@ describe("Brief", () => {
 describe("Work", () => {
   it("shows work items with their decisions and tasks", async () => {
     renderWith(await sample(), <Work project={SAMPLE_ID} />);
-    expect(await screen.findByRole("heading", { name: "Invoice generation" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Launch invoices" })).toBeTruthy();
     expect(screen.getAllByRole("button", { name: "Mark closed" }).length).toBeGreaterThan(0);
     expect(screen.getByLabelText("Status of Refund flow")).toBeTruthy();
-    expect(screen.getByText("Open tasks moved to Invoice generation.")).toBeTruthy();
     expect(
-      screen.getByRole("region", { name: "Requirements of Invoice generation" }).textContent,
-    ).toContain("comes as a PDF");
+      screen.getByRole("region", { name: "Requirements of Launch invoices" }).textContent,
+    ).toContain("shows tax separately");
   });
 });
 

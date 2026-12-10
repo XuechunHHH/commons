@@ -14,8 +14,8 @@ import styles from "./screens.module.css";
 /** Questions the ask box offers for the sample project. */
 export const SAMPLE_QUESTIONS = [
   "Why did we switch to Stripe invoices?",
-  "How do we handle webhook retries?",
-  "Why do we store money as cents?",
+  "What blocks the refund flow?",
+  "Who decided integer cents?",
 ];
 
 /**

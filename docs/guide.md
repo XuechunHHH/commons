@@ -30,7 +30,7 @@ Everything below runs at https://commons-memory.pages.dev with nothing to instal
 2. On the sample's brief, ask "Why did we switch to Stripe invoices?".
 3. The answer comes from vector search, then a graph traversal. Vector search over facts and decisions finds the decision.
 4. A Cypher traversal follows `SUPERSEDES` back through the decisions it replaced, and `BASED_ON` to the facts and their sources. All of it runs in the page, through Relate's WebAssembly build.
-5. Open the Time tab and drag the slider to Dec 3. It shows what the team knew before the switch.
+5. Open the Time tab and drag the slider to Dec 8. It shows what the team knew before the switch to Stripe on Dec 9.
 6. Agents ask why with one MCP call, `why`, which runs Cypher on Relate. Pass `decision` (an ID or words from its choice) for the chain, or `source` (such as `github:owner/repo#9`) for what rests on an item.
 
 The same chain is in the committed store, through Relate's Node.js build:
@@ -50,7 +50,7 @@ node --input-type=module -e 'import { Database } from "@relate/relate"; const db
 
 ### Usefulness
 
-The sample is two weeks of a team and its Claude and Codex agents in one memory. It has work items with their requirements, tasks with claims and handoffs, and a decision that replaced another, with the reason.
+The sample is four days of a team of 3 and its Claude, Codex, and Kiro agents in one memory, from Mon Dec 7 to the launch on Thu Dec 10, 2026. It has a work item with its requirements, tasks with a claim and a handoff, and a decision that replaced another, with the reason.
 
 1. Open its Work tab, then its Decisions tab.
 2. On the Agent tab, "Play a recorded example" shows an agent's plan, tool calls, and memory actions.
@@ -201,7 +201,7 @@ The assistant can't use other OpenAI-compatible servers. The site's security pol
 
 ## Measure the why traversal
 
-The README's time comes from this command, run from a clone after `npm ci`. It opens the committed 136-event store read-only through Relate's Node.js build. It prints the 7 rows of the 3 hops, then times 200 runs after 20 warm-up runs and prints the median.
+The README's time comes from this command, run from a clone after `npm ci`. It opens the committed 55-event store read-only through Relate's Node.js build. It prints the 6 rows of the 3 hops, then times 200 runs after 20 warm-up runs and prints the median.
 
 ```sh
 node --input-type=module -e '
@@ -220,7 +220,7 @@ console.log(`median of 200 runs: ${((t[99] + t[100]) / 2).toFixed(2)} ms`);
 '
 ```
 
-On an Apple M4 Pro laptop, six runs on Node.js 22.22.2 and 24.14.1 gave medians from 0.10 to 0.11 ms.
+On an Apple M4 Pro laptop, six runs on Node.js 22.22.2 and 24.14.1 gave medians from 0.09 to 0.13 ms.
 
 ## Rebuild the README animation
 
@@ -234,7 +234,7 @@ The script cuts the scene, covers the on-screen time, drops the captions, and wr
 
 ## Where the data lives
 
-The sample project "Billing rewrite" is two weeks of a team's history in [data/sample-events.json](../data/sample-events.json). [data/billing-rewrite.rl](../data/billing-rewrite.rl) is the same project as a single-file Relate store. Relate's Node.js build makes it from those events (`npm run sample -w apps/web`). The web app builds the sample from the same events on first visit.
+The sample project "Billing rewrite" is four days of a team's history, from Mon Dec 7 to the launch on Thu Dec 10, 2026, in [data/sample-events.json](../data/sample-events.json). [data/billing-rewrite.rl](../data/billing-rewrite.rl) is the same project as a single-file Relate store. Relate's Node.js build makes it from those events (`npm run sample -w apps/web`). The web app builds the sample from the same events on first visit, and replaces an older sample with the current one.
 
 On your machine, the `commons` command keeps everything in `~/.commons`. The folders are mode 0700 and the files 0600. `COMMONS_HOME` moves the folder.
 

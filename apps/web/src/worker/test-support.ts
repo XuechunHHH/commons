@@ -127,7 +127,7 @@ export async function startTestService(
     persist: async () => "persisted",
     notify: (notice) => notices.push(notice),
     // Sync tests use the real clock, because the relay checks invite expiry with it.
-    now: options.realTime === true ? Date.now : () => options.now ?? Date.UTC(2026, 11, 4, 22, 0),
+    now: options.realTime === true ? Date.now : () => options.now ?? Date.UTC(2026, 11, 10, 22, 0),
     projectFile: plainProjectFile,
     // Each store name keeps its sync store across a simulated reload, as OPFS does.
     syncPlace: async (name) => {

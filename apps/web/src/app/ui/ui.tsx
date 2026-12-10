@@ -243,7 +243,7 @@ export function Dialog({
 export const dialogActionsClass = styles.dialogActions;
 
 // Sentence-case labels. A source of kind "other" is already a sentence, such
-// as "Said by finance in the Nov 27 billing review", so it gets no label.
+// as "Said by finance in the Dec 7 billing review", so it gets no label.
 const SOURCE_KIND_LABELS: Record<string, string> = {
   file: "File",
   url: "Link",

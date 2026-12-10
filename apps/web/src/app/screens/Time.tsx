@@ -18,7 +18,7 @@ export function endOfHour(ms: number, hour: number): number {
   return localHourEnd(ms, hour);
 }
 
-// "Thu, Dec 3, 3 PM": the hour shown is the one that just ended.
+// "Tue, Dec 8, 3 PM": the hour shown is the one that just ended.
 function hourLabel(ms: number, hour: number): string {
   return `${formatWeekday(ms)}, ${formatTime(localHourStart(ms, hour) + hour)}`;
 }

@@ -1,20 +1,23 @@
-// The sample project "Billing rewrite": two weeks of a small team's history,
-// from Nov 20 to Dec 4 2026, written as readable steps. `buildSampleEvents`
-// turns the steps into real events with real IDs, in order, so a step can
-// refer to an earlier fact, decision, work item, task, or claim by name.
+// The sample project "Billing rewrite": four days of a small team's work,
+// from Mon Dec 7 to Thu Dec 10 2026, the launch day, written as readable
+// steps. `buildSampleEvents` turns the steps into real events with real IDs,
+// in order, so a step can refer to an earlier fact, decision, work item,
+// task, or claim by name.
 //
-// The story follows HLD section 20: on 12/3 the team decides to render PDFs
-// themselves, on 12/4 an agent learns that would take about 4 more days, and
-// the team switches to Stripe invoices, linked to the decision it replaced.
-// Two facts disagree on VAT rounding, so the brief has something to settle.
-// On Dec 4 Ana runs Claude and Codex side by side on the webhook work: Codex
-// finds the timeouts, and Claude decides from what Codex recorded.
+// The story follows HLD section 20. On Dec 7 the team plans to email
+// invoices as HTML. Finance needs a PDF, so on Dec 8 the team decides to
+// render PDFs itself, and Ana's Claude claims the work and hands it off.
+// On Dec 9 Claude learns that would take about 4 more days, and the team
+// switches to Stripe invoices, linked to the decision it replaced. Two facts
+// disagree on VAT rounding, so the brief has something to settle. Bob works
+// with Codex and Chen with Kiro, and on launch day Ana's Codex writes to
+// the same memory as her Claude. Chen decides to store money as integer
+// cents, and the refund flow waits for finance's refund policy.
 //
-// The memory also holds what the team wrote elsewhere (LLD-10): about 30
-// items from the team's GitHub repo (issues, pull requests that close them,
-// three milestones, the README, and ADRs) and a small Notion task database,
-// imported by Ana's and Bob's daemons as they changed. Three decisions and
-// two facts cite them. Two tasks link to imported items, and when each is
+// The memory also holds a few items from the team's GitHub repo and a small
+// Notion task database (LLD-10), imported by the daemons as they changed.
+// The Stripe decision cites GitHub issue #9. Five tasks link to imported
+// items, so each task and its item show as one card. When two of them are
 // done, Commons proposes the matching update (LLD-12): close GitHub issue
 // #15, and set a Notion row's Status to Done. Both wait for a person. The
 // repo, the database, and every item are made up.
@@ -93,75 +96,28 @@ const REPO = "commons-sample/billing";
 
 // Each step's time is UTC. The team works in Pacific time, so 17:00Z is 9 AM.
 const STEPS: Step[] = [
-  // Nov 20: the project starts with discovery.
-  step("2026-11-20T17:00:00Z", "ana", "MemberAdded", { member: "ana", name: "Ana Ruiz" }),
+  // Mon Dec 7: the team plans the launch, and sends invoices as HTML email.
+  step("2026-12-07T17:00:00Z", "ana", "MemberAdded", { member: "ana", name: "Ana Ruiz" }),
+  step("2026-12-07T17:01:00Z", "bob", "MemberAdded", { member: "bob", name: "Bob Okafor" }),
+  step("2026-12-07T17:02:00Z", "chen", "MemberAdded", { member: "chen", name: "Chen Wei" }),
   step(
-    "2026-11-20T17:02:00Z",
+    "2026-12-07T17:05:00Z",
     "ana",
     "WorkItemOpened",
     {
-      title: "Discovery",
-      goal: "Find out what the legacy billing scripts do before we replace them.",
+      title: "Launch invoices",
+      goal: "Send every customer a correct invoice by the launch on Dec 10.",
     },
-    { name: "w-discovery" },
+    { name: "w-invoices" },
   ),
+  step("2026-12-07T17:06:00Z", "ana", "FactAdded", {
+    text: "Each invoice lists every line item with quantity and unit price, and shows tax separately.",
+    sources: [{ kind: "other", ref: "Agreed with finance in the Dec 7 kickoff" }],
+    ...section("w-invoices", "Requirements"),
+    scope: "project",
+  }),
   step(
-    "2026-11-20T17:05:00Z",
-    "ana",
-    "TaskCreated",
-    { title: "Read the legacy invoice scripts", workItem: r("w-discovery") },
-    { name: "t-read-scripts" },
-  ),
-  step(
-    "2026-11-20T17:06:00Z",
-    "ana",
-    "TaskCreated",
-    {
-      title: "Audit legacy discount codes",
-      workItem: r("w-discovery"),
-      source: { kind: "other", ref: `github:${REPO}#3` },
-    },
-    { name: "t-discounts" },
-  ),
-  step("2026-11-20T17:40:00Z", "bob", "MemberAdded", { member: "bob", name: "Bob Okafor" }),
-  step("2026-11-20T18:10:00Z", "chen", "MemberAdded", { member: "chen", name: "Chen Wei" }),
-  step(
-    "2026-11-20T21:40:00Z",
-    "ana",
-    "TaskStatusChanged",
-    { task: r("t-read-scripts"), status: "doing" },
-    { agent: "claude" },
-  ),
-  step(
-    "2026-11-20T22:10:00Z",
-    "ana",
-    "FactAdded",
-    {
-      text: "The legacy billing is 14 Python scripts that cron runs at 02:00 UTC on the 1st of each month.",
-      sources: [{ kind: "file", ref: "legacy/billing/crontab" }],
-      about: ["Legacy billing"],
-      task: r("t-read-scripts"),
-      scope: "project",
-    },
-    { name: "f-cron", agent: "claude" },
-  ),
-  step(
-    "2026-11-20T22:15:00Z",
-    "ana",
-    "FactAdded",
-    {
-      text: "The monthly CSV export has one row per line item, with customer, plan, quantity, and unit price in cents.",
-      sources: [{ kind: "file", ref: "legacy/billing/export_csv.py@4e1c9a2" }],
-      about: ["Legacy billing", "Invoices"],
-      task: r("t-read-scripts"),
-      scope: "project",
-    },
-    { name: "f-csv", agent: "claude" },
-  ),
-
-  // Nov 23: money as cents, and invoice generation opens.
-  step(
-    "2026-11-23T17:20:00Z",
+    "2026-12-07T17:20:00Z",
     "chen",
     "FactAdded",
     {
@@ -173,63 +129,19 @@ const STEPS: Step[] = [
     { name: "f-floats" },
   ),
   step(
-    "2026-11-23T17:40:00Z",
+    "2026-12-07T17:25:00Z",
     "chen",
     "DecisionMade",
     {
       choice: "Store money as integer cents",
       reason: "Floats in dollars caused 37 one-cent errors on last year's invoices.",
-      basedOn: [r("f-floats"), r("gh-floats")],
+      basedOn: [r("f-floats")],
+      workItem: r("w-invoices"),
     },
     { name: "d-cents" },
   ),
   step(
-    "2026-11-23T18:00:00Z",
-    "ana",
-    "WorkItemOpened",
-    {
-      title: "Invoice generation",
-      goal: "Every customer gets a correct monthly invoice they can download as a PDF.",
-    },
-    { name: "w-invoices" },
-  ),
-  step("2026-11-23T18:10:00Z", "ana", "FactAdded", {
-    text: "Each invoice lists every line item with quantity and unit price, shows tax separately, and comes as a PDF a customer can download.",
-    sources: [{ kind: "other", ref: "Agreed with finance in the Nov 23 kickoff" }],
-    ...section("w-invoices", "Requirements"),
-    scope: "project",
-  }),
-  step(
-    "2026-11-23T18:30:00Z",
-    "ana",
-    "DecisionMade",
-    {
-      choice: "Build the first invoices from the legacy CSV export",
-      reason:
-        "The new usage pipeline won't be ready until mid-December, and the CSV already has every line item.",
-      basedOn: [r("f-csv")],
-      workItem: r("w-invoices"),
-    },
-    { name: "d-csv" },
-  ),
-  step(
-    "2026-11-23T18:35:00Z",
-    "ana",
-    "TaskCreated",
-    { title: "Map line items from the legacy CSV", workItem: r("w-invoices") },
-    { name: "t-map" },
-  ),
-  step(
-    "2026-11-23T18:36:00Z",
-    "ana",
-    "TaskCreated",
-    { title: "Design the invoice layout", workItem: r("w-invoices") },
-    { name: "t-layout" },
-  ),
-
-  // Nov 24: email-only invoices, and usage import opens.
-  step(
-    "2026-11-24T17:30:00Z",
+    "2026-12-07T17:30:00Z",
     "ana",
     "DecisionMade",
     {
@@ -240,326 +152,109 @@ const STEPS: Step[] = [
     { name: "d-email" },
   ),
   step(
-    "2026-11-24T18:00:00Z",
-    "bob",
-    "WorkItemOpened",
-    { title: "Usage import", goal: "Import metered usage from the event pipeline every hour." },
-    { name: "w-usage" },
-  ),
-  step(
-    "2026-11-24T18:05:00Z",
-    "bob",
-    "TaskCreated",
-    { title: "Parser speed", workItem: r("w-usage") },
-    { name: "t-parser" },
-  ),
-  step(
-    "2026-11-24T18:06:00Z",
-    "bob",
-    "TaskCreated",
-    { title: "Deduplicate usage rows", workItem: r("w-usage") },
-    { name: "t-dedupe" },
-  ),
-  step(
-    "2026-11-24T20:15:00Z",
-    "bob",
-    "FactAdded",
-    {
-      text: "Parsing one day of usage events takes 41 minutes with the current parser.",
-      sources: [{ kind: "command", ref: "time ./parse_usage --day 2026-11-23" }],
-      about: ["Usage import"],
-      task: r("t-parser"),
-      scope: "project",
-    },
-    { name: "f-parse-slow", agent: "codex" },
-  ),
-
-  // Nov 25: cron cleanup opens, discount codes and line items.
-  step(
-    "2026-11-25T17:10:00Z",
-    "ana",
-    "WorkItemOpened",
-    {
-      title: "Legacy cron cleanup",
-      goal: "Turn off the legacy billing cron jobs once the new service sends invoices.",
-    },
-    { name: "w-cron" },
-  ),
-  step(
-    "2026-11-25T17:12:00Z",
+    "2026-12-07T17:40:00Z",
     "ana",
     "TaskCreated",
-    { title: "Archive the legacy scripts", workItem: r("w-cron") },
-    { name: "t-archive" },
+    { title: "Webhook retries", workItem: r("w-invoices") },
+    { name: "t-webhooks" },
   ),
   step(
-    "2026-11-25T17:13:00Z",
-    "ana",
+    "2026-12-07T17:45:00Z",
+    "bob",
     "TaskCreated",
-    { title: "Delete the old cron job", workItem: r("w-cron") },
-    { name: "t-delete-cron" },
-  ),
-  step("2026-11-25T18:00:00Z", "bob", "TaskStatusChanged", { task: r("t-map"), status: "doing" }),
-  step(
-    "2026-11-25T19:20:00Z",
-    "chen",
-    "FactAdded",
-    {
-      text: "Discount codes in the legacy database have no expiry date, and 212 codes are still active.",
-      sources: [{ kind: "command", ref: "psql billing -f checks/active-discounts.sql (212 rows)" }],
-      about: ["Discounts"],
-      task: r("t-discounts"),
-      scope: "project",
-    },
-    { name: "f-discounts" },
+    { title: "Refund flow", workItem: r("w-invoices") },
+    { name: "t-refunds" },
   ),
   step(
-    "2026-11-25T22:45:00Z",
-    "bob",
-    "FactAdded",
-    {
-      text: "Line items map one to one from the CSV, except bundles, which split into one row per product.",
-      sources: [{ kind: "file", ref: "billing/import/csv_map.ts" }],
-      about: ["Invoices"],
-      task: r("t-map"),
-      scope: "project",
-    },
-    { name: "f-bundles", agent: "codex" },
-  ),
-
-  // Nov 26 and 27: line items done, discovery closes.
-  step(
-    "2026-11-26T17:30:00Z",
-    "bob",
-    "TaskStatusChanged",
-    { task: r("t-map"), status: "done" },
-    { agent: "codex" },
-  ),
-  step(
-    "2026-11-26T18:00:00Z",
-    "bob",
-    "TaskStatusChanged",
-    { task: r("t-dedupe"), status: "doing" },
-    { agent: "codex" },
-  ),
-  step(
-    "2026-11-26T21:30:00Z",
-    "bob",
-    "FactAdded",
-    {
-      text: "The event pipeline delivers usage at least once, and 0.4% of one sample day were duplicates.",
-      sources: [{ kind: "command", ref: "./dedupe_report --day 2026-11-25" }],
-      about: ["Usage import"],
-      task: r("t-dedupe"),
-      scope: "project",
-    },
-    { name: "f-dupes", agent: "codex" },
-  ),
-  step("2026-11-27T17:15:00Z", "ana", "TaskStatusChanged", {
-    task: r("t-read-scripts"),
-    status: "done",
-  }),
-  step("2026-11-27T17:30:00Z", "ana", "WorkItemClosed", {
-    workItem: r("w-discovery"),
-    moves: [{ task: r("t-discounts"), to: r("w-invoices") }],
-  }),
-  step(
-    "2026-11-27T19:00:00Z",
+    "2026-12-07T19:00:00Z",
     "ana",
     "FactAdded",
     {
       text: "Finance needs a PDF attached to each invoice for their accounting system.",
-      sources: [{ kind: "other", ref: "Said by finance in the Nov 27 billing review" }],
+      sources: [{ kind: "other", ref: "Said by finance in the Dec 7 billing review" }],
       about: ["Invoices", "Finance"],
       scope: "project",
     },
     { name: "f-finance-pdf" },
   ),
-
-  // Nov 30: payments open, the ledger and batches are decided.
   step(
-    "2026-11-30T17:00:00Z",
-    "ana",
-    "WorkItemOpened",
-    {
-      title: "Payments and webhooks",
-      goal: "Take payments through Stripe, and keep our records in step with Stripe's webhooks.",
-    },
-    { name: "w-payments" },
-  ),
-  step("2026-11-30T17:01:00Z", "ana", "FactAdded", {
-    text: "A payment recorded by Stripe is in our ledger within a minute, even when a webhook is delivered twice or late.",
-    sources: [{ kind: "other", ref: "Written by Ana when the work item opened" }],
-    ...section("w-payments", "Requirements"),
-    scope: "project",
-  }),
-  step(
-    "2026-11-30T17:02:00Z",
-    "ana",
-    "TaskCreated",
-    { title: "Webhook retries", workItem: r("w-payments") },
-    { name: "t-webhooks" },
-  ),
-  step(
-    "2026-11-30T17:03:00Z",
-    "ana",
-    "TaskCreated",
-    { title: "Handle failed payments", workItem: r("w-payments") },
-    { name: "t-failed" },
-  ),
-  step(
-    "2026-11-30T17:04:00Z",
-    "bob",
-    "TaskCreated",
-    { title: "Refund flow", workItem: r("w-payments") },
-    { name: "t-refunds" },
-  ),
-  step(
-    "2026-11-30T18:30:00Z",
-    "chen",
-    "DecisionMade",
-    {
-      choice: "Keep the billing ledger in Postgres",
-      reason:
-        "Invoices and payments must change together in one transaction, and the team already runs Postgres.",
-      workItem: r("w-payments"),
-    },
-    { name: "d-postgres" },
-  ),
-  step(
-    "2026-11-30T21:00:00Z",
-    "bob",
-    "DecisionMade",
-    {
-      choice: "Import usage in hourly batches, not as a stream",
-      reason:
-        "Invoices need only hourly totals, and a batch is easy to run again after a duplicate delivery.",
-      basedOn: [r("f-dupes")],
-      workItem: r("w-usage"),
-    },
-    { name: "d-batches" },
-  ),
-
-  // Dec 1: tax opens, the parser gets faster.
-  step(
-    "2026-12-01T17:00:00Z",
-    "chen",
-    "WorkItemOpened",
-    { title: "Tax calculation", goal: "Charge the right VAT and sales tax on every invoice." },
-    { name: "w-tax" },
-  ),
-  step(
-    "2026-12-01T17:02:00Z",
-    "chen",
-    "TaskCreated",
-    { title: "EU VAT rates table", workItem: r("w-tax") },
-    { name: "t-vat-table" },
-  ),
-  step(
-    "2026-12-01T17:03:00Z",
-    "chen",
-    "TaskCreated",
-    { title: "Rounding rule for VAT", workItem: r("w-tax") },
-    { name: "t-rounding" },
-  ),
-  step("2026-12-01T17:30:00Z", "chen", "TaskStatusChanged", {
-    task: r("t-vat-table"),
-    status: "doing",
-  }),
-  step(
-    "2026-12-01T19:10:00Z",
-    "chen",
-    "FactAdded",
-    {
-      text: "EU VAT rates change a few times a year, and the EU's TEDB database lists the current rate for each country.",
-      sources: [{ kind: "url", ref: "https://ec.europa.eu/taxation_customs/tedb/" }],
-      about: ["Tax"],
-      task: r("t-vat-table"),
-      scope: "project",
-    },
-    { name: "f-tedb" },
-  ),
-  step(
-    "2026-12-01T20:00:00Z",
-    "bob",
-    "TaskStatusChanged",
-    { task: r("t-parser"), status: "doing" },
-    { agent: "codex" },
-  ),
-  step(
-    "2026-12-01T23:40:00Z",
-    "bob",
-    "FactAdded",
-    {
-      text: "Streaming the JSON instead of loading it whole cut one day of usage from 41 minutes to 6.",
-      sources: [{ kind: "command", ref: "time ./parse_usage --day 2026-11-23 --streaming" }],
-      about: ["Usage import"],
-      task: r("t-parser"),
-      scope: "project",
-    },
-    { name: "f-parse-fast", agent: "codex" },
-  ),
-
-  // Dec 2: VAT rates done, cron cleanup closes with a task left behind.
-  step("2026-12-02T17:20:00Z", "chen", "TaskStatusChanged", {
-    task: r("t-vat-table"),
-    status: "done",
-  }),
-  step(
-    "2026-12-02T18:00:00Z",
+    "2026-12-07T21:00:00Z",
     "chen",
     "FactAdded",
     {
       text: "Finance rounds VAT once, on the invoice total.",
-      sources: [{ kind: "other", ref: "Said by finance in the Dec 2 tax review" }],
+      sources: [{ kind: "other", ref: "Said by finance in the Dec 7 tax review" }],
       about: ["Tax", "VAT rounding"],
       scope: "project",
     },
     { name: "f-round-total" },
   ),
-  step("2026-12-02T18:30:00Z", "ana", "TaskStatusChanged", {
-    task: r("t-archive"),
-    status: "done",
-  }),
-  step("2026-12-02T18:40:00Z", "ana", "WorkItemClosed", { workItem: r("w-cron"), moves: [] }),
   step(
-    "2026-12-02T19:00:00Z",
-    "bob",
+    "2026-12-07T21:15:00Z",
+    "chen",
+    "TaskCreated",
+    {
+      title: "Settle VAT rounding",
+      workItem: r("w-invoices"),
+      source: { kind: "other", ref: `github:${REPO}#20` },
+    },
+    { name: "t-vat" },
+  ),
+
+  // Tue Dec 8: finance wants PDFs, so the team decides to render them itself.
+  step(
+    "2026-12-08T17:00:00Z",
+    "ana",
     "FactAdded",
     {
-      text: "Stripe test clocks move a subscription through billing cycles without waiting for real time.",
-      sources: [{ kind: "url", ref: "https://docs.stripe.com/billing/testing/test-clocks" }],
-      about: ["Stripe", "Testing"],
+      text: "Finance wants invoice line items grouped by project, with a subtotal for each.",
+      sources: [{ kind: "other", ref: "Said by finance in the Dec 8 invoice review" }],
+      about: ["Invoices", "Finance"],
       scope: "project",
     },
-    { name: "f-test-clocks" },
+    { name: "f-grouping", agent: "claude" },
   ),
   step(
-    "2026-12-02T19:20:00Z",
-    "bob",
+    "2026-12-08T17:20:00Z",
+    "ana",
     "DecisionMade",
     {
-      choice: "Test billing cycles with Stripe test clocks",
+      choice: "Render invoice PDFs ourselves with headless Chromium",
       reason:
-        "A test clock runs a customer through a whole month in seconds, so cycle tests fit in CI.",
-      basedOn: [r("f-test-clocks")],
-      workItem: r("w-payments"),
+        "Finance needs a PDF attached, and grouping line items by project is a layout we control best ourselves.",
+      supersedes: [r("d-email")],
+      basedOn: [r("f-finance-pdf"), r("f-grouping")],
+      workItem: r("w-invoices"),
     },
-    { name: "d-test-clocks" },
+    { name: "d-pdf" },
   ),
-  step("2026-12-02T21:00:00Z", "bob", "TaskStatusChanged", {
-    task: r("t-refunds"),
-    status: "blocked",
-    note: "Waiting for finance's refund policy.",
-  }),
-  step("2026-12-02T22:00:00Z", "ana", "TaskStatusChanged", {
-    task: r("t-layout"),
-    status: "doing",
-  }),
-
-  // Dec 3: VAT facts disagree, and the team decides to render PDFs.
   step(
-    "2026-12-03T17:30:00Z",
+    "2026-12-08T17:25:00Z",
+    "ana",
+    "TaskCreated",
+    {
+      title: "Render invoice PDFs",
+      workItem: r("w-invoices"),
+      source: { kind: "other", ref: `github:${REPO}#10` },
+    },
+    { name: "t-pdf" },
+  ),
+  step(
+    "2026-12-08T17:40:00Z",
+    "ana",
+    "Claimed",
+    { task: r("t-pdf"), until: Date.parse("2026-12-09T01:00:00Z") },
+    { name: "c-pdf", agent: "claude" },
+  ),
+  step(
+    "2026-12-08T17:41:00Z",
+    "ana",
+    "TaskStatusChanged",
+    { task: r("t-pdf"), status: "doing" },
+    { agent: "claude" },
+  ),
+  step(
+    "2026-12-08T18:30:00Z",
     "bob",
     "FactAdded",
     {
@@ -574,60 +269,19 @@ const STEPS: Step[] = [
     },
     { name: "f-round-line", agent: "codex" },
   ),
-  step("2026-12-03T18:00:00Z", "chen", "TaskStatusChanged", {
-    task: r("t-rounding"),
-    status: "blocked",
-    note: "Two facts disagree on where VAT is rounded.",
-  }),
   step(
-    "2026-12-03T19:00:00Z",
-    "ana",
-    "FactAdded",
-    {
-      text: "Finance wants invoice line items grouped by project, with a subtotal for each.",
-      sources: [{ kind: "other", ref: "Said by finance in the Dec 3 invoice review" }],
-      about: ["Invoices", "Finance"],
-      scope: "project",
-    },
-    { name: "f-grouping", agent: "claude" },
-  ),
-  step(
-    "2026-12-03T19:20:00Z",
-    "ana",
-    "DecisionMade",
-    {
-      choice: "Render invoice PDFs ourselves with headless Chromium",
-      reason:
-        "Finance needs a PDF attached, and grouping line items by project is a layout we control best ourselves.",
-      supersedes: [r("d-email")],
-      basedOn: [r("f-finance-pdf"), r("f-grouping")],
-      workItem: r("w-invoices"),
-    },
-    { name: "d-pdf" },
-  ),
-  step(
-    "2026-12-03T19:25:00Z",
-    "ana",
-    "TaskCreated",
-    { title: "Render invoice PDFs", workItem: r("w-invoices") },
-    { name: "t-pdf" },
-  ),
-  step(
-    "2026-12-03T19:40:00Z",
-    "ana",
-    "Claimed",
-    { task: r("t-pdf"), until: Date.parse("2026-12-04T01:00:00Z") },
-    { name: "c-pdf", agent: "claude" },
-  ),
-  step(
-    "2026-12-03T19:41:00Z",
-    "ana",
+    "2026-12-08T18:40:00Z",
+    "chen",
     "TaskStatusChanged",
-    { task: r("t-pdf"), status: "doing" },
-    { agent: "claude" },
+    {
+      task: r("t-vat"),
+      status: "blocked",
+      note: "Two facts disagree on where VAT is rounded.",
+    },
+    { agent: "kiro" },
   ),
   step(
-    "2026-12-03T23:50:00Z",
+    "2026-12-08T23:50:00Z",
     "ana",
     "HandedOff",
     {
@@ -639,9 +293,9 @@ const STEPS: Step[] = [
     { agent: "claude" },
   ),
 
-  // Dec 4: the agent learns PDFs would take 4 more days, and the team switches to Stripe.
+  // Wed Dec 9: Claude finds PDFs need 4 more days, and the team switches to Stripe.
   step(
-    "2026-12-04T16:10:00Z",
+    "2026-12-09T16:10:00Z",
     "ana",
     "FactAdded",
     {
@@ -658,7 +312,7 @@ const STEPS: Step[] = [
     { name: "f-four-days", agent: "claude" },
   ),
   step(
-    "2026-12-04T16:20:00Z",
+    "2026-12-09T16:20:00Z",
     "ana",
     "FactAdded",
     {
@@ -670,7 +324,7 @@ const STEPS: Step[] = [
     { name: "f-stripe", agent: "claude" },
   ),
   step(
-    "2026-12-04T16:35:00Z",
+    "2026-12-09T16:35:00Z",
     "ana",
     "DecisionMade",
     {
@@ -684,7 +338,7 @@ const STEPS: Step[] = [
     { name: "d-stripe", agent: "claude" },
   ),
   step(
-    "2026-12-04T16:40:00Z",
+    "2026-12-09T16:40:00Z",
     "ana",
     "TaskStatusChanged",
     {
@@ -695,7 +349,7 @@ const STEPS: Step[] = [
     { agent: "claude" },
   ),
   step(
-    "2026-12-04T16:45:00Z",
+    "2026-12-09T16:45:00Z",
     "ana",
     "TaskCreated",
     {
@@ -706,93 +360,7 @@ const STEPS: Step[] = [
     { name: "t-stripe-items" },
   ),
   step(
-    "2026-12-04T17:10:00Z",
-    "ana",
-    "TaskStatusChanged",
-    { task: r("t-webhooks"), status: "doing" },
-    { agent: "claude" },
-  ),
-  step(
-    "2026-12-04T18:00:00Z",
-    "bob",
-    "Claimed",
-    { task: r("t-parser"), until: Date.parse("2026-12-04T23:00:00Z") },
-    { name: "c-parser", agent: "codex" },
-  ),
-  step(
-    "2026-12-04T18:30:00Z",
-    "ana",
-    "FactAdded",
-    {
-      text: "Stripe retries a failed webhook for up to 3 days, with exponential backoff.",
-      sources: [{ kind: "url", ref: "https://docs.stripe.com/webhooks" }],
-      about: ["Stripe", "Webhooks"],
-      task: r("t-webhooks"),
-      scope: "project",
-    },
-    { name: "f-retries", agent: "claude" },
-  ),
-  step(
-    "2026-12-04T18:34:00Z",
-    "ana",
-    "FactAdded",
-    {
-      text: "Every webhook event has an id, so storing it lets the handler ignore duplicates.",
-      sources: [{ kind: "url", ref: "https://docs.stripe.com/webhooks#handle-duplicate-events" }],
-      about: ["Stripe", "Webhooks"],
-      task: r("t-webhooks"),
-      scope: "project",
-    },
-    { name: "f-event-ids", agent: "codex" },
-  ),
-  step(
-    "2026-12-04T18:40:00Z",
-    "ana",
-    "FactAdded",
-    {
-      text: "Our webhook handler timed out on 2% of invoice.paid events, because it waited for the email to send.",
-      sources: [
-        { kind: "command", ref: "grep -c timeout logs/webhooks-2026-12-03.log (212 of 10,480)" },
-      ],
-      about: ["Webhooks"],
-      task: r("t-webhooks"),
-      scope: "project",
-    },
-    { name: "f-timeouts", agent: "codex" },
-  ),
-  step(
-    "2026-12-04T19:00:00Z",
-    "ana",
-    "DecisionMade",
-    {
-      choice: "Acknowledge webhooks at once, then process them from a queue",
-      reason:
-        "Stripe retries slow handlers, and waiting for email made 2% of our handlers time out.",
-      basedOn: [r("f-retries"), r("f-event-ids"), r("f-timeouts"), r("gh-timeouts")],
-      workItem: r("w-payments"),
-    },
-    { name: "d-queue", agent: "claude" },
-  ),
-  step(
-    "2026-12-04T19:05:00Z",
-    "ana",
-    "TaskStatusChanged",
-    { task: r("t-webhooks"), status: "done" },
-    { agent: "claude" },
-  ),
-  step(
-    "2026-12-04T19:06:00Z",
-    "ana",
-    "HandedOff",
-    {
-      task: r("t-webhooks"),
-      done: "Webhooks are acknowledged at once and processed from a queue, and duplicates are ignored by event id.",
-      remaining: "Alert when one event fails 6 times in a row.",
-    },
-    { agent: "claude" },
-  ),
-  step(
-    "2026-12-04T21:00:00Z",
+    "2026-12-09T21:00:00Z",
     "bob",
     "TaskStatusChanged",
     { task: r("t-stripe-items"), status: "doing" },
@@ -875,15 +443,6 @@ const pull = (
   url: `${GITHUB}/pull/${number}`,
 });
 
-const doc = (path: string, title: string, excerpt: string) => ({
-  system: "github" as const,
-  externalId: `${REPO}/doc/${path}`,
-  type: "doc" as const,
-  url: `${GITHUB}/blob/main/${path}`,
-  title,
-  excerpt,
-});
-
 const row = (id: string, title: string, excerpt: string, fields: Record<string, string>) => ({
   system: "notion" as const,
   externalId: id,
@@ -904,364 +463,53 @@ function fieldsOf(options: { labels?: string; assignees?: string }) {
 }
 
 const done = { status: "done" as const, state: "closed" };
-const merged = { status: "done" as const, state: "merged" };
 
 const SOURCE_STEPS: Step[] = [
-  // Nov 20: Ana connects the repo, and her daemon imports what is there.
-  ...item(
-    "gh-m-discovery",
-    milestone(1, "Discovery", "2026-11-27", "Learn what the legacy billing scripts do."),
-    [{ at: "2026-11-20T17:30:30Z" }, { at: "2026-11-27T17:40:30Z", ...done }],
-  ),
+  // Mon Dec 7: Ana connects the repo and the Notion database, and her daemon
+  // imports what is there.
   ...item(
     "gh-m-invoices",
-    milestone(2, "Invoices v1", "2026-12-18", "Every customer gets a correct monthly invoice."),
-    [{ at: "2026-11-20T17:31:30Z" }],
+    milestone(1, "Invoices v1", "2026-12-10", "Every customer gets a correct invoice at launch."),
+    [{ at: "2026-12-07T17:10:30Z" }],
   ),
-  ...item(
-    "gh-m-usage",
-    milestone(3, "Usage pipeline", "2026-12-11", "Import metered usage every hour."),
-    [{ at: "2026-11-20T17:32:30Z" }],
-  ),
-  ...item(
-    "gh-readme",
-    doc(
-      "README.md",
-      "Billing service",
-      "One service that replaces the legacy billing scripts: it imports usage, builds invoices, and takes payments through Stripe. See docs/adr for the decisions behind it.",
-    ),
-    [{ at: "2026-11-20T17:33:30Z" }],
-  ),
-  ...item(
-    "gh-inventory",
-    issue(
-      1,
-      "Inventory the legacy billing scripts",
-      "List every script cron runs on the 1st, what it reads, and what it writes.",
-      { milestone: 1, assignees: "ana" },
-    ),
-    [{ at: "2026-11-20T17:34:30Z" }, { at: "2026-11-27T17:20:30Z", ...done }],
-  ),
-  ...item(
-    "gh-discounts",
-    issue(
-      3,
-      "Audit legacy discount codes",
-      "Some codes look years old. Find which are still used before we migrate them.",
-      { milestone: 2, labels: "migration", assignees: "chen" },
-    ),
-    [{ at: "2026-11-20T17:35:30Z" }],
-  ),
-  ...item(
-    "gh-cron",
-    issue(
-      22,
-      "Turn off the legacy cron jobs",
-      "Once the new service sends a month of invoices, remove the cron entries and keep the scripts archived.",
-      { labels: "cleanup" },
-    ),
-    [{ at: "2026-11-20T17:36:30Z" }],
-  ),
-  ...item(
-    "gh-archive",
-    issue(
-      23,
-      "Archive the legacy billing scripts",
-      "Move the 14 scripts into an archive folder with a note on what replaced each one.",
-      { labels: "cleanup" },
-    ),
-    [{ at: "2026-11-20T17:37:30Z" }],
-  ),
-
-  // Nov 22 and 23: the cent errors, and the fix.
-  ...item(
-    "gh-floats",
-    issue(
-      2,
-      "Invoices off by one cent",
-      "A customer reported a one-cent difference between the invoice and their card charge. Amounts are floats in dollars.",
-      { milestone: 1, labels: "bug, money", assignees: "chen" },
-    ),
-    [
-      { at: "2026-11-22T19:10:30Z", author: "bob" },
-      { at: "2026-11-24T21:10:30Z", ...done },
-    ],
-  ),
-  ...item(
-    "gh-cents",
-    issue(
-      4,
-      "Store amounts as integer cents",
-      "Change every money column and type to integer cents.",
-      {
-        milestone: 2,
-        labels: "money",
-        assignees: "chen",
-      },
-    ),
-    [{ at: "2026-11-23T17:50:30Z" }, { at: "2026-11-24T21:11:30Z", ...done }],
-  ),
-  ...item(
-    "gh-cents-pr",
-    pull(
-      5,
-      "Switch money columns to integer cents",
-      "Closes #4 and #2. Adds a Money type in cents and migrates the ledger columns.",
-      [4, 2],
-      { milestone: 2, labels: "money", assignees: "chen" },
-    ),
-    [{ at: "2026-11-24T20:30:30Z" }, { at: "2026-11-24T21:12:30Z", ...merged }],
-  ),
-  ...item(
-    "gh-adr-cents",
-    doc(
-      "docs/adr/0001-integer-cents.md",
-      "ADR 1: Store money as integer cents",
-      "Status: accepted. Floats in dollars caused 37 one-cent errors on last year's invoices, so every amount is an integer number of cents.",
-    ),
-    [{ at: "2026-11-24T21:13:30Z" }],
-  ),
-  ...item(
-    "gh-map",
-    issue(
-      6,
-      "Map CSV line items to invoice rows",
-      "Each CSV row becomes one invoice line with quantity and unit price.",
-      { milestone: 2, labels: "csv", assignees: "bob" },
-    ),
-    [{ at: "2026-11-24T17:40:30Z" }, { at: "2026-11-26T18:10:30Z", author: "bob", ...done }],
-  ),
-  ...item(
-    "gh-map-pr",
-    pull(
-      7,
-      "CSV import for line items",
-      "Closes #6. Reads the monthly CSV export into invoice lines.",
-      [6],
-      {
-        milestone: 2,
-        labels: "csv",
-        assignees: "bob",
-      },
-    ),
-    [{ at: "2026-11-26T18:11:30Z", author: "bob", ...merged }],
-  ),
-  ...item(
-    "gh-bundles",
-    issue(
-      8,
-      "Bundles split into one row per product",
-      "A bundle is one CSV row but several products on the invoice.",
-      { milestone: 2, labels: "csv", assignees: "bob" },
-    ),
-    [{ at: "2026-11-25T22:50:30Z", author: "bob" }],
-  ),
-
-  // Nov 27: finance asks for PDFs.
   ...item(
     "gh-finance-pdf",
     issue(
       9,
       "Finance needs a PDF attached to each invoice",
       "Finance's accounting system takes invoices only as PDF attachments. HTML email alone won't do.",
-      { milestone: 2, labels: "finance", assignees: "ana" },
+      { milestone: 1, labels: "finance", assignees: "ana" },
     ),
-    [{ at: "2026-11-27T19:10:30Z" }, { at: "2026-12-04T16:50:30Z", ...done }],
+    // Closed once the Dec 9 decision settles it.
+    [{ at: "2026-12-07T19:10:30Z" }, { at: "2026-12-09T16:50:30Z", ...done }],
   ),
   ...item(
-    "gh-postgres-adr",
-    doc(
-      "docs/adr/0002-postgres-ledger.md",
-      "ADR 2: Keep the billing ledger in Postgres",
-      "Status: accepted. Invoices and payments change together in one transaction, and the team already runs Postgres.",
-    ),
-    [{ at: "2026-11-30T18:40:30Z", author: "bob" }],
-  ),
-  ...item(
-    "gh-refunds",
-    issue(
-      24,
-      "Credit notes for partial refunds",
-      "A partial refund needs a credit note that finance can match to the invoice.",
-      {
-        labels: "payments",
-      },
-    ),
-    [{ at: "2026-11-30T17:10:30Z" }],
-  ),
-
-  // Usage: the slow parser and the duplicates.
-  ...item(
-    "gh-parser",
-    issue(16, "Parse a day of usage in under 10 minutes", "Today one day takes 41 minutes.", {
-      milestone: 3,
-      labels: "performance",
-      assignees: "bob",
-    }),
-    [
-      { at: "2026-11-24T20:20:30Z", author: "bob" },
-      { at: "2026-12-01T23:50:30Z", author: "bob", ...done },
-    ],
-  ),
-  ...item(
-    "gh-parser-pr",
-    pull(
-      17,
-      "Stream usage JSON instead of loading it whole",
-      "Closes #16. One day now parses in 6 minutes.",
-      [16],
-      {
-        milestone: 3,
-        labels: "performance",
-        assignees: "bob",
-      },
-    ),
-    [{ at: "2026-12-01T23:51:30Z", author: "bob", ...merged }],
-  ),
-  ...item(
-    "gh-dupes",
-    issue(
-      18,
-      "Drop duplicate usage events by event id",
-      "The pipeline delivers at least once, and 0.4% of one sample day were duplicates.",
-      { milestone: 3, labels: "data", assignees: "bob" },
-    ),
-    [
-      { at: "2026-11-26T21:40:30Z", author: "bob" },
-      { at: "2026-12-04T21:10:30Z", author: "bob", status: "doing" },
-    ],
-  ),
-  ...item(
-    "gh-hourly",
-    issue(
-      19,
-      "Import usage hourly in batches",
-      "Invoices need only hourly totals, so a batch every hour is enough.",
-      {
-        milestone: 3,
-        labels: "data",
-      },
-    ),
-    [{ at: "2026-11-30T21:10:30Z", author: "bob" }],
-  ),
-
-  // Tax.
-  ...item(
-    "gh-vat-rounding",
-    issue(
-      20,
-      "Round VAT per line item or on the invoice total?",
-      "The legacy scripts round each line; finance's totals round once on the invoice. They differ by 1 or 2 cents.",
-      { milestone: 2, labels: "tax, question", assignees: "chen" },
-    ),
-    [{ at: "2026-12-02T21:10:30Z", author: "bob" }],
-  ),
-  ...item(
-    "gh-vat-table",
+    "gh-vat-rates",
     issue(
       21,
       "Load EU VAT rates from TEDB",
-      "Rates change a few times a year; read them from the EU's TEDB.",
+      "Rates change a few times a year; read them from TEDB.",
       {
-        milestone: 2,
+        milestone: 1,
         labels: "tax",
         assignees: "chen",
       },
     ),
-    [{ at: "2026-12-01T17:40:30Z" }],
-  ),
-
-  // Dec 3 and 4: PDFs, then Stripe; the webhook timeouts.
-  ...item(
-    "gh-pdf-pr",
-    pull(
-      10,
-      "Render invoice PDFs with headless Chromium",
-      "Refs #9. Draws 3 of the 11 invoice templates so far.",
-      [9],
-      { milestone: 2, labels: "invoices", assignees: "ana" },
-    ),
     [
-      { at: "2026-12-03T23:55:30Z" },
-      { at: "2026-12-04T16:45:30Z", status: "closed", state: "closed" },
+      { at: "2026-12-07T17:12:30Z", author: "chen" },
+      { at: "2026-12-07T23:10:30Z", author: "chen", ...done },
     ],
-  ),
-  ...item(
-    "gh-stripe",
-    issue(
-      11,
-      "Use Stripe invoices instead of our own PDFs",
-      "Stripe Invoicing groups line items and attaches a PDF, which covers what finance asked for in #9.",
-      { milestone: 2, labels: "invoices", assignees: "ana", links: [9] },
-    ),
-    // Closed once the Dec 4 decision settles it.
-    [{ at: "2026-12-04T16:40:30Z" }, { at: "2026-12-04T16:51:30Z", ...done }],
-  ),
-  ...item(
-    "gh-stripe-adr",
-    doc(
-      "docs/adr/0003-stripe-invoices.md",
-      "ADR 3: Use Stripe invoices, not our own PDFs",
-      "Status: accepted. Supersedes rendering PDFs with headless Chromium, which needed about 4 more days.",
-    ),
-    [{ at: "2026-12-04T16:55:30Z" }],
-  ),
-  ...item(
-    "gh-stripe-items",
-    pull(
-      12,
-      "Create Stripe invoice items from usage",
-      "Refs #11. Turns hourly usage totals into Stripe invoice items.",
-      [11],
-      { milestone: 2, labels: "invoices", assignees: "bob" },
-    ),
-    [{ at: "2026-12-04T21:05:30Z", author: "bob", status: "doing" }],
   ),
   ...item(
     "gh-timeouts",
     issue(
       13,
       "Webhook handler times out on invoice.paid",
-      "212 of 10,480 invoice.paid deliveries timed out yesterday. The handler waits for the email to send.",
-      { milestone: 2, labels: "bug, webhooks", assignees: "ana" },
+      "212 of 10,480 invoice.paid deliveries timed out. The handler waits for the email to send.",
+      { milestone: 1, labels: "bug, webhooks" },
     ),
-    [{ at: "2026-12-04T18:45:30Z" }, { at: "2026-12-04T19:10:30Z", ...done }],
+    [{ at: "2026-12-07T17:35:30Z" }],
   ),
-  ...item(
-    "gh-queue-pr",
-    pull(
-      14,
-      "Acknowledge webhooks at once and queue the work",
-      "Closes #13. Returns 200 at once, and a worker sends the email from a queue.",
-      [13],
-      { milestone: 2, labels: "webhooks", assignees: "ana" },
-    ),
-    [{ at: "2026-12-04T19:09:30Z", ...merged }],
-  ),
-  ...item(
-    "gh-alert",
-    issue(
-      15,
-      "Alert when a webhook event fails 6 times",
-      "Page the on-call person when one event fails 6 times in a row.",
-      {
-        milestone: 2,
-        labels: "webhooks",
-      },
-    ),
-    [{ at: "2026-12-04T19:11:30Z" }],
-  ),
-  ...item(
-    "gh-queue-adr",
-    doc(
-      "docs/adr/0004-webhook-queue.md",
-      "ADR 4: Acknowledge webhooks at once, then process them from a queue",
-      "Status: accepted. Stripe retries slow handlers for up to 3 days, and waiting for email made 2% of handlers time out.",
-    ),
-    [{ at: "2026-12-04T19:12:30Z" }],
-  ),
-
-  // Notion: finance's launch checklist, a small task database.
   ...item(
     "notion-database",
     {
@@ -1270,9 +518,9 @@ const SOURCE_STEPS: Step[] = [
       type: "page",
       url: NOTION_DATABASE_URL,
       title: "Billing launch tasks",
-      excerpt: "What finance and support need before the first invoices go out.",
+      excerpt: "What finance needs before the first invoices go out.",
     },
-    [{ at: "2026-11-27T19:20:30Z" }],
+    [{ at: "2026-12-07T19:20:30Z" }],
   ),
   ...item(
     "notion-fields",
@@ -1283,9 +531,57 @@ const SOURCE_STEPS: Step[] = [
       { assignees: "Ana Ruiz" },
     ),
     [
-      { at: "2026-11-27T19:21:30Z", state: "In progress" },
-      { at: "2026-12-03T18:10:30Z", ...done, state: "Done" },
+      { at: "2026-12-07T19:21:30Z", state: "In progress" },
+      { at: "2026-12-08T18:10:30Z", ...done, state: "Done" },
     ],
+  ),
+  ...item(
+    "notion-sign-off",
+    row(
+      "e7182930-4b5c-46d7-8e8f-901234567890",
+      "Sign off the launch invoice run",
+      "Finance reviews the first invoice run before invoices go to customers.",
+      { assignees: "Ana Ruiz", due: "2026-12-10" },
+    ),
+    [{ at: "2026-12-07T19:22:30Z", state: "Not started" }],
+  ),
+  ...item(
+    "gh-vat-rounding",
+    issue(
+      20,
+      "Round VAT per line or on the total?",
+      "The legacy scripts round each line; finance's totals round once on the invoice. They differ by 1 or 2 cents.",
+      { milestone: 1, labels: "tax, question", assignees: "chen" },
+    ),
+    [{ at: "2026-12-07T21:10:30Z", author: "chen" }],
+  ),
+
+  // Tue Dec 8: the PDF renderer.
+  ...item(
+    "gh-pdf-pr",
+    pull(
+      10,
+      "Render invoice PDFs with headless Chromium",
+      "Refs #9. Draws 3 of the 11 invoice templates so far.",
+      [9],
+      { milestone: 1, labels: "invoices", assignees: "ana" },
+    ),
+    [
+      { at: "2026-12-08T23:55:30Z" },
+      { at: "2026-12-09T16:45:30Z", status: "closed", state: "closed" },
+    ],
+  ),
+
+  // Wed Dec 9: Stripe instead.
+  ...item(
+    "gh-stripe",
+    issue(
+      11,
+      "Use Stripe invoices instead of our own PDFs",
+      "Stripe Invoicing groups line items and attaches a PDF, which covers what finance asked for in #9.",
+      { milestone: 1, labels: "invoices", assignees: "ana", links: [9] },
+    ),
+    [{ at: "2026-12-09T16:40:30Z" }, { at: "2026-12-09T16:51:30Z", ...done }],
   ),
   ...item(
     "notion-tell-finance",
@@ -1295,44 +591,36 @@ const SOURCE_STEPS: Step[] = [
       "Show finance a Stripe test invoice and confirm the attached PDF works for them.",
       { assignees: "Ana Ruiz" },
     ),
-    [{ at: "2026-12-04T17:00:30Z", status: "doing", state: "In progress" }],
+    [{ at: "2026-12-09T17:00:30Z", status: "doing", state: "In progress" }],
   ),
   ...item(
-    "notion-email",
-    row(
-      "c5f60718-293a-44b5-8c6d-7e8f90123456",
-      "Draft the customer email about new invoices",
-      "Explain the new invoice email and where to download the PDF.",
-      { assignees: "Chen Wei" },
+    "gh-alert",
+    issue(
+      15,
+      "Alert when a webhook event fails 6 times",
+      "Page the on-call person when one event fails 6 times in a row.",
+      { milestone: 1, labels: "webhooks", assignees: "bob" },
     ),
-    [{ at: "2026-12-04T17:01:30Z", state: "Not started" }],
+    [{ at: "2026-12-09T19:11:30Z", author: "bob" }],
   ),
   ...item(
-    "notion-vat",
-    row(
-      "d6071829-3a4b-45c6-9d7e-8f9012345678",
-      "Confirm VAT treatment for EU customers",
-      "Finance confirms we round VAT once on the invoice total for every EU country.",
-      { assignees: "Chen Wei", due: "2026-12-11" },
+    "gh-stripe-items",
+    pull(
+      12,
+      "Create Stripe invoice items from usage",
+      "Refs #11. Turns hourly usage totals into Stripe invoice items.",
+      [11],
+      { milestone: 1, labels: "invoices", assignees: "bob" },
     ),
-    [{ at: "2026-12-02T17:30:30Z", state: "Not started" }],
-  ),
-  ...item(
-    "notion-sign-off",
-    row(
-      "e7182930-4b5c-46d7-8e8f-901234567890",
-      "Sign off the December invoice run",
-      "Finance reviews the first full run before invoices go to customers.",
-      { assignees: "Ana Ruiz", due: "2026-12-18" },
-    ),
-    [{ at: "2026-12-04T17:02:30Z", state: "Not started" }],
+    [{ at: "2026-12-09T21:05:30Z", author: "bob", status: "doing" }],
   ),
 
-  // Two tasks link to imported items (LLD-12). When each is done, Commons
-  // proposes the matching update, and the two proposals wait for a person:
-  // close GitHub issue #15, and set the Notion row's Status to Done.
+  // Three tasks link to imported items (LLD-12), and when two of them are
+  // done on Dec 10, Commons proposes the matching update. Both proposals
+  // wait for a person: close GitHub issue #15, and set the Notion row's
+  // Status to Done.
   step(
-    "2026-12-04T17:03:00Z",
+    "2026-12-09T17:03:00Z",
     "ana",
     "TaskCreated",
     {
@@ -1343,45 +631,63 @@ const SOURCE_STEPS: Step[] = [
     { name: "t-tell-finance" },
   ),
   step(
-    "2026-12-04T19:13:00Z",
-    "ana",
+    "2026-12-09T19:13:00Z",
+    "bob",
     "TaskCreated",
     {
       title: "Alert when a webhook event fails 6 times",
-      workItem: r("w-payments"),
+      workItem: r("w-invoices"),
       source: { kind: "other", ref: `github:${REPO}#15` },
     },
     { name: "t-alert" },
   ),
-  step("2026-12-04T21:20:00Z", "ana", "TaskStatusChanged", {
-    task: r("t-alert"),
-    status: "done",
+
+  // Thu Dec 10, launch day: the refund flow waits for finance, and two
+  // linked tasks are done.
+  step("2026-12-10T16:25:00Z", "bob", "FactAdded", {
+    text: "The refund flow is blocked until finance sends its refund policy for partial refunds.",
+    sources: [{ kind: "other", ref: "Said by finance in the Dec 10 launch check" }],
+    about: ["Refunds", "Finance"],
+    task: r("t-refunds"),
+    scope: "project",
   }),
-  step("2026-12-04T21:20:30Z", "ana", "UpdateProposed", {
+  step("2026-12-10T16:30:00Z", "bob", "TaskStatusChanged", {
+    task: r("t-refunds"),
+    status: "blocked",
+    note: "Waiting for finance's refund policy.",
+  }),
+  step(
+    "2026-12-10T17:00:00Z",
+    "bob",
+    "TaskStatusChanged",
+    { task: r("t-alert"), status: "done" },
+    { agent: "codex" },
+  ),
+  step("2026-12-10T17:00:30Z", "bob", "UpdateProposed", {
     target: r("gh-alert"),
     system: "github",
     externalId: `${REPO}#15`,
-    baseUpdatedAt: "2026-12-04T19:07:30Z",
+    baseUpdatedAt: "2026-12-09T19:07:30Z",
     baseState: "open",
     change: [
       { op: "set-state", to: "closed" },
       {
         op: "comment",
-        text: '"Alert when a webhook event fails 6 times" is done in Commons, set by Ana Ruiz.',
+        text: '"Alert when a webhook event fails 6 times" is done in Commons, set by Bob Okafor.',
       },
     ],
     because: [r("t-alert")],
     reason: 'Task "Alert when a webhook event fails 6 times" is done',
   }),
-  step("2026-12-04T21:30:00Z", "ana", "TaskStatusChanged", {
+  step("2026-12-10T17:30:00Z", "ana", "TaskStatusChanged", {
     task: r("t-tell-finance"),
     status: "done",
   }),
-  step("2026-12-04T21:30:30Z", "ana", "UpdateProposed", {
+  step("2026-12-10T17:30:30Z", "ana", "UpdateProposed", {
     target: r("notion-tell-finance"),
     system: "notion",
     externalId: "b4e5f607-1829-43a4-9b5c-6d7e8f901234",
-    baseUpdatedAt: "2026-12-04T16:56:30Z",
+    baseUpdatedAt: "2026-12-09T16:56:30Z",
     baseState: "In progress",
     change: [
       { op: "set-status", property: "Status", to: "Done" },
@@ -1395,23 +701,30 @@ const SOURCE_STEPS: Step[] = [
   }),
 
   // Two facts cite imported items.
-  step("2026-12-02T21:20:30Z", "chen", "FactAdded", {
-    text: "Issue #20 is still open: the team hasn't chosen between rounding VAT per line and on the invoice total.",
-    sources: [{ kind: "other", ref: `github:${REPO}#20` }],
-    about: ["Tax", "VAT"],
-    scope: "project",
-  }),
   step(
-    "2026-12-04T17:05:30Z",
+    "2026-12-08T18:45:00Z",
+    "chen",
+    "FactAdded",
+    {
+      text: "Issue #20 is still open: the team hasn't chosen between rounding VAT per line and on the invoice total.",
+      sources: [{ kind: "other", ref: `github:${REPO}#20` }],
+      about: ["Tax", "VAT rounding"],
+      scope: "project",
+    },
+    { agent: "kiro" },
+  ),
+  step(
+    "2026-12-10T18:00:00Z",
     "ana",
     "FactAdded",
     {
-      text: "Finance signs off the December invoice run by Dec 18, before invoices go to customers.",
+      text: "Finance signs off the first invoice run on Dec 10, before invoices go to customers.",
       sources: [{ kind: "other", ref: "notion:e7182930-4b5c-46d7-8e8f-901234567890" }],
       about: ["Finance", "Invoices"],
       scope: "project",
     },
-    { agent: "claude" },
+    // Ana runs Codex beside Claude, and both write to the same memory.
+    { agent: "codex" },
   ),
 ];
 

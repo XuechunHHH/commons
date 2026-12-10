@@ -72,17 +72,17 @@ test("create a project, record a decision that replaces another, and ask why", a
   await expect(chain.getByRole("link", { name: "Host on our own server" })).toBeVisible();
 });
 
-test("the time slider shows what the team knew on Dec 3, and the difference to Dec 4", async ({
+test("the time slider shows what the team knew on Dec 8, and the difference to Dec 9", async ({
   page,
 }) => {
   await open(page, `#/p/${SAMPLE}/time`);
   const slider = page.getByLabel("Show the project at");
-  // The end of the hour 22:00 UTC on Dec 3, before the switch to Stripe.
-  await slider.fill(String(Date.UTC(2026, 11, 3, 23) - 1));
+  // The end of the hour 22:00 UTC on Dec 8, before the switch to Stripe on Dec 9.
+  await slider.fill(String(Date.UTC(2026, 11, 8, 23) - 1));
   const then = page
     .getByRole("region", { name: /As of/ })
     .or(page.locator("section", { has: page.getByRole("heading", { name: "Decisions then" }) }));
-  await expect(page.getByRole("heading", { name: /As of Thu, Dec 3/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /As of Tue, Dec 8/ })).toBeVisible();
   await expect(
     then.getByRole("link", { name: "Render invoice PDFs ourselves with headless Chromium" }),
   ).toBeVisible();
@@ -174,7 +174,7 @@ test("a second tab uses the first tab's worker, and sees its changes", async ({
   await open(page, `#/p/${SAMPLE}/work`);
   const second = await context.newPage();
   await open(second, `#/p/${SAMPLE}/work`);
-  await expect(second.getByRole("heading", { name: "Invoice generation" })).toBeVisible();
+  await expect(second.getByRole("heading", { name: "Launch invoices" })).toBeVisible();
 
   const add = second.getByLabel("New task").first();
   await add.fill("Written in the second tab");
@@ -194,9 +194,9 @@ test("a task can be claimed, blocked with a reason, and shows on the home page",
   page,
 }) => {
   await open(page, `#/p/${SAMPLE}/work`);
-  await page.getByRole("button", { name: "Claim Handle failed payments for 2 hours" }).click();
+  await page.getByRole("button", { name: "Claim Webhook retries for 2 hours" }).click();
   await expect(page.getByText(/Claimed by You's|Claimed by You until/)).toBeVisible();
-  await page.getByLabel("Status of Handle failed payments").selectOption("blocked");
+  await page.getByLabel("Status of Webhook retries").selectOption("blocked");
   await page
     .getByRole("dialog")
     .getByLabel("Reason")

@@ -37,10 +37,10 @@ Results, measured on the committed sample store, [`data/billing-rewrite.rl`](dat
 
 | What | Measured |
 | --- | ---: |
-| Events in the sample (two weeks of a team of 3 and its agents) | 136 |
-| Decisions, facts, tasks, work items | 9, 23, 17, 6 |
-| Source items: GitHub, Notion | 32, 6 |
-| The 3-hop "why" traversal on the 136-event sample, Relate 1.5.0 Node.js build | 0.10 to 0.11 ms, median of 200 runs |
+| Events in the sample (four days of a team of 3 and its agents) | 55 |
+| Decisions, facts, tasks, work items | 4, 11, 7, 1 |
+| Source items: GitHub, Notion | 9, 4 |
+| The 3-hop "why" traversal on the 55-event sample, Relate 1.5.0 Node.js build | 0.10 ms, median of 200 runs |
 | `SUPERSEDES` chain, 50 hops, with each decision's facts, on 100,000 events, Node.js | 0.83 ms (1.6 ms) |
 | Tests in `npm run check` | 1375 passing |
 
@@ -62,7 +62,7 @@ The sample time is the median of 200 runs after 20 warm-up runs, on an Apple M4 
 (:Fact)-[:CONTRADICTS]->(:Fact)           (:SourceItem)-[:IN|REFERS_TO]->(:SourceItem)
 ```
 
-"Why did we switch to Stripe invoices?" is one traversal. On the 136-event sample, Relate answers it in about 0.1 ms (median of 200 runs). It returns all 3 hops, including the first decision, which rests on no evidence:
+"Why did we switch to Stripe invoices?" is one traversal. On the 55-event sample, Relate answers it in about 0.1 ms (median of 200 runs). It returns all 3 hops, including the first decision, which rests on no evidence:
 
 ```cypher
 MATCH p=(d:Decision {choice:$choice})-[:SUPERSEDES*0..]->(old:Decision)
@@ -147,7 +147,7 @@ None of these work yet. This is how each would connect.
 
 Each source becomes the same kind of item in the graph, so agents, the board, and "why" work across all of them.
 
-Next: more sources, updates you approve, then Commons for teams.
+Next: more sources, then Commons for teams.
 
 ## For judges
 

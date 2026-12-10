@@ -39,16 +39,16 @@ test("filters stay in the address, and a task moves with the keyboard", async ({
   await page.reload();
   await expect(page.getByLabel("Source")).toHaveValue("commons");
 
-  const menu = page.getByRole("button", { name: "Actions for Handle failed payments" });
+  const menu = page.getByRole("button", { name: "Actions for Webhook retries" });
   await menu.focus();
   await page.keyboard.press("Enter");
   await page.keyboard.press("Tab");
   await expect(page.getByRole("button", { name: "Move to Done" })).toBeFocused();
   await page.keyboard.press("Enter");
   const done = page.getByRole("region", { name: "Done" });
-  await expect(done.getByRole("link", { name: "Handle failed payments" })).toBeVisible();
+  await expect(done.getByRole("link", { name: "Webhook retries" })).toBeVisible();
   await expect(page.getByRole("status").filter({ hasText: "Moved" })).toHaveText(
-    "Moved Handle failed payments to Done.",
+    "Moved Webhook retries to Done.",
   );
 });
 
@@ -58,5 +58,5 @@ test("the milestones show progress in words", async ({ page }) => {
     has: page.getByRole("heading", { name: "Invoices v1" }),
   });
   await expect(invoices.getByText(/^\d+ of \d+ done, \d+%$/)).toBeVisible();
-  await expect(invoices.getByText("Due Dec 18")).toBeVisible();
+  await expect(invoices.getByText("Due Dec 10")).toBeVisible();
 });

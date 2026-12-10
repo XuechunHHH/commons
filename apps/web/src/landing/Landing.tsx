@@ -52,7 +52,7 @@ export const IS_AND_IS_NOT: { is: string; isNot: string }[] = [
 export const AGENTS_ASK_WHY = "Agents ask why with one MCP call, why, which runs Cypher on Relate.";
 
 /** What comes next (owner decision): no pricing. */
-export const ROADMAP = "Next: more sources, updates you approve, then Commons for teams.";
+export const ROADMAP = "Next: more sources, then Commons for teams.";
 
 /** The problem, one short line each. */
 export const PROBLEM = [
@@ -118,7 +118,7 @@ export const CRITERIA: {
   {
     name: "Usefulness",
     points: 20,
-    action: "See two weeks of a team's work in one memory.",
+    action: "See four days of a team's work in one memory.",
     link: { href: sampleUrl("work"), label: "See the work" },
   },
   {
