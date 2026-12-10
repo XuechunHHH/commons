@@ -73,10 +73,164 @@ code {
   font-size: 0.875em;
 }
 
+/* Only keyboard focus shows a ring. The outline follows each element's own radius. */
 :focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
+}
+
+/* A plain text link gets a small radius, so its ring isn't a sharp box. */
+:where(a:not([class])):focus-visible {
   border-radius: 4px;
+}
+
+/* Script focus targets, such as main after the skip link, take focus without a ring. */
+[tabindex="-1"]:focus {
+  outline: none;
+}
+
+/*
+ * One look for every select, text input, and textarea. :where keeps it at zero
+ * specificity, so a module class only adds layout, such as a width.
+ */
+:where(
+  select,
+  textarea,
+  input:not(
+    [type="checkbox"],
+    [type="radio"],
+    [type="range"],
+    [type="file"],
+    [type="color"],
+    [type="hidden"],
+    [type="submit"],
+    [type="button"],
+    [type="reset"],
+    [type="image"]
+  )
+) {
+  min-width: 0;
+  height: var(--control);
+  padding: 0 var(--s-3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background-color: var(--surface);
+  color: var(--ink);
+  font-size: var(--t-sm);
+  line-height: 1.4;
+  transition:
+    border-color var(--fast) var(--ease),
+    box-shadow var(--fast) var(--ease);
+}
+
+:where(textarea) {
+  height: auto;
+  min-height: 96px;
+  padding: 10px var(--s-3);
+  line-height: 1.5;
+  resize: vertical;
+}
+
+/* No native arrow: one thin chevron, with room for it on the right. */
+:where(select) {
+  appearance: none;
+  padding-right: 32px;
+  background-image: var(--chevron);
+  background-repeat: no-repeat;
+  background-position: right 11px center;
+  background-size: 12px 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+:where(
+  select,
+  textarea,
+  input:not(
+    [type="checkbox"],
+    [type="radio"],
+    [type="range"],
+    [type="file"],
+    [type="color"],
+    [type="hidden"],
+    [type="submit"],
+    [type="button"],
+    [type="reset"],
+    [type="image"]
+  )
+):hover:not(:disabled, :focus-visible) {
+  border-color: var(--ink-3);
+}
+
+/* A text field matches :focus-visible on click too, so its ring is soft: a clay border and a wash. */
+:where(
+  select,
+  textarea,
+  input:not(
+    [type="checkbox"],
+    [type="radio"],
+    [type="range"],
+    [type="file"],
+    [type="color"],
+    [type="hidden"],
+    [type="submit"],
+    [type="button"],
+    [type="reset"],
+    [type="image"]
+  )
+):focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: var(--ring);
+}
+
+:where(
+  select,
+  textarea,
+  input:not(
+    [type="checkbox"],
+    [type="radio"],
+    [type="range"],
+    [type="file"],
+    [type="color"],
+    [type="hidden"],
+    [type="submit"],
+    [type="button"],
+    [type="reset"],
+    [type="image"]
+  )
+):disabled {
+  background-color: var(--sunk);
+  color: var(--ink-3);
+  cursor: not-allowed;
+}
+
+::placeholder {
+  color: var(--ink-3);
+  opacity: 1;
+}
+
+/* Phones zoom into a field with text under 16 px, so touch screens get 16 px. */
+@media (hover: none) and (pointer: coarse) {
+  :where(
+    select,
+    textarea,
+    input:not(
+      [type="checkbox"],
+      [type="radio"],
+      [type="range"],
+      [type="file"],
+      [type="color"],
+      [type="hidden"],
+      [type="submit"],
+      [type="button"],
+      [type="reset"],
+      [type="image"]
+    )
+  ) {
+    font-size: var(--t-md);
+  }
 }
 
 ::selection {

@@ -54,11 +54,12 @@ const SHOTS: Shot[] = [
     name: "time",
     hash: `#/p/${SAMPLE}/time`,
     prepare: async (page) => {
-      await page.getByLabel("Show the project at").fill(String(Date.UTC(2026, 11, 3, 23) - 1));
+      await page.getByLabel("Show the project at").fill(String(Date.UTC(2026, 11, 8, 23) - 1));
       await page.getByLabel("Compare with another hour").check();
       await expect(page.getByRole("list", { name: "Differences" })).toBeVisible();
     },
   },
+  { name: "agent-start", hash: `#/p/${SAMPLE}/agent` },
   {
     name: "agent",
     hash: `#/p/${SAMPLE}/agent`,

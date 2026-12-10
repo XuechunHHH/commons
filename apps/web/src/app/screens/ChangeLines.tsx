@@ -17,6 +17,7 @@ const STATUS_LABELS = {
 function Line({
   label,
   accent = false,
+  strong = false,
   title,
   detail,
   who,
@@ -24,7 +25,10 @@ function Line({
   plain = false,
 }: {
   label: string;
+  /** Decisions keep the accent color. */
   accent?: boolean;
+  /** A blocked task: ink at weight 600, after a small dot. */
+  strong?: boolean;
   title: ReactNode;
   detail?: ReactNode;
   who: string;
@@ -33,7 +37,12 @@ function Line({
 }) {
   return (
     <li className={styles.line}>
-      <span className={`${styles.lineLabel} ${accent ? styles.lineLabelAccent : ""}`}>{label}</span>
+      <span
+        className={`${styles.lineLabel} ${accent ? styles.lineLabelAccent : ""} ${strong ? styles.lineLabelStrong : ""}`}
+      >
+        {strong ? <span className={styles.lineDot} aria-hidden="true" /> : null}
+        {label}
+      </span>
       <span className={styles.lineBody}>
         <span className={plain ? styles.lineFact : styles.lineTitle}>{title}</span>
         {detail ? <span className={styles.lineDetail}>{detail}</span> : null}
@@ -86,7 +95,7 @@ export function ChangeLine({ item, project }: { item: ChangeItem; project: strin
       return (
         <Line
           label={STATUS_LABELS[item.status]}
-          accent={item.status === "blocked"}
+          strong={item.status === "blocked"}
           title={item.task.title}
           detail={
             item.note ??

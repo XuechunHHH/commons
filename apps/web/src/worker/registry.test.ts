@@ -4,12 +4,14 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  defaultMyName,
   emptyRegistry,
   opfsRegistry,
   REGISTRY_ASIDE_FILE,
   REGISTRY_FILE,
   RegistryCorruptError,
   type RegistryDirectory,
+  withDefaultName,
 } from "./registry";
 
 function domError(name: string): Error {
@@ -82,5 +84,17 @@ describe("the OPFS registry", () => {
     const registry = opfsRegistry(fakeDirectory(files));
     await registry.setAside?.();
     expect(files[REGISTRY_ASIDE_FILE]).toBe("{broken");
+  });
+});
+
+describe("the starting name", () => {
+  it("is Commons-user- and four digits, and an old You becomes one", () => {
+    expect(defaultMyName(() => 0)).toBe("Commons-user-1000");
+    expect(defaultMyName(() => 0.9999)).toBe("Commons-user-9999");
+    expect(emptyRegistry().myName).toMatch(/^Commons-user-\d{4}$/);
+    expect(withDefaultName({ ...emptyRegistry(), myName: "You" }, () => 0.5).myName).toBe(
+      "Commons-user-5500",
+    );
+    expect(withDefaultName({ ...emptyRegistry(), myName: "Ana" }).myName).toBe("Ana");
   });
 });

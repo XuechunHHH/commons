@@ -18,7 +18,7 @@ const WRITE_TOKEN =
 const REPO = "commons-sample/billing";
 const ISSUE = `/repos/${REPO}/issues/15`;
 // The version of #15 the sample's proposal was made against.
-const BASE = "2026-12-04T19:07:30Z";
+const BASE = "2026-12-09T19:07:30Z";
 const COMMENT_URL = `https://github.com/${REPO}/issues/15#issuecomment-1`;
 
 type Seen = { method: string; path: string; body: unknown; authorization: string | undefined };
@@ -131,24 +131,28 @@ describe("the sample's proposed updates", () => {
       number: "#15",
       type: "issue",
       changes: ["State: open → closed"],
-      comment: '"Alert when a webhook event fails 6 times" is done in Commons, set by Ana Ruiz.',
+      comment: '"Alert when a webhook event fails 6 times" is done in Commons, set by Bob Okafor.',
       reason: 'Task "Alert when a webhook event fails 6 times" is done',
-      proposedBy: { name: "Ana Ruiz" },
+      proposedBy: { name: "Bob Okafor" },
       agent: null,
       state: "proposed",
     });
     expect(github?.url).toBe(`https://github.com/${REPO}/issues/15`);
     expect(notion?.changes).toEqual(["Status: In progress → Done"]);
-    // The board marks both cards.
+    // The board marks both cards. Each target shares a card with its linked task.
     const board = await service.handle("board", { project: SAMPLE_ID, now: Date.now() });
-    const marked = board.cards.filter((card) => card.proposed).map((card) => card.id);
-    expect(marked.sort()).toEqual([github?.target, notion?.target].sort());
-    const panel = await service.handle("boardItem", {
-      project: SAMPLE_ID,
-      id: marked[0] as string,
-      now: Date.now(),
-    });
-    expect(panel.card.proposed).toBe(true);
+    const marked = board.cards.filter((card) => card.proposed);
+    expect(marked.map((card) => card.linked?.id ?? card.id).sort()).toEqual(
+      [github?.target, notion?.target].sort(),
+    );
+    for (const id of [marked[0]?.id, github?.target]) {
+      const panel = await service.handle("boardItem", {
+        project: SAMPLE_ID,
+        id: id as string,
+        now: Date.now(),
+      });
+      expect(panel.card.proposed).toBe(true);
+    }
   });
 
   it("proposes the matching update right after a linked task's status changes", async () => {
@@ -172,13 +176,7 @@ describe("the sample's proposed updates", () => {
       changes: ["Status: In progress → Not started"],
     });
     // A task linked to nothing proposes nothing.
-    // Only two of the sample's tasks link to an imported item.
-    const plain = tasks.find(
-      (item) =>
-        item.status !== "done" &&
-        item.title !== "Tell finance about Stripe invoice PDFs" &&
-        item.title !== "Alert when a webhook event fails 6 times",
-    );
+    const plain = tasks.find((item) => item.title === "Webhook retries");
     await service.handle("setTaskStatus", {
       project: SAMPLE_ID,
       task: plain?.id as string,
@@ -310,7 +308,7 @@ describe("sending a GitHub update from the browser", () => {
   it("records stale when the issue changed since the proposal, and sends nothing", async () => {
     const api = await fakeApi({
       ...OPEN_ISSUE,
-      [`GET ${ISSUE}`]: { body: { state: "closed", updated_at: "2026-12-04T21:40:00Z" } },
+      [`GET ${ISSUE}`]: { body: { state: "closed", updated_at: "2026-12-10T21:40:00Z" } },
     });
     const { service, row } = await approvedWithToken(api);
     const result = await service.handle("sendUpdate", { project: SAMPLE_ID, proposal: row.id });

@@ -21,11 +21,13 @@ import {
 } from "../agent/session";
 import { assistantSession, forgetAssistantSessions } from "../assistant/source";
 import { forgetJoinLink, heldJoinLink, takeJoinLinkFromAddress } from "../joinLink";
+import { SAMPLE_STATUS } from "../Shell";
 import { Agent, SessionView } from "./Agent";
 import { Brief } from "./Brief";
 import { Decision, Decisions } from "./Decisions";
 import { Home } from "./Home";
 import { Join } from "./Join";
+import { ProjectLayout } from "./ProjectLayout";
 import { Settings } from "./Settings";
 import { Time } from "./Time";
 import { Work } from "./Work";
@@ -74,7 +76,7 @@ describe("Home", () => {
     renderWith(await sample(), <Home />);
     expect((await screen.findAllByText("Billing rewrite")).length).toBeGreaterThan(0);
     expect(screen.getByText("Refund flow")).toBeTruthy();
-    expect(screen.getByText("Delete the old cron job")).toBeTruthy();
+    expect(screen.getByText("Settle VAT rounding")).toBeTruthy();
     expect(screen.getByText("Ana Ruiz's Claude")).toBeTruthy();
   });
 
@@ -94,7 +96,57 @@ describe("Home", () => {
   });
 });
 
+describe("the project frame", () => {
+  it("shows the whole header on Brief, and only the name on every other tab", async () => {
+    const client = await sample();
+    const { unmount } = renderWith(
+      client,
+      <ProjectLayout project={SAMPLE_ID} tab="brief">
+        <p>Brief content</p>
+      </ProjectLayout>,
+    );
+    expect(await screen.findByRole("heading", { level: 1, name: "Billing rewrite" })).toBeTruthy();
+    expect(screen.getByText("Sample project")).toBeTruthy();
+    expect(screen.getByText(/Replace the legacy billing scripts/)).toBeTruthy();
+    unmount();
+    renderWith(
+      client,
+      <ProjectLayout project={SAMPLE_ID} tab="board">
+        <p>Board content</p>
+      </ProjectLayout>,
+    );
+    expect(await screen.findByRole("heading", { level: 1, name: "Billing rewrite" })).toBeTruthy();
+    expect(screen.queryByText("Sample project")).toBeNull();
+    expect(screen.queryByText(/Replace the legacy billing scripts/)).toBeNull();
+    expect(screen.queryByText(/^\d+ events$/)).toBeNull();
+  });
+
+  it("says the sample stays in this browser, with no storage warning", async () => {
+    renderWith(
+      await sample(),
+      <ProjectLayout project={SAMPLE_ID} tab="work">
+        <p>Work content</p>
+      </ProjectLayout>,
+    );
+    expect(await screen.findByText(SAMPLE_STATUS)).toBeTruthy();
+    expect(screen.queryByText(/space runs low/)).toBeNull();
+    expect(screen.queryByText("This project stays in this browser")).toBeNull();
+  });
+});
+
 describe("Brief", () => {
+  it("marks a decision with the accent, and a blocked task in ink with a dot", async () => {
+    renderWith(await sample(), <Brief project={SAMPLE_ID} />);
+    const changes = await screen.findByRole("list", { name: "Changes" });
+    const labels = [...changes.querySelectorAll("li > span:first-child")];
+    const decision = labels.find((label) => label.textContent === "Decision");
+    const blocked = labels.find((label) => label.textContent === "Blocked");
+    expect(decision?.className).toMatch(/lineLabelAccent/);
+    expect(blocked?.className).toMatch(/lineLabelStrong/);
+    expect(blocked?.className).not.toMatch(/lineLabelAccent/);
+    expect(blocked?.querySelector("[aria-hidden='true']")).not.toBeNull();
+  });
+
   it("shows the switch to Stripe with what it replaced, and the disagreement", async () => {
     renderWith(await sample(), <Brief project={SAMPLE_ID} />);
     const changes = await screen.findByRole("list", { name: "Changes" });
@@ -117,12 +169,12 @@ describe("Brief", () => {
 describe("Work", () => {
   it("shows work items with their decisions and tasks", async () => {
     renderWith(await sample(), <Work project={SAMPLE_ID} />);
-    expect(await screen.findByRole("heading", { name: "Invoice generation" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Launch invoices" })).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "Mark closed" }).length).toBeGreaterThan(0);
     expect(screen.getByLabelText("Status of Refund flow")).toBeTruthy();
-    expect(screen.getByText("Open tasks moved to Invoice generation.")).toBeTruthy();
     expect(
-      screen.getByRole("region", { name: "Requirements of Invoice generation" }).textContent,
-    ).toContain("comes as a PDF");
+      screen.getByRole("region", { name: "Requirements of Launch invoices" }).textContent,
+    ).toContain("shows tax separately");
   });
 });
 
@@ -551,6 +603,15 @@ describe("Agent, with an agent in the terminal", () => {
 });
 
 describe("Agent", () => {
+  it("puts the recorded example first, as the primary action", async () => {
+    renderWith(loadingClient, <Agent />);
+    const play = screen.getByRole("button", { name: "Play a recorded example" });
+    const terminal = screen.getByRole("heading", { name: "An agent in your terminal" });
+    // The button comes before the terminal panel in the page.
+    expect(play.compareDocumentPosition(terminal) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(play.className).toMatch(/primary/);
+  });
+
   it("says no agent is connected, and labels the example as recorded", async () => {
     renderWith(loadingClient, <Agent />);
     expect(screen.getByRole("heading", { name: "An agent in your terminal" })).toBeTruthy();

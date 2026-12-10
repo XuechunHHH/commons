@@ -518,6 +518,51 @@ describe("views", () => {
   });
 });
 
+describe("a task linked to a source item", () => {
+  it("is one card with the item's labels, assignees, and memory", async () => {
+    const projector = await openTestProjector();
+    const task = await makeEventWithId("TaskCreated", {
+      title: "Alert on failed webhooks",
+      source: { kind: "other", ref: `github:${REPO}#7` },
+    });
+    const other = await makeEventWithId(
+      "TaskCreated",
+      { title: "Unlinked task" },
+      { ms: TEST_EPOCH_MS + 1 },
+    );
+    await projector.apply([
+      task.event,
+      other.event,
+      seen(
+        issue(7, {
+          parent: MILESTONE.externalId,
+          fields: { labels: "webhooks", assignees: "ana" },
+        }),
+      ),
+      seen(MILESTONE),
+      seen(issue(8)),
+    ]);
+    const cards = await boardCards(projector, TEST_EPOCH_MS);
+    expect(cards.map((card) => [card.origin, card.title])).toEqual([
+      ["commons", "Alert on failed webhooks"],
+      ["github", "Issue 8"],
+      ["commons", "Unlinked task"],
+    ]);
+    const linked = cards[0];
+    expect(linked?.id).toBe(task.id);
+    expect(linked?.movable).toBe(true);
+    expect(linked?.labels).toEqual(["webhooks"]);
+    expect(linked?.assignees).toEqual(["ana"]);
+    expect(linked?.linked).toMatchObject({
+      system: "github",
+      type: "issue",
+      url: `https://github.com/${REPO}/issues/7`,
+      container: (await projector.sourceItems()).find((item) => item.type === "milestone")?.id,
+    });
+    expect(cards[2]?.linked).toBe(null);
+  });
+});
+
 // A deterministic shuffle, so a failing case can be replayed from its seed.
 function shuffle<T>(items: readonly T[], seed: number): T[] {
   const copy = [...items];

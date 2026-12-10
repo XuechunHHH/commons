@@ -13,7 +13,7 @@
       "kind": "MemberAdded",
       "project": "sample-billing-rewrite",
       "author": "ana",
-      "hlc": "001795194000000-000000-ana",
+      "hlc": "001796662800000-000000-ana",
       "body": {
         "member": "ana",
         "name": "Ana Ruiz"
@@ -21,215 +21,10 @@
     },
     {
       "v": 1,
-      "kind": "WorkItemOpened",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001795194120000-000000-ana",
-      "body": {
-        "title": "Discovery",
-        "goal": "Find out what the legacy billing scripts do before we replace them."
-      }
-    },
-    {
-      "v": 1,
-      "kind": "TaskCreated",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001795194300000-000000-ana",
-      "body": {
-        "title": "Read the legacy invoice scripts",
-        "workItem": "75121968a7a00928b5378ebdafa94f797356d122a23c6767f74e496d0ea4cb36"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "TaskCreated",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001795194360000-000000-ana",
-      "body": {
-        "title": "Audit legacy discount codes",
-        "workItem": "75121968a7a00928b5378ebdafa94f797356d122a23c6767f74e496d0ea4cb36"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "SourceItemSeen",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001795195830000-000000-ana",
-      "body": {
-        "system": "github",
-        "externalId": "commons-sample/billing/milestone/1",
-        "type": "milestone",
-        "url": "https://github.com/commons-sample/billing/milestone/1",
-        "title": "Discovery",
-        "status": "open",
-        "updatedAt": "2026-11-20T17:26:30Z",
-        "excerpt": "Learn what the legacy billing scripts do.",
-        "fields": {
-          "due": "2026-11-27"
-        },
-        "via": "daemon"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "SourceItemSeen",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001795195890000-000000-ana",
-      "body": {
-        "system": "github",
-        "externalId": "commons-sample/billing/milestone/2",
-        "type": "milestone",
-        "url": "https://github.com/commons-sample/billing/milestone/2",
-        "title": "Invoices v1",
-        "status": "open",
-        "updatedAt": "2026-11-20T17:27:30Z",
-        "excerpt": "Every customer gets a correct monthly invoice.",
-        "fields": {
-          "due": "2026-12-18"
-        },
-        "via": "daemon"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "SourceItemSeen",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001795195950000-000000-ana",
-      "body": {
-        "system": "github",
-        "externalId": "commons-sample/billing/milestone/3",
-        "type": "milestone",
-        "url": "https://github.com/commons-sample/billing/milestone/3",
-        "title": "Usage pipeline",
-        "status": "open",
-        "updatedAt": "2026-11-20T17:28:30Z",
-        "excerpt": "Import metered usage every hour.",
-        "fields": {
-          "due": "2026-12-11"
-        },
-        "via": "daemon"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "SourceItemSeen",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001795196010000-000000-ana",
-      "body": {
-        "system": "github",
-        "externalId": "commons-sample/billing/doc/README.md",
-        "type": "doc",
-        "url": "https://github.com/commons-sample/billing/blob/main/README.md",
-        "title": "Billing service",
-        "status": "open",
-        "updatedAt": "2026-11-20T17:29:30Z",
-        "excerpt": "One service that replaces the legacy billing scripts: it imports usage, builds invoices, and takes payments through Stripe. See docs/adr for the decisions behind it.",
-        "via": "daemon"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "SourceItemSeen",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001795196070000-000000-ana",
-      "body": {
-        "system": "github",
-        "externalId": "commons-sample/billing#1",
-        "type": "issue",
-        "url": "https://github.com/commons-sample/billing/issues/1",
-        "title": "Inventory the legacy billing scripts",
-        "status": "open",
-        "state": "open",
-        "updatedAt": "2026-11-20T17:30:30Z",
-        "excerpt": "List every script cron runs on the 1st, what it reads, and what it writes.",
-        "fields": {
-          "assignees": "ana"
-        },
-        "parent": "commons-sample/billing/milestone/1",
-        "via": "daemon"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "SourceItemSeen",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001795196130000-000000-ana",
-      "body": {
-        "system": "github",
-        "externalId": "commons-sample/billing#3",
-        "type": "issue",
-        "url": "https://github.com/commons-sample/billing/issues/3",
-        "title": "Audit legacy discount codes",
-        "status": "open",
-        "state": "open",
-        "updatedAt": "2026-11-20T17:31:30Z",
-        "excerpt": "Some codes look years old. Find which are still used before we migrate them.",
-        "fields": {
-          "labels": "migration",
-          "assignees": "chen"
-        },
-        "parent": "commons-sample/billing/milestone/2",
-        "via": "daemon"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "SourceItemSeen",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001795196190000-000000-ana",
-      "body": {
-        "system": "github",
-        "externalId": "commons-sample/billing#22",
-        "type": "issue",
-        "url": "https://github.com/commons-sample/billing/issues/22",
-        "title": "Turn off the legacy cron jobs",
-        "status": "open",
-        "state": "open",
-        "updatedAt": "2026-11-20T17:32:30Z",
-        "excerpt": "Once the new service sends a month of invoices, remove the cron entries and keep the scripts archived.",
-        "fields": {
-          "labels": "cleanup"
-        },
-        "via": "daemon"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "SourceItemSeen",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001795196250000-000000-ana",
-      "body": {
-        "system": "github",
-        "externalId": "commons-sample/billing#23",
-        "type": "issue",
-        "url": "https://github.com/commons-sample/billing/issues/23",
-        "title": "Archive the legacy billing scripts",
-        "status": "open",
-        "state": "open",
-        "updatedAt": "2026-11-20T17:33:30Z",
-        "excerpt": "Move the 14 scripts into an archive folder with a note on what replaced each one.",
-        "fields": {
-          "labels": "cleanup"
-        },
-        "via": "daemon"
-      }
-    },
-    {
-      "v": 1,
       "kind": "MemberAdded",
       "project": "sample-billing-rewrite",
       "author": "bob",
-      "hlc": "001795196400000-000000-bob",
+      "hlc": "001796662860000-000000-bob",
       "body": {
         "member": "bob",
         "name": "Bob Okafor"
@@ -240,7 +35,7 @@
       "kind": "MemberAdded",
       "project": "sample-billing-rewrite",
       "author": "chen",
-      "hlc": "001795198200000-000000-chen",
+      "hlc": "001796662920000-000000-chen",
       "body": {
         "member": "chen",
         "name": "Chen Wei"
@@ -248,14 +43,13 @@
     },
     {
       "v": 1,
-      "kind": "TaskStatusChanged",
+      "kind": "WorkItemOpened",
       "project": "sample-billing-rewrite",
       "author": "ana",
-      "agent": "claude",
-      "hlc": "001795210800000-000000-ana",
+      "hlc": "001796663100000-000000-ana",
       "body": {
-        "task": "e9a108956a14bb4022b868be89c03e00982251e01024d7fd109c27ed037a3af8",
-        "status": "doing"
+        "title": "Launch invoices",
+        "goal": "Send every customer a correct invoice by the launch on Dec 10."
       }
     },
     {
@@ -263,64 +57,59 @@
       "kind": "FactAdded",
       "project": "sample-billing-rewrite",
       "author": "ana",
-      "agent": "claude",
-      "hlc": "001795212600000-000000-ana",
+      "hlc": "001796663160000-000000-ana",
       "body": {
-        "text": "The legacy billing is 14 Python scripts that cron runs at 02:00 UTC on the 1st of each month.",
+        "text": "Each invoice lists every line item with quantity and unit price, and shows tax separately.",
         "sources": [
           {
-            "kind": "file",
-            "ref": "legacy/billing/crontab"
+            "kind": "other",
+            "ref": "Agreed with finance in the Dec 7 kickoff"
           }
         ],
-        "about": [
-          "Legacy billing"
-        ],
-        "task": "e9a108956a14bb4022b868be89c03e00982251e01024d7fd109c27ed037a3af8",
-        "scope": "project"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "FactAdded",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "agent": "claude",
-      "hlc": "001795212900000-000000-ana",
-      "body": {
-        "text": "The monthly CSV export has one row per line item, with customer, plan, quantity, and unit price in cents.",
-        "sources": [
-          {
-            "kind": "file",
-            "ref": "legacy/billing/export_csv.py@4e1c9a2"
-          }
-        ],
-        "about": [
-          "Legacy billing",
-          "Invoices"
-        ],
-        "task": "e9a108956a14bb4022b868be89c03e00982251e01024d7fd109c27ed037a3af8",
-        "scope": "project"
+        "scope": "project",
+        "workItem": "3a0cab1a5194bc85cd2e1c36a1cf9b20563661eb833ab26cf1da9419529452b7",
+        "section": "Requirements"
       }
     },
     {
       "v": 1,
       "kind": "SourceItemSeen",
       "project": "sample-billing-rewrite",
-      "author": "bob",
-      "hlc": "001795374630000-000000-bob",
+      "author": "ana",
+      "hlc": "001796663430000-000000-ana",
       "body": {
         "system": "github",
-        "externalId": "commons-sample/billing#2",
+        "externalId": "commons-sample/billing/milestone/1",
+        "type": "milestone",
+        "url": "https://github.com/commons-sample/billing/milestone/1",
+        "title": "Invoices v1",
+        "status": "open",
+        "updatedAt": "2026-12-07T17:06:30Z",
+        "excerpt": "Every customer gets a correct invoice at launch.",
+        "fields": {
+          "due": "2026-12-10"
+        },
+        "via": "daemon"
+      }
+    },
+    {
+      "v": 1,
+      "kind": "SourceItemSeen",
+      "project": "sample-billing-rewrite",
+      "author": "chen",
+      "hlc": "001796663550000-000000-chen",
+      "body": {
+        "system": "github",
+        "externalId": "commons-sample/billing#21",
         "type": "issue",
-        "url": "https://github.com/commons-sample/billing/issues/2",
-        "title": "Invoices off by one cent",
+        "url": "https://github.com/commons-sample/billing/issues/21",
+        "title": "Load EU VAT rates from TEDB",
         "status": "open",
         "state": "open",
-        "updatedAt": "2026-11-22T19:06:30Z",
-        "excerpt": "A customer reported a one-cent difference between the invoice and their card charge. Amounts are floats in dollars.",
+        "updatedAt": "2026-12-07T17:08:30Z",
+        "excerpt": "Rates change a few times a year; read them from TEDB.",
         "fields": {
-          "labels": "bug, money",
+          "labels": "tax",
           "assignees": "chen"
         },
         "parent": "commons-sample/billing/milestone/1",
@@ -332,7 +121,7 @@
       "kind": "FactAdded",
       "project": "sample-billing-rewrite",
       "author": "chen",
-      "hlc": "001795454400000-000000-chen",
+      "hlc": "001796664000000-000000-chen",
       "body": {
         "text": "Amounts in the legacy database are floats in dollars, and 37 invoices last year were off by one cent.",
         "sources": [
@@ -352,68 +141,14 @@
       "kind": "DecisionMade",
       "project": "sample-billing-rewrite",
       "author": "chen",
-      "hlc": "001795455600000-000000-chen",
+      "hlc": "001796664300000-000000-chen",
       "body": {
         "choice": "Store money as integer cents",
         "reason": "Floats in dollars caused 37 one-cent errors on last year's invoices.",
         "basedOn": [
-          "b50b4fc87f1b90a2d803c6ac27c4934c38a72bbac877a434e4d138707345f41d",
-          "d0074b1f0e399f7a37c5ffe74181e632df2e78d98e0bc289afbd2c4bc66d119d"
-        ]
-      }
-    },
-    {
-      "v": 1,
-      "kind": "SourceItemSeen",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001795456230000-000000-ana",
-      "body": {
-        "system": "github",
-        "externalId": "commons-sample/billing#4",
-        "type": "issue",
-        "url": "https://github.com/commons-sample/billing/issues/4",
-        "title": "Store amounts as integer cents",
-        "status": "open",
-        "state": "open",
-        "updatedAt": "2026-11-23T17:46:30Z",
-        "excerpt": "Change every money column and type to integer cents.",
-        "fields": {
-          "labels": "money",
-          "assignees": "chen"
-        },
-        "parent": "commons-sample/billing/milestone/2",
-        "via": "daemon"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "WorkItemOpened",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001795456800000-000000-ana",
-      "body": {
-        "title": "Invoice generation",
-        "goal": "Every customer gets a correct monthly invoice they can download as a PDF."
-      }
-    },
-    {
-      "v": 1,
-      "kind": "FactAdded",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001795457400000-000000-ana",
-      "body": {
-        "text": "Each invoice lists every line item with quantity and unit price, shows tax separately, and comes as a PDF a customer can download.",
-        "sources": [
-          {
-            "kind": "other",
-            "ref": "Agreed with finance in the Nov 23 kickoff"
-          }
+          "dba46bdc0014620d15dab42951a9542813ba58862ca29fdcf80093325dd135b6"
         ],
-        "scope": "project",
-        "workItem": "c46f8a4c32d28e34e63e908c6540ee58845ead8170a4ffbbe686816cc9e173d2",
-        "section": "Requirements"
+        "workItem": "3a0cab1a5194bc85cd2e1c36a1cf9b20563661eb833ab26cf1da9419529452b7"
       }
     },
     {
@@ -421,48 +156,11 @@
       "kind": "DecisionMade",
       "project": "sample-billing-rewrite",
       "author": "ana",
-      "hlc": "001795458600000-000000-ana",
-      "body": {
-        "choice": "Build the first invoices from the legacy CSV export",
-        "reason": "The new usage pipeline won't be ready until mid-December, and the CSV already has every line item.",
-        "basedOn": [
-          "651793ac06285e3d769451327d304505aa8e3c8fb7227d6d66ea5e1c37b73b43"
-        ],
-        "workItem": "c46f8a4c32d28e34e63e908c6540ee58845ead8170a4ffbbe686816cc9e173d2"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "TaskCreated",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001795458900000-000000-ana",
-      "body": {
-        "title": "Map line items from the legacy CSV",
-        "workItem": "c46f8a4c32d28e34e63e908c6540ee58845ead8170a4ffbbe686816cc9e173d2"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "TaskCreated",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001795458960000-000000-ana",
-      "body": {
-        "title": "Design the invoice layout",
-        "workItem": "c46f8a4c32d28e34e63e908c6540ee58845ead8170a4ffbbe686816cc9e173d2"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "DecisionMade",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001795541400000-000000-ana",
+      "hlc": "001796664600000-000000-ana",
       "body": {
         "choice": "Email invoices as HTML, with no PDF",
         "reason": "Customers read invoices in email, and skipping PDFs saves building a renderer.",
-        "workItem": "c46f8a4c32d28e34e63e908c6540ee58845ead8170a4ffbbe686816cc9e173d2"
+        "workItem": "3a0cab1a5194bc85cd2e1c36a1cf9b20563661eb833ab26cf1da9419529452b7"
       }
     },
     {
@@ -470,151 +168,19 @@
       "kind": "SourceItemSeen",
       "project": "sample-billing-rewrite",
       "author": "ana",
-      "hlc": "001795542030000-000000-ana",
+      "hlc": "001796664930000-000000-ana",
       "body": {
         "system": "github",
-        "externalId": "commons-sample/billing#6",
+        "externalId": "commons-sample/billing#13",
         "type": "issue",
-        "url": "https://github.com/commons-sample/billing/issues/6",
-        "title": "Map CSV line items to invoice rows",
+        "url": "https://github.com/commons-sample/billing/issues/13",
+        "title": "Webhook handler times out on invoice.paid",
         "status": "open",
         "state": "open",
-        "updatedAt": "2026-11-24T17:36:30Z",
-        "excerpt": "Each CSV row becomes one invoice line with quantity and unit price.",
+        "updatedAt": "2026-12-07T17:31:30Z",
+        "excerpt": "212 of 10,480 invoice.paid deliveries timed out. The handler waits for the email to send.",
         "fields": {
-          "labels": "csv",
-          "assignees": "bob"
-        },
-        "parent": "commons-sample/billing/milestone/2",
-        "via": "daemon"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "WorkItemOpened",
-      "project": "sample-billing-rewrite",
-      "author": "bob",
-      "hlc": "001795543200000-000000-bob",
-      "body": {
-        "title": "Usage import",
-        "goal": "Import metered usage from the event pipeline every hour."
-      }
-    },
-    {
-      "v": 1,
-      "kind": "TaskCreated",
-      "project": "sample-billing-rewrite",
-      "author": "bob",
-      "hlc": "001795543500000-000000-bob",
-      "body": {
-        "title": "Parser speed",
-        "workItem": "2345a60133fe42a2ec0b06d247b90b26a43655a6ca44125c33a09c375d388086"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "TaskCreated",
-      "project": "sample-billing-rewrite",
-      "author": "bob",
-      "hlc": "001795543560000-000000-bob",
-      "body": {
-        "title": "Deduplicate usage rows",
-        "workItem": "2345a60133fe42a2ec0b06d247b90b26a43655a6ca44125c33a09c375d388086"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "FactAdded",
-      "project": "sample-billing-rewrite",
-      "author": "bob",
-      "agent": "codex",
-      "hlc": "001795551300000-000000-bob",
-      "body": {
-        "text": "Parsing one day of usage events takes 41 minutes with the current parser.",
-        "sources": [
-          {
-            "kind": "command",
-            "ref": "time ./parse_usage --day 2026-11-23"
-          }
-        ],
-        "about": [
-          "Usage import"
-        ],
-        "task": "6854a29f0947752ddcf4489d3df0f7ee452da427a61a09899ce02e061244a8a1",
-        "scope": "project"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "SourceItemSeen",
-      "project": "sample-billing-rewrite",
-      "author": "bob",
-      "hlc": "001795551630000-000000-bob",
-      "body": {
-        "system": "github",
-        "externalId": "commons-sample/billing#16",
-        "type": "issue",
-        "url": "https://github.com/commons-sample/billing/issues/16",
-        "title": "Parse a day of usage in under 10 minutes",
-        "status": "open",
-        "state": "open",
-        "updatedAt": "2026-11-24T20:16:30Z",
-        "excerpt": "Today one day takes 41 minutes.",
-        "fields": {
-          "labels": "performance",
-          "assignees": "bob"
-        },
-        "parent": "commons-sample/billing/milestone/3",
-        "via": "daemon"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "SourceItemSeen",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001795552230000-000000-ana",
-      "body": {
-        "system": "github",
-        "externalId": "commons-sample/billing#5",
-        "type": "pull",
-        "url": "https://github.com/commons-sample/billing/pull/5",
-        "title": "Switch money columns to integer cents",
-        "status": "open",
-        "state": "open",
-        "updatedAt": "2026-11-24T20:26:30Z",
-        "excerpt": "Closes #4 and #2. Adds a Money type in cents and migrates the ledger columns.",
-        "fields": {
-          "labels": "money",
-          "assignees": "chen"
-        },
-        "parent": "commons-sample/billing/milestone/2",
-        "links": [
-          "commons-sample/billing#4",
-          "commons-sample/billing#2"
-        ],
-        "via": "daemon"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "SourceItemSeen",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001795554630000-000000-ana",
-      "body": {
-        "system": "github",
-        "externalId": "commons-sample/billing#2",
-        "type": "issue",
-        "url": "https://github.com/commons-sample/billing/issues/2",
-        "title": "Invoices off by one cent",
-        "status": "done",
-        "state": "closed",
-        "updatedAt": "2026-11-24T21:06:30Z",
-        "excerpt": "A customer reported a one-cent difference between the invoice and their card charge. Amounts are floats in dollars.",
-        "fields": {
-          "labels": "bug, money",
-          "assignees": "chen"
+          "labels": "bug, webhooks"
         },
         "parent": "commons-sample/billing/milestone/1",
         "via": "daemon"
@@ -622,376 +188,24 @@
     },
     {
       "v": 1,
-      "kind": "SourceItemSeen",
+      "kind": "TaskCreated",
       "project": "sample-billing-rewrite",
       "author": "ana",
-      "hlc": "001795554690000-000000-ana",
+      "hlc": "001796665200000-000000-ana",
       "body": {
-        "system": "github",
-        "externalId": "commons-sample/billing#4",
-        "type": "issue",
-        "url": "https://github.com/commons-sample/billing/issues/4",
-        "title": "Store amounts as integer cents",
-        "status": "done",
-        "state": "closed",
-        "updatedAt": "2026-11-24T21:07:30Z",
-        "excerpt": "Change every money column and type to integer cents.",
-        "fields": {
-          "labels": "money",
-          "assignees": "chen"
-        },
-        "parent": "commons-sample/billing/milestone/2",
-        "via": "daemon"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "SourceItemSeen",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001795554750000-000000-ana",
-      "body": {
-        "system": "github",
-        "externalId": "commons-sample/billing#5",
-        "type": "pull",
-        "url": "https://github.com/commons-sample/billing/pull/5",
-        "title": "Switch money columns to integer cents",
-        "status": "done",
-        "state": "merged",
-        "updatedAt": "2026-11-24T21:08:30Z",
-        "excerpt": "Closes #4 and #2. Adds a Money type in cents and migrates the ledger columns.",
-        "fields": {
-          "labels": "money",
-          "assignees": "chen"
-        },
-        "parent": "commons-sample/billing/milestone/2",
-        "links": [
-          "commons-sample/billing#4",
-          "commons-sample/billing#2"
-        ],
-        "via": "daemon"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "SourceItemSeen",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001795554810000-000000-ana",
-      "body": {
-        "system": "github",
-        "externalId": "commons-sample/billing/doc/docs/adr/0001-integer-cents.md",
-        "type": "doc",
-        "url": "https://github.com/commons-sample/billing/blob/main/docs/adr/0001-integer-cents.md",
-        "title": "ADR 1: Store money as integer cents",
-        "status": "open",
-        "updatedAt": "2026-11-24T21:09:30Z",
-        "excerpt": "Status: accepted. Floats in dollars caused 37 one-cent errors on last year's invoices, so every amount is an integer number of cents.",
-        "via": "daemon"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "WorkItemOpened",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001795626600000-000000-ana",
-      "body": {
-        "title": "Legacy cron cleanup",
-        "goal": "Turn off the legacy billing cron jobs once the new service sends invoices."
+        "title": "Webhook retries",
+        "workItem": "3a0cab1a5194bc85cd2e1c36a1cf9b20563661eb833ab26cf1da9419529452b7"
       }
     },
     {
       "v": 1,
       "kind": "TaskCreated",
       "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001795626720000-000000-ana",
-      "body": {
-        "title": "Archive the legacy scripts",
-        "workItem": "9e71a78d817f68be8b4c6d4646ec823da03ec46652900d56beea6309b78c46d4"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "TaskCreated",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001795626780000-000000-ana",
-      "body": {
-        "title": "Delete the old cron job",
-        "workItem": "9e71a78d817f68be8b4c6d4646ec823da03ec46652900d56beea6309b78c46d4"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "TaskStatusChanged",
-      "project": "sample-billing-rewrite",
       "author": "bob",
-      "hlc": "001795629600000-000000-bob",
+      "hlc": "001796665500000-000000-bob",
       "body": {
-        "task": "627d1a8b7ad3aa2f57db8c63b004c126fc42571a64dd2a32344a9096a36c0b01",
-        "status": "doing"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "FactAdded",
-      "project": "sample-billing-rewrite",
-      "author": "chen",
-      "hlc": "001795634400000-000000-chen",
-      "body": {
-        "text": "Discount codes in the legacy database have no expiry date, and 212 codes are still active.",
-        "sources": [
-          {
-            "kind": "command",
-            "ref": "psql billing -f checks/active-discounts.sql (212 rows)"
-          }
-        ],
-        "about": [
-          "Discounts"
-        ],
-        "task": "5277401bf05417d43bb9a7fc6c845a36d3201d427e28dd45b6c8fbf3fcc02837",
-        "scope": "project"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "FactAdded",
-      "project": "sample-billing-rewrite",
-      "author": "bob",
-      "agent": "codex",
-      "hlc": "001795646700000-000000-bob",
-      "body": {
-        "text": "Line items map one to one from the CSV, except bundles, which split into one row per product.",
-        "sources": [
-          {
-            "kind": "file",
-            "ref": "billing/import/csv_map.ts"
-          }
-        ],
-        "about": [
-          "Invoices"
-        ],
-        "task": "627d1a8b7ad3aa2f57db8c63b004c126fc42571a64dd2a32344a9096a36c0b01",
-        "scope": "project"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "SourceItemSeen",
-      "project": "sample-billing-rewrite",
-      "author": "bob",
-      "hlc": "001795647030000-000000-bob",
-      "body": {
-        "system": "github",
-        "externalId": "commons-sample/billing#8",
-        "type": "issue",
-        "url": "https://github.com/commons-sample/billing/issues/8",
-        "title": "Bundles split into one row per product",
-        "status": "open",
-        "state": "open",
-        "updatedAt": "2026-11-25T22:46:30Z",
-        "excerpt": "A bundle is one CSV row but several products on the invoice.",
-        "fields": {
-          "labels": "csv",
-          "assignees": "bob"
-        },
-        "parent": "commons-sample/billing/milestone/2",
-        "via": "daemon"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "TaskStatusChanged",
-      "project": "sample-billing-rewrite",
-      "author": "bob",
-      "agent": "codex",
-      "hlc": "001795714200000-000000-bob",
-      "body": {
-        "task": "627d1a8b7ad3aa2f57db8c63b004c126fc42571a64dd2a32344a9096a36c0b01",
-        "status": "done"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "TaskStatusChanged",
-      "project": "sample-billing-rewrite",
-      "author": "bob",
-      "agent": "codex",
-      "hlc": "001795716000000-000000-bob",
-      "body": {
-        "task": "6ffc1335ebbc1d43e6f8df7d224c7fbb02518e0b0be8e8748af9a4e617000799",
-        "status": "doing"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "SourceItemSeen",
-      "project": "sample-billing-rewrite",
-      "author": "bob",
-      "hlc": "001795716630000-000000-bob",
-      "body": {
-        "system": "github",
-        "externalId": "commons-sample/billing#6",
-        "type": "issue",
-        "url": "https://github.com/commons-sample/billing/issues/6",
-        "title": "Map CSV line items to invoice rows",
-        "status": "done",
-        "state": "closed",
-        "updatedAt": "2026-11-26T18:06:30Z",
-        "excerpt": "Each CSV row becomes one invoice line with quantity and unit price.",
-        "fields": {
-          "labels": "csv",
-          "assignees": "bob"
-        },
-        "parent": "commons-sample/billing/milestone/2",
-        "via": "daemon"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "SourceItemSeen",
-      "project": "sample-billing-rewrite",
-      "author": "bob",
-      "hlc": "001795716690000-000000-bob",
-      "body": {
-        "system": "github",
-        "externalId": "commons-sample/billing#7",
-        "type": "pull",
-        "url": "https://github.com/commons-sample/billing/pull/7",
-        "title": "CSV import for line items",
-        "status": "done",
-        "state": "merged",
-        "updatedAt": "2026-11-26T18:07:30Z",
-        "excerpt": "Closes #6. Reads the monthly CSV export into invoice lines.",
-        "fields": {
-          "labels": "csv",
-          "assignees": "bob"
-        },
-        "parent": "commons-sample/billing/milestone/2",
-        "links": [
-          "commons-sample/billing#6"
-        ],
-        "via": "daemon"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "FactAdded",
-      "project": "sample-billing-rewrite",
-      "author": "bob",
-      "agent": "codex",
-      "hlc": "001795728600000-000000-bob",
-      "body": {
-        "text": "The event pipeline delivers usage at least once, and 0.4% of one sample day were duplicates.",
-        "sources": [
-          {
-            "kind": "command",
-            "ref": "./dedupe_report --day 2026-11-25"
-          }
-        ],
-        "about": [
-          "Usage import"
-        ],
-        "task": "6ffc1335ebbc1d43e6f8df7d224c7fbb02518e0b0be8e8748af9a4e617000799",
-        "scope": "project"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "SourceItemSeen",
-      "project": "sample-billing-rewrite",
-      "author": "bob",
-      "hlc": "001795729230000-000000-bob",
-      "body": {
-        "system": "github",
-        "externalId": "commons-sample/billing#18",
-        "type": "issue",
-        "url": "https://github.com/commons-sample/billing/issues/18",
-        "title": "Drop duplicate usage events by event id",
-        "status": "open",
-        "state": "open",
-        "updatedAt": "2026-11-26T21:36:30Z",
-        "excerpt": "The pipeline delivers at least once, and 0.4% of one sample day were duplicates.",
-        "fields": {
-          "labels": "data",
-          "assignees": "bob"
-        },
-        "parent": "commons-sample/billing/milestone/3",
-        "via": "daemon"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "TaskStatusChanged",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001795799700000-000000-ana",
-      "body": {
-        "task": "e9a108956a14bb4022b868be89c03e00982251e01024d7fd109c27ed037a3af8",
-        "status": "done"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "SourceItemSeen",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001795800030000-000000-ana",
-      "body": {
-        "system": "github",
-        "externalId": "commons-sample/billing#1",
-        "type": "issue",
-        "url": "https://github.com/commons-sample/billing/issues/1",
-        "title": "Inventory the legacy billing scripts",
-        "status": "done",
-        "state": "closed",
-        "updatedAt": "2026-11-27T17:16:30Z",
-        "excerpt": "List every script cron runs on the 1st, what it reads, and what it writes.",
-        "fields": {
-          "assignees": "ana"
-        },
-        "parent": "commons-sample/billing/milestone/1",
-        "via": "daemon"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "WorkItemClosed",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001795800600000-000000-ana",
-      "body": {
-        "workItem": "75121968a7a00928b5378ebdafa94f797356d122a23c6767f74e496d0ea4cb36",
-        "moves": [
-          {
-            "task": "5277401bf05417d43bb9a7fc6c845a36d3201d427e28dd45b6c8fbf3fcc02837",
-            "to": "c46f8a4c32d28e34e63e908c6540ee58845ead8170a4ffbbe686816cc9e173d2"
-          }
-        ]
-      }
-    },
-    {
-      "v": 1,
-      "kind": "SourceItemSeen",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001795801230000-000000-ana",
-      "body": {
-        "system": "github",
-        "externalId": "commons-sample/billing/milestone/1",
-        "type": "milestone",
-        "url": "https://github.com/commons-sample/billing/milestone/1",
-        "title": "Discovery",
-        "status": "done",
-        "state": "closed",
-        "updatedAt": "2026-11-27T17:36:30Z",
-        "excerpt": "Learn what the legacy billing scripts do.",
-        "fields": {
-          "due": "2026-11-27"
-        },
-        "via": "daemon"
+        "title": "Refund flow",
+        "workItem": "3a0cab1a5194bc85cd2e1c36a1cf9b20563661eb833ab26cf1da9419529452b7"
       }
     },
     {
@@ -999,13 +213,13 @@
       "kind": "FactAdded",
       "project": "sample-billing-rewrite",
       "author": "ana",
-      "hlc": "001795806000000-000000-ana",
+      "hlc": "001796670000000-000000-ana",
       "body": {
         "text": "Finance needs a PDF attached to each invoice for their accounting system.",
         "sources": [
           {
             "kind": "other",
-            "ref": "Said by finance in the Nov 27 billing review"
+            "ref": "Said by finance in the Dec 7 billing review"
           }
         ],
         "about": [
@@ -1020,7 +234,7 @@
       "kind": "SourceItemSeen",
       "project": "sample-billing-rewrite",
       "author": "ana",
-      "hlc": "001795806630000-000000-ana",
+      "hlc": "001796670630000-000000-ana",
       "body": {
         "system": "github",
         "externalId": "commons-sample/billing#9",
@@ -1029,13 +243,13 @@
         "title": "Finance needs a PDF attached to each invoice",
         "status": "open",
         "state": "open",
-        "updatedAt": "2026-11-27T19:06:30Z",
+        "updatedAt": "2026-12-07T19:06:30Z",
         "excerpt": "Finance's accounting system takes invoices only as PDF attachments. HTML email alone won't do.",
         "fields": {
           "labels": "finance",
           "assignees": "ana"
         },
-        "parent": "commons-sample/billing/milestone/2",
+        "parent": "commons-sample/billing/milestone/1",
         "via": "daemon"
       }
     },
@@ -1044,7 +258,7 @@
       "kind": "SourceItemSeen",
       "project": "sample-billing-rewrite",
       "author": "ana",
-      "hlc": "001795807230000-000000-ana",
+      "hlc": "001796671230000-000000-ana",
       "body": {
         "system": "notion",
         "externalId": "6f1c2a9e-4b7d-4e2a-9c3f-1d8e5b0a7c21",
@@ -1052,8 +266,8 @@
         "url": "https://www.notion.so/Billing-launch-tasks-6f1c2a9e4b7d4e2a9c3f1d8e5b0a7c21",
         "title": "Billing launch tasks",
         "status": "open",
-        "updatedAt": "2026-11-27T19:16:30Z",
-        "excerpt": "What finance and support need before the first invoices go out.",
+        "updatedAt": "2026-12-07T19:16:30Z",
+        "excerpt": "What finance needs before the first invoices go out.",
         "via": "daemon"
       }
     },
@@ -1062,7 +276,7 @@
       "kind": "SourceItemSeen",
       "project": "sample-billing-rewrite",
       "author": "ana",
-      "hlc": "001795807290000-000000-ana",
+      "hlc": "001796671290000-000000-ana",
       "body": {
         "system": "notion",
         "externalId": "a3d4e5f6-0718-4293-8a4b-5c6d7e8f9012",
@@ -1071,7 +285,7 @@
         "title": "Collect finance's invoice field list",
         "status": "open",
         "state": "In progress",
-        "updatedAt": "2026-11-27T19:17:30Z",
+        "updatedAt": "2026-12-07T19:17:30Z",
         "excerpt": "Finance listed the fields their accounting system reads from each invoice.",
         "fields": {
           "assignees": "Ana Ruiz"
@@ -1082,361 +296,23 @@
     },
     {
       "v": 1,
-      "kind": "WorkItemOpened",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001796058000000-000000-ana",
-      "body": {
-        "title": "Payments and webhooks",
-        "goal": "Take payments through Stripe, and keep our records in step with Stripe's webhooks."
-      }
-    },
-    {
-      "v": 1,
-      "kind": "FactAdded",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001796058060000-000000-ana",
-      "body": {
-        "text": "A payment recorded by Stripe is in our ledger within a minute, even when a webhook is delivered twice or late.",
-        "sources": [
-          {
-            "kind": "other",
-            "ref": "Written by Ana when the work item opened"
-          }
-        ],
-        "scope": "project",
-        "workItem": "24247ead39006e73e3eefb77124cd257430c156306e2ad38e9dbac91e79c780d",
-        "section": "Requirements"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "TaskCreated",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001796058120000-000000-ana",
-      "body": {
-        "title": "Webhook retries",
-        "workItem": "24247ead39006e73e3eefb77124cd257430c156306e2ad38e9dbac91e79c780d"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "TaskCreated",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001796058180000-000000-ana",
-      "body": {
-        "title": "Handle failed payments",
-        "workItem": "24247ead39006e73e3eefb77124cd257430c156306e2ad38e9dbac91e79c780d"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "TaskCreated",
-      "project": "sample-billing-rewrite",
-      "author": "bob",
-      "hlc": "001796058240000-000000-bob",
-      "body": {
-        "title": "Refund flow",
-        "workItem": "24247ead39006e73e3eefb77124cd257430c156306e2ad38e9dbac91e79c780d"
-      }
-    },
-    {
-      "v": 1,
       "kind": "SourceItemSeen",
       "project": "sample-billing-rewrite",
       "author": "ana",
-      "hlc": "001796058630000-000000-ana",
-      "body": {
-        "system": "github",
-        "externalId": "commons-sample/billing#24",
-        "type": "issue",
-        "url": "https://github.com/commons-sample/billing/issues/24",
-        "title": "Credit notes for partial refunds",
-        "status": "open",
-        "state": "open",
-        "updatedAt": "2026-11-30T17:06:30Z",
-        "excerpt": "A partial refund needs a credit note that finance can match to the invoice.",
-        "fields": {
-          "labels": "payments"
-        },
-        "via": "daemon"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "DecisionMade",
-      "project": "sample-billing-rewrite",
-      "author": "chen",
-      "hlc": "001796063400000-000000-chen",
-      "body": {
-        "choice": "Keep the billing ledger in Postgres",
-        "reason": "Invoices and payments must change together in one transaction, and the team already runs Postgres.",
-        "workItem": "24247ead39006e73e3eefb77124cd257430c156306e2ad38e9dbac91e79c780d"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "SourceItemSeen",
-      "project": "sample-billing-rewrite",
-      "author": "bob",
-      "hlc": "001796064030000-000000-bob",
-      "body": {
-        "system": "github",
-        "externalId": "commons-sample/billing/doc/docs/adr/0002-postgres-ledger.md",
-        "type": "doc",
-        "url": "https://github.com/commons-sample/billing/blob/main/docs/adr/0002-postgres-ledger.md",
-        "title": "ADR 2: Keep the billing ledger in Postgres",
-        "status": "open",
-        "updatedAt": "2026-11-30T18:36:30Z",
-        "excerpt": "Status: accepted. Invoices and payments change together in one transaction, and the team already runs Postgres.",
-        "via": "daemon"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "DecisionMade",
-      "project": "sample-billing-rewrite",
-      "author": "bob",
-      "hlc": "001796072400000-000000-bob",
-      "body": {
-        "choice": "Import usage in hourly batches, not as a stream",
-        "reason": "Invoices need only hourly totals, and a batch is easy to run again after a duplicate delivery.",
-        "basedOn": [
-          "57550ed2558624ed472d2d794ce818cbf769e06d45cac6592e16a8dd435fd3a7"
-        ],
-        "workItem": "2345a60133fe42a2ec0b06d247b90b26a43655a6ca44125c33a09c375d388086"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "SourceItemSeen",
-      "project": "sample-billing-rewrite",
-      "author": "bob",
-      "hlc": "001796073030000-000000-bob",
-      "body": {
-        "system": "github",
-        "externalId": "commons-sample/billing#19",
-        "type": "issue",
-        "url": "https://github.com/commons-sample/billing/issues/19",
-        "title": "Import usage hourly in batches",
-        "status": "open",
-        "state": "open",
-        "updatedAt": "2026-11-30T21:06:30Z",
-        "excerpt": "Invoices need only hourly totals, so a batch every hour is enough.",
-        "fields": {
-          "labels": "data"
-        },
-        "parent": "commons-sample/billing/milestone/3",
-        "via": "daemon"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "WorkItemOpened",
-      "project": "sample-billing-rewrite",
-      "author": "chen",
-      "hlc": "001796144400000-000000-chen",
-      "body": {
-        "title": "Tax calculation",
-        "goal": "Charge the right VAT and sales tax on every invoice."
-      }
-    },
-    {
-      "v": 1,
-      "kind": "TaskCreated",
-      "project": "sample-billing-rewrite",
-      "author": "chen",
-      "hlc": "001796144520000-000000-chen",
-      "body": {
-        "title": "EU VAT rates table",
-        "workItem": "79d666b66f03db4b710c423a26f676bad0721f50680d2489310565c5805f4c5d"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "TaskCreated",
-      "project": "sample-billing-rewrite",
-      "author": "chen",
-      "hlc": "001796144580000-000000-chen",
-      "body": {
-        "title": "Rounding rule for VAT",
-        "workItem": "79d666b66f03db4b710c423a26f676bad0721f50680d2489310565c5805f4c5d"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "TaskStatusChanged",
-      "project": "sample-billing-rewrite",
-      "author": "chen",
-      "hlc": "001796146200000-000000-chen",
-      "body": {
-        "task": "cf1c6f918ef8cac1d97f13833cb583154aedfd9e3ccffcd8b15050d4556ba069",
-        "status": "doing"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "SourceItemSeen",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001796146830000-000000-ana",
-      "body": {
-        "system": "github",
-        "externalId": "commons-sample/billing#21",
-        "type": "issue",
-        "url": "https://github.com/commons-sample/billing/issues/21",
-        "title": "Load EU VAT rates from TEDB",
-        "status": "open",
-        "state": "open",
-        "updatedAt": "2026-12-01T17:36:30Z",
-        "excerpt": "Rates change a few times a year; read them from the EU's TEDB.",
-        "fields": {
-          "labels": "tax",
-          "assignees": "chen"
-        },
-        "parent": "commons-sample/billing/milestone/2",
-        "via": "daemon"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "FactAdded",
-      "project": "sample-billing-rewrite",
-      "author": "chen",
-      "hlc": "001796152200000-000000-chen",
-      "body": {
-        "text": "EU VAT rates change a few times a year, and the EU's TEDB database lists the current rate for each country.",
-        "sources": [
-          {
-            "kind": "url",
-            "ref": "https://ec.europa.eu/taxation_customs/tedb/"
-          }
-        ],
-        "about": [
-          "Tax"
-        ],
-        "task": "cf1c6f918ef8cac1d97f13833cb583154aedfd9e3ccffcd8b15050d4556ba069",
-        "scope": "project"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "TaskStatusChanged",
-      "project": "sample-billing-rewrite",
-      "author": "bob",
-      "agent": "codex",
-      "hlc": "001796155200000-000000-bob",
-      "body": {
-        "task": "6854a29f0947752ddcf4489d3df0f7ee452da427a61a09899ce02e061244a8a1",
-        "status": "doing"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "FactAdded",
-      "project": "sample-billing-rewrite",
-      "author": "bob",
-      "agent": "codex",
-      "hlc": "001796168400000-000000-bob",
-      "body": {
-        "text": "Streaming the JSON instead of loading it whole cut one day of usage from 41 minutes to 6.",
-        "sources": [
-          {
-            "kind": "command",
-            "ref": "time ./parse_usage --day 2026-11-23 --streaming"
-          }
-        ],
-        "about": [
-          "Usage import"
-        ],
-        "task": "6854a29f0947752ddcf4489d3df0f7ee452da427a61a09899ce02e061244a8a1",
-        "scope": "project"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "SourceItemSeen",
-      "project": "sample-billing-rewrite",
-      "author": "bob",
-      "hlc": "001796169030000-000000-bob",
-      "body": {
-        "system": "github",
-        "externalId": "commons-sample/billing#16",
-        "type": "issue",
-        "url": "https://github.com/commons-sample/billing/issues/16",
-        "title": "Parse a day of usage in under 10 minutes",
-        "status": "done",
-        "state": "closed",
-        "updatedAt": "2026-12-01T23:46:30Z",
-        "excerpt": "Today one day takes 41 minutes.",
-        "fields": {
-          "labels": "performance",
-          "assignees": "bob"
-        },
-        "parent": "commons-sample/billing/milestone/3",
-        "via": "daemon"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "SourceItemSeen",
-      "project": "sample-billing-rewrite",
-      "author": "bob",
-      "hlc": "001796169090000-000000-bob",
-      "body": {
-        "system": "github",
-        "externalId": "commons-sample/billing#17",
-        "type": "pull",
-        "url": "https://github.com/commons-sample/billing/pull/17",
-        "title": "Stream usage JSON instead of loading it whole",
-        "status": "done",
-        "state": "merged",
-        "updatedAt": "2026-12-01T23:47:30Z",
-        "excerpt": "Closes #16. One day now parses in 6 minutes.",
-        "fields": {
-          "labels": "performance",
-          "assignees": "bob"
-        },
-        "parent": "commons-sample/billing/milestone/3",
-        "links": [
-          "commons-sample/billing#16"
-        ],
-        "via": "daemon"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "TaskStatusChanged",
-      "project": "sample-billing-rewrite",
-      "author": "chen",
-      "hlc": "001796232000000-000000-chen",
-      "body": {
-        "task": "cf1c6f918ef8cac1d97f13833cb583154aedfd9e3ccffcd8b15050d4556ba069",
-        "status": "done"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "SourceItemSeen",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001796232630000-000000-ana",
+      "hlc": "001796671350000-000000-ana",
       "body": {
         "system": "notion",
-        "externalId": "d6071829-3a4b-45c6-9d7e-8f9012345678",
+        "externalId": "e7182930-4b5c-46d7-8e8f-901234567890",
         "type": "row",
-        "url": "https://www.notion.so/Confirm-VAT-treatment-for-EU-customers-d60718293a4b45c69d7e8f9012345678",
-        "title": "Confirm VAT treatment for EU customers",
+        "url": "https://www.notion.so/Sign-off-the-launch-invoice-run-e71829304b5c46d78e8f901234567890",
+        "title": "Sign off the launch invoice run",
         "status": "open",
         "state": "Not started",
-        "updatedAt": "2026-12-02T17:26:30Z",
-        "excerpt": "Finance confirms we round VAT once on the invoice total for every EU country.",
+        "updatedAt": "2026-12-07T19:18:30Z",
+        "excerpt": "Finance reviews the first invoice run before invoices go to customers.",
         "fields": {
-          "assignees": "Chen Wei",
-          "due": "2026-12-11"
+          "assignees": "Ana Ruiz",
+          "due": "2026-12-10"
         },
         "parent": "6f1c2a9e-4b7d-4e2a-9c3f-1d8e5b0a7c21",
         "via": "daemon"
@@ -1447,13 +323,13 @@
       "kind": "FactAdded",
       "project": "sample-billing-rewrite",
       "author": "chen",
-      "hlc": "001796234400000-000000-chen",
+      "hlc": "001796677200000-000000-chen",
       "body": {
         "text": "Finance rounds VAT once, on the invoice total.",
         "sources": [
           {
             "kind": "other",
-            "ref": "Said by finance in the Dec 2 tax review"
+            "ref": "Said by finance in the Dec 7 tax review"
           }
         ],
         "about": [
@@ -1465,43 +341,85 @@
     },
     {
       "v": 1,
-      "kind": "TaskStatusChanged",
+      "kind": "SourceItemSeen",
       "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001796236200000-000000-ana",
+      "author": "chen",
+      "hlc": "001796677830000-000000-chen",
       "body": {
-        "task": "35c29381b1b46af1b265f42a48b2853b28152ae05f65ed45f963a917233ac37f",
-        "status": "done"
+        "system": "github",
+        "externalId": "commons-sample/billing#20",
+        "type": "issue",
+        "url": "https://github.com/commons-sample/billing/issues/20",
+        "title": "Round VAT per line or on the total?",
+        "status": "open",
+        "state": "open",
+        "updatedAt": "2026-12-07T21:06:30Z",
+        "excerpt": "The legacy scripts round each line; finance's totals round once on the invoice. They differ by 1 or 2 cents.",
+        "fields": {
+          "labels": "tax, question",
+          "assignees": "chen"
+        },
+        "parent": "commons-sample/billing/milestone/1",
+        "via": "daemon"
       }
     },
     {
       "v": 1,
-      "kind": "WorkItemClosed",
+      "kind": "TaskCreated",
       "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001796236800000-000000-ana",
+      "author": "chen",
+      "hlc": "001796678100000-000000-chen",
       "body": {
-        "workItem": "9e71a78d817f68be8b4c6d4646ec823da03ec46652900d56beea6309b78c46d4",
-        "moves": []
+        "title": "Settle VAT rounding",
+        "workItem": "3a0cab1a5194bc85cd2e1c36a1cf9b20563661eb833ab26cf1da9419529452b7",
+        "source": {
+          "kind": "other",
+          "ref": "github:commons-sample/billing#20"
+        }
+      }
+    },
+    {
+      "v": 1,
+      "kind": "SourceItemSeen",
+      "project": "sample-billing-rewrite",
+      "author": "chen",
+      "hlc": "001796685030000-000000-chen",
+      "body": {
+        "system": "github",
+        "externalId": "commons-sample/billing#21",
+        "type": "issue",
+        "url": "https://github.com/commons-sample/billing/issues/21",
+        "title": "Load EU VAT rates from TEDB",
+        "status": "done",
+        "state": "closed",
+        "updatedAt": "2026-12-07T23:06:30Z",
+        "excerpt": "Rates change a few times a year; read them from TEDB.",
+        "fields": {
+          "labels": "tax",
+          "assignees": "chen"
+        },
+        "parent": "commons-sample/billing/milestone/1",
+        "via": "daemon"
       }
     },
     {
       "v": 1,
       "kind": "FactAdded",
       "project": "sample-billing-rewrite",
-      "author": "bob",
-      "hlc": "001796238000000-000000-bob",
+      "author": "ana",
+      "agent": "claude",
+      "hlc": "001796749200000-000000-ana",
       "body": {
-        "text": "Stripe test clocks move a subscription through billing cycles without waiting for real time.",
+        "text": "Finance wants invoice line items grouped by project, with a subtotal for each.",
         "sources": [
           {
-            "kind": "url",
-            "ref": "https://docs.stripe.com/billing/testing/test-clocks"
+            "kind": "other",
+            "ref": "Said by finance in the Dec 8 invoice review"
           }
         ],
         "about": [
-          "Stripe",
-          "Testing"
+          "Invoices",
+          "Finance"
         ],
         "scope": "project"
       }
@@ -1510,72 +428,46 @@
       "v": 1,
       "kind": "DecisionMade",
       "project": "sample-billing-rewrite",
-      "author": "bob",
-      "hlc": "001796239200000-000000-bob",
+      "author": "ana",
+      "hlc": "001796750400000-000000-ana",
       "body": {
-        "choice": "Test billing cycles with Stripe test clocks",
-        "reason": "A test clock runs a customer through a whole month in seconds, so cycle tests fit in CI.",
+        "choice": "Render invoice PDFs ourselves with headless Chromium",
+        "reason": "Finance needs a PDF attached, and grouping line items by project is a layout we control best ourselves.",
+        "supersedes": [
+          "ea877edfc726a3fa4ff7c5fbfae761c71bdc5361af58da045c801e3afbec77c9"
+        ],
         "basedOn": [
-          "bb29bb6d8263f9650669f037b8a514157b7413c452957eccdf6e2b9a73d9e478"
+          "31a5c0f94e82d1a33f7100594108e3e6c454285cb155ee2245061e2ac22656eb",
+          "17a7ca4937d4467d506d2c195c32b8a22b348502a9d4e5e23cbaaf4723caf6ec"
         ],
-        "workItem": "24247ead39006e73e3eefb77124cd257430c156306e2ad38e9dbac91e79c780d"
+        "workItem": "3a0cab1a5194bc85cd2e1c36a1cf9b20563661eb833ab26cf1da9419529452b7"
       }
     },
     {
       "v": 1,
-      "kind": "TaskStatusChanged",
+      "kind": "TaskCreated",
       "project": "sample-billing-rewrite",
-      "author": "bob",
-      "hlc": "001796245200000-000000-bob",
+      "author": "ana",
+      "hlc": "001796750700000-000000-ana",
       "body": {
-        "task": "345eccfd91020f052f7cb218df998429d8e4f53a02ada360cc81f455f07982e3",
-        "status": "blocked",
-        "note": "Waiting for finance's refund policy."
+        "title": "Render invoice PDFs",
+        "workItem": "3a0cab1a5194bc85cd2e1c36a1cf9b20563661eb833ab26cf1da9419529452b7",
+        "source": {
+          "kind": "other",
+          "ref": "github:commons-sample/billing#10"
+        }
       }
     },
     {
       "v": 1,
-      "kind": "SourceItemSeen",
+      "kind": "Claimed",
       "project": "sample-billing-rewrite",
-      "author": "bob",
-      "hlc": "001796245830000-000000-bob",
+      "author": "ana",
+      "agent": "claude",
+      "hlc": "001796751600000-000000-ana",
       "body": {
-        "system": "github",
-        "externalId": "commons-sample/billing#20",
-        "type": "issue",
-        "url": "https://github.com/commons-sample/billing/issues/20",
-        "title": "Round VAT per line item or on the invoice total?",
-        "status": "open",
-        "state": "open",
-        "updatedAt": "2026-12-02T21:06:30Z",
-        "excerpt": "The legacy scripts round each line; finance's totals round once on the invoice. They differ by 1 or 2 cents.",
-        "fields": {
-          "labels": "tax, question",
-          "assignees": "chen"
-        },
-        "parent": "commons-sample/billing/milestone/2",
-        "via": "daemon"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "FactAdded",
-      "project": "sample-billing-rewrite",
-      "author": "chen",
-      "hlc": "001796246430000-000000-chen",
-      "body": {
-        "text": "Issue #20 is still open: the team hasn't chosen between rounding VAT per line and on the invoice total.",
-        "sources": [
-          {
-            "kind": "other",
-            "ref": "github:commons-sample/billing#20"
-          }
-        ],
-        "about": [
-          "Tax",
-          "VAT"
-        ],
-        "scope": "project"
+        "task": "fab6040ef08ea8e98147c2ebf3f0bb4056143feab072a100ddf70c5ac89ad502",
+        "until": 1796778000000
       }
     },
     {
@@ -1583,10 +475,34 @@
       "kind": "TaskStatusChanged",
       "project": "sample-billing-rewrite",
       "author": "ana",
-      "hlc": "001796248800000-000000-ana",
+      "agent": "claude",
+      "hlc": "001796751660000-000000-ana",
       "body": {
-        "task": "c369dd98bcabf677d5e7fae12accd3dc3ece0e57fc8f1887c9af3e0604a09cab",
+        "task": "fab6040ef08ea8e98147c2ebf3f0bb4056143feab072a100ddf70c5ac89ad502",
         "status": "doing"
+      }
+    },
+    {
+      "v": 1,
+      "kind": "SourceItemSeen",
+      "project": "sample-billing-rewrite",
+      "author": "ana",
+      "hlc": "001796753430000-000000-ana",
+      "body": {
+        "system": "notion",
+        "externalId": "a3d4e5f6-0718-4293-8a4b-5c6d7e8f9012",
+        "type": "row",
+        "url": "https://www.notion.so/Collect-finance-s-invoice-field-list-a3d4e5f6071842938a4b5c6d7e8f9012",
+        "title": "Collect finance's invoice field list",
+        "status": "done",
+        "state": "Done",
+        "updatedAt": "2026-12-08T18:06:30Z",
+        "excerpt": "Finance listed the fields their accounting system reads from each invoice.",
+        "fields": {
+          "assignees": "Ana Ruiz"
+        },
+        "parent": "6f1c2a9e-4b7d-4e2a-9c3f-1d8e5b0a7c21",
+        "via": "daemon"
       }
     },
     {
@@ -1595,7 +511,7 @@
       "project": "sample-billing-rewrite",
       "author": "bob",
       "agent": "codex",
-      "hlc": "001796319000000-000000-bob",
+      "hlc": "001796754600000-000000-bob",
       "body": {
         "text": "The legacy scripts round VAT on each line item, so 1,240 of last year's invoices differ from finance's totals by 1 or 2 cents.",
         "sources": [
@@ -1613,7 +529,7 @@
           "VAT rounding"
         ],
         "contradicts": [
-          "6723d8f7ee5a36f7368e13b1d4da45a72a1f1a09c3c5b17ef528d3e31ed8f999"
+          "2df5cb4331fc8251a2549a57f29f887c00caf95396e5210638709f16181a20e2"
         ],
         "scope": "project"
       }
@@ -1623,110 +539,34 @@
       "kind": "TaskStatusChanged",
       "project": "sample-billing-rewrite",
       "author": "chen",
-      "hlc": "001796320800000-000000-chen",
+      "agent": "kiro",
+      "hlc": "001796755200000-000000-chen",
       "body": {
-        "task": "db47d9c54c62478b283ac7b31cebcb7d84a3b9178df0e92387bfd7ecc26a8912",
+        "task": "94b56d4c6d85246cc8099292c58defadb408a461c2e3a9c68bb91618d384659c",
         "status": "blocked",
         "note": "Two facts disagree on where VAT is rounded."
       }
     },
     {
       "v": 1,
-      "kind": "SourceItemSeen",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001796321430000-000000-ana",
-      "body": {
-        "system": "notion",
-        "externalId": "a3d4e5f6-0718-4293-8a4b-5c6d7e8f9012",
-        "type": "row",
-        "url": "https://www.notion.so/Collect-finance-s-invoice-field-list-a3d4e5f6071842938a4b5c6d7e8f9012",
-        "title": "Collect finance's invoice field list",
-        "status": "done",
-        "state": "Done",
-        "updatedAt": "2026-12-03T18:06:30Z",
-        "excerpt": "Finance listed the fields their accounting system reads from each invoice.",
-        "fields": {
-          "assignees": "Ana Ruiz"
-        },
-        "parent": "6f1c2a9e-4b7d-4e2a-9c3f-1d8e5b0a7c21",
-        "via": "daemon"
-      }
-    },
-    {
-      "v": 1,
       "kind": "FactAdded",
       "project": "sample-billing-rewrite",
-      "author": "ana",
-      "agent": "claude",
-      "hlc": "001796324400000-000000-ana",
+      "author": "chen",
+      "agent": "kiro",
+      "hlc": "001796755500000-000000-chen",
       "body": {
-        "text": "Finance wants invoice line items grouped by project, with a subtotal for each.",
+        "text": "Issue #20 is still open: the team hasn't chosen between rounding VAT per line and on the invoice total.",
         "sources": [
           {
             "kind": "other",
-            "ref": "Said by finance in the Dec 3 invoice review"
+            "ref": "github:commons-sample/billing#20"
           }
         ],
         "about": [
-          "Invoices",
-          "Finance"
+          "Tax",
+          "VAT rounding"
         ],
         "scope": "project"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "DecisionMade",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001796325600000-000000-ana",
-      "body": {
-        "choice": "Render invoice PDFs ourselves with headless Chromium",
-        "reason": "Finance needs a PDF attached, and grouping line items by project is a layout we control best ourselves.",
-        "supersedes": [
-          "523be555e80887ccd5fe8a0236d2715652db1fbbd60b46bc2a9baa829e6f73f3"
-        ],
-        "basedOn": [
-          "106b4de61fc6a72d610a335aeecf3d2bf97bf5001c5c6f0907179e09d0214cef",
-          "798a17fecb00bc6d5d07fea5468ce7d5486f64a0d576d509a997c5b15e429a48"
-        ],
-        "workItem": "c46f8a4c32d28e34e63e908c6540ee58845ead8170a4ffbbe686816cc9e173d2"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "TaskCreated",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001796325900000-000000-ana",
-      "body": {
-        "title": "Render invoice PDFs",
-        "workItem": "c46f8a4c32d28e34e63e908c6540ee58845ead8170a4ffbbe686816cc9e173d2"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "Claimed",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "agent": "claude",
-      "hlc": "001796326800000-000000-ana",
-      "body": {
-        "task": "1574b6cffc9376d3c7051907672f957beb37709d2d30d31ea4ea0f71480b0064",
-        "until": 1796346000000
-      }
-    },
-    {
-      "v": 1,
-      "kind": "TaskStatusChanged",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "agent": "claude",
-      "hlc": "001796326860000-000000-ana",
-      "body": {
-        "task": "1574b6cffc9376d3c7051907672f957beb37709d2d30d31ea4ea0f71480b0064",
-        "status": "doing"
       }
     },
     {
@@ -1735,9 +575,9 @@
       "project": "sample-billing-rewrite",
       "author": "ana",
       "agent": "claude",
-      "hlc": "001796341800000-000000-ana",
+      "hlc": "001796773800000-000000-ana",
       "body": {
-        "task": "1574b6cffc9376d3c7051907672f957beb37709d2d30d31ea4ea0f71480b0064",
+        "task": "fab6040ef08ea8e98147c2ebf3f0bb4056143feab072a100ddf70c5ac89ad502",
         "done": "A headless Chromium renderer draws 3 of the 11 invoice templates.",
         "remaining": "8 templates, page breaks inside long line-item tables, and fonts for non-Latin names."
       }
@@ -1747,7 +587,7 @@
       "kind": "SourceItemSeen",
       "project": "sample-billing-rewrite",
       "author": "ana",
-      "hlc": "001796342130000-000000-ana",
+      "hlc": "001796774130000-000000-ana",
       "body": {
         "system": "github",
         "externalId": "commons-sample/billing#10",
@@ -1756,13 +596,13 @@
         "title": "Render invoice PDFs with headless Chromium",
         "status": "open",
         "state": "open",
-        "updatedAt": "2026-12-03T23:51:30Z",
+        "updatedAt": "2026-12-08T23:51:30Z",
         "excerpt": "Refs #9. Draws 3 of the 11 invoice templates so far.",
         "fields": {
           "labels": "invoices",
           "assignees": "ana"
         },
-        "parent": "commons-sample/billing/milestone/2",
+        "parent": "commons-sample/billing/milestone/1",
         "links": [
           "commons-sample/billing#9"
         ],
@@ -1775,7 +615,7 @@
       "project": "sample-billing-rewrite",
       "author": "ana",
       "agent": "claude",
-      "hlc": "001796400600000-000000-ana",
+      "hlc": "001796832600000-000000-ana",
       "body": {
         "text": "Rendering PDFs ourselves needs about 4 more days: 8 templates remain, and page breaks in long tables are unsolved.",
         "sources": [
@@ -1792,7 +632,7 @@
           "Invoices",
           "PDF rendering"
         ],
-        "task": "1574b6cffc9376d3c7051907672f957beb37709d2d30d31ea4ea0f71480b0064",
+        "task": "fab6040ef08ea8e98147c2ebf3f0bb4056143feab072a100ddf70c5ac89ad502",
         "scope": "project",
         "estimate": true
       }
@@ -1803,7 +643,7 @@
       "project": "sample-billing-rewrite",
       "author": "ana",
       "agent": "claude",
-      "hlc": "001796401200000-000000-ana",
+      "hlc": "001796833200000-000000-ana",
       "body": {
         "text": "Stripe Invoicing groups line items, adds custom fields, and emails a hosted invoice page with a PDF.",
         "sources": [
@@ -1825,20 +665,20 @@
       "project": "sample-billing-rewrite",
       "author": "ana",
       "agent": "claude",
-      "hlc": "001796402100000-000000-ana",
+      "hlc": "001796834100000-000000-ana",
       "body": {
         "choice": "Use Stripe invoices, not our own PDFs",
         "reason": "Rendering PDFs ourselves would take about 4 more days, and Stripe invoices already group line items and attach a PDF.",
         "supersedes": [
-          "f179c450544707d58271070ec7ebf1fe98ad8c7076f3c46b8c9296b96b59e3bb"
+          "c2da8c47ce24b9ddc0aa7584a3b5950f882728d726a513d62333442ec4fb9883"
         ],
         "basedOn": [
-          "c2da7396c6974b69f9972224e2d2900528d6632db0c2989087a312b0fdd39057",
-          "2de3a07eea6008c73a3b4e870c294b65fd4f449afcae4b1d77ffd1898b38def1",
-          "106b4de61fc6a72d610a335aeecf3d2bf97bf5001c5c6f0907179e09d0214cef",
+          "ef236f2d6e098736c8627baebb3721fd89f2904bbdf57865479ca2675c49c0b2",
+          "6d404fde1f75d9f5a520f8f885f2579e0b3023fb78277cd7243f9a321c170963",
+          "31a5c0f94e82d1a33f7100594108e3e6c454285cb155ee2245061e2ac22656eb",
           "1c5db6cdf1c93c45359b1a692598d66366dea3c8cdefe3c80a388eb6648019ea"
         ],
-        "workItem": "c46f8a4c32d28e34e63e908c6540ee58845ead8170a4ffbbe686816cc9e173d2"
+        "workItem": "3a0cab1a5194bc85cd2e1c36a1cf9b20563661eb833ab26cf1da9419529452b7"
       }
     },
     {
@@ -1847,9 +687,9 @@
       "project": "sample-billing-rewrite",
       "author": "ana",
       "agent": "claude",
-      "hlc": "001796402400000-000000-ana",
+      "hlc": "001796834400000-000000-ana",
       "body": {
-        "task": "1574b6cffc9376d3c7051907672f957beb37709d2d30d31ea4ea0f71480b0064",
+        "task": "fab6040ef08ea8e98147c2ebf3f0bb4056143feab072a100ddf70c5ac89ad502",
         "status": "done",
         "note": "Stopped: Stripe invoices replace our own PDFs."
       }
@@ -1859,7 +699,7 @@
       "kind": "SourceItemSeen",
       "project": "sample-billing-rewrite",
       "author": "ana",
-      "hlc": "001796402430000-000000-ana",
+      "hlc": "001796834430000-000000-ana",
       "body": {
         "system": "github",
         "externalId": "commons-sample/billing#11",
@@ -1868,13 +708,13 @@
         "title": "Use Stripe invoices instead of our own PDFs",
         "status": "open",
         "state": "open",
-        "updatedAt": "2026-12-04T16:36:30Z",
+        "updatedAt": "2026-12-09T16:36:30Z",
         "excerpt": "Stripe Invoicing groups line items and attaches a PDF, which covers what finance asked for in #9.",
         "fields": {
           "labels": "invoices",
           "assignees": "ana"
         },
-        "parent": "commons-sample/billing/milestone/2",
+        "parent": "commons-sample/billing/milestone/1",
         "links": [
           "commons-sample/billing#9"
         ],
@@ -1886,10 +726,14 @@
       "kind": "TaskCreated",
       "project": "sample-billing-rewrite",
       "author": "ana",
-      "hlc": "001796402700000-000000-ana",
+      "hlc": "001796834700000-000000-ana",
       "body": {
         "title": "Create Stripe invoice items from usage",
-        "workItem": "c46f8a4c32d28e34e63e908c6540ee58845ead8170a4ffbbe686816cc9e173d2"
+        "workItem": "3a0cab1a5194bc85cd2e1c36a1cf9b20563661eb833ab26cf1da9419529452b7",
+        "source": {
+          "kind": "other",
+          "ref": "github:commons-sample/billing#12"
+        }
       }
     },
     {
@@ -1897,7 +741,7 @@
       "kind": "SourceItemSeen",
       "project": "sample-billing-rewrite",
       "author": "ana",
-      "hlc": "001796402730000-000000-ana",
+      "hlc": "001796834730000-000000-ana",
       "body": {
         "system": "github",
         "externalId": "commons-sample/billing#10",
@@ -1906,13 +750,13 @@
         "title": "Render invoice PDFs with headless Chromium",
         "status": "closed",
         "state": "closed",
-        "updatedAt": "2026-12-04T16:41:30Z",
+        "updatedAt": "2026-12-09T16:41:30Z",
         "excerpt": "Refs #9. Draws 3 of the 11 invoice templates so far.",
         "fields": {
           "labels": "invoices",
           "assignees": "ana"
         },
-        "parent": "commons-sample/billing/milestone/2",
+        "parent": "commons-sample/billing/milestone/1",
         "links": [
           "commons-sample/billing#9"
         ],
@@ -1924,7 +768,7 @@
       "kind": "SourceItemSeen",
       "project": "sample-billing-rewrite",
       "author": "ana",
-      "hlc": "001796403030000-000000-ana",
+      "hlc": "001796835030000-000000-ana",
       "body": {
         "system": "github",
         "externalId": "commons-sample/billing#9",
@@ -1933,13 +777,13 @@
         "title": "Finance needs a PDF attached to each invoice",
         "status": "done",
         "state": "closed",
-        "updatedAt": "2026-12-04T16:46:30Z",
+        "updatedAt": "2026-12-09T16:46:30Z",
         "excerpt": "Finance's accounting system takes invoices only as PDF attachments. HTML email alone won't do.",
         "fields": {
           "labels": "finance",
           "assignees": "ana"
         },
-        "parent": "commons-sample/billing/milestone/2",
+        "parent": "commons-sample/billing/milestone/1",
         "via": "daemon"
       }
     },
@@ -1948,16 +792,25 @@
       "kind": "SourceItemSeen",
       "project": "sample-billing-rewrite",
       "author": "ana",
-      "hlc": "001796403330000-000000-ana",
+      "hlc": "001796835090000-000000-ana",
       "body": {
         "system": "github",
-        "externalId": "commons-sample/billing/doc/docs/adr/0003-stripe-invoices.md",
-        "type": "doc",
-        "url": "https://github.com/commons-sample/billing/blob/main/docs/adr/0003-stripe-invoices.md",
-        "title": "ADR 3: Use Stripe invoices, not our own PDFs",
-        "status": "open",
-        "updatedAt": "2026-12-04T16:51:30Z",
-        "excerpt": "Status: accepted. Supersedes rendering PDFs with headless Chromium, which needed about 4 more days.",
+        "externalId": "commons-sample/billing#11",
+        "type": "issue",
+        "url": "https://github.com/commons-sample/billing/issues/11",
+        "title": "Use Stripe invoices instead of our own PDFs",
+        "status": "done",
+        "state": "closed",
+        "updatedAt": "2026-12-09T16:47:30Z",
+        "excerpt": "Stripe Invoicing groups line items and attaches a PDF, which covers what finance asked for in #9.",
+        "fields": {
+          "labels": "invoices",
+          "assignees": "ana"
+        },
+        "parent": "commons-sample/billing/milestone/1",
+        "links": [
+          "commons-sample/billing#9"
+        ],
         "via": "daemon"
       }
     },
@@ -1966,7 +819,7 @@
       "kind": "SourceItemSeen",
       "project": "sample-billing-rewrite",
       "author": "ana",
-      "hlc": "001796403630000-000000-ana",
+      "hlc": "001796835630000-000000-ana",
       "body": {
         "system": "notion",
         "externalId": "b4e5f607-1829-43a4-9b5c-6d7e8f901234",
@@ -1975,7 +828,7 @@
         "title": "Tell finance about Stripe invoice PDFs",
         "status": "doing",
         "state": "In progress",
-        "updatedAt": "2026-12-04T16:56:30Z",
+        "updatedAt": "2026-12-09T16:56:30Z",
         "excerpt": "Show finance a Stripe test invoice and confirm the attached PDF works for them.",
         "fields": {
           "assignees": "Ana Ruiz"
@@ -1986,60 +839,13 @@
     },
     {
       "v": 1,
-      "kind": "SourceItemSeen",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001796403690000-000000-ana",
-      "body": {
-        "system": "notion",
-        "externalId": "c5f60718-293a-44b5-8c6d-7e8f90123456",
-        "type": "row",
-        "url": "https://www.notion.so/Draft-the-customer-email-about-new-invoices-c5f60718293a44b58c6d7e8f90123456",
-        "title": "Draft the customer email about new invoices",
-        "status": "open",
-        "state": "Not started",
-        "updatedAt": "2026-12-04T16:57:30Z",
-        "excerpt": "Explain the new invoice email and where to download the PDF.",
-        "fields": {
-          "assignees": "Chen Wei"
-        },
-        "parent": "6f1c2a9e-4b7d-4e2a-9c3f-1d8e5b0a7c21",
-        "via": "daemon"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "SourceItemSeen",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001796403750000-000000-ana",
-      "body": {
-        "system": "notion",
-        "externalId": "e7182930-4b5c-46d7-8e8f-901234567890",
-        "type": "row",
-        "url": "https://www.notion.so/Sign-off-the-December-invoice-run-e71829304b5c46d78e8f901234567890",
-        "title": "Sign off the December invoice run",
-        "status": "open",
-        "state": "Not started",
-        "updatedAt": "2026-12-04T16:58:30Z",
-        "excerpt": "Finance reviews the first full run before invoices go to customers.",
-        "fields": {
-          "assignees": "Ana Ruiz",
-          "due": "2026-12-18"
-        },
-        "parent": "6f1c2a9e-4b7d-4e2a-9c3f-1d8e5b0a7c21",
-        "via": "daemon"
-      }
-    },
-    {
-      "v": 1,
       "kind": "TaskCreated",
       "project": "sample-billing-rewrite",
       "author": "ana",
-      "hlc": "001796403780000-000000-ana",
+      "hlc": "001796835780000-000000-ana",
       "body": {
         "title": "Tell finance about Stripe invoice PDFs",
-        "workItem": "c46f8a4c32d28e34e63e908c6540ee58845ead8170a4ffbbe686816cc9e173d2",
+        "workItem": "3a0cab1a5194bc85cd2e1c36a1cf9b20563661eb833ab26cf1da9419529452b7",
         "source": {
           "kind": "other",
           "ref": "notion:b4e5f607-1829-43a4-9b5c-6d7e8f901234"
@@ -2048,243 +854,10 @@
     },
     {
       "v": 1,
-      "kind": "FactAdded",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "agent": "claude",
-      "hlc": "001796403930000-000000-ana",
-      "body": {
-        "text": "Finance signs off the December invoice run by Dec 18, before invoices go to customers.",
-        "sources": [
-          {
-            "kind": "other",
-            "ref": "notion:e7182930-4b5c-46d7-8e8f-901234567890"
-          }
-        ],
-        "about": [
-          "Finance",
-          "Invoices"
-        ],
-        "scope": "project"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "TaskStatusChanged",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "agent": "claude",
-      "hlc": "001796404200000-000000-ana",
-      "body": {
-        "task": "28568086496e8d077aa5d29dcc5accdcb9fe87fc52ec9a53e4e6f913769c01cf",
-        "status": "doing"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "Claimed",
+      "kind": "SourceItemSeen",
       "project": "sample-billing-rewrite",
       "author": "bob",
-      "agent": "codex",
-      "hlc": "001796407200000-000000-bob",
-      "body": {
-        "task": "6854a29f0947752ddcf4489d3df0f7ee452da427a61a09899ce02e061244a8a1",
-        "until": 1796425200000
-      }
-    },
-    {
-      "v": 1,
-      "kind": "FactAdded",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "agent": "claude",
-      "hlc": "001796409000000-000000-ana",
-      "body": {
-        "text": "Stripe retries a failed webhook for up to 3 days, with exponential backoff.",
-        "sources": [
-          {
-            "kind": "url",
-            "ref": "https://docs.stripe.com/webhooks"
-          }
-        ],
-        "about": [
-          "Stripe",
-          "Webhooks"
-        ],
-        "task": "28568086496e8d077aa5d29dcc5accdcb9fe87fc52ec9a53e4e6f913769c01cf",
-        "scope": "project"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "FactAdded",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "agent": "codex",
-      "hlc": "001796409240000-000000-ana",
-      "body": {
-        "text": "Every webhook event has an id, so storing it lets the handler ignore duplicates.",
-        "sources": [
-          {
-            "kind": "url",
-            "ref": "https://docs.stripe.com/webhooks#handle-duplicate-events"
-          }
-        ],
-        "about": [
-          "Stripe",
-          "Webhooks"
-        ],
-        "task": "28568086496e8d077aa5d29dcc5accdcb9fe87fc52ec9a53e4e6f913769c01cf",
-        "scope": "project"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "FactAdded",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "agent": "codex",
-      "hlc": "001796409600000-000000-ana",
-      "body": {
-        "text": "Our webhook handler timed out on 2% of invoice.paid events, because it waited for the email to send.",
-        "sources": [
-          {
-            "kind": "command",
-            "ref": "grep -c timeout logs/webhooks-2026-12-03.log (212 of 10,480)"
-          }
-        ],
-        "about": [
-          "Webhooks"
-        ],
-        "task": "28568086496e8d077aa5d29dcc5accdcb9fe87fc52ec9a53e4e6f913769c01cf",
-        "scope": "project"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "SourceItemSeen",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001796409930000-000000-ana",
-      "body": {
-        "system": "github",
-        "externalId": "commons-sample/billing#13",
-        "type": "issue",
-        "url": "https://github.com/commons-sample/billing/issues/13",
-        "title": "Webhook handler times out on invoice.paid",
-        "status": "open",
-        "state": "open",
-        "updatedAt": "2026-12-04T18:41:30Z",
-        "excerpt": "212 of 10,480 invoice.paid deliveries timed out yesterday. The handler waits for the email to send.",
-        "fields": {
-          "labels": "bug, webhooks",
-          "assignees": "ana"
-        },
-        "parent": "commons-sample/billing/milestone/2",
-        "via": "daemon"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "DecisionMade",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "agent": "claude",
-      "hlc": "001796410800000-000000-ana",
-      "body": {
-        "choice": "Acknowledge webhooks at once, then process them from a queue",
-        "reason": "Stripe retries slow handlers, and waiting for email made 2% of our handlers time out.",
-        "basedOn": [
-          "1f7ef5615cfeea484e32f07294a7c36121aa54a485f03dd50dee02dfe498b66f",
-          "bf213288f0b14994fab58b943f654be0c75061dcec8b4a2fc2caa0eedce3f83d",
-          "80cb21bb2c75da6cb2c1414b1366f5ae6c9580d49c56ae4f7d32ab33fbfd5472",
-          "258133e97fb1e1b5ae279213ed005c25db9591186804086c6f51e82a5a298a26"
-        ],
-        "workItem": "24247ead39006e73e3eefb77124cd257430c156306e2ad38e9dbac91e79c780d"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "TaskStatusChanged",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "agent": "claude",
-      "hlc": "001796411100000-000000-ana",
-      "body": {
-        "task": "28568086496e8d077aa5d29dcc5accdcb9fe87fc52ec9a53e4e6f913769c01cf",
-        "status": "done"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "HandedOff",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "agent": "claude",
-      "hlc": "001796411160000-000000-ana",
-      "body": {
-        "task": "28568086496e8d077aa5d29dcc5accdcb9fe87fc52ec9a53e4e6f913769c01cf",
-        "done": "Webhooks are acknowledged at once and processed from a queue, and duplicates are ignored by event id.",
-        "remaining": "Alert when one event fails 6 times in a row."
-      }
-    },
-    {
-      "v": 1,
-      "kind": "SourceItemSeen",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001796411370000-000000-ana",
-      "body": {
-        "system": "github",
-        "externalId": "commons-sample/billing#14",
-        "type": "pull",
-        "url": "https://github.com/commons-sample/billing/pull/14",
-        "title": "Acknowledge webhooks at once and queue the work",
-        "status": "done",
-        "state": "merged",
-        "updatedAt": "2026-12-04T19:05:30Z",
-        "excerpt": "Closes #13. Returns 200 at once, and a worker sends the email from a queue.",
-        "fields": {
-          "labels": "webhooks",
-          "assignees": "ana"
-        },
-        "parent": "commons-sample/billing/milestone/2",
-        "links": [
-          "commons-sample/billing#13"
-        ],
-        "via": "daemon"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "SourceItemSeen",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001796411430000-000000-ana",
-      "body": {
-        "system": "github",
-        "externalId": "commons-sample/billing#13",
-        "type": "issue",
-        "url": "https://github.com/commons-sample/billing/issues/13",
-        "title": "Webhook handler times out on invoice.paid",
-        "status": "done",
-        "state": "closed",
-        "updatedAt": "2026-12-04T19:06:30Z",
-        "excerpt": "212 of 10,480 invoice.paid deliveries timed out yesterday. The handler waits for the email to send.",
-        "fields": {
-          "labels": "bug, webhooks",
-          "assignees": "ana"
-        },
-        "parent": "commons-sample/billing/milestone/2",
-        "via": "daemon"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "SourceItemSeen",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001796411490000-000000-ana",
+      "hlc": "001796843490000-000000-bob",
       "body": {
         "system": "github",
         "externalId": "commons-sample/billing#15",
@@ -2293,30 +866,13 @@
         "title": "Alert when a webhook event fails 6 times",
         "status": "open",
         "state": "open",
-        "updatedAt": "2026-12-04T19:07:30Z",
+        "updatedAt": "2026-12-09T19:07:30Z",
         "excerpt": "Page the on-call person when one event fails 6 times in a row.",
         "fields": {
-          "labels": "webhooks"
+          "labels": "webhooks",
+          "assignees": "bob"
         },
-        "parent": "commons-sample/billing/milestone/2",
-        "via": "daemon"
-      }
-    },
-    {
-      "v": 1,
-      "kind": "SourceItemSeen",
-      "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001796411550000-000000-ana",
-      "body": {
-        "system": "github",
-        "externalId": "commons-sample/billing/doc/docs/adr/0004-webhook-queue.md",
-        "type": "doc",
-        "url": "https://github.com/commons-sample/billing/blob/main/docs/adr/0004-webhook-queue.md",
-        "title": "ADR 4: Acknowledge webhooks at once, then process them from a queue",
-        "status": "open",
-        "updatedAt": "2026-12-04T19:08:30Z",
-        "excerpt": "Status: accepted. Stripe retries slow handlers for up to 3 days, and waiting for email made 2% of handlers time out.",
+        "parent": "commons-sample/billing/milestone/1",
         "via": "daemon"
       }
     },
@@ -2324,11 +880,11 @@
       "v": 1,
       "kind": "TaskCreated",
       "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001796411580000-000000-ana",
+      "author": "bob",
+      "hlc": "001796843580000-000000-bob",
       "body": {
         "title": "Alert when a webhook event fails 6 times",
-        "workItem": "24247ead39006e73e3eefb77124cd257430c156306e2ad38e9dbac91e79c780d",
+        "workItem": "3a0cab1a5194bc85cd2e1c36a1cf9b20563661eb833ab26cf1da9419529452b7",
         "source": {
           "kind": "other",
           "ref": "github:commons-sample/billing#15"
@@ -2341,9 +897,9 @@
       "project": "sample-billing-rewrite",
       "author": "bob",
       "agent": "codex",
-      "hlc": "001796418000000-000000-bob",
+      "hlc": "001796850000000-000000-bob",
       "body": {
-        "task": "1c06e6734acdd101a1d4cfe51338d6bfb546fe3f8e991f864c1b3e01fae08486",
+        "task": "b7c358158af6b818d73a0767ef6245b62823bcd55fdf05ea1785cecbae0fdb2d",
         "status": "doing"
       }
     },
@@ -2352,7 +908,7 @@
       "kind": "SourceItemSeen",
       "project": "sample-billing-rewrite",
       "author": "bob",
-      "hlc": "001796418330000-000000-bob",
+      "hlc": "001796850330000-000000-bob",
       "body": {
         "system": "github",
         "externalId": "commons-sample/billing#12",
@@ -2361,13 +917,13 @@
         "title": "Create Stripe invoice items from usage",
         "status": "doing",
         "state": "open",
-        "updatedAt": "2026-12-04T21:01:30Z",
+        "updatedAt": "2026-12-09T21:01:30Z",
         "excerpt": "Refs #11. Turns hourly usage totals into Stripe invoice items.",
         "fields": {
           "labels": "invoices",
           "assignees": "bob"
         },
-        "parent": "commons-sample/billing/milestone/2",
+        "parent": "commons-sample/billing/milestone/1",
         "links": [
           "commons-sample/billing#11"
         ],
@@ -2376,36 +932,47 @@
     },
     {
       "v": 1,
-      "kind": "SourceItemSeen",
+      "kind": "FactAdded",
       "project": "sample-billing-rewrite",
       "author": "bob",
-      "hlc": "001796418630000-000000-bob",
+      "hlc": "001796919900000-000000-bob",
       "body": {
-        "system": "github",
-        "externalId": "commons-sample/billing#18",
-        "type": "issue",
-        "url": "https://github.com/commons-sample/billing/issues/18",
-        "title": "Drop duplicate usage events by event id",
-        "status": "doing",
-        "state": "open",
-        "updatedAt": "2026-12-04T21:06:30Z",
-        "excerpt": "The pipeline delivers at least once, and 0.4% of one sample day were duplicates.",
-        "fields": {
-          "labels": "data",
-          "assignees": "bob"
-        },
-        "parent": "commons-sample/billing/milestone/3",
-        "via": "daemon"
+        "text": "The refund flow is blocked until finance sends its refund policy for partial refunds.",
+        "sources": [
+          {
+            "kind": "other",
+            "ref": "Said by finance in the Dec 10 launch check"
+          }
+        ],
+        "about": [
+          "Refunds",
+          "Finance"
+        ],
+        "task": "98b475614545443c3ebadd35868ce3be23e513f617e14beb5feed4047010cbbb",
+        "scope": "project"
       }
     },
     {
       "v": 1,
       "kind": "TaskStatusChanged",
       "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001796419200000-000000-ana",
+      "author": "bob",
+      "hlc": "001796920200000-000000-bob",
       "body": {
-        "task": "b934a7654cf13530670fcc1b9acf43882283858f23fc968c294c3e2ea9ec8e3a",
+        "task": "98b475614545443c3ebadd35868ce3be23e513f617e14beb5feed4047010cbbb",
+        "status": "blocked",
+        "note": "Waiting for finance's refund policy."
+      }
+    },
+    {
+      "v": 1,
+      "kind": "TaskStatusChanged",
+      "project": "sample-billing-rewrite",
+      "author": "bob",
+      "agent": "codex",
+      "hlc": "001796922000000-000000-bob",
+      "body": {
+        "task": "3a7a5508ab1ec1a31ea4f409e74f5d21f50251c60f588db4ff5aea0e116094b0",
         "status": "done"
       }
     },
@@ -2413,13 +980,13 @@
       "v": 1,
       "kind": "UpdateProposed",
       "project": "sample-billing-rewrite",
-      "author": "ana",
-      "hlc": "001796419230000-000000-ana",
+      "author": "bob",
+      "hlc": "001796922030000-000000-bob",
       "body": {
         "target": "04c83000aec5a783c8ab0750781c86c9749e9a2e2a1d57298a8169d370b6443f",
         "system": "github",
         "externalId": "commons-sample/billing#15",
-        "baseUpdatedAt": "2026-12-04T19:07:30Z",
+        "baseUpdatedAt": "2026-12-09T19:07:30Z",
         "baseState": "open",
         "change": [
           {
@@ -2428,11 +995,11 @@
           },
           {
             "op": "comment",
-            "text": "\"Alert when a webhook event fails 6 times\" is done in Commons, set by Ana Ruiz."
+            "text": "\"Alert when a webhook event fails 6 times\" is done in Commons, set by Bob Okafor."
           }
         ],
         "because": [
-          "b934a7654cf13530670fcc1b9acf43882283858f23fc968c294c3e2ea9ec8e3a"
+          "3a7a5508ab1ec1a31ea4f409e74f5d21f50251c60f588db4ff5aea0e116094b0"
         ],
         "reason": "Task \"Alert when a webhook event fails 6 times\" is done"
       }
@@ -2442,9 +1009,9 @@
       "kind": "TaskStatusChanged",
       "project": "sample-billing-rewrite",
       "author": "ana",
-      "hlc": "001796419800000-000000-ana",
+      "hlc": "001796923800000-000000-ana",
       "body": {
-        "task": "c6acd02fd9d2479c664750ee05aeedf6af8ae287964358470e357b6cda753fed",
+        "task": "a06324eaf58edb40c09bd2ad92576fcc453428020e3c25ffa2b1b969345ec0eb",
         "status": "done"
       }
     },
@@ -2453,12 +1020,12 @@
       "kind": "UpdateProposed",
       "project": "sample-billing-rewrite",
       "author": "ana",
-      "hlc": "001796419830000-000000-ana",
+      "hlc": "001796923830000-000000-ana",
       "body": {
         "target": "dd89ca53602149ecb4ad544840a8b029a8f11d20ee4619ecac0d18fd982d6a00",
         "system": "notion",
         "externalId": "b4e5f607-1829-43a4-9b5c-6d7e8f901234",
-        "baseUpdatedAt": "2026-12-04T16:56:30Z",
+        "baseUpdatedAt": "2026-12-09T16:56:30Z",
         "baseState": "In progress",
         "change": [
           {
@@ -2472,9 +1039,31 @@
           }
         ],
         "because": [
-          "c6acd02fd9d2479c664750ee05aeedf6af8ae287964358470e357b6cda753fed"
+          "a06324eaf58edb40c09bd2ad92576fcc453428020e3c25ffa2b1b969345ec0eb"
         ],
         "reason": "Task \"Tell finance about Stripe invoice PDFs\" is done"
+      }
+    },
+    {
+      "v": 1,
+      "kind": "FactAdded",
+      "project": "sample-billing-rewrite",
+      "author": "ana",
+      "agent": "codex",
+      "hlc": "001796925600000-000000-ana",
+      "body": {
+        "text": "Finance signs off the first invoice run on Dec 10, before invoices go to customers.",
+        "sources": [
+          {
+            "kind": "other",
+            "ref": "notion:e7182930-4b5c-46d7-8e8f-901234567890"
+          }
+        ],
+        "about": [
+          "Finance",
+          "Invoices"
+        ],
+        "scope": "project"
       }
     }
   ]

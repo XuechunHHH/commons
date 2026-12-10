@@ -1,6 +1,6 @@
 import { formatHlc, GraphStoreError, InMemorySecretStore, parseEvent } from "@commons/core";
 import { describe, expect, it, vi } from "vitest";
-import { SAMPLE_ID } from "../shared/sample";
+import { SAMPLE_EDITION, SAMPLE_ID } from "../shared/sample";
 import { SEMANTIC_LOADING_NOTE, SEMANTIC_TIMEOUT_NOTE, SEMANTIC_WAIT_MS } from "./ask";
 import { type Embedder, NO_EMBEDDER } from "./embedder";
 import { MAX_OPEN_STORES } from "./limits";
@@ -11,14 +11,16 @@ import { emptyRegistry, memoryRegistry, RegistryCorruptError } from "./registry"
 import { DEFAULT_TEMPLATE, writeFailure } from "./service";
 import { startTestService, UNREACHABLE_RELAY, wordEmbedder } from "./test-support";
 
-const NOW = Date.UTC(2026, 11, 4, 22, 0);
+const NOW = Date.UTC(2026, 11, 10, 22, 0);
+/** Dec 8, 2026, noon in California, while Claude holds its claim on the PDF work. */
+const DEC_8 = Date.UTC(2026, 11, 8, 20, 0);
 
 describe("the sample project", () => {
   it("is created on first start with every committed event", async () => {
     const { service } = await startTestService();
     const header = await service.handle("header", { project: SAMPLE_ID });
     expect(header.name).toBe("Billing rewrite");
-    expect(header.eventCount).toBe(135);
+    expect(header.eventCount).toBe(55);
     expect(header.members.map((m) => m.name)).toEqual(["Ana Ruiz", "Bob Okafor", "Chen Wei"]);
   });
 
@@ -126,19 +128,19 @@ describe("the sample project", () => {
     }
   });
 
-  it("shows the project before the switch on Dec 3", async () => {
+  it("shows the project before the switch on Dec 8", async () => {
     const { service } = await startTestService();
     const at = await service.handle("timelineAt", {
       project: SAMPLE_ID,
-      at: Date.UTC(2026, 11, 3, 23, 0),
+      at: Date.UTC(2026, 11, 8, 23, 0),
     });
     const current = at.decisions.filter((d) => d.current).map((d) => d.choice);
     expect(current).toContain("Render invoice PDFs ourselves with headless Chromium");
     expect(current).not.toContain("Use Stripe invoices, not our own PDFs");
     const diff = await service.handle("diff", {
       project: SAMPLE_ID,
-      from: Date.UTC(2026, 11, 3, 23, 0),
-      to: Date.UTC(2026, 11, 4, 23, 0),
+      from: Date.UTC(2026, 11, 8, 23, 0),
+      to: Date.UTC(2026, 11, 9, 23, 0),
     });
     expect(diff.changes.some((c) => c.kind === "decision")).toBe(true);
   });
@@ -152,23 +154,69 @@ describe("the sample project", () => {
       "Render invoice PDFs ourselves with headless Chromium",
     );
     expect(brief.disagreements.some((d) => d.kind === "contradiction")).toBe(true);
-    expect(brief.liveClaims).toHaveLength(1);
+    // Claude's claim on the PDF work ended on Dec 9.
+    expect(brief.liveClaims).toHaveLength(0);
   });
 
-  it("finds open tasks left in a closed work item on the all-projects page", async () => {
+  it("lists what's blocked and each member's agent on the all-projects page", async () => {
     const { service } = await startTestService();
     const overview = await service.handle("overview", { now: NOW });
-    expect(overview.leftBehind.map((item) => item.task.title)).toEqual(["Delete the old cron job"]);
+    expect(overview.leftBehind).toEqual([]);
     expect(overview.blocked.map((item) => item.task.title).sort()).toEqual([
       "Refund flow",
-      "Rounding rule for VAT",
+      "Settle VAT rounding",
     ]);
-    // Ana runs two agents on the project, and Bob one.
+    // Ana runs two agents on the project, and Bob and Chen one each.
     expect(overview.agents.map((a) => `${a.member.name}'s ${a.agent}`)).toEqual([
       "Ana Ruiz's claude",
       "Ana Ruiz's codex",
       "Bob Okafor's codex",
+      "Chen Wei's kiro",
     ]);
+  });
+});
+
+describe("an older edition of the sample", () => {
+  it("is replaced with the current story on the next start", async () => {
+    const secrets = new InMemorySecretStore();
+    const first = await startTestService({ secrets });
+    const tasks = await first.service.handle("tasks", { project: SAMPLE_ID, now: NOW });
+    await first.service.handle("setTaskStatus", {
+      project: SAMPLE_ID,
+      task: tasks[0]?.id as string,
+      status: "blocked",
+      note: null,
+    });
+    expect((await first.service.handle("header", { project: SAMPLE_ID })).eventCount).toBe(56);
+    first.service.stop();
+    // A registry from before editions holds edition 1.
+    const saved = (await first.registry.load()) as RegistryData;
+    const { sampleEdition, ...older } = saved;
+    expect(sampleEdition).toBe(SAMPLE_EDITION);
+    await first.registry.save(older);
+    const again = await startTestService({
+      secrets,
+      stores: first.stores,
+      registry: first.registry,
+    });
+    const header = await again.service.handle("header", { project: SAMPLE_ID });
+    expect(header.eventCount).toBe(55);
+    expect((await again.registry.load())?.sampleEdition).toBe(SAMPLE_EDITION);
+    // The current edition stays as it is.
+    again.service.stop();
+    const third = await startTestService({
+      secrets,
+      stores: first.stores,
+      registry: first.registry,
+    });
+    expect((await third.service.handle("header", { project: SAMPLE_ID })).eventCount).toBe(55);
+  });
+
+  it("stays deleted when the person deleted it", async () => {
+    const registry = memoryRegistry({ ...emptyRegistry(), sampleCreated: true });
+    const { service } = await startTestService({ registry });
+    expect((await service.handle("overview", { now: NOW })).projects).toEqual([]);
+    expect((await registry.load())?.sampleEdition).toBe(SAMPLE_EDITION);
   });
 });
 
@@ -393,21 +441,22 @@ describe("a new project", () => {
   });
 });
 
-const DEC_15 = Date.UTC(2026, 11, 15, 18, 0);
+/** Dec 18, 2026: more than a week after the sample's last decision. */
+const DEC_18 = Date.UTC(2026, 11, 18, 18, 0);
 
 describe("time, without any write in between", () => {
   it("ends a claim once its time passes, and shows recent decisions after a quiet week", async () => {
     const { service } = await startTestService();
-    const before = await service.handle("brief", { project: SAMPLE_ID, now: NOW });
+    const before = await service.handle("brief", { project: SAMPLE_ID, now: DEC_8 });
     expect(before.liveClaims).toHaveLength(1);
-    const after = await service.handle("brief", { project: SAMPLE_ID, now: DEC_15 });
+    const after = await service.handle("brief", { project: SAMPLE_ID, now: DEC_18 });
     expect(after.liveClaims).toHaveLength(0);
-    const tasks = await service.handle("tasks", { project: SAMPLE_ID, now: DEC_15 });
+    const tasks = await service.handle("tasks", { project: SAMPLE_ID, now: DEC_18 });
     expect(tasks.flatMap((task) => task.claims).every((claim) => !claim.live)).toBe(true);
-    const overview = await service.handle("overview", { now: DEC_15 });
+    const overview = await service.handle("overview", { now: DEC_18 });
     expect(overview.decisionsWindow).toBe("recent");
     expect(overview.decisionsThisWeek[0]?.decision.choice).toBe(
-      "Acknowledge webhooks at once, then process them from a queue",
+      "Use Stripe invoices, not our own PDFs",
     );
   });
 

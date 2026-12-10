@@ -63,15 +63,14 @@ export function syncText(
   }
 }
 
-function storageText(persistence: Persistence | undefined): string {
-  switch (persistence) {
-    case "persisted":
-      return "Saved in this browser";
-    case "refused":
-      return "Saved in this browser, which may clear it if space runs low";
-    default:
-      return "Saved in this browser";
-  }
+/** What the status bar says on the sample project, in place of storage and sync. */
+export const SAMPLE_STATUS = "Sample project. Changes stay in this browser.";
+
+/** Where a real project's data lives, and the warning when the browser may clear it. */
+function storageText(persistence: Persistence | undefined): { warn: boolean; text: string } {
+  return persistence === "refused"
+    ? { warn: true, text: "Saved in this browser, which may clear it if space runs low" }
+    : { warn: false, text: "Saved in this browser" };
 }
 
 /** The status bar: where data lives, sync state, and the last change. */
@@ -79,26 +78,42 @@ export function StatusBar({
   lastChange,
   now,
   sync: projectSync,
+  sample = false,
 }: {
   lastChange?: number | null;
   now: number;
   sync?: ProjectSyncView | null | undefined;
+  /** On the sample project, one calm line replaces storage and sync. */
+  sample?: boolean;
 }) {
   const hello = useHello();
   const sync = syncText(projectSync, hello?.sync, now);
+  const storage = storageText(hello?.persistence);
   return (
     <footer className={styles.statusbar}>
       <div className={styles.statusInner}>
-        <span className={styles.statusItem}>
-          <span className={`${styles.dot} ${styles.dotOn}`} aria-hidden="true" />
-          {storageText(hello?.persistence)}
-        </span>
-        <span className={styles.statusItem}>
-          <span className={`${styles.dot} ${sync.on ? styles.dotOn : ""}`} aria-hidden="true" />
-          <span role="status" aria-live="polite" data-testid="sync-status">
-            {sync.text}
+        {sample ? (
+          <span className={styles.statusItem}>
+            <span className={styles.dot} aria-hidden="true" />
+            {SAMPLE_STATUS}
           </span>
-        </span>
+        ) : (
+          <>
+            <span className={styles.statusItem}>
+              <span
+                className={`${styles.dot} ${storage.warn ? styles.dotOn : ""}`}
+                aria-hidden="true"
+              />
+              {storage.text}
+            </span>
+            <span className={styles.statusItem}>
+              <span className={`${styles.dot} ${sync.on ? styles.dotOn : ""}`} aria-hidden="true" />
+              <span role="status" aria-live="polite" data-testid="sync-status">
+                {sync.text}
+              </span>
+            </span>
+          </>
+        )}
         <span className={styles.statusSpacer} />
         {lastChange ? (
           <span className={styles.statusItem}>Last change {formatAgo(lastChange, now)}</span>
@@ -119,6 +134,7 @@ export function Shell({
   lastChange,
   now,
   sync,
+  sample = false,
 }: {
   crumb?: ReactNode;
   actions?: ReactNode;
@@ -127,6 +143,8 @@ export function Shell({
   now: number;
   /** The project's sync on a project's screens; undefined elsewhere. */
   sync?: ProjectSyncView | null | undefined;
+  /** Whether this is the sample project's screen. */
+  sample?: boolean;
 }) {
   return (
     <div className={styles.shell}>
@@ -148,7 +166,7 @@ export function Shell({
       <main id="main" className={styles.main} tabIndex={-1}>
         {children}
       </main>
-      <StatusBar lastChange={lastChange ?? null} now={now} sync={sync} />
+      <StatusBar lastChange={lastChange ?? null} now={now} sync={sync} sample={sample} />
     </div>
   );
 }

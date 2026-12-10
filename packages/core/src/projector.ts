@@ -978,9 +978,25 @@ export class Projector {
     return (await this.#sourceItemRows("{id: $id}", { id }))[0] ?? null;
   }
 
-  async #sourceItemRows(match: string, params: GraphParams): Promise<SourceItemView[]> {
+  /**
+   * The visible source items whose winning version was written by `at`
+   * (epoch milliseconds) and whose title or excerpt holds any of `words`
+   * (lowercase), sorted by ID. The match runs in the store, so `recall`
+   * reads only the items it may return.
+   */
+  async sourceItemsMatching(words: readonly string[], at: number): Promise<SourceItemView[]> {
+    const rows = await this.#sourceItemRows(
+      "",
+      { words: [...words], at },
+      "AND n.at <= $at AND any(w IN $words WHERE toLower(n.title) CONTAINS w " +
+        "OR toLower(coalesce(n.excerpt, '')) CONTAINS w)",
+    );
+    return rows.sort((a, b) => compareCodeUnits(a.id, b.id));
+  }
+
+  async #sourceItemRows(match: string, params: GraphParams, where = ""): Promise<SourceItemView[]> {
     const rows = await this.#store.run(
-      `MATCH (n:${L.sourceItem} ${match}) WHERE ${visibleNode("n")} ` +
+      `MATCH (n:${L.sourceItem} ${match}) WHERE ${visibleNode("n")} ${where} ` +
         "RETURN n.id AS id, n.system AS system, n.externalId AS externalId, n.type AS type, " +
         "n.url AS url, n.title AS title, n.status AS status, n.state AS state, " +
         "n.updatedAt AS updatedAt, n.excerpt AS excerpt, n.fields AS fields, " +

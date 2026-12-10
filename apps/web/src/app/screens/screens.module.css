@@ -78,6 +78,23 @@
   color: var(--accent-strong);
 }
 
+.lineLabelStrong {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.lineDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+  align-self: center;
+}
+
 .lineBody {
   display: grid;
   gap: var(--s-1);
@@ -214,6 +231,22 @@ a.card:hover {
   align-items: end;
 }
 
+/* The import button is as tall as any button, so it lines up in a row; its status hangs below it. */
+.importButton {
+  position: relative;
+  display: inline-flex;
+}
+
+.importStatus {
+  position: absolute;
+  top: calc(100% + var(--s-1));
+  left: 0;
+  width: max-content;
+  max-width: min(320px, 80vw);
+  color: var(--ink-3);
+  font-size: var(--t-xs);
+}
+
 .check {
   display: inline-flex;
   gap: var(--s-2);
@@ -238,7 +271,6 @@ a.card:hover {
 .lede {
   font-size: var(--t-lg);
   color: var(--ink-2);
-  max-width: 60ch;
 }
 
 .choices {

@@ -9,11 +9,11 @@ import { expect, type Page } from "@playwright/test";
 export { SAMPLE_ID as SAMPLE } from "../src/shared/sample";
 
 /**
- * The day the screenshots show: Dec 15 2026, 10 AM in California, inside the
- * judging window. The sample's history ends Dec 4, so this is what judges see:
- * no decisions this week, and every claim ended.
+ * The day the screenshots show: Dec 11 2026, 10 AM in California, the day
+ * after the sample's launch on Dec 10. This is what judges see: the switch
+ * to Stripe this week, and every claim ended.
  */
-export const JUDGING_DAY = new Date("2026-12-15T18:00:00Z");
+export const JUDGING_DAY = new Date("2026-12-11T18:00:00Z");
 
 /** Whether the embedding model is on the site, so search runs by meaning. */
 export const HAS_MODEL = existsSync(

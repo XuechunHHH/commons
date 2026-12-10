@@ -557,16 +557,90 @@ export function Agent({
     setConfirming(false);
     setSource(null);
   };
+  // A recorded example plays right under the button that starts it.
+  const example = source !== null && source.live !== true && !terminal;
+  const session =
+    source === null ? null : (
+      <>
+        <div className={styles.banner}>
+          <span>{label}</span>
+          <span className={styles.bannerActions}>
+            {running && source.live ? (
+              <Button size="small" onClick={() => source.cancel()}>
+                Stop
+              </Button>
+            ) : null}
+            {!running && !confirming ? (
+              <Button size="small" variant="quiet" onClick={playExample}>
+                {source.live ? "Play a recorded example" : "Play again"}
+              </Button>
+            ) : null}
+            {terminal && !ended ? (
+              <Button size="small" onClick={disconnect}>
+                Disconnect
+              </Button>
+            ) : null}
+          </span>
+        </div>
+        {confirming ? (
+          <Note title="Disconnect from your terminal?" announce>
+            The example replaces this session on the page. The agent keeps running in your terminal,
+            and you can connect again with its newest Live view line.
+            <div className={styles.options}>
+              <Button
+                size="small"
+                onClick={() => {
+                  source.close?.();
+                  setConfirming(false);
+                  setSource(makeExample());
+                }}
+              >
+                Disconnect and play the example
+              </Button>
+              <Button size="small" variant="quiet" onClick={() => setConfirming(false)}>
+                Keep watching
+              </Button>
+            </div>
+          </Note>
+        ) : null}
+        {terminal &&
+        state.session !== undefined &&
+        project !== undefined &&
+        state.session.project !== project ? (
+          <OtherProject project={state.session.project} />
+        ) : null}
+        <SessionView
+          state={state}
+          running={running}
+          live={source.live}
+          onAnswer={(request, option) => {
+            // A card shows its answer only once the answer could be sent.
+            if (source.respond(request, option) !== false) {
+              answer(request, option);
+            }
+          }}
+          onStop={() => source.cancel()}
+          shareNote={source.shareNote ?? (source.live ? SHARE_NOTE : undefined)}
+        />
+      </>
+    );
   return (
     <div className={`${screens.stack} ${screens.column}`} style={{ gap: "var(--s-6)" }}>
       <section className={screens.section} style={{ gap: "var(--s-3)" }}>
         <h2>Watch an agent work</h2>
         <p className={screens.muted}>
-          The live view is private to you, on your own devices. The project keeps only the facts,
-          decisions, tasks, claims, and handoffs an agent records, never thinking or transcripts.
-          The built-in assistant records straight into this project; other agents ask you first.
+          The live view stays on your devices. The project keeps only what an agent records. It
+          never keeps thinking or transcripts.
         </p>
+        {source === null ? (
+          <div>
+            <Button variant="primary" onClick={() => setSource(makeExample())}>
+              Play a recorded example
+            </Button>
+          </div>
+        ) : null}
       </section>
+      {example ? session : null}
       {project === undefined || (terminal && !ended) ? null : assistant}
       {held !== null && held !== source ? (
         <Note
@@ -597,74 +671,7 @@ export function Agent({
           }}
         />
       )}
-      {source === null ? (
-        <div>
-          <Button onClick={() => setSource(makeExample())}>Play a recorded example</Button>
-        </div>
-      ) : (
-        <>
-          <div className={styles.banner}>
-            <span>{label}</span>
-            <span className={styles.bannerActions}>
-              {running && source.live ? (
-                <Button size="small" onClick={() => source.cancel()}>
-                  Stop
-                </Button>
-              ) : null}
-              {!running && !confirming ? (
-                <Button size="small" variant="quiet" onClick={playExample}>
-                  {source.live ? "Play a recorded example" : "Play again"}
-                </Button>
-              ) : null}
-              {terminal && !ended ? (
-                <Button size="small" onClick={disconnect}>
-                  Disconnect
-                </Button>
-              ) : null}
-            </span>
-          </div>
-          {confirming ? (
-            <Note title="Disconnect from your terminal?" announce>
-              The example replaces this session on the page. The agent keeps running in your
-              terminal, and you can connect again with its newest Live view line.
-              <div className={styles.options}>
-                <Button
-                  size="small"
-                  onClick={() => {
-                    source.close?.();
-                    setConfirming(false);
-                    setSource(makeExample());
-                  }}
-                >
-                  Disconnect and play the example
-                </Button>
-                <Button size="small" variant="quiet" onClick={() => setConfirming(false)}>
-                  Keep watching
-                </Button>
-              </div>
-            </Note>
-          ) : null}
-          {terminal &&
-          state.session !== undefined &&
-          project !== undefined &&
-          state.session.project !== project ? (
-            <OtherProject project={state.session.project} />
-          ) : null}
-          <SessionView
-            state={state}
-            running={running}
-            live={source.live}
-            onAnswer={(request, option) => {
-              // A card shows its answer only once the answer could be sent.
-              if (source.respond(request, option) !== false) {
-                answer(request, option);
-              }
-            }}
-            onStop={() => source.cancel()}
-            shareNote={source.shareNote ?? (source.live ? SHARE_NOTE : undefined)}
-          />
-        </>
-      )}
+      {example ? null : session}
       {/* While a terminal session is live, it comes first and the assistant after. */}
       {terminal && !ended ? assistant : null}
     </div>

@@ -6,6 +6,7 @@ import { useClient, useHello } from "../api";
 import { navigate } from "../router";
 import { count } from "../ui/format";
 import { Button } from "../ui/ui";
+import styles from "./screens.module.css";
 
 /** A button that picks a project file: a sealed `.commons` to merge, or a plain `.commons.json`. */
 export function ImportButton({ label = "Import" }: { label?: string }) {
@@ -40,7 +41,7 @@ export function ImportButton({ label = "Import" }: { label?: string }) {
     }
   };
   return (
-    <span style={{ display: "inline-grid", gap: 4 }}>
+    <span className={styles.importButton}>
       <input
         ref={input}
         id={id}
@@ -55,11 +56,7 @@ export function ImportButton({ label = "Import" }: { label?: string }) {
       <Button onClick={() => input.current?.click()} disabled={busy}>
         {busy ? "Importing" : label}
       </Button>
-      <span
-        role="status"
-        aria-live="polite"
-        style={{ fontSize: "var(--t-xs)", color: "var(--ink-3)" }}
-      >
+      <span className={styles.importStatus} role="status" aria-live="polite">
         {message}
       </span>
     </span>

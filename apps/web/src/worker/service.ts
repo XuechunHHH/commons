@@ -81,6 +81,7 @@ import type {
   WorkItemDetail,
 } from "../shared/protocol";
 import { ASSISTANT_PROVIDERS } from "../shared/protocol";
+import { SAMPLE_EDITION } from "../shared/sample";
 import { localDayBefore, localHourStart } from "../shared/time";
 import {
   askProject,
@@ -125,6 +126,7 @@ import {
   RegistryCorruptError,
   type RegistryData,
   type RegistryStorage,
+  withDefaultName,
 } from "./registry";
 import {
   connectionOf,
@@ -391,7 +393,7 @@ export class CommonsService {
     const me = { id: await memberIdOf(keys.sign.publicKey) };
     let registry: RegistryData;
     try {
-      registry = knownProvider((await deps.registry.load()) ?? emptyRegistry());
+      registry = withDefaultName(knownProvider((await deps.registry.load()) ?? emptyRegistry()));
     } catch (error) {
       if (!(error instanceof RegistryCorruptError)) {
         throw error;
@@ -404,6 +406,8 @@ export class CommonsService {
     const service = new CommonsService(deps, registry, me, keys, persistence);
     if (!registry.sampleCreated) {
       await service.#createSample();
+    } else if ((registry.sampleEdition ?? 1) < SAMPLE_EDITION) {
+      await service.#replaceSample();
     }
     service.#modelTask = service
       .#track(() => service.#loadModel())
@@ -1339,7 +1343,27 @@ export class CommonsService {
     }
     const store = await this.#project(sample.project.id);
     await store.applyAll(sample.events);
-    this.#registry = { ...this.#registry, sampleCreated: true };
+    this.#registry = { ...this.#registry, sampleCreated: true, sampleEdition: SAMPLE_EDITION };
+    await this.#saveRegistry();
+  }
+
+  /**
+   * Replaces an older edition of the sample with the current one. The sample
+   * lives only on this device and never syncs, so its old store is deleted
+   * and the current story applied fresh. A sample the person deleted stays
+   * deleted.
+   */
+  async #replaceSample(): Promise<void> {
+    const old = this.#registry.projects.find((record) => record.sample === true);
+    if (old !== undefined) {
+      const storeName = await storeNameOf(old.id);
+      await this.#hub.forget(old.id, storeName).catch(() => undefined);
+      await this.#deps.deleteStore(storeName);
+      this.#registry.projects = this.#registry.projects.filter((record) => record.id !== old.id);
+      await this.#createSample();
+      return;
+    }
+    this.#registry = { ...this.#registry, sampleEdition: SAMPLE_EDITION };
     await this.#saveRegistry();
   }
 

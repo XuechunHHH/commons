@@ -21,15 +21,15 @@ describe("data/sample-events.json", () => {
     expect(committed).toEqual(await buildSampleFile());
   });
 
-  it("holds two weeks of valid events of the sample project, in time order", () => {
+  it("holds four days of valid events of the sample project, in time order", () => {
     const events = committed.events.map(parseEvent);
     expect(events.every((event: { project: string }) => event.project === SAMPLE_PROJECT_ID)).toBe(
       true,
     );
     const ms = events.map((event: { hlc: string }) => Number(event.hlc.slice(0, 15)));
     expect([...ms].sort((a, b) => a - b)).toEqual(ms);
-    expect(new Date(ms[0]).toISOString().slice(0, 10)).toBe("2026-11-20");
-    expect(new Date(ms.at(-1)).toISOString().slice(0, 10)).toBe("2026-12-04");
+    expect(new Date(ms[0]).toISOString().slice(0, 10)).toBe("2026-12-07");
+    expect(new Date(ms.at(-1)).toISOString().slice(0, 10)).toBe("2026-12-10");
   });
 });
 
@@ -42,12 +42,17 @@ describe("the sample's sources", () => {
     const outcomes = (await projector.apply(committed.events)).outcomes;
     expect(outcomes.every((outcome) => outcome.status === "applied")).toBe(true);
     const items = await projector.sourceItems();
-    expect(items.filter((item) => item.system === "github")).toHaveLength(32);
-    expect(items.filter((item) => item.system === "notion")).toHaveLength(6);
-    const cards = await boardCards(projector, Date.parse("2026-12-04T22:00:00Z"));
+    expect(items.filter((item) => item.system === "github")).toHaveLength(9);
+    expect(items.filter((item) => item.system === "notion")).toHaveLength(4);
+    const cards = await boardCards(projector, Date.parse("2026-12-10T22:00:00Z"));
     expect(new Set(cards.map((card) => card.origin))).toEqual(
       new Set(["commons", "github", "notion"]),
     );
+    // Each task linked to an item is one card, so no title shows twice.
+    expect(cards).toHaveLength(13);
+    expect(cards.filter((card) => card.linked !== null)).toHaveLength(5);
+    expect(new Set(cards.map((card) => card.title)).size).toBe(cards.length);
+    expect(cards.every((card) => card.title.split(" ").length <= 8)).toBe(true);
     // The PDF issue is closed by the Stripe decision that cites it.
     const decisions = await projector.decisions();
     const pdf = items.find((item) => item.title === "Finance needs a PDF attached to each invoice");
@@ -55,8 +60,8 @@ describe("the sample's sources", () => {
       "Use Stripe invoices, not our own PDFs",
     ]);
     // A PR's closing refs link it to the issues it closes.
-    const cents = items.find((item) => item.title === "Switch money columns to integer cents");
-    expect(cents?.links).toHaveLength(2);
+    const stripe = items.find((item) => item.title === "Create Stripe invoice items from usage");
+    expect(stripe?.links).toHaveLength(1);
     const invoices = (await milestones(projector)).find((row) => row.title === "Invoices v1");
     expect(invoices?.status).toBe("open");
     expect(invoices?.total).toBeGreaterThan(invoices?.done ?? 0);

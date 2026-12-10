@@ -285,6 +285,19 @@ export type BoardCardView = {
   status: TaskStatus | null;
   /** Whether an open proposed update targets it (LLD-12). */
   proposed: boolean;
+  /** The source item a Commons task links to, shown on the same card. */
+  linked: LinkedCardView | null;
+};
+
+/** The source item a task's card stands for too: its mark, its page, and its container. */
+export type LinkedCardView = {
+  id: string;
+  origin: SourceSystem;
+  type: SourceItemType;
+  number: string | null;
+  url: string | null;
+  state: string | null;
+  container: string | null;
 };
 
 /** A milestone, work item, or database that board cards are in. */
@@ -799,7 +812,7 @@ export const METHOD_KINDS = {
  * page asks the person to reload their other windows. Bump it on any change
  * to Api, Reply, or Notice that an older tab could misread.
  */
-export const PROTOCOL_VERSION = 11;
+export const PROTOCOL_VERSION = 12;
 
 /** The params of a method. */
 export type Params<M extends Method> = Api[M]["params"];
