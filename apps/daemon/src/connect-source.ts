@@ -23,6 +23,7 @@ import {
 } from "@commons/core/sources/github";
 import { terminalSafe } from "./acp/render.js";
 import {
+  checkedWriteTokens,
   type Io,
   isTerminal,
   NotReadyError,
@@ -51,7 +52,15 @@ import type { CommonsHome } from "./home.js";
 import { controlRequest, type SourceControlCall, StoreHost } from "./host.js";
 import { StoreBusyError } from "./open-project.js";
 import { resolveProject } from "./project.js";
+import { remoteUpdateStore } from "./remote-updates.js";
 import { pollUntil } from "./sync/join.js";
+import {
+  localUpdateStore,
+  sendApprovedUpdates,
+  sendLine,
+  takeWriteTokens,
+  UpdateError,
+} from "./updates.js";
 
 /** The systems `commons connect` takes as its first word. */
 export const SOURCE_COMMAND_SYSTEMS = ["notion", "github"] as const;
@@ -249,6 +258,34 @@ export async function connectSourceCommand(
     if (stopped !== null) {
       out(stopped);
     }
+    // Approved updates to this system go out with its write token (LLD-12).
+    const writeToken = checkedWriteTokens(takeWriteTokens({ ...env }), out)[source.system];
+    if (writeToken !== undefined) {
+      const updates =
+        host === undefined
+          ? await remoteUpdateStore(home, settings.id)
+          : localUpdateStore(host.project);
+      if (updates !== undefined) {
+        try {
+          const reports = await sendApprovedUpdates({
+            home,
+            projectId: settings.id,
+            store: updates,
+            tokens: { [source.system]: writeToken },
+            env,
+            signal: cancel.signal,
+          });
+          for (const report of reports) {
+            out(sendLine(report));
+          }
+        } catch (error) {
+          // The import is done; a send that could not run waits for the next one.
+          out(
+            `Approved updates were not sent: ${error instanceof UpdateError ? terminalSafe(error.message) : "the send failed"}`,
+          );
+        }
+      }
+    }
     const sync = host?.project.sync;
     if (outcome.written > 0 && host === undefined) {
       out("The Commons process that holds the project sends it to teammates.");
@@ -357,9 +394,11 @@ async function readToken(
   return token;
 }
 
-// One line typed in the terminal, not echoed: readline echoes to an output
-// that drops everything, so the token never shows on screen.
-async function readHiddenLine(io: Io, system: string): Promise<string> {
+/**
+ * One line typed in the terminal, not echoed: readline echoes to an output
+ * that drops everything, so the token never shows on screen.
+ */
+export async function readHiddenLine(io: Io, system: string): Promise<string> {
   io.stderr.write(`Paste the ${system} token and press Enter (it does not show): `);
   const silent = new Writable({ write: (_chunk, _encoding, done) => done() });
   const lines = createInterface({ input: io.stdin, output: silent, terminal: true });

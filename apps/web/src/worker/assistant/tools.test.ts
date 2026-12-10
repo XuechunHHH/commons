@@ -1,4 +1,4 @@
-// L1 tests of the assistant's ten Commons tools, run directly against a
+// L1 tests of the assistant's eleven Commons tools, run directly against a
 // project store on Relate's WebAssembly build: the success path of each
 // tool, and the errors the daemon's MCP server gives for the same calls.
 
@@ -70,8 +70,39 @@ async function project(answer: boolean | "never" = "never") {
 }
 
 describe("the assistant's tools", () => {
-  it("offers the ten Commons tools in the daemon's order, and the plan tool", () => {
+  it("offers the eleven Commons tools in the daemon's order, and the plan tool", () => {
     expect(toolSpecs().map((tool) => tool.name)).toEqual([...TOOL_NAMES, PLAN_TOOL]);
+  });
+
+  it("propose_update writes a proposal that waits for a person, and refuses a PR close", async () => {
+    const p = await project();
+    await p.context.store.write("SourceItemSeen", {
+      system: "github",
+      externalId: "example-org/billing#9",
+      type: "issue",
+      url: "https://github.com/example-org/billing/issues/9",
+      title: "Round VAT",
+      status: "open",
+      state: "open",
+      updatedAt: "2026-12-03T10:00:00Z",
+      via: "browser",
+    });
+    const made = await p.run("propose_update", {
+      target: "github:example-org/billing#9",
+      change: [{ op: "set-state", to: "closed" }],
+      reason: "Done",
+    });
+    expect(made.value).toMatchObject({ needs: "a person's approval" });
+    expect(made.effects).toEqual([expect.objectContaining({ kind: "UpdateProposed" })]);
+    const [proposal] = await p.context.store.projector.updateProposals();
+    expect(proposal).toMatchObject({ state: "proposed", agent: "commons-assistant" });
+    await expect(
+      p.run("propose_update", {
+        target: "github:example-org/billing#9",
+        change: [{ op: "set-title", to: "x" }],
+        reason: "x",
+      }),
+    ).rejects.toThrow(ToolError);
   });
 
   it("brief returns what changed since the last brief, and moves its cursor", async () => {

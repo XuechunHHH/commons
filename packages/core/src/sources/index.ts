@@ -101,6 +101,7 @@ export {
   openUpdateProposals,
   type PreparedProposal,
   prepareUpdateProposal,
+  quoteSafely,
   scrubUpdateComment,
   UPDATE_TARGET_TYPES,
   type UpdateProposalBody,

@@ -1,8 +1,8 @@
 // What the agent tools do with source items (LLD-10), shared by the daemon's
 // MCP server and the web app's assistant: `decide` and `remember` cite an
 // imported item by reference, `recall` finds items by their words, and
-// `brief` lists the open ones in current milestones. The MCP server keeps
-// its 10 tools; these only widen what the tools read and accept.
+// `brief` lists the open ones in current milestones. These widen what the
+// tools read and accept, and add no tool.
 
 import { compareCodeUnits } from "../canonical.js";
 import { EVENT_ID_PATTERN } from "../ids.js";

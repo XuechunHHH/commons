@@ -329,12 +329,14 @@ export async function automaticUpdateProposal(
   const names = new Map((await projector.members()).map((member) => [member.id, member.name]));
   const who = names.get(change.author) ?? change.author;
   const lines = [
-    `"${cutText(task.title, MAX_NAME_LENGTH)}" is ${STATUS_WORDS[change.status]} in Commons, set by ${cutText(who, MAX_NAME_LENGTH)}.`,
+    `"${quoteSafely(cutText(task.title, MAX_NAME_LENGTH))}" is ${STATUS_WORDS[change.status]} in Commons, set by ${quoteSafely(cutText(who, MAX_NAME_LENGTH))}.`,
   ];
   if (decisions.length > 0) {
     lines.push("", "Decisions:");
     for (const decision of decisions.slice(0, MAX_COMMENT_DECISIONS)) {
-      lines.push(`- ${cutText(decision.choice.replace(/\s+/g, " "), MAX_COMMENT_CHOICE_LENGTH)}`);
+      lines.push(
+        `- ${quoteSafely(cutText(decision.choice.replace(/\s+/g, " "), MAX_COMMENT_CHOICE_LENGTH))}`,
+      );
     }
   }
   const prepared = await prepareUpdateProposal(projector, {
@@ -347,6 +349,34 @@ export async function automaticUpdateProposal(
     because: [task.id, ...decisions.map((decision) => decision.id)],
   });
   return prepared.ok ? prepared.body : null;
+}
+
+// An @mention such as @ana or @org/team, and a bare link.
+const MENTION = /@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\/[A-Za-z0-9_.-]+)?/g;
+const LINK = /\b(?:https?:\/\/|www\.)[^\s`<>]+/gi;
+
+/**
+ * Text an automatic comment quotes (a task title, a decision's choice, a
+ * name), made inert for GitHub: each @mention and each bare link goes in
+ * backticks, so posting the comment notifies no one and links nowhere. A
+ * backtick in the text becomes an apostrophe first, so nothing escapes the
+ * code span. The person approving sees exactly this text.
+ */
+export function quoteSafely(text: string): string {
+  return text
+    .replaceAll("`", "'")
+    .replace(LINK, (link) => `\`${link}\``)
+    .replace(MENTION, (mention, offset: number, whole: string) =>
+      // Not an email address, and not inside a link already quoted.
+      /[A-Za-z0-9._%+-]$/.test(whole.slice(0, offset)) || insideCode(whole, offset)
+        ? mention
+        : `\`${mention}\``,
+    );
+}
+
+// Whether `offset` is inside a backtick span of `text`.
+function insideCode(text: string, offset: number): boolean {
+  return (text.slice(0, offset).match(/`/g)?.length ?? 0) % 2 === 1;
 }
 
 // The current decisions linked to a task: based on a fact learned while

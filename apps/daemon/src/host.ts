@@ -16,9 +16,14 @@ import { connect, createServer, type Server, type Socket } from "node:net";
 import type { Readable, Writable } from "node:stream";
 import {
   AGENT_ID_PATTERN,
+  EVENT_ID_PATTERN,
   MAX_EXTERNAL_ID_LENGTH,
   SOURCE_SYSTEMS,
   type SourceSystem,
+  UPDATE_DECISIONS,
+  UPDATE_OUTCOMES,
+  type UpdateDecision,
+  type UpdateOutcome,
 } from "@commons/core";
 import type { SourceItemBody } from "@commons/core/sources";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -32,6 +37,7 @@ import { type OpenProject, openProject } from "./open-project.js";
 import type { ProjectSettings } from "./project.js";
 import { type ProjectSync, SyncError, type SyncStatusFile } from "./sync/service.js";
 import { randomToken, sameSecret } from "./tokens.js";
+import { localUpdateStore, UpdateError } from "./updates.js";
 
 /** The longest handshake line the host reads. */
 const MAX_HANDSHAKE_BYTES = 1_024;
@@ -68,7 +74,19 @@ export type ControlRequest =
    * importer keeps its token and its calls to the system, and reads and
    * writes the project through this host.
    */
-  | ({ op: "source" } & SourceControlCall);
+  | ({ op: "source" } & SourceControlCall)
+  /**
+   * A proposed update's call from `commons updates` or a send in another
+   * process (LLD-12): list the proposals, decide one, or record a send.
+   * The write token and the calls to GitHub or Notion stay in that process.
+   */
+  | ({ op: "updates" } & UpdateControlCall);
+
+/** The calls `commons updates` makes on the host. */
+export type UpdateControlCall =
+  | { call: "rows" }
+  | { call: "decide"; proposal: string; decision: UpdateDecision }
+  | { call: "sent"; proposal: string; outcome: UpdateOutcome; detail?: string };
 
 /** The calls a source import makes on the host, as `ImportSink` defines them. */
 export type SourceControlCall =
@@ -282,6 +300,13 @@ async function answerControl(
   if (request?.op === "source") {
     return answerSource(request as Partial<SourceControlCall>, project);
   }
+  if (request?.op === "updates") {
+    // An agent session's connection never decides or records a send.
+    if (connection.session !== undefined) {
+      return { ok: false, error: "Not a control request." };
+    }
+    return answerUpdates(request as Partial<UpdateControlCall>, project);
+  }
   if (sync === undefined) {
     return { ok: false, error: "This project was made without sync." };
   }
@@ -360,6 +385,62 @@ async function answerSource(
     }
   } catch {
     return { ok: false, error: "Commons could not finish the source request." };
+  }
+  return { ok: false, error: "Not a control request." };
+}
+
+// A proposed update's call, answered from this process's store. Decisions
+// and sends are written by this device's writer, never as an agent.
+async function answerUpdates(
+  request: Partial<UpdateControlCall> & {
+    proposal?: unknown;
+    decision?: unknown;
+    outcome?: unknown;
+    detail?: unknown;
+  },
+  project: OpenProject,
+): Promise<ControlReply> {
+  const store = localUpdateStore(project);
+  const proposal =
+    typeof request.proposal === "string" && EVENT_ID_PATTERN.test(request.proposal)
+      ? request.proposal
+      : undefined;
+  try {
+    switch (request.call) {
+      case "rows":
+        return { ok: true, result: await store.rows() };
+      case "decide":
+        if (
+          proposal !== undefined &&
+          (UPDATE_DECISIONS as readonly unknown[]).includes(request.decision)
+        ) {
+          await store.decide(proposal, request.decision as UpdateDecision);
+          return { ok: true, result: null };
+        }
+        break;
+      case "sent":
+        if (
+          proposal !== undefined &&
+          (UPDATE_OUTCOMES as readonly unknown[]).includes(request.outcome) &&
+          (request.detail === undefined || typeof request.detail === "string")
+        ) {
+          await store.recordSent(
+            proposal,
+            request.outcome as UpdateOutcome,
+            request.detail as string | undefined,
+          );
+          return { ok: true, result: null };
+        }
+        break;
+    }
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        error instanceof UpdateError
+          ? error.message
+          : "Commons could not finish the updates request.",
+    };
   }
   return { ok: false, error: "Not a control request." };
 }

@@ -4,7 +4,13 @@
 // tools, so both read them from here.
 
 import { z } from "zod";
-import { DEFAULT_FACT_SCOPE, FACT_SCOPES, SOURCE_KINDS, TASK_STATUSES } from "../events.js";
+import {
+  DEFAULT_FACT_SCOPE,
+  FACT_SCOPES,
+  SOURCE_KINDS,
+  TASK_STATUSES,
+  UPDATE_ISSUE_STATES,
+} from "../events.js";
 
 /** The default number of rows a read returns. */
 export const DEFAULT_ROW_LIMIT = 20;
@@ -24,6 +30,7 @@ export const TOOL_NAMES = [
   "release",
   "handoff",
   "timeline",
+  "propose_update",
 ] as const;
 
 /** One of TOOL_NAMES. */
@@ -120,6 +127,31 @@ export const TOOL_ARGUMENTS = {
     since: time.optional(),
     limit,
   },
+  propose_update: {
+    target: z
+      .string()
+      .describe("The imported item, such as github:owner/repo#12 or notion:<row id>"),
+    change: z
+      .array(
+        z.discriminatedUnion("op", [
+          z.object({
+            op: z.literal("set-state"),
+            to: z.enum(UPDATE_ISSUE_STATES).describe("A GitHub issue's new state"),
+          }),
+          z.object({
+            op: z.literal("set-status"),
+            property: z.string().describe('The Notion row\'s status property, such as "Status"'),
+            to: z.string().describe("An option the database already has, such as Done"),
+          }),
+          z.object({ op: z.literal("comment"), text: z.string().describe("One comment to add") }),
+        ]),
+      )
+      .min(1)
+      .max(2)
+      .describe("At most one state or status change, and at most one comment"),
+    reason: z.string().describe("One short line for the person who approves it"),
+    because: z.array(id).optional().describe("The tasks, decisions, or facts behind it, by id"),
+  },
 } satisfies Record<ToolName, z.ZodRawShape>;
 
 /** What each tool does, as agents read it. */
@@ -139,6 +171,8 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
   handoff: "Record what you finished on a task and what is left, for the next agent.",
   timeline:
     "How something changed over time: the events that name an entity (an ID or a name), or every event since a time.",
+  propose_update:
+    "Propose an update to an imported GitHub issue or PR, or a Notion row: close or reopen an issue, set a row's status to an existing option, and add one comment. A person must approve every update in Commons before anything is sent, and you cannot approve it. It never closes or merges a pull request, and never changes a title, a body, or any other field.",
 };
 
 // Core's event fields by the tool argument that carries them.
@@ -155,6 +189,8 @@ const ARGUMENT_NAMES: Record<string, string> = {
   "body.remaining": "remaining",
   "body.scope": "scope",
   "body.task": "task",
+  "body.change": "change",
+  "body.because": "because",
   agent: "agent",
 };
 

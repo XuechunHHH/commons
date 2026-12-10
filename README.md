@@ -101,14 +101,23 @@ More setup options are in the [guide](docs/guide.md#setup-variants).
 
 ## Sources
 
-Commons reads GitHub and Notion. Updates back to them come next, and a person approves each one.
+Commons reads GitHub and Notion, and sends them only the updates a person approves.
 
 | Source | Where it runs | Access |
 | --- | --- | --- |
-| GitHub | Browser and daemon | Read-only |
-| Notion | Daemon only | Read-only |
+| GitHub | Browser and daemon | Read, and approved updates |
+| Notion | Daemon only | Read, and approved updates |
 
 How each connector works: [GitHub](docs/guide.md#commons-connect-github) and [Notion](docs/guide.md#commons-connect-notion).
+
+### Updates
+
+Agents and Commons propose updates to GitHub and Notion. A person approves each one. A proposal can close or reopen an issue, set a Notion row's Status to an option it already has, and add one comment. It never closes or merges a pull request, and never changes a title or a body. When a task linked to an issue is done, Commons proposes closing the issue.
+
+- `commons updates` lists the open proposals with the exact change. `commons updates approve <id>` shows it again and asks you to type yes. `commons updates dismiss <id>` dismisses it.
+- `commons run` and `commons connect` send approved updates while `GITHUB_WRITE_TOKEN` or `NOTION_WRITE_TOKEN` is set. `commons updates send --token-stdin` sends them once. `commons run` keeps both tokens out of the agent's environment.
+- A write token is separate from the read token. For GitHub, use a fine-grained token with Issues set to read and write. For Notion, make a second connection with Update content and Insert comments.
+- A send reads the item first. If the item's state changed since the proposal, the send changes nothing.
 
 ### Coming next
 
