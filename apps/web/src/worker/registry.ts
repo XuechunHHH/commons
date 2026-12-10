@@ -39,6 +39,12 @@ export type ProjectRecord = {
   lastVisit: number | null;
   /** The sources connected on this device. Absent in registries from before them. */
   sources?: SourceRecord[];
+  /**
+   * The proposed updates (LLD-12) this device started sending and has not
+   * recorded an outcome for: the local claim, so a send that stopped half
+   * way is retried only as a recovery, never as a fresh send.
+   */
+  sendClaims?: string[];
 };
 
 /** Everything the registry holds. */
