@@ -522,7 +522,7 @@ export function WorkView({ project, items }: { project: string; items: WorkItemD
   const open = items.filter((item) => item.status === "open");
   const closed = items.filter((item) => item.status === "closed");
   return (
-    <div className={styles.stack} style={{ gap: "var(--s-6)" }}>
+    <div className={`${styles.stack} ${styles.column}`} style={{ gap: "var(--s-6)" }}>
       <div className={styles.sectionHead}>
         <p className={styles.muted}>
           {count(open.length, "open work item")}, {closed.length} closed

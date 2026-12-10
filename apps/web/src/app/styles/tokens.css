@@ -54,6 +54,12 @@
   --shadow: 0 1px 2px rgb(29 28 26 / 4%), 0 4px 16px rgb(29 28 26 / 4%);
   --shadow-lift: 0 2px 4px rgb(29 28 26 / 5%), 0 12px 32px rgb(29 28 26 / 8%);
 
+  /* Controls: one height for selects, inputs, and buttons, and one focus ring. */
+  --control: 40px;
+  --ring: 0 0 0 3px rgb(163 72 42 / 22%);
+  /* A thin chevron for every select, stroked in --ink (#1d1c1a). */
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5' stroke='%231d1c1a' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+
   /* Layout */
   --page: 1040px;
   --column: 720px;

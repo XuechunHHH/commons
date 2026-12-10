@@ -629,9 +629,24 @@ export function BoardScreen({ project, view }: { project: string; view: BoardVie
   const origins = cardOrigins(view.cards);
   return (
     <div className={board.page}>
-      <div className={board.top}>
+      {/* One toolbar: the view switch, the filters, and the count on the right. */}
+      <div className={board.toolbar}>
         <ViewSwitch project={project} current="board" />
-        <p className={styles.muted}>
+        {view.cards.length === 0 ? null : (
+          <>
+            <Filters view={view} query={query} set={set} />
+            {filtered(query) ? (
+              <button
+                type="button"
+                className={board.clear}
+                onClick={() => set({ source: null, in: null, assignee: null, label: null })}
+              >
+                Clear filters
+              </button>
+            ) : null}
+          </>
+        )}
+        <p className={board.count}>
           {count(shown.length, "card")}
           {filtered(query) ? ` of ${view.cards.length}` : ""}, from{" "}
           {AND_LIST.format(
@@ -643,18 +658,6 @@ export function BoardScreen({ project, view }: { project: string; view: BoardVie
         <Empty title="Nothing on the board yet">Tasks and imported issues show here.</Empty>
       ) : (
         <>
-          <div className={board.filterBar}>
-            <Filters view={view} query={query} set={set} />
-            {filtered(query) ? (
-              <button
-                type="button"
-                className={board.clear}
-                onClick={() => set({ source: null, in: null, assignee: null, label: null })}
-              >
-                Clear filters
-              </button>
-            ) : null}
-          </div>
           <p className="visually-hidden" role="status">
             {said}
           </p>
@@ -968,10 +971,10 @@ export function Milestones({ project }: { project: string }) {
   const rows = useApi("milestones", { project });
   return (
     <div className={board.page}>
-      <div className={board.top}>
+      <div className={board.toolbar}>
         <ViewSwitch project={project} current="milestones" />
         {rows.state === "ready" ? (
-          <p className={styles.muted}>
+          <p className={board.count}>
             {count(rows.data.filter((row) => row.status === "open").length, "open milestone")},{" "}
             {rows.data.filter((row) => row.status === "closed").length} closed
           </p>

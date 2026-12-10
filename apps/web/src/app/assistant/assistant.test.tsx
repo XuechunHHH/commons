@@ -92,10 +92,16 @@ describe("The assistant on the agent screen", () => {
       expect(setup).toContain(info.label);
       expect(setup).toContain(info.defaultModel);
     }
-    expect(setup).toContain("Settings, under Assistant");
-    expect(setup).toContain("one key works for every project in this browser");
-    expect(setup).toContain("including your private facts, go to that provider");
-    expect(setup).toContain("stores personal data in the People's Republic of China");
+    expect(setup).toContain("Your key stays in this browser, encrypted.");
+    expect(setup).toContain("Enter the key in Settings, under Assistant.");
+    expect(setup).toContain("What it reads, private facts included, goes to that provider.");
+    expect(setup).toContain("DeepSeek, stored in China");
+    expect(setup).toContain("It asks before sharing a fact or replacing a decision.");
+    const rows = screen.getAllByRole("row").map((row) => row.textContent ?? "");
+    expect(rows[0]).toBe("ProviderDefault modelWhere data goes");
+    expect(rows).toHaveLength(Object.keys(PROVIDER_INFO).length + 1);
+    expect(rows.find((row) => row.startsWith("Ollama"))).toContain("This computer");
+    expect(rows.find((row) => row.startsWith("Ollama"))).toContain("OLLAMA_ORIGINS");
     expect(screen.getByRole("link", { name: "privacy policy" }).getAttribute("href")).toBe(
       DEEPSEEK_PRIVACY_URL,
     );
