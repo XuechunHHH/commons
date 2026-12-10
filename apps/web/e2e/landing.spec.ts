@@ -99,28 +99,50 @@ test(`no sentence the page shows is over ${MAX_SENTENCE_WORDS} words`, async ({ 
   }
 });
 
-test("Try the sample opens the sample project", async ({ page }) => {
+test("every link off the landing page opens in a new tab", async ({ page }) => {
   await openLanding(page);
-  await page.getByRole("main").getByRole("link", { name: "Try the sample" }).click();
-  await expect(page).toHaveURL(new RegExp(`${APP_PATH}#/p/${SAMPLE}$`));
-  await expect(page.getByRole("heading", { name: "Billing rewrite", level: 1 })).toBeVisible();
+  const links = await page.locator("a[href]").evaluateAll((nodes) =>
+    nodes.map((node) => ({
+      href: node.getAttribute("href") ?? "",
+      target: node.getAttribute("target"),
+      rel: node.getAttribute("rel"),
+    })),
+  );
+  const away = links.filter((link) => link.href !== "/" && !link.href.startsWith("#"));
+  expect(away.length).toBeGreaterThan(0);
+  for (const link of away) {
+    expect(link, link.href).toMatchObject({ target: "_blank", rel: "noopener noreferrer" });
+  }
 });
 
-test("Start a project opens the app with a new project's dialog, closing it leaves the home screen, and #/new opens it again", async ({
+test("Try the sample opens the sample project in a new tab", async ({ page }) => {
+  await openLanding(page);
+  const [app] = await Promise.all([
+    page.waitForEvent("popup"),
+    page.getByRole("main").getByRole("link", { name: "Try the sample" }).click(),
+  ]);
+  await expect(app).toHaveURL(new RegExp(`${APP_PATH}#/p/${SAMPLE}$`));
+  await expect(app.getByRole("heading", { name: "Billing rewrite", level: 1 })).toBeVisible();
+});
+
+test("Start a project opens the app in a new tab with a new project's dialog, closing it leaves the home screen, and #/new opens it again", async ({
   page,
 }) => {
   await openLanding(page);
-  await page
-    .getByRole("region", { name: HEADLINE })
-    .getByRole("link", { name: "Start a project" })
-    .click();
-  const dialog = page.getByRole("dialog", { name: "New project" });
+  const [app] = await Promise.all([
+    page.waitForEvent("popup"),
+    page
+      .getByRole("region", { name: HEADLINE })
+      .getByRole("link", { name: "Start a project" })
+      .click(),
+  ]);
+  const dialog = app.getByRole("dialog", { name: "New project" });
   await expect(dialog).toBeVisible();
-  await page.keyboard.press("Escape");
+  await app.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
-  await expect(page).toHaveURL(new RegExp(`${APP_PATH}#/$`));
+  await expect(app).toHaveURL(new RegExp(`${APP_PATH}#/$`));
   // Later, in the same tab, #/new opens the dialog again without a reload.
-  await page.evaluate((hash) => {
+  await app.evaluate((hash) => {
     window.location.hash = hash;
   }, NEW_PROJECT_HASH);
   await expect(dialog).toBeVisible();
