@@ -1,4 +1,3 @@
-<!-- npm: verify after publish -->
 <img src="assets/logo.svg" alt="Commons logo: two overlapping rings, ink and clay" width="72">
 
 # Commons on Relate
@@ -7,7 +6,7 @@
 
 Your agents remember. Commons checks it's still true.
 
-![tests](https://img.shields.io/badge/tests-1473%20passing-brightgreen) ![relate](https://img.shields.io/badge/Relate-1.5%20WebAssembly%20and%20single%20file-blue) ![license](https://img.shields.io/badge/license-Apache--2.0-lightgrey)
+![tests](https://img.shields.io/badge/tests-1514%20passing-brightgreen) ![relate](https://img.shields.io/badge/Relate-1.5%20WebAssembly%20and%20single%20file-blue) ![license](https://img.shields.io/badge/license-Apache--2.0-lightgrey)
 
 **[Website](https://commons-memory.pages.dev)** · **[Try the sample in your browser, nothing to install](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite)** · **[Video](#demo-video)** · **[Full guide](docs/guide.md)**
 
@@ -40,7 +39,6 @@ Every other tool helps agents remember. Commons tells them when what they rememb
 
 - Commons checks provenance and consistency, not truth.
 - Agents call `check` over MCP before they act.
-<!-- check after #82 merges -->
 - The Brief's "To check" card shows the same flags.
 - A person clears a flag with a new decision, or reaffirms the decision with a reason.
 - In the sample, `check` reads 2 current decisions in 0.84 ms and flags 1. [The sample's story](docs/guide.md#how-why-check-and-recall-work).
@@ -142,7 +140,7 @@ Measured on the committed sample store, `data/billing-rewrite.rl` ([shown as a g
 | The 3-hop "why" traversal on the 56-event sample, Relate 1.5.0 Node.js build | 0.10 ms, median of 200 runs |
 | `check` of the sample's 2 current decisions, which flags 1, Relate 1.5.0 Node.js build | 0.84 ms, median of 200 runs |
 | `SUPERSEDES` chain, 50 hops, with each decision's facts, on 100,000 events, Node.js | 0.83 ms (1.6 ms) |
-| Tests in `npm run check` | 1473 passing |
+| Tests in `npm run check` | 1514 passing |
 
 Sample times are medians of 200 runs after 20 warm-up runs, on an Apple M4 Pro laptop. The 100,000-event time is the median of 20 runs, first run in parentheses, from [RESULTS.md](packages/bench/RESULTS.md).
 

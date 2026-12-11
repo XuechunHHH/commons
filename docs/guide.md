@@ -29,7 +29,6 @@ Start with the "To check" card. It shows what Commons is for.
 
 The sample has one flag. The decision "Use Stripe invoices, not our own PDFs" is from Dec 9. It rests on GitHub issue #9. On Dec 10, finance edited the issue: the PDF must show the VAT number. So `check` flags the decision as Changed.
 
-<!-- check after #82 merges: the To check card and the flagged view -->
 
 1. Click "Try the sample" on the website. The Brief opens.
 2. The first card is "To check: 1". Its row reads Changed.

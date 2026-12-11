@@ -152,7 +152,6 @@ export const CRITERIA: {
     link: { href: START_URL, label: "Start a project" },
   },
   {
-    // check after #82 merges: the sample's Brief shows "To check: 1".
     name: "Usefulness",
     points: 20,
     action: "Open the decision under To check. Its source changed.",
@@ -161,7 +160,7 @@ export const CRITERIA: {
   {
     name: "Documentation and reproducibility",
     points: 15,
-    action: "Run it from a clone with the README.",
+    action: "Run npx @commons-memory/cli agents, then follow the README.",
     link: { href: README_URL, label: "Read the README" },
   },
   {
@@ -367,7 +366,7 @@ export function Landing() {
           </ul>
           <p className={styles.note}>Built on Relate. It runs in your browser with WebAssembly.</p>
           <p className={styles.note}>
-            Terminal agents run from a clone until the first npm release of the CLI.
+            Terminal agents start with npx @commons-memory/cli.
           </p>
           <p className={styles.note}>{ROADMAP}</p>
         </section>
