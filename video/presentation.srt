@@ -3,113 +3,105 @@
 Imagine a small team building a product.
 
 2
-00:00:02,853 --> 00:00:05,349
-Each person works with an AI agent.
+00:00:02,850 --> 00:00:07,821
+Each person works with an AI agent: Claude Code, Codex, or Kiro.
 
 3
-00:00:05,599 --> 00:00:10,057
-One uses Claude Code. One uses Codex. One uses Kiro.
+00:00:08,067 --> 00:00:12,973
+Ana's agent decides to use Stripe invoices, not their own PDFs.
 
 4
-00:00:10,299 --> 00:00:13,435
-One day, Ana and her agent talk for an hour.
+00:00:13,217 --> 00:00:16,630
+It's based on finance's GitHub issue #9.
 
 5
-00:00:13,685 --> 00:00:17,589
-They decide to use Stripe invoices, not their own PDFs.
+00:00:16,867 --> 00:00:22,925
+On December 10, finance changes #9: the PDF needs the VAT number.
 
 6
-00:00:17,839 --> 00:00:20,079
-Bob's agent never hears about it.
+00:00:23,167 --> 00:00:26,068
+Bob's agent starts building on the old decision.
 
 7
-00:00:20,322 --> 00:00:23,330
-The next day, it starts building PDFs again.
+00:00:26,317 --> 00:00:29,730
+Agents remember. But is what they remember still true?
 
 8
-00:00:23,572 --> 00:00:26,345
-Then a new teammate asks: why did we switch?
+00:00:30,217 --> 00:00:32,478
+Commons checks your agents' shared memory.
 
 9
-00:00:26,589 --> 00:00:30,279
-The answer is lost in a chat, an issue, and a Notion page.
+00:00:32,717 --> 00:00:36,301
+Every fact has a source. Every decision has evidence.
 
 10
-00:00:30,750 --> 00:00:32,179
-Commons fixes this.
+00:00:36,550 --> 00:00:41,585
+Underneath is a graph database, Relate, in your browser or Node.js.
 
 11
-00:00:32,417 --> 00:00:35,915
-It's one shared memory under every agent on the team.
-
-12
-00:00:36,150 --> 00:00:38,646
-It also reads your GitHub and Notion.
-
-13
-00:00:38,883 --> 00:00:42,211
-Keep your agents. Commons is the memory under them.
-
-14
-00:00:43,100 --> 00:00:46,919
-An agent with no memory answered none of our three questions.
-
-15
-00:00:48,433 --> 00:00:50,631
+00:00:42,183 --> 00:00:44,381
 Here is that same team, in Commons.
 
+12
+00:00:44,581 --> 00:00:48,677
+The Brief shows one thing to check: a decision whose source changed.
+
+13
+00:00:48,877 --> 00:00:52,567
+Open it: what the decision used, and what the source says now.
+
+14
+00:00:53,033 --> 00:00:57,833
+Before building, Bob's agent calls check. It's told #9 changed.
+
+15
+00:00:58,467 --> 00:01:02,157
+A person makes a new decision, and the count goes to zero.
+
 16
-00:00:51,215 --> 00:00:54,138
-Ask why, and the answer comes with its sources.
+00:01:05,083 --> 00:01:07,537
+And why is still one graph traversal.
 
 17
-00:00:55,333 --> 00:00:58,960
-The board holds everyone's work, with GitHub and Notion.
+00:01:07,900 --> 00:01:11,911
+One scripted run: the same task, without Commons, then with it.
 
 18
-00:00:59,160 --> 00:01:02,723
-Issue #9 shows the decision it led to, and why.
+00:01:12,111 --> 00:01:15,140
+Without it, the agent builds on the stale decision.
 
 19
-00:01:03,633 --> 00:01:07,175
-Commons proposes updates. A person approves each one.
+00:01:17,100 --> 00:01:19,532
+With check, it stops, and points to the change.
 
 20
-00:01:11,056 --> 00:01:14,490
-The time slider shows what the team knew on December 8.
+00:01:20,833 --> 00:01:24,289
+On Relate, the check query takes about a millisecond.
 
 21
-00:01:15,367 --> 00:01:18,801
-Two teammates go offline, and each records a decision.
+00:01:24,533 --> 00:01:28,096
+The real graph behind it, from one .rl file.
 
 22
-00:01:19,267 --> 00:01:22,808
-Back online, both browsers merge, and nothing is lost.
+00:01:28,583 --> 00:01:32,850
+Every write becomes an event in a graph. Why and check both query it.
 
 23
-00:01:23,200 --> 00:01:27,339
-Asking Commons' memory instead, two of the three come back sourced.
+00:01:33,633 --> 00:01:38,028
+Built end to end: workspace, CLI, MCP, and sources.
 
 24
-00:01:28,233 --> 00:01:33,268
-Relate runs in the browser, and in Node.js from one .rl file.
+00:01:39,517 --> 00:01:42,098
+Every other tool helps agents remember.
 
 25
-00:01:33,517 --> 00:01:37,143
-The why chain is one traversal, in under a millisecond.
+00:01:42,333 --> 00:01:46,045
+Commons tells them when what they remember stopped being true.
 
 26
-00:01:37,717 --> 00:01:41,898
-Commons turns "why did we do this?" into one graph traversal.
+00:01:46,633 --> 00:01:50,281
+Next: more sources, and a hosted platform for teams.
 
 27
-00:01:42,883 --> 00:01:46,489
-Next: Google Docs, Obsidian, Linear, Jira, and Slack.
-
-28
-00:01:46,739 --> 00:01:49,085
-Later, a hosted platform for teams.
-
-29
-00:01:49,367 --> 00:01:53,271
-Every agent, every tool, one memory your team owns.
+00:01:50,567 --> 00:01:52,721
+Context your agents can trust.

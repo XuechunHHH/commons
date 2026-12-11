@@ -1,21 +1,16 @@
 // The newest decision that replaced a decision, shared by `why` and `check`.
 
-import { GRAPH_LABELS, RELATIONSHIPS, visibleNode } from "../projector.js";
+import { HEAD_OF } from "../queries/index.js";
 import type { GraphStore } from "../store.js";
 
-/** The longest SUPERSEDES chain the traversal follows. */
+/**
+ * The longest SUPERSEDES chain the traversal follows. why-chain.cypher and
+ * head-of.cypher hold it as the 50 in `*0..50` and `*1..50`.
+ */
 export const MAX_CHAIN_HOPS = 50;
-
-const L = GRAPH_LABELS;
-const R = RELATIONSHIPS;
 
 /** The newest visible decision that transitively supersedes `anchor`, or `anchor` itself. */
 export async function headOf(store: GraphStore, anchor: string): Promise<string> {
-  const rows = await store.run(
-    `MATCH p = (head:${L.decision})-[:${R.supersedes}*1..${MAX_CHAIN_HOPS}]->(a:${L.decision} {id: $anchor}) ` +
-      `WHERE ${visibleNode("head")} ` +
-      "RETURN head.id AS id, length(p) AS hops, head.at AS at ORDER BY hops DESC, at DESC LIMIT 1",
-    { anchor },
-  );
+  const rows = await store.run(HEAD_OF, { anchor });
   return rows.length === 0 ? anchor : String(rows[0]?.id);
 }

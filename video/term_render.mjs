@@ -27,6 +27,12 @@ if (!takeName || !(speed > 0) || castNames.length === 0) {
   console.error("usage: node video/term_render.mjs <take> <speed> <cast> [<cast> ...]");
   process.exit(2);
 }
+if (castNames.includes(takeName)) {
+  console.error(
+    `the take "${takeName}" would overwrite the cast of the same name: pick another take name`,
+  );
+  process.exit(2);
+}
 const casts = castNames.map((n) => JSON.parse(readFileSync(join(OUT, `${n}.json`), "utf8")));
 
 const PAGE = `<!doctype html><meta charset="utf-8"><style>

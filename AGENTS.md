@@ -99,6 +99,7 @@ Every pull request states the highest level it reached.
 - `npm run check:lockfile` checks that the lockfile is version 2 or later, that every package resolves from `https://registry.npmjs.org/` with a sha512 integrity hash, and that every workspace link points under `packages/` or `apps/`. CI runs it before `npm ci`.
 - `npm run check:references` checks that the root `tsconfig.json` references every package tsconfig and `scripts/tsconfig.json`, and that each package's `@commons/*` dependencies match the workspace packages its tsconfig files reference.
 - `npm run check:browser-safe` checks that biome's Node.js import rule covers every browser-safe package.
+- `npm run queries` writes `packages/core/src/queries/index.ts` from the `.cypher` files beside it, one string constant per file. Commit both. A test fails when the generated file is out of date.
 - `npm run check:history` is the one-time history scan described under "Ask the owner first". It is not part of `npm run check`.
 - `npm run check:denylist` reads the terms from the `DENYLIST` environment variable, or from the untracked file `.git/info/denylist`. Without either, it skips with exit 0 locally and on pull requests from forks, and fails on every other CI run. A local skip scans nothing and prints a warning, so ask the owner for `.git/info/denylist` before you push.
 

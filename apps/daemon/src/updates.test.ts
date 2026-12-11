@@ -2,21 +2,32 @@
 // the write tokens kept out of the agent's environment, the senders against
 // a fake GitHub API on 127.0.0.1 (exact requests, the token only there, one
 // send per proposal, crash recovery by the marker), the per-device limit,
-// and `commons updates` approving only at a terminal.
+// and no terminal path deciding a proposal: `commons updates approve` and
+// `dismiss` only link to the web app, and the control socket has no decide.
+// A decision here is written as the web app writes it: an UpdateDecided
+// event by the member, which reaches the daemon by sync.
 
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { PassThrough } from "node:stream";
-import { githubProposalMarker } from "@commons/core/sources";
+import { EVENT_SCHEMA_VERSION, formatHlc, parseEvent } from "@commons/core";
+import { githubProposalMarker, type UpdateProposalRow } from "@commons/core/sources";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { main } from "./cli.js";
 import { checkedWriteTokens, UsageError } from "./commands.js";
-import type { CommonsHome } from "./home.js";
+import { COMMONS_HOME_ENV, type CommonsHome } from "./home.js";
+import { type ControlRequest, controlRequest, StoreHost } from "./host.js";
+import { KeyFileIdentityStore } from "./identity.js";
+import { WEB_ORIGIN_ENV } from "./live.js";
 import { createMcpServer } from "./mcp.js";
 import type { OpenProject } from "./open-project.js";
-import { openTestProject, TEST_PROJECT_ID, temporaryHome } from "./test-support.js";
+import { createProjectSettings } from "./project.js";
+import { remoteUpdateStore } from "./remote-updates.js";
+import { openTestProject, TEST_NOW, TEST_PROJECT_ID, temporaryHome } from "./test-support.js";
 import {
+  approvedByMember,
   GITHUB_TEST_API_ENV,
   localUpdateStore,
   SendLimit,
@@ -27,7 +38,7 @@ import {
   UpdateError,
   updateApiOrigin,
 } from "./updates.js";
-import { updatesCommand } from "./updates-command.js";
+import { updatesCommand, updatesPageUrl } from "./updates-command.js";
 
 const REPO = "example-org/billing";
 const ISSUE = `${REPO}#9`;
@@ -44,17 +55,7 @@ const servers: Server[] = [];
 beforeEach(async () => {
   ({ home, cleanup } = await temporaryHome());
   project = await openTestProject({ home });
-  await project.writer.write("SourceItemSeen", {
-    system: "github",
-    externalId: ISSUE,
-    type: "issue",
-    url: `https://github.com/${REPO}/issues/9`,
-    title: "Round VAT on the invoice total",
-    status: "open",
-    state: "open",
-    updatedAt: BASE,
-    via: "daemon",
-  });
+  await seeIssue(project);
   await project.writer.write("SourceItemSeen", {
     system: "github",
     externalId: `${REPO}#10`,
@@ -110,6 +111,25 @@ const SEND_ROUTES = {
   [`PATCH ${ISSUE_PATH}`]: { body: { state: "closed" } },
 };
 
+// The member decides in the web app; the event reaches this device by sync.
+async function decideInWebApp(on: OpenProject, proposal: string, decision = "approved" as const) {
+  await on.writer.write("UpdateDecided", { proposal, decision });
+}
+
+async function seeIssue(on: OpenProject) {
+  await on.writer.write("SourceItemSeen", {
+    system: "github",
+    externalId: ISSUE,
+    type: "issue",
+    url: `https://github.com/${REPO}/issues/9`,
+    title: "Round VAT on the invoice total",
+    status: "open",
+    state: "open",
+    updatedAt: BASE,
+    via: "daemon",
+  });
+}
+
 async function propose(approve = true): Promise<string> {
   const written = await project.memory.proposeUpdate("claude", {
     target: `github:${ISSUE}`,
@@ -120,7 +140,7 @@ async function propose(approve = true): Promise<string> {
     reason: "The task is done",
   });
   if (approve) {
-    await localUpdateStore(project).decide(written.id, "approved");
+    await decideInWebApp(project, written.id);
   }
   return written.id;
 }
@@ -213,7 +233,7 @@ describe("write tokens", () => {
 });
 
 describe("sendApprovedUpdates", () => {
-  it("sends an approved update with exactly the listed requests, once", async () => {
+  it("sends a web-approved update with exactly the listed requests, once", async () => {
     const id = await propose();
     const api = await fakeGitHub(SEND_ROUTES);
     const [report] = await send(api.origin);
@@ -335,12 +355,148 @@ describe("sendApprovedUpdates", () => {
   });
 });
 
+describe("approvedByMember", () => {
+  const row = (proposal: Partial<UpdateProposalRow["proposal"]>) =>
+    ({
+      proposal: { state: "approved", decision: "approved", decidedBy: "ana", ...proposal },
+    }) as UpdateProposalRow;
+  const members = new Set(["ana"]);
+
+  it("trusts only an approval a member made", () => {
+    expect(approvedByMember(row({}), members)).toBe(true);
+    expect(approvedByMember(row({ decidedBy: "mallory" }), members)).toBe(false);
+    expect(approvedByMember(row({ decidedBy: null }), members)).toBe(false);
+    expect(approvedByMember(row({ state: "proposed", decision: null }), members)).toBe(false);
+    expect(approvedByMember(row({ state: "dismissed", decision: "dismissed" }), members)).toBe(
+      false,
+    );
+  });
+
+  it("sends nothing when no MemberAdded named the approver", async () => {
+    const id = await propose(false);
+    // An approval whose author no MemberAdded named, as no synced project accepts.
+    const stranger = "mallory-device";
+    const event = parseEvent({
+      v: EVENT_SCHEMA_VERSION,
+      kind: "UpdateDecided",
+      project: TEST_PROJECT_ID,
+      author: stranger,
+      hlc: formatHlc({ ms: TEST_NOW + 60_000, counter: 0, member: stranger }),
+      body: { proposal: id, decision: "approved" },
+    });
+    await project.projector.apply(event);
+    const proposal = await project.projector.updateProposal(id);
+    expect(proposal).toMatchObject({ state: "approved", decidedBy: stranger });
+    expect(await localUpdateStore(project).members()).not.toContain(stranger);
+    const api = await fakeGitHub(SEND_ROUTES);
+    expect(await send(api.origin)).toEqual([]);
+    expect(api.seen).toEqual([]);
+  });
+});
+
 describe("commons updates", () => {
-  it("refuses to approve outside a terminal, before it opens anything", async () => {
-    const stdin = new PassThrough();
-    const io = { stdin, stdout: new PassThrough(), stderr: new PassThrough() };
-    await expect(
-      updatesCommand(home, { action: "approve", id: "a".repeat(8) }, io, {}),
-    ).rejects.toThrow(UsageError);
+  const P = "web-approvals";
+  let host: StoreHost;
+  const io = () => ({
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+  });
+
+  beforeEach(async () => {
+    const identity = await new KeyFileIdentityStore(home).loadOrCreate("Ana");
+    const settings = await createProjectSettings(home, {
+      id: P,
+      name: "Web approvals",
+      goal: "Approve in the web app",
+      creator: identity.memberId,
+    });
+    host = await StoreHost.start({ home, settings, identity });
+    await host.memory.addMember("Ana");
+    await seeIssue(host.project);
+  });
+
+  afterEach(async () => {
+    await host.close();
+  });
+
+  async function hostProposal(): Promise<string> {
+    const written = await host.memory.proposeUpdate("claude", {
+      target: `github:${ISSUE}`,
+      change: [{ op: "comment", text: "Done in Commons." }],
+      reason: "The task is done",
+    });
+    return written.id;
+  }
+
+  it("approve and dismiss decide nothing: they name the web app's Updates tab and exit 2", async () => {
+    const id = await hostProposal();
+    const url = updatesPageUrl(P, {});
+    expect(url).toBe(`https://commons-memory.pages.dev/app/#/p/${P}/updates`);
+    for (const action of ["approve", "dismiss"] as const) {
+      const error = await updatesCommand(home, { action, project: P }, io(), {}).catch(
+        (thrown: unknown) => thrown,
+      );
+      expect(error).toBeInstanceOf(UsageError);
+      expect((error as Error).message).toBe(`Approve or dismiss in the web app: ${url}.`);
+    }
+    expect((await host.project.projector.updateProposal(id))?.state).toBe("proposed");
+  });
+
+  it("the CLI prints the one line and exits 2", async () => {
+    const stderr = new PassThrough();
+    let printed = "";
+    stderr.on("data", (chunk) => {
+      printed += chunk;
+    });
+    vi.stubEnv(COMMONS_HOME_ENV, home.root);
+    vi.stubEnv(WEB_ORIGIN_ENV, "");
+    let code: number;
+    try {
+      code = await main(
+        ["updates", "approve", "a".repeat(8), "--project", P],
+        { stdin: new PassThrough(), stdout: new PassThrough(), stderr },
+        "commons",
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(code).toBe(2);
+    expect(printed).toBe(`Approve or dismiss in the web app: ${updatesPageUrl(P, {})}.\n`);
+  });
+
+  it("the control socket refuses a decision from a local process", async () => {
+    const id = await hostProposal();
+    for (const decision of ["approved", "dismissed"]) {
+      const reply = await controlRequest(home, P, {
+        op: "updates",
+        call: "decide",
+        proposal: id,
+        decision,
+      } as unknown as ControlRequest);
+      expect(reply).toEqual({ ok: false, error: "Not a control request." });
+    }
+    expect((await host.project.projector.updateProposal(id))?.state).toBe("proposed");
+  });
+
+  it("send through the host sends a web-approved proposal, and nothing before it", async () => {
+    const id = await hostProposal();
+    const store = await remoteUpdateStore(home, P);
+    expect(store).toBeDefined();
+    const api = await fakeGitHub(SEND_ROUTES);
+    const sendRemote = () =>
+      sendApprovedUpdates({
+        home,
+        projectId: P,
+        store: store as NonNullable<typeof store>,
+        tokens: { github: WRITE_TOKEN },
+        env: { [GITHUB_TEST_API_ENV]: api.origin },
+      });
+    expect(await sendRemote()).toEqual([]);
+    expect(api.seen).toEqual([]);
+    await decideInWebApp(host.project, id);
+    const [report] = await sendRemote();
+    expect(report?.result.outcome).toBe("sent");
+    expect((await host.project.projector.updateProposal(id))?.state).toBe("sent");
   });
 });
