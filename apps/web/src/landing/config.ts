@@ -25,7 +25,7 @@ export const HERO_IMAGE_SCALE = 2;
 /**
  * The presentation video, served from this site like the rest of the page,
  * so a judge can watch it with no login and no other site. The captions are
- * burned into the picture; the track is there for screen readers and search,
+ * burned into the picture for viewers; the track is a text copy of them,
  * off by default so it does not cover them. Built by `video/` (docs/guide.md).
  */
 export const VIDEO = {

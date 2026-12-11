@@ -94,6 +94,9 @@ describe("the landing page", () => {
     expect(video).not.toBeNull();
     expect(video?.getAttribute("poster")).toBe(VIDEO.poster);
     expect(video?.getAttribute("preload")).toBe("none");
+    expect(video?.hasAttribute("controls")).toBe(true);
+    expect(video?.querySelector("track")?.getAttribute("kind")).toBe("captions");
+    expect(video?.querySelector("track")?.getAttribute("srclang")).toBe("en");
     expect(video?.querySelector("source")?.getAttribute("src")).toBe(VIDEO.src);
     expect(video?.querySelector("track")?.getAttribute("src")).toBe(VIDEO.captions);
     for (const path of [VIDEO.src, VIDEO.poster, VIDEO.captions]) {

@@ -101,7 +101,8 @@ done
 #   /assets/worker-<hash>.js: 1 policy
 
 # The landing page frames nothing (the video is a file on the site), and starts no worker.
-curl -sI "$SITE/" | grep -i '^content-security-policy' | grep -o "frame-src [^;]*\|worker-src [^;]*"
+curl -sI "$SITE/" | grep -i '^content-security-policy' | grep -o "frame-src [^;]*\|worker-src [^;]*\|media-src [^;]*"
+#   media-src 'self'
 #   worker-src 'none'
 #   frame-src 'none'
 
