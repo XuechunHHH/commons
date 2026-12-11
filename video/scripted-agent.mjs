@@ -13,14 +13,13 @@
 // Both runs work on TASK. Every line about the decision or its source comes
 // from the note or from the tool, never from this file.
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { Readable, Writable } from "node:stream";
 import { agent, methods, ndJsonStream } from "@agentclientprotocol/sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { TASK } from "./task.mjs";
 
-/** The task both runs are given. */
-export const TASK = "Build the invoice PDF for the December run.";
 const TOOL = process.env.SCRIPTED_AGENT_TOOL ?? "check";
 
 /** The text of an MCP tool result, as the agent would read it. */
@@ -88,13 +87,19 @@ if (noteAt !== -1) {
       const say = (text) =>
         client.notify(methods.client.session.update, {
           sessionId: params.sessionId,
-          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } },
+          // Each message is its own paragraph; chunks of one message would run together.
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: `${text}\n\n` },
+          },
         });
       const update = (update) =>
         client.notify(methods.client.session.update, { sessionId: params.sessionId, update });
-      await say(
-        `Task: ${TASK}\nBefore building, I ask Commons whether the decision still holds.\n`,
-      );
+      // SCRIPTED_AGENT_GO, if set, names a file to wait for, so a recording can pair the live view first.
+      const go = process.env.SCRIPTED_AGENT_GO;
+      while (go !== undefined && !existsSync(go))
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      await say("Before I build, I'll check with Commons that the decision still holds.");
       await update({
         sessionUpdate: "tool_call",
         toolCallId: "check-1",
@@ -110,13 +115,10 @@ if (noteAt !== -1) {
       });
       const text = resultText(result);
       if (result.isError) {
-        await say(`Commons could not run ${TOOL}:\n  ${text}\nI'm not building until it can.`);
+        await say(`Commons could not run ${TOOL}: ${text} I'm not building until it can.`);
       } else if (flagged(text)) {
-        await say(
-          `Commons says:\n${reasons(text)
-            .map((r) => `  ${r}`)
-            .join("\n")}\nI'm not building on it. A person should decide again first.`,
-        );
+        await say(`Commons says: ${reasons(text).join(" ")}`);
+        await say("So I won't build on it yet. A person should decide again first.");
       } else {
         await say("Commons says the decision holds. Building the invoice PDF.");
       }

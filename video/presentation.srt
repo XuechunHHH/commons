@@ -1,107 +1,115 @@
 1
-00:00:00,000 --> 00:00:02,603
-Imagine a small team building a product.
+00:00:00,000 --> 00:00:02,795
+Meet a small team building an invoicing app.
 
 2
-00:00:02,850 --> 00:00:07,821
-Each person works with an AI agent: Claude Code, Codex, or Kiro.
+00:00:03,033 --> 00:00:06,617
+Ana, Bob, and Chen each work with an AI agent.
 
 3
-00:00:08,067 --> 00:00:12,973
-Ana's agent decides to use Stripe invoices, not their own PDFs.
+00:00:06,867 --> 00:00:13,032
+Finance asked for invoices as PDFs. Ana's agent decided to use Stripe invoices.
 
 4
-00:00:13,217 --> 00:00:16,630
-It's based on finance's GitHub issue #9.
+00:00:13,267 --> 00:00:17,683
+Then finance added a rule: every PDF must show the VAT number.
 
 5
-00:00:16,867 --> 00:00:22,925
-On December 10, finance changes #9: the PDF needs the VAT number.
+00:00:17,917 --> 00:00:21,565
+Bob's agent never heard. It starts building the old way.
 
 6
-00:00:23,167 --> 00:00:26,068
-Bob's agent starts building on the old decision.
-
-7
-00:00:26,317 --> 00:00:29,730
+00:00:21,800 --> 00:00:25,213
 Agents remember. But is what they remember still true?
 
+7
+00:00:25,450 --> 00:00:27,583
+That's the problem Commons fixes.
+
 8
-00:00:30,217 --> 00:00:32,478
-Commons checks your agents' shared memory.
+00:00:27,833 --> 00:00:31,695
+It's one shared memory for your team's agents, and it checks itself.
 
 9
-00:00:32,717 --> 00:00:36,301
+00:00:31,933 --> 00:00:35,219
 Every fact has a source. Every decision has evidence.
 
 10
-00:00:36,550 --> 00:00:41,585
-Underneath is a graph database, Relate, in your browser or Node.js.
+00:00:35,617 --> 00:00:39,201
+So what does Ana see when she opens Commons the next morning?
 
 11
-00:00:42,183 --> 00:00:44,381
-Here is that same team, in Commons.
+00:00:39,351 --> 00:00:43,276
+Commons has already found the problem. One decision needs a check.
 
 12
-00:00:44,581 --> 00:00:48,677
-The Brief shows one thing to check: a decision whose source changed.
+00:00:43,703 --> 00:00:45,559
+She opens it to see what changed.
 
 13
-00:00:48,877 --> 00:00:52,567
-Open it: what the decision used, and what the source says now.
+00:00:47,134 --> 00:00:52,083
+Her decision used the old request. The source now asks for the VAT number.
 
 14
-00:00:53,033 --> 00:00:57,833
-Before building, Bob's agent calls check. It's told #9 changed.
+00:00:52,533 --> 00:00:55,328
+Now Bob's agent is about to start work.
 
 15
-00:00:58,467 --> 00:01:02,157
-A person makes a new decision, and the count goes to zero.
+00:00:55,478 --> 00:00:59,297
+Before building, it checks with Commons. It's told the rule changed.
 
 16
-00:01:05,083 --> 00:01:07,537
-And why is still one graph traversal.
+00:00:59,850 --> 00:01:03,029
+So Ana makes a new decision, and the warning clears.
 
 17
-00:01:07,900 --> 00:01:11,911
-One scripted run: the same task, without Commons, then with it.
+00:01:03,833 --> 00:01:06,969
+Here's that moment side by side, in a scripted run.
 
 18
-00:01:12,111 --> 00:01:15,140
-Without it, the agent builds on the stale decision.
+00:01:07,119 --> 00:01:11,749
+Without Commons, Bob's agent builds the old PDF, with no warning.
 
 19
-00:01:17,100 --> 00:01:19,532
-With check, it stops, and points to the change.
+00:01:11,899 --> 00:01:15,035
+With Commons, it stops, and Commons names the change.
 
 20
-00:01:20,833 --> 00:01:24,289
-On Relate, the check query takes about a millisecond.
+00:01:15,400 --> 00:01:17,021
+How does Commons know?
 
 21
-00:01:24,533 --> 00:01:28,096
-The real graph behind it, from one .rl file.
+00:01:17,267 --> 00:01:21,000
+Everything the team and the agents write goes into one graph.
 
 22
-00:01:28,583 --> 00:01:32,850
-Every write becomes an event in a graph. Why and check both query it.
+00:01:21,300 --> 00:01:24,969
+Each decision links to what it replaced, and the facts behind it.
 
 23
-00:01:33,633 --> 00:01:38,028
-Built end to end: workspace, CLI, MCP, and sources.
+00:01:25,217 --> 00:01:29,505
+So asking why just follows those links: one query on Relate.
 
 24
-00:01:39,517 --> 00:01:42,098
-Every other tool helps agents remember.
+00:01:30,100 --> 00:01:34,004
+And it's not just a demo. It's a complete product, for any agent.
 
 25
-00:01:42,333 --> 00:01:46,045
-Commons tells them when what they remember stopped being true.
+00:01:35,617 --> 00:01:38,262
+Every other tool helps agents remember.
 
 26
-00:01:46,633 --> 00:01:50,281
-Next: more sources, and a hosted platform for teams.
+00:01:38,512 --> 00:01:42,139
+Commons tells them when what they remember stopped being true.
 
 27
-00:01:50,567 --> 00:01:52,721
-Context your agents can trust.
+00:01:42,317 --> 00:01:45,431
+So what's coming? More places your team already works.
+
+28
+00:01:45,667 --> 00:01:49,763
+Google Docs, Linear, Jira, and Slack. Later, a hosted Commons.
+
+29
+00:01:50,050 --> 00:01:54,125
+Every agent, every tool, one memory your team can trust.

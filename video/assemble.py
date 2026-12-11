@@ -31,7 +31,7 @@ OUT_DIR = Path.home() / "Downloads" / "commons-video"
 OUT = OUT_DIR / "commons-video.mp4"
 SRT = HERE / "presentation.srt"
 LIMIT = 115.0  # 1:55, under the hackathon's 2-minute limit
-GAP = 0.2  # the least silence between two lines
+GAP = 0.15  # the least silence between two lines
 FONT = "/System/Library/Fonts/HelveticaNeue.ttc"
 PAPER, INK, HAIRLINE = (250, 249, 246), (29, 28, 26), (230, 226, 218)
 
@@ -40,37 +40,37 @@ PAPER, INK, HAIRLINE = (250, 249, 246), (29, 28, 26), (230, 226, 218)
 # line before it, whichever is later). A segment ends when its pieces end or its last line ends,
 # whichever is later; the last frame holds until then.
 RECORDED = {
-    "brief": {"src": "site/integrity", "pieces": [("brief", -0.3, "brief", 2.6), ("flagged", -0.2, "used-now", 3.4)],
-              "lines": [("demo", "d0", "brief", -0.1), ("demo", "d1", None, 0.0), ("demo", "d2", "flagged", 0.0)],
-              "labels": [("brief", -0.3, "The Brief: one thing to check"),
-                         ("flagged", -0.2, "Ana's decision, and the change under it")]},
-    "agentcheck": {"src": "term/take-scripted-b", "pieces": [(None, 0.4, None, None)],
-                   "lines": [("demo", "d3", None, 0.5)],
-                   "labels": [(None, 0.0, "Bob's agent asks before it builds")]},
-    "decide": {"src": "site/integrity", "pieces": [("decide", -0.5, "decide", 2.6), ("decided", -0.4, "clean", 2.2)],
-               "lines": [("demo", "d4", "decide", -0.3)],
-               "labels": [("decide", -0.5, "A person decides again")]},
-    "why": {"src": "site/integrity", "pieces": [("why", -0.3, "why", 2.6)],
-            "lines": [("demo", "d5", "why", -0.1)],
-            "labels": [("why", -0.3, "Why, as one graph traversal")]},
-    "runa": {"src": "term/take-scripted-a", "pieces": [(None, 0.4, None, None)],
-             "lines": [("evidence", "v1", None, 0.2), ("evidence", "v2", None, 0.0)],
-             "labels": [(None, 0.0, "A scripted agent, the same steps twice · run A, without Commons")]},
-    "runb": {"src": "term/take-scripted-b", "pieces": [(None, 0.4, None, None)],
-             "lines": [("evidence", "v3", None, 2.0)],
-             "labels": [(None, 0.0, "A scripted agent, the same steps twice · run B, with check")]},
+    # Ana opens Commons: the page appears, the To check card, then the flagged decision.
+    "brief": {"src": "site/integrity", "pieces": [("brief", -2.2, "used-now", 3.6)],
+              "lines": [("demo", "d1", "brief", -2.1), ("demo", "d2", None, 0.0), ("demo", "d3", "flagged", -2.2),
+                        ("demo", "d4", "used-now", 0.0)],
+              "labels": [("brief", -2.2, "Ana's project, the next morning"), ("flagged", -0.2, "Her decision, and what changed under it")]},
+    # Bob's agent, live in the Agent tab: a real `commons run`, calling check before it builds.
+    "agent": {"src": "site/agentlive", "pieces": [("paired", -1.1, "checked", 0.8)],
+              "lines": [("demo", "d5", "paired", -1.0), ("demo", "d6", "checked", -1.0)],
+              "labels": [("paired", -1.1, "Bob's agent, live in Commons")]},
+    "decide": {"src": "site/integrity", "pieces": [("decide", -0.5, "decide", 2.2), ("decided", -0.4, "clean", 1.6)],
+               "lines": [("demo", "d7", "decide", -0.3)],
+               "labels": [("decide", -0.5, "Ana decides again")]},
 }
-# The end-to-end montage: one short cut of each part, from takes already recorded, with one line.
+# The before and after, side by side: run A as the agent's own chat on the left, run B in Commons
+# on the right, from the live take. Both are the same scripted agent and task.
+SPLIT = {
+    "left": ("term/chat-a", None, 0.3, None, None, "Without Commons · a scripted run"),
+    "right": ("site/agentlive", "paired", -0.3, "checked", 0.8, "With Commons · the same scripted agent"),
+    "lines": [("evidence", "v1", 0.2), ("evidence", "v2", None), ("evidence", "v3", None)],
+}
+# The montage: one short cut of each part of the product, from takes already recorded, with one line.
 MONTAGE = {
-    "clips": [("site/integrity", "brief", -0.2, "brief", 1.3, "Built end to end · the workspace"),
-              ("term/take-agents", None, 1.5, None, 3.0, "Built end to end · the CLI"),
-              ("term/take-scripted-b", None, 3.0, None, 4.5, "Built end to end · MCP"),
-              ("site/board", "cards", -0.3, "cards", 1.3, "Built end to end · GitHub and Notion")],
+    "clips": [("site/integrity", "brief", -0.2, "brief", 1.2, "A workspace in your browser"),
+              ("site/workswith", "workswith", 0.0, "workswith", 1.6, "Works with Claude Code, Codex, Kiro, and any MCP agent"),
+              ("site/shared", "shared", 0.0, "shared", 1.3, "Shared setup for every agent"),
+              ("site/agentlive", "checked", -0.6, "checked", 0.8, "Your agent's session, live")],
     "line": ("montage", "m1", 0.2),
 }
 # The order of the cut: recorded segments by name, Manim scenes by class name.
-ORDER = ("Story", "Product", "brief", "agentcheck", "decide", "why", "runa", "runb", "RealGraph", "HowItWorks",
-         "montage", "Judge", "Future", "EndCard")
+ORDER = ("Story", "Product", "brief", "agent", "decide", "split", "RealGraph", "Chain", "montage", "Judge",
+         "Future", "EndCard")
 
 
 def duration(path: Path) -> float:
@@ -131,7 +131,9 @@ def recorded(name: str, spec: dict, tmp: Path) -> tuple[Path, list[tuple[str, st
         start = max(to_cut(mark, offset), end + GAP if lines else 0.0)
         lines.append((script, key, start))
         end = start + clip_length(script, key)
-    length = max(cut, end + 0.35)
+    # A segment ends at most 0.6 s after its last line, so no shot runs on with no one speaking.
+    length = min(cut, end + 0.6) if lines else cut
+    length = max(length, end + 0.35)
     filt = "".join(f"[0:v]trim={a:.3f}:{b:.3f},setpts=PTS-STARTPTS,fps=60,scale=1920:1080,setsar=1[p{i}];" for i, (a, b) in enumerate(pieces))
     filt += "".join(f"[p{i}]" for i in range(len(pieces))) + f"concat=n={len(pieces)}:v=1:a=0[c];"
     filt += f"[c]tpad=stop_mode=clone:stop_duration={max(0.0, length - cut) + 0.1:.3f},trim=0:{length:.3f},format=yuv420p[v]"
@@ -141,19 +143,55 @@ def recorded(name: str, spec: dict, tmp: Path) -> tuple[Path, list[tuple[str, st
     return out, lines, labels
 
 
+def cut(src: str, ma, xa, mb, xb, out: Path, vf: str = "scale=1920:1080") -> float:
+    """Cuts one take from mark + offset to mark + offset (None: the take's start or end). Returns its length."""
+    marks = json.loads((MEDIA / f"{src}.json").read_text()) if src.startswith("site/") else {}
+    total = duration(MEDIA / f"{src}.webm")
+    a = (marks[ma] if ma else 0.0) + xa
+    b = total if (mb is None and xb is None) else (marks[mb] if mb else 0.0) + xb
+    run(["-i", str(MEDIA / f"{src}.webm"), "-vf", f"trim={a:.3f}:{b:.3f},setpts=PTS-STARTPTS,fps=60,{vf},setsar=1,format=yuv420p",
+         "-an", "-c:v", "libx264", "-crf", "16", "-preset", "fast", str(out)])
+    return b - a
+
+
+def split(tmp: Path) -> tuple[Path, list[tuple[str, str, float]], list[tuple[float, str]]]:
+    """The side-by-side before and after, each half with its own label."""
+    lines, end = [], 0.0
+    for script, key, at in SPLIT["lines"]:
+        start = at if at is not None else end + GAP
+        lines.append((script, key, start))
+        end = start + clip_length(script, key)
+    halves = []
+    for side in ("left", "right"):
+        src, ma, xa, mb, xb, label = SPLIT[side]
+        # Each half is 960 wide: the chat is already; the Agent tab's centre column is cropped from 1920.
+        vf = "scale=960:1080" if side == "left" else "crop=1040:1080:440:0,scale=960:-2,pad=960:1080:0:(oh-ih)/2:color=0xfaf9f6"
+        out = tmp / f"split-{side}.mp4"
+        length = cut(src, ma, xa, mb, xb, out, vf)
+        halves.append((out, length, label))
+    length = max(end + 0.35, *(h[1] for h in halves))
+    for i, (_, _, label) in enumerate(halves):
+        label_png(label, tmp / f"split-label{i}.png")
+    args = []
+    for out, _, _ in halves:
+        args += ["-i", str(out)]
+    args += ["-i", str(tmp / "split-label0.png"), "-i", str(tmp / "split-label1.png")]
+    fc = "".join(f"[{i}:v]tpad=stop_mode=clone:stop_duration={length:.3f},trim=0:{length:.3f}[h{i}];" for i in range(2))
+    fc += "[h0][h1]hstack=inputs=2[s];[s][2:v]overlay=x=40:y=36[s1];[s1][3:v]overlay=x=1000:y=36,format=yuv420p[v]"
+    joined = tmp / "split.mp4"
+    run([*args, "-filter_complex", fc, "-map", "[v]", "-c:v", "libx264", "-crf", "16", "-preset", "fast", "-r", "60", str(joined)])
+    return joined, lines, []
+
+
 def montage(tmp: Path) -> tuple[Path, list[tuple[str, str, float]], list[tuple[float, str]]]:
     """The montage: each clip cut from its take, joined, with one line and a label per clip."""
     parts, labels, at = [], [], 0.0
     for i, (src, ma, xa, mb, xb, label) in enumerate(MONTAGE["clips"]):
-        marks = json.loads((MEDIA / f"{src}.json").read_text()) if src.startswith("site/") else {}
-        a = (marks[ma] if ma else 0.0) + xa
-        b = (marks[mb] if mb else 0.0) + xb
         out = tmp / f"montage{i}.mp4"
-        run(["-i", str(MEDIA / f"{src}.webm"), "-vf", f"trim={a:.3f}:{b:.3f},setpts=PTS-STARTPTS,fps=60,scale=1920:1080,setsar=1,format=yuv420p",
-             "-an", "-c:v", "libx264", "-crf", "16", "-preset", "fast", str(out)])
+        length = cut(src, ma, xa, mb, xb, out)
         parts.append(out)
         labels.append((at, label))
-        at += b - a
+        at += length
     joined = tmp / "montage.mp4"
     lst = tmp / "montage.txt"
     lst.write_text("".join(f"file '{p}'\n" for p in parts))
@@ -215,6 +253,8 @@ def main() -> None:
         for name in ORDER:
             if name == "montage":
                 path, lines, marks = montage(tmp)
+            elif name == "split":
+                path, lines, marks = split(tmp)
             elif name in RECORDED:
                 path, lines, marks = recorded(name, RECORDED[name], tmp)
             else:

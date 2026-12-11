@@ -30,6 +30,8 @@ SAME = {"129": {"one hundred twenty-nine", "one hundred and twenty-nine"},
         "ciphertext": {"cipher text", "cipher-text"},
         "agents": {"agent's", "agents'"},
         "records": {"record's"},
+        # Whisper writes the name Chen as "Chin".
+        "chen": {"chin"},
         "why": {"y"},
         "prs": {"pr's"},
         "node.js": {"node. js", "node js", "node.js"}}
