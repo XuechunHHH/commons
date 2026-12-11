@@ -132,7 +132,7 @@ The full query also compares each source item's versions, for Changed. The `why`
 | Workspace | The web app, with the Brief and its To check card, Board, Updates, Decisions, Time, and Settings with shared setup. |
 | CLI | `commons`, which starts 13 agents over ACP (Agent Client Protocol) with the memory connected. On npm as `@commons-memory/cli`. |
 | MCP | 14 tools for any MCP agent, such as `recall`, `why`, and `check`, plus shared skills as prompts. |
-| Sources | GitHub, Notion, and local folders, read in. Updates go back to GitHub and Notion after a person approves them. |
+| Sources | Any tool your agents read, such as Google Docs, Slack, or Jira: each fact keeps its link. Commons also watches GitHub, Notion, and markdown folders for changes. |
 | Shared setup | Skills and MCP servers shared through the project. Commons never shares secrets. |
 | Sync | End-to-end encrypted through a relay, with no account. Offline writes merge. Property tests show that random event sets give the same graph in any order. |
 
@@ -195,15 +195,16 @@ The core product needs no key. The key stays in the browser and goes only to the
 
 ## Sources
 
-| Source | Where it runs | Access |
+Commons works with any tool your agents can read. Commons watches some of them for changes.
+
+| How it gets in | Tools | What `check` can tell |
 | --- | --- | --- |
-| GitHub | Browser and daemon | Read, and approved updates |
-| Notion | Daemon only | Read, and approved updates |
-| Local markdown folders, such as an Obsidian vault | Daemon | Read-only |
+| An agent records a fact, with its link | Any tool the agent reads: Google Docs, Slack, Jira, Linear, a web page, a file | Contradicted, No evidence, and Agent-only |
+| A connector imports and watches it | GitHub (browser and daemon), Notion (daemon), local markdown folders such as Google Docs exports or an Obsidian vault (daemon) | All four, including Changed: the source was edited after the decision |
 
 Agents propose updates to GitHub and Notion. A person approves each one in the web app.
 
-The guide covers [what an update can change and the sources coming next](docs/guide.md#updates), and how the [GitHub](docs/guide.md#commons-connect-github), [Notion](docs/guide.md#commons-connect-notion), and [local folder](docs/guide.md#commons-connect-folder) connectors work.
+The guide covers [what an update can change and the connectors coming next](docs/guide.md#updates), and how the [GitHub](docs/guide.md#commons-connect-github), [Notion](docs/guide.md#commons-connect-notion), and [local folder](docs/guide.md#commons-connect-folder) connectors work.
 
 ## For judges
 
@@ -227,7 +228,7 @@ All five run with nothing to clone. The first three run on the website, the last
 - **The relay is a mailbox, not storage.** Your devices hold the whole project. The relay holds only ciphertext.
 - **The hosted relay clears a project after 30 idle days.** The next device to connect fills it again. Open invite links stop working, so make new ones. A member who joins after the cleanup doesn't see the names of members who joined before it.
 - **Want other limits? Run your own relay.** Follow [apps/relay-worker/DEPLOY.md](apps/relay-worker/DEPLOY.md), which also lists the hosted relay's abuse limits, then pass `--relay` to `commons connect`.
-- **Sources today: GitHub, Notion, and local markdown folders, including an Obsidian vault.** Coming soon: Google Docs, Linear, Jira, Slack, Confluence, and Asana.
+- **Commons watches GitHub, Notion, and markdown folders for edits.** Facts from other tools keep their link, but an edit there isn't flagged yet. Connectors coming next: Google Docs, Linear, Jira, Slack, Confluence, and Asana.
 
 ## What Commons uses
 
