@@ -39,7 +39,12 @@ async function project(store: GraphStore) {
   };
   await write("MemberAdded", { member: "ana", name: "Ana Ruiz" }, 0);
   const issue = await sourceEntityId(TEST_PROJECT, "github", ISSUE);
-  const seen = (minutes: number, updated: number, excerpt: string) =>
+  const seen = (
+    minutes: number,
+    updated: number,
+    excerpt: string,
+    state: Pick<EventBody<"SourceItemSeen">, "status"> = { status: "open" },
+  ) =>
     write(
       "SourceItemSeen",
       {
@@ -48,10 +53,10 @@ async function project(store: GraphStore) {
         type: "issue",
         url: "https://github.com/owner/repo/issues/9",
         title: "Finance needs a PDF",
-        status: "open",
         updatedAt: iso(updated),
         excerpt,
         via: "daemon",
+        ...state,
       },
       minutes,
     );
@@ -135,6 +140,43 @@ describe.each(BUILDS)("check on Relate's %s build", (_build, makeStore) => {
         },
       },
     ]);
+  });
+
+  it("does not flag an item closed after the decision, and flags it when it reopens", async () => {
+    const store = makeStore();
+    const { seen, decide, issue } = await project(store);
+    await seen(1, 1, "PDF attached");
+    const d = await decide(10, [issue]);
+    // Closing it, as the decision led to, says nothing new.
+    await seen(20, 19, "PDF attached", { status: "closed" });
+    expect((await check(store)).flags).toEqual([]);
+    // Reopening it moves it back to open, after a decision made while it was open: no flag.
+    await seen(30, 29, "PDF attached", { status: "open" });
+    expect((await check(store)).flags).toEqual([]);
+    // A decision made while it was closed is flagged when it reopens.
+    await seen(40, 39, "PDF attached", { status: "done" });
+    const onDone = await decide(50, [issue]);
+    await seen(60, 59, "PDF attached", { status: "doing" });
+    const flags = (await check(store)).flags;
+    expect(flags.map((flag) => [flag.decision.id, flag.reason])).toEqual([
+      [onDone, "Rests on GitHub #9, which was reopened on Dec 4."],
+    ]);
+    expect(d).not.toBe(onDone);
+  });
+
+  it("flags an edit of the content after the decision, even while it is closed", async () => {
+    const store = makeStore();
+    const { seen, decide, issue } = await project(store);
+    await seen(1, 1, "PDF attached");
+    const d = await decide(10, [issue]);
+    await seen(20, 19, "PDF attached", { status: "closed" });
+    await seen(30, 29, "PDF attached, with the VAT number", { status: "closed" });
+    const [flag] = (await check(store)).flags;
+    expect(flag).toMatchObject({
+      decision: { id: d },
+      reason: "Rests on GitHub #9, which changed on Dec 4.",
+      evidence: { used: "PDF attached", now: "PDF attached, with the VAT number" },
+    });
   });
 
   it("flags a decision on a fact whose cited item changed, and one on a retracted fact", async () => {

@@ -1,15 +1,16 @@
 // The `check` query (LLD-14): which current decisions have a problem in their recorded support, by
 // their provenance and the consistency of what they rest on. Commons does
 // not know whether a decision is true. It checks what the graph records:
-// what each decision rests on, whether that changed or was retracted after
-// the decision, and whether a later fact contradicts it. Contradictions are
-// the ones agents and people recorded.
+// what each decision rests on, whether it was retracted, whether what it
+// says changed or it was reopened after the decision, and whether a later
+// fact is recorded as contradicting it. Closing or finishing an item is
+// not a change. Contradictions are the ones agents and people recorded.
 //
 // One Cypher query on the project's Relate store reads every current
 // decision in scope with the conditions of the four rules (small lookups
 // resolve a decision or task argument and member names); a second reads
-// the versions of any changed item, for the text the decision used and the
-// text now. Times are compared in epoch milliseconds throughout: a
+// the versions of any item updated after a decision, to compare what it
+// said then and now. Times are compared in epoch milliseconds throughout: a
 // decision's `at` is its clock's milliseconds, and a source item's
 // `updatedAtMs` is its `updatedAt` parsed to milliseconds.
 
@@ -17,7 +18,7 @@ import { compareCodeUnits } from "../canonical.js";
 import { SOURCE_KINDS, type SourceSystem } from "../events.js";
 import { EVENT_ID_PATTERN } from "../ids.js";
 import { GRAPH_LABELS, RELATIONSHIPS, sourceVersionWins, visibleNode } from "../projector.js";
-import { SOURCE_SYSTEM_NAMES } from "../sources/item.js";
+import { SOURCE_SYSTEM_NAMES, type SourceItemBody, sourceTextHash } from "../sources/item.js";
 import type { GraphRow, GraphStore } from "../store.js";
 import { nameOf } from "./describe.js";
 import { headOf } from "./head.js";
@@ -118,7 +119,7 @@ const CHECK_QUERY =
 const VERSIONS_QUERY =
   `MATCH (v:${L.sourceVersion}) WHERE v.item IN $items AND v.at <= $at AND v.retracted IS NULL ` +
   `MATCH (e:${L.event} {id: v.id}) ` +
-  "RETURN v.item AS item, v.id AS id, v.hlc AS hlc, v.updatedAtMs AS ms, e.json AS json";
+  "RETURN v.item AS item, v.id AS id, v.hlc AS hlc, v.at AS at, v.updatedAtMs AS ms, e.json AS json";
 
 type Item = {
   id: string;
@@ -128,8 +129,8 @@ type Item = {
   url: string | null;
   /** When it was retracted, or null. */
   retractedAt: number | null;
-  /** When Commons learned of its latest change after the decision, or null. */
-  changedAt: number | null;
+  /** Whether a version updated after the decision was imported by `$at`. */
+  updatedAfter: boolean;
 };
 
 type Fact = {
@@ -145,7 +146,12 @@ type Fact = {
 type Version = {
   id: string;
   hlc: string;
+  /** Its `updatedAt` in epoch milliseconds, and when it was imported. */
   ms: number;
+  at: number;
+  /** The hash of its content without state and status (`sourceTextHash`), and whether it is done or closed. */
+  content: string;
+  finished: boolean;
   text: string;
   updatedAt: string;
   url: string;
@@ -191,7 +197,7 @@ export async function check(store: GraphStore, input: CheckInput = {}): Promise<
   const changedItems = new Set<string>();
   for (const d of decisions) {
     for (const item of [...d.items, ...d.facts.flatMap((fact) => fact.items)]) {
-      if (item.retractedAt === null && item.changedAt !== null) {
+      if (item.retractedAt === null && item.updatedAfter) {
         changedItems.add(item.id);
       }
     }
@@ -312,11 +318,14 @@ async function itemVersions(
     return byItem;
   }
   for (const row of await store.run(VERSIONS_QUERY, { items, at })) {
-    const body = (JSON.parse(String(row.json)) as { body: Record<string, unknown> }).body;
+    const body = (JSON.parse(String(row.json)) as { body: SourceItemBody }).body;
     const version = {
       id: String(row.id),
       hlc: String(row.hlc),
       ms: Number(row.ms),
+      at: Number(row.at),
+      content: await sourceTextHash(body),
+      finished: FINISHED_STATUSES.has(body.status),
       text: String(body.excerpt ?? body.title),
       updatedAt: String(body.updatedAt),
       url: String(body.url),
@@ -385,15 +394,34 @@ function itemCause(
   }
   const all = versions.get(item.id) ?? [];
   const now = all[0];
-  if (item.changedAt === null || now === undefined) {
+  const used = all.find((version) => version.ms <= decidedAt);
+  if (!item.updatedAfter || now === undefined || used === undefined) {
     return [];
   }
-  const used = all.find((version) => version.ms <= decidedAt) ?? null;
+  // Only what the item says counts, or a move back to open. Closing or
+  // finishing an item, often what the decision itself led to, does not.
+  const edited = now.content !== used.content;
+  const reopened = used.finished && !now.finished;
+  if (!edited && !reopened) {
+    return [];
+  }
+  // The cause is when Commons first saw the item as it is now, so a later
+  // import of the same version does not undo a reaffirmation.
+  const seen = all
+    .filter(
+      (version) =>
+        version.ms > decidedAt &&
+        version.content === now.content &&
+        version.finished === now.finished,
+    )
+    .map((version) => version.at);
   const name = itemName(item);
   return [
     {
-      at: item.changedAt,
-      reason: `Rests on ${via}${name}, which changed on ${shortDate(now.ms)}.`,
+      at: Math.min(...seen),
+      reason: edited
+        ? `Rests on ${via}${name}, which changed on ${shortDate(now.ms)}.`
+        : `Rests on ${via}${name}, which was reopened on ${shortDate(now.ms)}.`,
       evidence: {
         id: item.id,
         label: item.title === null ? name : `${name}: ${item.title}`,
@@ -466,6 +494,9 @@ function itemName(item: Item): string {
   return number === null ? system : `${system} #${number[1]}`;
 }
 
+// The statuses of an item that is finished: moving out of one is a reopening.
+const FINISHED_STATUSES: ReadonlySet<string> = new Set(["done", "closed"]);
+
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 // A date as "Dec 10", in UTC.
@@ -476,13 +507,6 @@ function shortDate(ms: number): string {
 
 function itemOf(value: GraphRow): Item {
   const retractions = numbers(value.retractions);
-  // A version imported twice (two daemons saw it) counts from its first import.
-  const firstSeen = new Map<number, number>();
-  for (const change of list(value.changes)) {
-    const ms = Number(change.ms);
-    firstSeen.set(ms, Math.min(firstSeen.get(ms) ?? Number(change.at), Number(change.at)));
-  }
-  const changes = [...firstSeen.values()];
   return {
     id: String(value.id),
     system: nullable(value.system) as SourceSystem | null,
@@ -490,7 +514,7 @@ function itemOf(value: GraphRow): Item {
     title: nullable(value.title),
     url: nullable(value.url),
     retractedAt: retractions.length === 0 ? null : Math.max(...retractions),
-    changedAt: changes.length === 0 ? null : Math.max(...changes),
+    updatedAfter: list(value.changes).length > 0,
   };
 }
 

@@ -132,11 +132,8 @@ describe("the sample's check (LLD-14)", () => {
         },
       },
     ]);
-    // As of the end of Dec 9, before finance's edit, the issue had already
-    // closed after the decision, so the decision was flagged then too.
-    const before = await check(store, { at: Date.parse("2026-12-09T23:59:00Z") });
-    expect(before.flags.map((flag) => flag.evidence?.now)).toEqual([
-      "Finance's accounting system takes invoices only as PDF attachments. HTML email alone won't do.",
-    ]);
+    // As of the end of Dec 9, #9 had only closed after the decision, which
+    // the decision itself led to, so nothing was flagged.
+    expect((await check(store, { at: Date.parse("2026-12-09T23:59:00Z") })).flags).toEqual([]);
   });
 });

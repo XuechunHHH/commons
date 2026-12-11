@@ -231,7 +231,7 @@ console.log(`median of 200 runs: ${((t[99] + t[100]) / 2).toFixed(2)} ms`);
 
 On an Apple M4 Pro laptop, six runs on Node.js 22.22.2 and 24.14.1 gave medians from 0.09 to 0.13 ms.
 
-The README's `check` time comes from this command, after `npm ci` and `npx tsc -b`. It opens the same store read-only, prints the one flag (the Stripe decision, whose GitHub issue #9 last changed on Dec 10), then times 200 whole `check` calls after 20 warm-up runs and prints the median.
+The README's `check` time comes from this command, after `npm ci` and `npx tsc -b`. It opens the same store read-only, prints the one flag (the Stripe decision, whose GitHub issue #9 finance edited on Dec 10), then times 200 whole `check` calls after 20 warm-up runs and prints the median.
 
 ```sh
 node --input-type=module -e '
@@ -248,7 +248,7 @@ console.log(`median of 200 runs: ${((t[99] + t[100]) / 2).toFixed(2)} ms`);
 '
 ```
 
-On an Apple M4 Pro laptop, eight runs on Node.js 22.22.2 and 24.14.1 gave medians from 0.63 to 0.68 ms, and from 1.0 to 1.1 ms while the machine was busy.
+On an Apple M4 Pro laptop under load (load average about 16), eight runs on Node.js 22.22.2 and 24.14.1 gave medians from 0.76 to 1.0 ms, 0.84 ms in the middle.
 
 ## Rebuild the README animations
 

@@ -196,7 +196,7 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
     "Facts, decisions, and imported GitHub and Notion items relevant to a query, matched by words, optionally as they stood at a past time.",
   why: "Why a decision was made: the chain of decisions it replaced, back to the first, with each step's reason, facts, and sources. Or, for an imported item such as github:owner/repo#9, the decisions, facts, and items that rest on it. It runs Cypher on the project graph.",
   check:
-    "Call before acting on a decision or task. Returns what no longer holds, with sources. It checks the project's records, not the world: whether what a decision rests on was retracted, or changed after it, whether an agent or person recorded a later fact as contradicting a fact it rests on, and whether it rests on no evidence or only on agents' word.",
+    "Call before acting on a decision or task. Returns what no longer holds, with sources. It checks the project's records, not the world: whether what a decision rests on was retracted, or after the decision had its content edited or was reopened (closing it is not a change), whether an agent or person recorded a later fact as contradicting a fact it rests on, and whether it rests on no evidence or only on agents' word.",
   remember:
     "Record a fact you learned. Every fact needs a source: a file and commit, a URL, or the command whose output showed it.",
   decide:

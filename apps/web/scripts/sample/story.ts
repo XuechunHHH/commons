@@ -20,10 +20,9 @@
 // items, so each task and its item show as one card. When two of them are
 // done, Commons proposes the matching update (LLD-12): close GitHub issue
 // #15, and set a Notion row's Status to Done. Both wait for a person. Issue
-// #9 closes on Dec 9 and finance edits it on Dec 10, both after the Stripe
-// decision rested on it, so `check` flags that one decision as changed and
-// shows the Dec 10 edit (LLD-14). The repo, the database, and every item
-// are made up.
+// #9 closes on Dec 9, as the Stripe decision led to, which `check` does not
+// flag. On Dec 10 finance edits it, so `check` flags that one decision as
+// changed (LLD-14). The repo, the database, and every item are made up.
 
 import {
   EVENT_SCHEMA_VERSION,
@@ -484,8 +483,7 @@ const SOURCE_STEPS: Step[] = [
       { milestone: 1, labels: "finance", assignees: "ana" },
     ),
     // Closed once the Dec 9 decision settles it. On launch day finance edits
-    // it, the newest change after the Stripe decision, which `check` shows
-    // (LLD-14).
+    // it, which `check` flags on the Stripe decision (LLD-14).
     [
       { at: "2026-12-07T19:10:30Z" },
       { at: "2026-12-09T16:50:30Z", ...done },

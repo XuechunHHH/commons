@@ -121,6 +121,17 @@ export function sourceContentHash(body: SourceItemBody): Promise<string> {
   return sha256Hex(canonicalJson(content));
 }
 
+/**
+ * The hash of what a source item says, without its state, its status, its
+ * updated time, or where it was imported: its title, excerpt, fields, links,
+ * and the rest. `check` (LLD-14) compares it across versions, so closing or
+ * finishing an item is not a change of content.
+ */
+export function sourceTextHash(body: SourceItemBody): Promise<string> {
+  const { via: _via, state: _state, status: _status, updatedAt: _updatedAt, ...content } = body;
+  return sha256Hex(canonicalJson(content));
+}
+
 /** What the project already has of an item, as `Projector.projectedSourceItem` reads it. */
 export type ProjectedSourceItem =
   | { retracted: true }
