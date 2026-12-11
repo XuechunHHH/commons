@@ -142,6 +142,37 @@ describe.each(BUILDS)("check on Relate's %s build", (_build, makeStore) => {
     ]);
   });
 
+  it("flags a decision on a local folder's doc that changed after it, with no url", async () => {
+    const store = makeStore();
+    const { write, decide } = await project(store);
+    const doc = await sourceEntityId(TEST_PROJECT, "folder", "docs/adr/0003.md");
+    const seen = (minutes: number, excerpt: string) =>
+      write(
+        "SourceItemSeen",
+        {
+          system: "folder",
+          externalId: "docs/adr/0003.md",
+          type: "doc",
+          title: "ADR 3: Use Relate",
+          status: "open",
+          updatedAt: iso(minutes),
+          excerpt,
+          parent: "docs",
+          via: "daemon",
+        },
+        minutes,
+      );
+    await seen(1, "Use Relate");
+    const d = await decide(10, [doc]);
+    await seen(20, "Use Relate, with WebAssembly");
+    const [flag] = (await check(store)).flags;
+    expect(flag).toMatchObject({
+      kind: "changed",
+      decision: { id: d },
+      evidence: { id: doc, label: "Folder: ADR 3: Use Relate", url: null },
+    });
+  });
+
   it("does not flag an item closed after the decision, and flags it when it reopens", async () => {
     const store = makeStore();
     const { seen, decide, issue } = await project(store);
