@@ -23,6 +23,7 @@ export const TOOL_NAMES = [
   "brief",
   "recall",
   "why",
+  "check",
   "remember",
   "decide",
   "work",
@@ -68,6 +69,19 @@ export const TOOL_ARGUMENTS = {
       .optional()
       .describe("An imported GitHub or Notion item, such as github:owner/repo#9"),
     limit,
+  },
+  check: {
+    decision: z
+      .string()
+      .optional()
+      .describe(
+        "A decision's ID, or words from its choice. Leave out decision and task to check every current decision",
+      ),
+    task: id
+      .optional()
+      .describe(
+        "A task: checks the decisions of its work item and those resting on facts learned while doing it",
+      ),
   },
   remember: {
     text: z.string().describe("The fact, in one or two sentences"),
@@ -181,6 +195,8 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
   recall:
     "Facts, decisions, and imported GitHub and Notion items relevant to a query, matched by words, optionally as they stood at a past time.",
   why: "Why a decision was made: the chain of decisions it replaced, back to the first, with each step's reason, facts, and sources. Or, for an imported item such as github:owner/repo#9, the decisions, facts, and items that rest on it. It runs Cypher on the project graph.",
+  check:
+    "Call before acting on a decision or task. Returns what no longer holds, with sources. It checks the project's records, not the world: whether what a decision rests on changed or was retracted after it, whether a later fact recorded by an agent or person contradicts it, and whether it rests on no evidence or only on agents' word.",
   remember:
     "Record a fact you learned. Every fact needs a source: a file and commit, a URL, or the command whose output showed it.",
   decide:

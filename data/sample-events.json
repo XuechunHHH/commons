@@ -932,6 +932,30 @@
     },
     {
       "v": 1,
+      "kind": "SourceItemSeen",
+      "project": "sample-billing-rewrite",
+      "author": "ana",
+      "hlc": "001796919030000-000000-ana",
+      "body": {
+        "system": "github",
+        "externalId": "commons-sample/billing#9",
+        "type": "issue",
+        "url": "https://github.com/commons-sample/billing/issues/9",
+        "title": "Finance needs a PDF attached to each invoice",
+        "status": "done",
+        "state": "closed",
+        "updatedAt": "2026-12-10T16:06:30Z",
+        "excerpt": "Finance needs a PDF attached to each invoice, and the PDF must show the VAT number.",
+        "fields": {
+          "labels": "finance",
+          "assignees": "ana"
+        },
+        "parent": "commons-sample/billing/milestone/1",
+        "via": "daemon"
+      }
+    },
+    {
+      "v": 1,
       "kind": "FactAdded",
       "project": "sample-billing-rewrite",
       "author": "bob",

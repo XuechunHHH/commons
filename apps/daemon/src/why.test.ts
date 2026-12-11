@@ -139,6 +139,17 @@ describe("why", () => {
     expect(chain[1].current).toBe(false);
     // The first decision rested on no evidence, and says so.
     expect(chain[2].based_on).toEqual({ facts: [], items: [] });
+    // Only the current hop whose issue changed after it is marked (LLD-14).
+    expect(chain[0].flagged).toEqual([
+      {
+        kind: "changed",
+        tag: "Changed",
+        reason: "Rests on GitHub #9, which changed on Dec 10.",
+        evidence: ISSUE,
+      },
+    ]);
+    expect(chain[1].flagged).toBeUndefined();
+    expect(chain[2].flagged).toBeUndefined();
   });
 
   it("starts at the newest decision when asked about an older one by ID", async () => {
@@ -243,5 +254,73 @@ describe("why", () => {
     const before = await project.memory.recall("pdf invoices", stripeAt - 1);
     expect(before.decisions.rows.map((row) => row.choice)).not.toContain(STRIPE);
     expect(before.decisions.rows.find((row) => row.choice === CHROMIUM)?.current).toBe(true);
+  });
+});
+
+// biome-ignore lint/suspicious/noExplicitAny: test results are read loosely.
+async function checkTool(args: Record<string, unknown>): Promise<any> {
+  const result = await call("check", args);
+  expect(result.isError, result.text).toBe(false);
+  return JSON.parse(result.text);
+}
+
+describe("check", () => {
+  const CENTS = "Store money as integer cents";
+
+  it("with no argument, checks every current decision and flags the Stripe one", async () => {
+    const all = await checkTool({});
+    expect(all.decisions).toBe(2);
+    expect(all.flags).toEqual([
+      expect.objectContaining({
+        kind: "changed",
+        decision: expect.objectContaining({ id: decisionId(STRIPE), author: "Ana Ruiz" }),
+        reason: "Rests on GitHub #9, which changed on Dec 10.",
+      }),
+    ]);
+    expect(all.flags[0].evidence).toMatchObject({
+      used: expect.stringContaining("HTML email alone won't do"),
+      now: expect.stringContaining("the PDF must show the VAT number"),
+    });
+  });
+
+  it("with a decision, checks it, or its newest replacement", async () => {
+    expect((await checkTool({ decision: decisionId(CENTS) })).flags).toEqual([]);
+    const old = await checkTool({ decision: decisionId(HTML) });
+    expect(old.decisions).toBe(1);
+    expect(old.flags.map((flag: { decision: { id: string } }) => flag.decision.id)).toEqual([
+      decisionId(STRIPE),
+    ]);
+    expect(await call("check", { decision: "carrier pigeons" })).toEqual({
+      isError: true,
+      text: `No decision's choice holds "carrier pigeons". Call recall with other words to find the decision's id.`,
+    });
+  });
+
+  it("with a task, checks the decisions of its work item", async () => {
+    const tasks = (await project.projector.tasks()).filter(
+      (task) => task.title === "Create Stripe invoice items from usage",
+    );
+    const forTask = await checkTool({ task: tasks[0]?.id });
+    expect(forTask.decisions).toBe(2);
+    expect(forTask.flags).toHaveLength(1);
+    const unknown = "0".repeat(64);
+    expect((await call("check", { task: unknown })).isError).toBe(true);
+  });
+
+  it("is in the brief as to_check, and a person's reaffirmation clears it", async () => {
+    const brief = JSON.parse((await call("brief", {})).text);
+    expect(brief.to_check).toMatchObject({ count: 1, decisions: 2 });
+    expect(brief.to_check.flags).toHaveLength(1);
+    const last = parseHlc((events.at(-1) as Event).hlc);
+    const reaffirmed = parseEvent({
+      v: 1,
+      kind: "DecisionReaffirmed",
+      project: sample.project.id,
+      author: sample.project.creator,
+      hlc: formatHlc({ ms: last.ms + 1000, counter: counter++, member: sample.project.creator }),
+      body: { decision: decisionId(STRIPE), reason: "Stripe's PDF shows the VAT number" },
+    });
+    expect((await project.projector.apply(reaffirmed)).outcomes[0]?.status).toBe("applied");
+    expect((await checkTool({})).flags).toEqual([]);
   });
 });

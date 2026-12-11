@@ -39,6 +39,9 @@ import {
 } from "@commons/core/sources";
 import {
   argumentName,
+  briefToCheck,
+  CheckInputError,
+  check,
   DEFAULT_ROW_LIMIT,
   describeEvent,
   findSecret,
@@ -427,6 +430,8 @@ export class ProjectMemory {
       changes: { rows: changes, truncated },
       ...(truncated ? { next: "More changes are waiting: call brief again." } : {}),
       disagreements,
+      // The current decisions that no longer hold up (LLD-14): the count and the top flags.
+      to_check: await briefToCheck(this.#store),
       // The open GitHub and Notion items in current milestones (LLD-10).
       open_items: limitRows(await briefSourceItems(this.#projector), limit),
       // The project's shared skills (LLD-13): get one as the MCP prompt
@@ -484,6 +489,18 @@ export class ProjectMemory {
       throw new ToolError(result.message);
     }
     return result.value;
+  }
+
+  /**
+   * Which current decisions no longer hold up, by what they rest on (LLD-14):
+   * one decision, a task's decisions, or every current decision.
+   */
+  async check(input: { decision?: string | undefined; task?: string | undefined }) {
+    try {
+      return await check(this.#store, input);
+    } catch (error) {
+      throw error instanceof CheckInputError ? new ToolError(error.message) : error;
+    }
   }
 
   /** Current decisions, newest first. */

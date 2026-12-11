@@ -2,7 +2,7 @@
 // the daemon's MCP server and the web app's built-in assistant alike. Their
 // names, descriptions, and argument shapes, the row limits, the secret
 // scanner, time arguments, the sentence that describes an event, and the
-// Cypher reads behind `recall` and `why`.
+// Cypher reads behind `recall`, `why`, and `check`.
 
 export { AGENT_DISPLAY_NAMES, agentDisplayName } from "./agents.js";
 export {
@@ -14,6 +14,19 @@ export {
   TOOL_NAMES,
   type ToolName,
 } from "./arguments.js";
+export {
+  BRIEF_CHECK_FLAGS,
+  type BriefToCheck,
+  briefToCheck,
+  CHECK_KINDS,
+  CHECK_TAGS,
+  type CheckFlag,
+  type CheckInput,
+  CheckInputError,
+  type CheckKind,
+  type CheckResult,
+  check,
+} from "./check.js";
 export { describeEvent, isRename, nameOf } from "./describe.js";
 export { type RecalledDecision, type RecalledFact, recallMatches } from "./recall.js";
 export { findSecret, SECRET_PLACEHOLDER, scrubSecrets } from "./secrets.js";

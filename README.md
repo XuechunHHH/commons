@@ -14,7 +14,7 @@ Claude Code, Codex, and Kiro each start from zero. Commons gives them one memory
 
 ![What Commons is. The header reads "Commons: the shared memory under every agent your team runs." Claude Code, Codex, and Kiro each start with an empty memory. Commons appears as one memory under all three, learned from a GitHub issue and a Notion page. A fact that Ana's Claude Code writes shows up in Bob's Codex and Chen's Kiro. Asked "Why did we switch to Stripe invoices?", it answers with the decision and its three sources, from one graph query on Relate in 0.1 ms. The end card reads: Commons, the shared memory under every agent your team runs, commons-memory.pages.dev](assets/intro.gif)
 
-![tests](https://img.shields.io/badge/tests-1375%20passing-brightgreen) ![relate](https://img.shields.io/badge/Relate-1.5%20WebAssembly%20and%20single%20file-blue) ![license](https://img.shields.io/badge/license-Apache--2.0-lightgrey)
+![tests](https://img.shields.io/badge/tests-1466%20passing-brightgreen) ![relate](https://img.shields.io/badge/Relate-1.5%20WebAssembly%20and%20single%20file-blue) ![license](https://img.shields.io/badge/license-Apache--2.0-lightgrey)
 
 **[Website](https://commons-memory.pages.dev)** · **[Try the sample in your browser, nothing to install](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite)** · **[Full guide](docs/guide.md)**
 
@@ -39,14 +39,15 @@ Results, measured on the committed sample store, [`data/billing-rewrite.rl`](dat
 
 | What | Measured |
 | --- | ---: |
-| Events in the sample (four days of a team of 3 and its agents) | 55 |
+| Events in the sample (four days of a team of 3 and its agents) | 56 |
 | Decisions, facts, tasks, work items | 4, 11, 7, 1 |
 | Source items: GitHub, Notion | 9, 4 |
-| The 3-hop "why" traversal on the 55-event sample, Relate 1.5.0 Node.js build | 0.10 ms, median of 200 runs |
+| The 3-hop "why" traversal on the 56-event sample, Relate 1.5.0 Node.js build | 0.10 ms, median of 200 runs |
+| `check` of the sample's 2 current decisions, which flags 1, Relate 1.5.0 Node.js build | 0.66 ms, median of 200 runs |
 | `SUPERSEDES` chain, 50 hops, with each decision's facts, on 100,000 events, Node.js | 0.83 ms (1.6 ms) |
-| Tests in `npm run check` | 1375 passing |
+| Tests in `npm run check` | 1466 passing |
 
-The sample time is the median of 200 runs after 20 warm-up runs, on an Apple M4 Pro laptop. [How to measure it](docs/guide.md#measure-the-why-traversal). The 100,000-event time is the median of 20 runs, with the first run in brackets, from [packages/bench/RESULTS.md](packages/bench/RESULTS.md).
+The sample times are the median of 200 runs after 20 warm-up runs, on an Apple M4 Pro laptop. [How to measure them](docs/guide.md#measure-the-why-traversal). The `check` time is the whole `check` call from `@commons/core/tools`: its Cypher query, the read of the changed issue's versions, and building the flags. The 100,000-event time is the median of 20 runs, with the first run in brackets, from [packages/bench/RESULTS.md](packages/bench/RESULTS.md).
 
 ## How it uses Relate
 
@@ -68,7 +69,7 @@ The "why" query on the sample graph: the decision chain, and what each decision 
 (:Fact)-[:CONTRADICTS]->(:Fact)           (:SourceItem)-[:IN|REFERS_TO]->(:SourceItem)
 ```
 
-"Why did we switch to Stripe invoices?" is one traversal. On the 55-event sample, Relate answers it in about 0.1 ms (median of 200 runs). It returns all 3 hops, including the first decision, which rests on no evidence:
+"Why did we switch to Stripe invoices?" is one traversal. On the 56-event sample, Relate answers it in about 0.1 ms (median of 200 runs). It returns all 3 hops, including the first decision, which rests on no evidence:
 
 ```cypher
 MATCH p=(d:Decision {choice:$choice})-[:SUPERSEDES*0..]->(old:Decision)
@@ -77,7 +78,7 @@ RETURN length(p) AS hop, old.choice, coalesce(why.title, why.text) AS why, why.e
 ORDER BY hop
 ```
 
-Agents ask why with one MCP call, `why`, which runs Cypher on Relate. It takes a decision's ID or words from its choice, and returns the chain hop by hop, with each hop's reason, facts, and their sources. Given an imported item such as `github:owner/repo#9`, it returns the decisions, facts, and items that rest on it. `recall` finds its facts, decisions, and items with a Cypher text match on Relate, and `as_of` is a condition in that query. The daemon has no embeddings, so `recall` doesn't use the vector index. Vector search runs in the web app.
+Agents ask why with one MCP call, `why`, which runs Cypher on Relate. It takes a decision's ID or words from its choice, and returns the chain hop by hop, with each hop's reason, facts, and their sources. Given an imported item such as `github:owner/repo#9`, it returns the decisions, facts, and items that rest on it. `check` is the call before acting: one Cypher query reads every current decision with what it rests on, and flags the decisions whose evidence changed or was retracted after them, that a later recorded fact contradicts, that rest on no evidence, or that rest only on agents' word. It checks provenance and consistency in the memory, not whether a decision is true. In the sample, finance edits GitHub issue #9 on Dec 10, after the Stripe decision rested on it, so `check` flags that decision as changed, with the issue's text then and now. `recall` finds its facts, decisions, and items with a Cypher text match on Relate, and `as_of` is a condition in that query. The daemon has no embeddings, so `recall` doesn't use the vector index. Vector search runs in the web app.
 
 ## Setup and run
 
