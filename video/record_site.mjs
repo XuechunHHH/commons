@@ -1,15 +1,19 @@
 // Records the live site for the video: real browser sessions on
 // https://commons-memory.pages.dev, one take per shot, with Playwright.
 //
-//   node video/record_site.mjs [shot ...]     shots: answer board time merge (default: all)
+//   node video/record_site.mjs [shot ...]     shots: morning agentlive guide assistant (default: all)
 //
-// Each take writes video/media/site/<shot>.webm and <shot>.json, the times
-// (in seconds from the start of the take) of the moments the edit cuts on.
-// Nothing is staged: the sample is the site's own, and the merge shot makes a
-// fresh project, an invite, and two browsers that sync through the live relay.
-// A drawn cursor shows where each click lands, since headless video has none.
+// Each take writes video/media/site/<shot>.webm and <shot>.json, the times (in seconds from the
+// start of the take) of the moments the edit cuts on.
+//
+// Every shot is framed on the thing to look at. `focus` scrolls the element to the middle of the
+// window, then zooms the page in on it until it fills about two thirds of the frame, and dims the
+// rest behind a soft spotlight with a thin clay ring. The zoom is the browser's own, so the text
+// is drawn at full sharpness, never an enlarged video. Headless video shows no mouse cursor, and
+// the takes draw none. Nothing is staged: the sample is the site's own, and Bob's agent is a
+// real `commons run` of the scripted agent, paired to the Agent tab.
 
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
@@ -24,64 +28,76 @@ const { chromium } = require("@playwright/test");
 const SITE = process.env.COMMONS_SITE ?? "https://commons-memory.pages.dev";
 const APP = `${SITE}/app/`;
 const SAMPLE = `${APP}#/p/sample-billing-rewrite`;
-const SAMPLE_URL = SAMPLE;
-
 const OUT = join(HERE, "media", "site");
-const QUESTION = "Why did we switch to Stripe invoices?";
-// The December day the time slider goes back to, from video/narration.py's SLIDER_DAY.
-const SLIDER_DAY = Number(
-  execFileSync("python3", ["-c", "import narration; print(narration.SLIDER_DAY)"], {
-    cwd: HERE,
-    encoding: "utf8",
-  }).trim(),
-);
-const SLIDER_LABEL = new RegExp(`Dec ${SLIDER_DAY},`);
-// Issue #9's derived ID in the sample (video/facts.json: issue.id).
-const ISSUE_9 = "1c5db6cdf1c93c45359b1a692598d66366dea3c8cdefe3c80a388eb6648019ea";
+// The window: the video's own size, so nothing is scaled after the browser draws it.
+const VIEW = { width: 1920, height: 1080 };
 
-// A visible cursor and a soft ring on each click.
-const CURSOR = `
-  addEventListener("DOMContentLoaded", () => {
-    const c = document.createElement("div");
-    c.id = "rec-cursor";
-    c.style.cssText = "position:fixed;left:-40px;top:-40px;width:22px;height:22px;border-radius:50%;" +
-      "background:rgba(29,28,26,.18);border:2px solid #1d1c1a;z-index:2147483647;pointer-events:none;" +
-      "transform:translate(-50%,-50%);transition:width .15s,height .15s";
-    document.body.append(c);
-    addEventListener("mousemove", (e) => { c.style.left = e.clientX + "px"; c.style.top = e.clientY + "px"; }, true);
-    addEventListener("mousedown", () => { c.style.width = "34px"; c.style.height = "34px"; }, true);
-    addEventListener("mouseup", () => { c.style.width = "22px"; c.style.height = "22px"; }, true);
-  });
+// The drift (see `focus`). `__drift_start` scales the page slowly about the window's centre, where
+// the framed box sits, and grows the ring with it. `__settle` stops it where it is: the page keeps
+// that zoom, and `window.__focus` learns it. A click needs that, since Playwright waits for a moving
+// element to come to rest; `act` stops the drift, acts, and starts it again.
+const SETTLE = `
+  window.__drift_start = () => {
+    const f = window.__focus;
+    if (!f || window.__drift) return;
+    const body = document.body;
+    const k = 1.04;
+    const timing = { duration: 10000, fill: "forwards", easing: "linear" };
+    const bx = f.dx - scrollX;
+    const by = f.dy - scrollY;
+    const tx2 = (innerWidth / 2) * (1 - k) + k * (bx + f.tx) - bx;
+    const ty2 = (innerHeight / 2) * (1 - k) + k * (by + f.ty) - by;
+    const from = "translate(" + f.tx + "px, " + f.ty + "px) scale(" + f.s + ")";
+    const to = "translate(" + tx2 + "px, " + ty2 + "px) scale(" + k * f.s + ")";
+    window.__drift = [[body, body.animate([{ transform: from }, { transform: to }], timing)]];
+    const ring = document.getElementById("rec-spot");
+    if (ring) {
+      const r0 = getComputedStyle(ring).transform;
+      const base = r0 === "none" ? "" : r0 + " ";
+      window.__drift.push([ring, ring.animate([{ transform: base + "scale(1)" }, { transform: base + "scale(" + k + ")" }], timing)]);
+    }
+  };
+  window.__settle = () => {
+    if (!window.__drift) return;
+    for (const [el, a] of window.__drift) {
+      el.style.transition = "none";
+      a.commitStyles();
+      a.cancel();
+      el.getBoundingClientRect();
+    }
+    window.__drift = undefined;
+    if (window.__focus) {
+      const m = new DOMMatrix(getComputedStyle(document.body).transform);
+      window.__focus = { ...window.__focus, s: m.a, tx: m.e, ty: m.f };
+    }
+  };
 `;
+
+/** Stops the drift, runs one action (a click, a choice), and starts the drift again. */
+async function act(page, action) {
+  await page.evaluate(() => window.__settle());
+  await action();
+  await page.evaluate(() => window.__drift_start?.()).catch(() => {});
+}
 
 /**
  * One take: a browser context that records video, and the markers the edit uses.
  * @param {any} browser
  * @param {string} name
- * @param {{ width: number, height: number, scale?: number }} size  the layout size, and the zoom to the video size
  */
-async function take(browser, name, size) {
+async function take(browser, name) {
   const dir = join(OUT, `.${name}`);
   rmSync(dir, { recursive: true, force: true });
-  // Playwright records CSS pixels, so the window is the video size and the page is zoomed in,
-  // which lays it out as a smaller window would, at full sharpness.
-  const zoom = size.scale ?? 1;
-  const width = Math.round(size.width * zoom);
-  const height = Math.round(size.height * zoom);
-  const ctx = await browser.newContext({
-    viewport: { width, height },
-    recordVideo: { dir, size: { width, height } },
-  });
-  await ctx.addInitScript(`document.documentElement.style.zoom = "${zoom}";`);
-  await ctx.addInitScript(CURSOR);
+  const ctx = await browser.newContext({ viewport: VIEW, recordVideo: { dir, size: VIEW } });
+  await ctx.addInitScript(SETTLE);
   const page = await ctx.newPage();
   const t0 = Date.now();
   /** @type {Record<string, number | string>} */
   const marks = {};
-  /** @param {string} key @param {string} [value] a text to keep instead of the time */
-  const mark = (key, value) => {
-    marks[key] = value ?? (Date.now() - t0) / 1000;
-    console.log(`  ${name}: ${key} ${value ?? `at ${marks[key].toFixed(2)} s`}`);
+  /** @param {string} key */
+  const mark = (key) => {
+    marks[key] = (Date.now() - t0) / 1000;
+    console.log(`  ${name}: ${key} at ${marks[key].toFixed(2)} s`);
   };
   const finish = async () => {
     await ctx.close();
@@ -93,248 +109,238 @@ async function take(browser, name, size) {
   return { page, mark, finish };
 }
 
-/** Moves the drawn cursor to an element in small steps, then clicks it. */
+/**
+ * Frames one element, or several as one box: scrolls it to the middle, zooms the page in on it
+ * over `ms` until it fills `fill` of the frame (at most `most` times), and dims the rest with a
+ * clay-ringed spotlight. `extra` widens the box, in CSS pixels, to keep a little context; with
+ * `text`, a block is framed on its words, not its full width; with `ring: false` nothing is dimmed.
+ * Framing again while zoomed moves the zoom and the ring from where they are, so the page never
+ * jumps back to its normal size. Once framed, the view keeps drifting in, about 4% over 12 s, so
+ * no frame holds still while the narration speaks.
+ */
+async function focus(
+  page,
+  target,
+  { fill = 0.66, most = 2.6, ms = 1400, extra = 18, text = false, ring: showRing = true } = {},
+) {
+  const locators = Array.isArray(target) ? target : [target];
+  const zoomed = await page.evaluate(() => Boolean(window.__focus));
+  if (!zoomed) await locators[0].scrollIntoViewIfNeeded();
+  const handles = await Promise.all(locators.map((l) => l.elementHandle()));
+  await page.evaluate(
+    async ([els, fill, most, ms, extra, text, showRing]) => {
+      const body = document.body;
+      // A drift in progress stops where it is, and the frame moves on from there.
+      window.__settle();
+      // The page's transform: translate(tx, ty) scale(s) about the body's top left, which is kept
+      // in document coordinates, since a click may scroll the page while it is zoomed. Rectangles
+      // are measured on screen and mapped back to the page's own coordinates.
+      let f = window.__focus && {
+        ...window.__focus,
+        bx: window.__focus.dx - scrollX,
+        by: window.__focus.dy - scrollY,
+      };
+      const back = (r) =>
+        f
+          ? {
+              left: f.bx + (r.left - f.bx - f.tx) / f.s,
+              top: f.by + (r.top - f.by - f.ty) / f.s,
+              right: f.bx + (r.right - f.bx - f.tx) / f.s,
+              bottom: f.by + (r.bottom - f.by - f.ty) / f.s,
+            }
+          : r;
+      const rect = (el) => {
+        if (!text) return back(el.getBoundingClientRect());
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        return back(range.getBoundingClientRect());
+      };
+      const union = () => {
+        const rs = els.map(rect);
+        const x = Math.min(...rs.map((r) => r.left)) - extra;
+        const y = Math.min(...rs.map((r) => r.top)) - extra;
+        const w = Math.max(...rs.map((r) => r.right)) + extra - x;
+        const h = Math.max(...rs.map((r) => r.bottom)) + extra - y;
+        return { x, y, w, h };
+      };
+      if (!f) {
+        const b0 = union();
+        window.scrollBy({ top: b0.y + b0.h / 2 - innerHeight / 2 });
+        await new Promise((resolve) => setTimeout(resolve, 80));
+      }
+      const box = union();
+      const s = Math.min((fill * innerWidth) / box.w, (fill * innerHeight) / box.h, most);
+      if (!f) {
+        const rb = body.getBoundingClientRect();
+        f = {
+          bx: rb.left,
+          by: rb.top,
+          dx: rb.left + scrollX,
+          dy: rb.top + scrollY,
+          s: 1,
+          tx: 0,
+          ty: 0,
+        };
+      }
+      // The box's centre goes to the window's centre.
+      const tx = innerWidth / 2 - f.bx - s * (box.x + box.w / 2 - f.bx);
+      const ty = innerHeight / 2 - f.by - s * (box.y + box.h / 2 - f.by);
+      window.__focus = { ...f, s, tx, ty };
+      body.style.transformOrigin = "0 0";
+      body.style.transition = `transform ${ms}ms cubic-bezier(.45,0,.25,1)`;
+      // The ring sits on the root element, outside the scaled body, and moves to the box's final place.
+      let ring = showRing ? document.getElementById("rec-spot") : null;
+      const place = (x, y, w, h) => {
+        ring.style.left = `${x}px`;
+        ring.style.top = `${y}px`;
+        ring.style.width = `${w}px`;
+        ring.style.height = `${h}px`;
+      };
+      if (showRing && !ring) {
+        ring = document.createElement("div");
+        ring.id = "rec-spot";
+        ring.style.cssText =
+          "position:fixed;box-sizing:border-box;border-radius:16px;border:2px solid rgba(163,72,42,.85);" +
+          "box-shadow:0 0 0 6000px rgba(250,249,246,.68);pointer-events:none;z-index:2147483646;opacity:0";
+        place(box.x, box.y, box.w, box.h);
+        document.documentElement.append(ring);
+        ring.getBoundingClientRect();
+      }
+      if (ring) ring.style.transition = `all ${ms}ms cubic-bezier(.45,0,.25,1)`;
+      requestAnimationFrame(() => {
+        body.style.transform = `translate(${tx}px, ${ty}px) scale(${s})`;
+        if (ring) {
+          place((innerWidth - box.w * s) / 2, (innerHeight - box.h * s) / 2, box.w * s, box.h * s);
+          ring.style.transform = "none";
+          ring.style.opacity = "1";
+        }
+      });
+      setTimeout(() => window.__drift_start(), ms + 30);
+    },
+    [handles, fill, most, ms, extra, text, showRing],
+  );
+  await page.waitForTimeout(ms + 150);
+}
+
+/** Zooms back out and removes the spotlight. */
+async function unfocus(page, ms = 700) {
+  await page.evaluate((ms) => {
+    for (const [, a] of window.__drift ?? []) a.cancel();
+    window.__drift = undefined;
+    window.__focus = undefined;
+    document.getElementById("rec-spot")?.remove();
+    document.body.style.transition = ms ? `transform ${ms}ms ease` : "";
+    document.body.style.transform = "";
+  }, ms);
+  if (ms) await page.waitForTimeout(ms + 100);
+}
+
+/**
+ * Hides, for the rest of the take, the box around any line of text that starts with one of
+ * `starts`: notices that belong to the recording machine, not the product. An observer hides each
+ * one the moment it appears, so no frame shows it.
+ */
+async function hideAlways(page, starts) {
+  await page.evaluate((starts) => {
+    const hide = () => {
+      for (const el of document.body.querySelectorAll("*")) {
+        const own = [...el.childNodes].find((n) => n.nodeType === 3 && n.textContent.trim());
+        if (own && starts.some((t) => own.textContent.trim().startsWith(t)) && el.parentElement) {
+          el.parentElement.style.display = "none";
+        }
+      }
+    };
+    hide();
+    new MutationObserver(hide).observe(document.body, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
+  }, starts);
+}
+
+/** Moves the mouse to an element in small steps, then clicks it. */
 async function glideClick(page, locator, pause = 250) {
+  await page.evaluate(() => window.__settle());
   await locator.scrollIntoViewIfNeeded();
   const box = await locator.boundingBox();
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 25 });
   await page.waitForTimeout(pause);
   await locator.click();
-}
-
-/** Scrolls smoothly so an element's top sits `offset` pixels below the top of the window. */
-async function scrollTo(page, locator, offset = 90, ms = 900) {
-  const box = await locator.boundingBox();
-  await page.evaluate(([dy]) => window.scrollBy({ top: dy, behavior: "smooth" }), [box.y - offset]);
-  await page.waitForTimeout(ms);
-}
-
-async function waitForAnswer(page) {
-  await page.waitForTimeout(800);
-  await page.waitForFunction(
-    () =>
-      !document.querySelector("[class*=skeleton], [class*=Skeleton]") &&
-      !document.body.innerText.includes("Searching the project"),
-    null,
-    { timeout: 600000 },
-  );
+  await page.evaluate(() => window.__drift_start?.()).catch(() => {});
 }
 
 const SHOTS = {
-  // The cold open and the demo's first beat: the sample answers why, with its chain.
-  async landing(browser) {
-    const { page, mark, finish } = await take(browser, "landing", {
-      width: 1200,
-      height: 675,
-      scale: 1.6,
-    });
-    await page.goto(SITE);
-    await page.getByRole("link", { name: "Try the sample" }).first().waitFor();
-    await page.waitForTimeout(1500);
-    mark("landing");
-    await page.waitForTimeout(4000);
-    await page.mouse.move(380, 520, { steps: 30 });
-    await page.waitForTimeout(3500);
-    mark("end");
-    await finish();
-  },
-
-  async answer(browser) {
-    const { page, mark, finish } = await take(browser, "answer", {
-      width: 1200,
-      height: 675,
-      scale: 1.6,
-    });
+  // Ana's morning: the To check card, the flagged decision, and a new decision.
+  async morning(browser) {
+    const { page, mark, finish } = await take(browser, "morning");
     await page.goto(SAMPLE);
-    await page.getByRole("heading", { name: "Billing rewrite" }).waitFor({ timeout: 120000 });
-    await page.waitForTimeout(2500);
-    mark("ready");
-    const box = page.getByRole("textbox").first();
-    await page.waitForTimeout(800);
-    await glideClick(page, box);
-    await box.pressSequentially(QUESTION, { delay: 45 });
-    await page.waitForTimeout(300);
-    mark("asked");
-    await glideClick(page, page.getByRole("button", { name: "Ask", exact: true }), 150);
-    await waitForAnswer(page);
-    mark("answer");
-    await page.waitForTimeout(1500);
-    await scrollTo(page, page.getByText("Ask the project").first(), 40, 1200);
-    mark("chain");
-    await page.waitForTimeout(3500);
-    await page.mouse.wheel(0, 380);
-    await page.waitForTimeout(1200);
-    mark("replaced");
-    await page.waitForTimeout(2500);
-    // The other two questions of the before-and-after, each held on its first answer.
-    for (const [key, q] of [
-      ["refund", "What blocks the refund flow?"],
-      ["cents", "Who decided to store money as integer cents?"],
-    ]) {
-      await page.evaluate(() => window.scrollTo({ top: 0, behavior: "smooth" }));
-      await page.waitForTimeout(900);
-      await box.fill("");
-      await glideClick(page, box, 100);
-      await box.pressSequentially(q, { delay: 35 });
-      await page.getByRole("button", { name: "Ask", exact: true }).click();
-      await waitForAnswer(page);
-      await scrollTo(page, page.getByText("Ask the project").first(), 40, 900);
-      mark(key);
-      await page.waitForTimeout(3500);
-    }
-    mark("end");
-    await finish();
-  },
-
-  // The board across Commons, GitHub, and Notion; issue #9; its decision and what it rests on.
-  async board(browser) {
-    const { page, mark, finish } = await take(browser, "board", {
-      width: 1200,
-      height: 675,
-      scale: 1.6,
-    });
-    await page.goto(`${SAMPLE}/board`);
-    await page.getByText("cards, from").first().waitFor({ timeout: 120000 });
-    await page.waitForTimeout(1000);
-    mark("board");
-    await page.waitForTimeout(1200);
-    await scrollTo(page, page.getByText("cards, from").first(), 70, 1200);
-    mark("cards");
-    await page.waitForTimeout(2500);
-    const card = page.locator(`a[href*="item=${ISSUE_9}"]`).first();
-    await glideClick(page, card, 400);
-    await page.getByText("What the memory knows").waitFor();
-    mark("item");
-    await page.waitForTimeout(3500);
-    await glideClick(
-      page,
-      page.getByRole("link", { name: "Use Stripe invoices, not our own PDFs" }).first(),
-      400,
-    );
-    await page.getByRole("heading", { name: "Based on" }).waitFor();
-    await page.waitForTimeout(600);
-    mark("decision");
-    await page.waitForTimeout(2500);
-    await scrollTo(
-      page,
-      page.getByRole("heading", { name: "Use Stripe invoices, not our own PDFs" }).first(),
-      60,
-      1200,
-    );
-    mark("based-on");
-    await page.waitForTimeout(3500);
-    mark("end");
-    await finish();
-  },
-
-  // The Updates tab: a proposal that Commons made when a task was done, and a person approving it.
-  async updates(browser) {
-    const { page, mark, finish } = await take(browser, "updates", {
-      width: 1200,
-      height: 675,
-      scale: 1.6,
-    });
-    await page.goto(`${SAMPLE}/updates`);
-    await page.getByRole("heading", { name: "Waiting for you" }).waitFor({ timeout: 120000 });
-    await page.waitForTimeout(1200);
-    await scrollTo(page, page.getByRole("heading", { name: "Waiting for you" }), 40, 900);
-    mark("updates");
-    await page.waitForTimeout(2200);
-    // The GitHub proposal: close issue #15. With no write token, the site says it needs one.
     const card = page
-      .locator("article, li, section, div")
-      .filter({ hasText: "Alert when a webhook event fails 6 times" })
-      .filter({ has: page.getByRole("button", { name: "Approve" }) })
+      .locator("section, div")
+      .filter({ has: page.getByRole("heading", { name: /To check/ }) })
       .last();
-    await scrollTo(page, card, 120, 900);
-    await glideClick(page, card.getByRole("button", { name: "Approve" }), 500);
-    await page
-      .getByText(/write token/i)
-      .first()
-      .waitFor({ timeout: 20000 });
-    await page.waitForTimeout(600);
-    mark("approved");
-    await page.waitForTimeout(2500);
-    mark("end");
-    await finish();
-  },
-
-  // The integrity beat: the Brief's To check card, the flagged decision, and a person deciding again.
-  async integrity(browser) {
-    const { page, mark, finish } = await take(browser, "integrity", {
-      width: 1200,
-      height: 675,
-      scale: 1.6,
-    });
-    await page.goto(SAMPLE);
-    const toCheck = page.getByRole("heading", { name: /To check/ });
-    await toCheck.waitFor({ timeout: 120000 });
-    await page.waitForTimeout(800);
-    await scrollTo(page, toCheck, 30, 600);
+    await card.waitFor({ timeout: 120000 });
+    await page.waitForTimeout(400);
     mark("brief");
-    // Long enough for the narration to say what Ana sees before she opens it.
-    await page.waitForTimeout(6800);
-    const row = page
+    // The Brief, pushed in a little while the narration asks what Ana sees.
+    await focus(page, page.locator("main"), {
+      fill: 1,
+      most: 1.05,
+      ms: 1800,
+      extra: 0,
+      ring: false,
+    });
+    await focus(page, card);
+    mark("card");
+    await page.waitForTimeout(3000);
+    const row = card
       .locator("a")
       .filter({ hasText: "Use Stripe invoices, not our own PDFs" })
       .first();
     await glideClick(page, row, 400);
-    await page.getByRole("heading", { name: "The source now" }).waitFor();
-    await page.waitForTimeout(500);
+    await unfocus(page, 0);
+    const flagCard = page
+      .locator("section, div, aside")
+      .filter({ has: page.getByRole("heading", { name: "The source now" }) })
+      .last();
+    await flagCard.waitFor();
+    await page.waitForTimeout(600);
     mark("flagged");
-    await scrollTo(page, page.getByRole("heading", { name: /which changed on/ }), 60, 900);
+    await focus(page, flagCard, { fill: 0.72 });
     mark("used-now");
-    await page.waitForTimeout(3200);
-    await scrollTo(page, page.getByRole("heading", { name: "Why", exact: true }), 40, 900);
-    mark("why");
-    await page.waitForTimeout(3000);
-    await scrollTo(page, page.getByRole("heading", { name: /which changed on/ }), 60, 700);
-    await glideClick(page, page.getByRole("button", { name: "Make a new decision" }), 400);
+    await page.waitForTimeout(4200);
+    await glideClick(page, page.getByRole("button", { name: "Make a new decision" }), 300);
     const choice = page.getByRole("textbox", { name: "Decision" });
     await choice.waitFor();
+    const form = page.locator("form").filter({ has: choice }).first();
+    await focus(page, form, { fill: 0.7, ms: 900 });
     mark("decide");
     await choice.pressSequentially("Use Stripe invoices, with the VAT number on each PDF", {
-      delay: 30,
+      delay: 28,
     });
     const reason = page.getByRole("textbox", { name: "Reason" });
-    await glideClick(page, reason, 100);
+    await act(page, () => reason.click());
     await reason.pressSequentially(
-      "Finance changed #9 on Dec 10: the PDF must show the VAT number.",
-      { delay: 20 },
+      "The finance team changed the request on Dec 10: each PDF must show the VAT number.",
+      { delay: 16 },
     );
-    await glideClick(page, page.getByRole("button", { name: "Record decision" }), 300);
-    await page.waitForTimeout(1500);
+    await act(page, () => page.getByRole("button", { name: "Record decision" }).click());
+    await page.waitForTimeout(1200);
     mark("decided");
-    // Back on the Brief, the card's clean line replaces the flag.
+    await unfocus(page, 0);
     await page.getByRole("link", { name: "Brief", exact: true }).first().click();
     const clean = page.getByText(/decisions hold/).first();
     await clean.waitFor({ timeout: 30000 });
-    await scrollTo(page, clean, 160, 600);
+    await focus(page, clean, { fill: 0.6, most: 2.4, ms: 900, extra: 30, text: true });
     mark("clean");
     await page.waitForTimeout(3000);
     mark("end");
     await finish();
   },
 
-  // Settings, Sources: where GitHub and Notion connect.
-  async sources(browser) {
-    const { page, mark, finish } = await take(browser, "sources", {
-      width: 1200,
-      height: 675,
-      scale: 1.6,
-    });
-    await page.goto(`${SAMPLE}/settings`);
-    const heading = page.getByRole("heading", { name: "Sources", exact: true });
-    await heading.waitFor({ timeout: 120000 });
-    await scrollTo(page, heading, 30, 800);
-    mark("sources");
-    await page.waitForTimeout(3000);
-    mark("end");
-    await finish();
-  },
-
-  // Bob's agent in the web app: a real `commons run` of the scripted agent on the sample, paired to
-  // the Agent tab's live view, calling `check` before it builds.
+  // Bob's agent in the web app: a real `commons run` of the scripted agent on the sample, paired
+  // to the Agent tab's live view, calling `check` before it builds. The shot is framed on the
+  // conversation, from "You asked" through the agent's message.
   async agentlive(browser) {
     const home = sampleHome();
     const go = join(WORK, "go");
@@ -356,10 +362,7 @@ const SHOTS = {
         "--prompt",
         TASK,
       ],
-      {
-        env: { ...ENV, COMMONS_HOME: home, SCRIPTED_AGENT_GO: go },
-        stdio: ["pipe", "pipe", "inherit"],
-      },
+      { env: { ...ENV, COMMONS_HOME: home }, stdio: ["pipe", "pipe", "inherit"] },
     );
     let out = "";
     child.stdout.on("data", (chunk) => {
@@ -372,46 +375,50 @@ const SHOTS = {
       await new Promise((resolve) => setTimeout(resolve, 200));
     }
     const liveLine = out.match(/Live view: \S+, pairing code \w+/)[0];
-    const { page, mark, finish } = await take(browser, "agentlive", {
-      width: 1200,
-      height: 675,
-      scale: 1.6,
-    });
+    const { page, mark, finish } = await take(browser, "agentlive");
     try {
-      await page.goto(`${SAMPLE_URL}/agent`);
+      await page.goto(`${SAMPLE}/agent`);
       const field = page.getByLabel("Live view line");
       await field.waitFor({ timeout: 120000 });
       await field.fill(liveLine);
       await page.getByRole("button", { name: "Connect" }).click();
-      await page
-        .getByText(/Build the invoice PDF/)
-        .first()
-        .waitFor({ timeout: 60000 })
-        .catch(() => undefined);
-      await page.waitForTimeout(2500);
-      await page.screenshot({ path: join(OUT, "agentlive-paired.png") });
+      const asked = page.getByText("You asked").first();
+      await asked.waitFor({ timeout: 60000 });
+      // The built-in assistant's card is not part of this shot; the recording hides it.
+      await page.evaluate(() => {
+        for (const h of document.querySelectorAll("h2, h3")) {
+          if (h.textContent?.trim() === "Built-in assistant") {
+            const card = h.closest("section, div");
+            if (card) card.style.visibility = "hidden";
+          }
+        }
+      });
+      // The conversation: what Bob asked and the agent's messages. Its end-of-run summary is not
+      // part of this shot.
+      const talk = page.locator("div[class*=_view_]").filter({ has: asked }).first();
+      // The site's CSP allows no inline style sheet, so an observer hides the summary as it appears.
+      await page.evaluate(() => {
+        const hide = () => {
+          for (const d of document.querySelectorAll("section[class*=_digest_]"))
+            d.style.display = "none";
+        };
+        hide();
+        new MutationObserver(hide).observe(document.body, { childList: true, subtree: true });
+      });
+      await focus(page, talk, { fill: 0.6, most: 2.0, ms: 1000, extra: 40 });
       mark("paired");
-      await page.waitForTimeout(1200);
+      await page.waitForTimeout(1500);
       writeFileSync(go, "go");
       await page
-        .getByText(/to check|Commons says/i)
+        .getByText(/So I won't build on it yet/)
         .first()
-        .waitFor({ timeout: 30000 })
-        .catch(async (error) => {
-          await page.screenshot({ path: join(OUT, "agentlive-failed.png"), fullPage: true });
-          throw error;
-        });
-      await page.waitForTimeout(800);
+        .waitFor({ timeout: 30000 });
+      // Frame the whole conversation once the agent's message is in.
+      await focus(page, talk, { fill: 0.72, most: 2.0, ms: 700, extra: 40 });
       mark("checked");
-      await page.screenshot({ path: join(OUT, "agentlive-checked.png") });
-      await page.waitForTimeout(3500);
-      const why = page.getByRole("link", { name: /See why/ }).first();
-      if ((await why.count()) > 0) {
-        await glideClick(page, why, 400);
-        await page.waitForTimeout(2500);
-        mark("why");
-      }
-      await page.waitForTimeout(1500);
+      // The scripted agent keeps its turn open a few seconds after its last message, so the live
+      // view stays on screen for the hold.
+      await page.waitForTimeout(4000);
       mark("end");
     } finally {
       child.stdin.end();
@@ -420,192 +427,78 @@ const SHOTS = {
     }
   },
 
-  // The landing page's "Works with" list, for the montage.
-  async workswith(browser) {
-    const { page, mark, finish } = await take(browser, "workswith", {
-      width: 1200,
-      height: 675,
-      scale: 1.6,
-    });
+  // The judge's guide: the landing page, the sample, and copying it into a real project.
+  async guide(browser) {
+    const { page, mark, finish } = await take(browser, "guide");
     await page.goto(SITE);
-    const heading = page.getByRole("heading", { name: "Works with" });
-    await heading.waitFor({ timeout: 60000 });
-    await scrollTo(page, heading, 120, 800);
-    mark("workswith");
-    await page.waitForTimeout(3000);
-    mark("end");
-    await finish();
-  },
-
-  // Settings, Shared setup: the skills and MCP servers every agent in the project gets.
-  async shared(browser) {
-    const { page, mark, finish } = await take(browser, "shared", {
-      width: 1200,
-      height: 675,
-      scale: 1.6,
+    const sample = page.getByRole("link", { name: "Try the sample" }).first();
+    await sample.waitFor({ timeout: 60000 });
+    await page.waitForTimeout(1000);
+    mark("landing");
+    const start = page.getByRole("link", { name: "Start a project" }).first();
+    await focus(page, [sample, start], { fill: 0.55, most: 2.4, ms: 1200, extra: 26 });
+    mark("ctas");
+    await page.waitForTimeout(2600);
+    // The landing page opens the app in a new tab; the take keeps one tab.
+    await page.evaluate(() => {
+      for (const link of document.querySelectorAll("a[target]")) link.removeAttribute("target");
     });
-    await page.goto(`${SAMPLE}/settings`);
-    const heading = page.getByRole("heading", { name: "Shared setup" });
-    await heading.waitFor({ timeout: 60000 });
-    await scrollTo(page, heading, 40, 800);
-    mark("shared");
-    await page.waitForTimeout(3000);
-    mark("end");
-    await finish();
-  },
-
-  // The time slider, from the last hour back to SLIDER_DAY.
-  async time(browser) {
-    const { page, mark, finish } = await take(browser, "time", {
-      width: 1200,
-      height: 675,
-      scale: 1.6,
-    });
-    await page.goto(`${SAMPLE}/time`);
-    const slider = page.getByRole("slider").first();
-    await slider.waitFor({ timeout: 120000 });
-    await slider.focus();
-    await page.keyboard.press("End");
-    await page.waitForTimeout(800);
-    await scrollTo(page, page.getByRole("heading", { name: "Time slider" }), 60, 800);
-    mark("time");
-    await page.waitForTimeout(1500);
-    const box = await slider.boundingBox();
-    await page.mouse.move(box.x + box.width - 10, box.y + box.height / 2, { steps: 20 });
+    await glideClick(page, sample, 300);
+    await unfocus(page, 0);
+    const copy = page.getByRole("button", { name: "Copy into a real project" });
+    await copy.waitFor({ timeout: 60000 });
     await page.waitForTimeout(300);
-    // The slider says the hour it shows in aria-valuetext, such as "Thu, Dec 3, 2 PM".
-    const asOf = async () => (await slider.getAttribute("aria-valuetext")) ?? "";
-    // Drag the handle back one step at a time, as a person would, until the view is SLIDER_DAY.
-    for (let i = 0; i < 400 && !SLIDER_LABEL.test(await asOf()); i++) {
-      await slider.evaluate((el) => {
-        const input = /** @type {HTMLInputElement} */ (el);
-        const step = Number(input.step) || 1;
-        const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
-        set.call(input, String(Number(input.value) - step));
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-        input.dispatchEvent(new Event("change", { bubbles: true }));
-      });
-      const b = await slider.boundingBox();
-      const value = await slider.evaluate((el) => {
-        const input = /** @type {HTMLInputElement} */ (el);
-        return (Number(input.value) - Number(input.min)) / (Number(input.max) - Number(input.min));
-      });
-      await page.mouse.move(b.x + b.width * value, b.y + b.height / 2);
-      await page.waitForTimeout(70);
-    }
-    if (!SLIDER_LABEL.test(await asOf()))
-      throw new Error(`the time slider never reached Dec ${SLIDER_DAY}`);
-    mark("label", await asOf());
-    mark("dec3");
-    await page.waitForTimeout(1500);
-    await scrollTo(page, page.locator("text=/As of /").first(), 120, 1200);
-    mark("as-of");
-    await page.waitForTimeout(3500);
+    mark("brief");
+    await focus(page, copy, { fill: 0.4, most: 2.6, ms: 1100, extra: 12 });
+    mark("copy");
+    await page.waitForTimeout(3200);
     mark("end");
     await finish();
   },
 
-  // Two browsers on a fresh project: both pause sync, each records a decision, then both merge.
-  async merge(browser) {
-    const size = { width: 680, height: 765, scale: 1.4118 };
-    const a = await take(browser, "merge-a", size);
-    const b = await take(browser, "merge-b", size);
-    const A = a.page;
-    const B = b.page;
-    await A.goto(`${APP}#/new`);
-    await A.getByLabel("Name", { exact: true }).fill("Launch plan");
-    await A.getByLabel("Goal", { exact: true }).fill("Ship the beta on Friday");
-    await A.getByRole("button", { name: "Create project" }).click();
-    // The new project opens by itself, or is listed with a link to it.
-    await A.waitForTimeout(4000);
-    let project;
-    if (/#\/p\/(?!sample)/.test(A.url())) {
-      project = A.url().replace(/(#\/p\/[^/?]+).*/, "$1");
-    } else {
-      const href = await A.locator("a:has-text('Launch plan')").first().getAttribute("href");
-      project = `${APP}${href}`;
-    }
-    await A.goto(`${project}/settings`);
-    await A.getByLabel("Your name").fill("Ana");
-    await A.getByRole("button", { name: "Save" }).first().click();
-    await A.getByRole("button", { name: "Make an invite link" }).click();
-    const link = await A.getByLabel("Invite link").inputValue();
-    await B.goto(link);
-    await B.getByRole("button", { name: "Join the project" }).click();
-    await B.waitForURL(/#\/p\//, { timeout: 120000 });
-    await B.goto(`${project}/settings`);
-    await B.getByLabel("Your name").fill("Bob");
-    await B.getByRole("button", { name: "Save" }).first().click();
-    await A.waitForTimeout(3000);
-    // The take starts here: both browsers on Settings, in sync.
-    a.mark("start");
-    b.mark("start");
-    await A.waitForTimeout(1500);
-    await Promise.all([
-      glideClick(A, A.getByLabel("Pause sync on this device")),
-      glideClick(B, B.getByLabel("Pause sync on this device")),
-    ]);
-    // Both devices must really be paused, or the take shows nothing.
-    for (const page of [A, B]) {
-      const box = page.getByLabel("Pause sync on this device");
-      if (!(await box.isChecked())) await box.check();
-      await page
-        .getByText(/Sync paused/)
-        .first()
-        .waitFor({ timeout: 20000 });
-    }
-    await A.waitForTimeout(1200);
-    a.mark("paused");
-    b.mark("paused");
-    await Promise.all([A.goto(`${project}/decisions`), B.goto(`${project}/decisions`)]);
-    await A.waitForTimeout(1500);
-    const write = async (page, choice, reason) => {
-      const decision = page.getByRole("textbox", { name: "Decision" });
-      await glideClick(page, decision);
-      await decision.pressSequentially(choice, { delay: 40 });
-      const why = page.getByRole("textbox", { name: "Reason" });
-      await glideClick(page, why, 100);
-      await why.pressSequentially(reason, { delay: 25 });
-      await glideClick(page, page.getByRole("button", { name: "Record decision" }));
-    };
-    await Promise.all([
-      write(A, "Launch on Friday", "The pricing page is ready, and support is staffed."),
-      write(B, "Keep the free plan", "Most beta users said they would leave without it."),
-    ]);
-    await A.waitForTimeout(2500);
-    a.mark("offline-writes");
-    b.mark("offline-writes");
-    // Offline means offline: neither browser has the other's decision yet.
-    if (
-      (await B.getByText("Launch on Friday").count()) > 0 ||
-      (await A.getByText("Keep the free plan").count()) > 0
-    ) {
-      throw new Error("a decision crossed while both devices were paused");
-    }
-    await Promise.all([A.goto(`${project}/settings`), B.goto(`${project}/settings`)]);
-    await A.waitForTimeout(1000);
-    await Promise.all([
-      glideClick(A, A.getByLabel("Pause sync on this device")),
-      glideClick(B, B.getByLabel("Pause sync on this device")),
-    ]);
-    for (const page of [A, B]) {
-      const box = page.getByLabel("Pause sync on this device");
-      if (await box.isChecked()) await box.uncheck();
-    }
-    a.mark("resumed");
-    b.mark("resumed");
-    await A.waitForTimeout(3000);
-    await Promise.all([A.goto(`${project}/decisions`), B.goto(`${project}/decisions`)]);
-    await Promise.all([
-      A.getByText("Keep the free plan").first().waitFor({ timeout: 60000 }),
-      B.getByText("Launch on Friday").first().waitFor({ timeout: 60000 }),
-    ]);
-    a.mark("merged");
-    b.mark("merged");
-    await A.waitForTimeout(4000);
-    a.mark("end");
-    b.mark("end");
-    await Promise.all([a.finish(), b.finish()]);
+  // Settings, Assistant: OpenAI picked, with its API key field shown and left empty (no key is
+  // ever typed), then Ollama, which takes no key, and Test connection.
+  async assistant(browser) {
+    const { page, mark, finish } = await take(browser, "assistant");
+    await page.goto(`${SAMPLE}/settings`);
+    const select = page.getByLabel("Provider");
+    await select.waitFor({ timeout: 60000 });
+    // "No provider set" says the assistant is off; the shot is about turning it on. Ollama isn't
+    // running on the recording machine, so its how-to-start notice is hidden too.
+    await hideAlways(page, ["No provider set", "Ollama isn't answering"]);
+    await select.selectOption({ label: "OpenAI" });
+    const key = page.getByLabel("OpenAI API key");
+    await key.waitFor({ timeout: 20000 });
+    const model = page.getByLabel("Model", { exact: true });
+    const sent = page.getByText(/^Sent only to/).first();
+    await focus(
+      page,
+      [page.getByText("Provider", { exact: true }).last(), select, model, key, sent],
+      {
+        fill: 0.62,
+        most: 2.2,
+        ms: 1100,
+        extra: 24,
+      },
+    );
+    mark("openai");
+    if ((await key.inputValue()) !== "") throw new Error("the API key field must stay empty");
+    await page.waitForTimeout(3800);
+    await act(page, () => select.selectOption({ label: "Ollama" }));
+    mark("ollama");
+    // Ollama stays on screen for its whole line.
+    await page.waitForTimeout(3200);
+    const save = page.getByRole("button", { name: "Save" }).last();
+    await act(page, () => save.click());
+    const test = page.getByRole("button", { name: "Test connection" });
+    await test.waitFor({ timeout: 20000 });
+    // Saving changes the cards above the buttons; the frame waits for the page to settle.
+    await page.waitForTimeout(900);
+    await focus(page, [save, test], { fill: 0.45, most: 2.4, ms: 1000, extra: 36 });
+    mark("test");
+    await page.waitForTimeout(2600);
+    mark("end");
+    await finish();
   },
 };
 

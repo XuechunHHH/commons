@@ -6,3 +6,4 @@ __pycache__/
 srt/
 graph.json
 tests.json
+grow.json
