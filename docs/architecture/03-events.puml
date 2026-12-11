@@ -1,0 +1,67 @@
+@startuml
+!include style.iuml
+title One event from the sample: Ana's agent decides on Stripe invoices
+skinparam nodesep 40
+skinparam ranksep 40
+
+object "DecisionMade event" as ev <<key>> {
+  v = 1
+  kind = "DecisionMade"
+  project = "sample-billing-rewrite"
+  author = "ana"
+  agent = "claude"
+  hlc = "001796834100000-000000-ana"
+  sig = (left out of the ID)
+}
+
+object "body" as body {
+  choice = "Use Stripe invoices, not our own PDFs"
+  reason = "Rendering PDFs ourselves would take about 4 more days, …"
+  supersedes = [c2da8c47…]
+  basedOn = [ef236f2d…, 6d404fde…, 31a5c0f9…, 1c5db6cd…]
+  workItem = 3a0cab1a…
+}
+
+object "Event ID" as id {
+  SHA-256 of the canonical JSON without sig
+  keys sorted, no whitespace
+  = 38fc7bfe…77c9
+}
+
+object "Envelope" as env {
+  v = 1
+  project = "sample-billing-rewrite"
+  epoch
+  keyId
+  eventId = 38fc7bfe…
+  author = "ana"
+  device = signing public key
+  nonce
+  ciphertext = XChaCha20-Poly1305(event)
+  sig = Ed25519 by device
+}
+
+object "KeyRecord" as kr {
+  v = 2
+  eventId = 38fc7bfe…
+  epoch
+  keyId
+  device
+  wrappedKey = event key under the project key
+  sig = Ed25519 by the same device
+}
+
+object "Graph" as graph <<key>> {
+  (:Decision {id: 38fc7bfe…})
+  SUPERSEDES → (:Decision {id: c2da8c47…})
+  BASED_ON → 4 facts and source items
+  (:Event {id, kind, hlc, json})
+}
+
+ev --> body : body
+ev --> id : hash
+id --> env : eventId
+ev --> env : encrypt
+env -- kr : same eventId
+ev --> graph : Projector.apply
+@enduml

@@ -1,0 +1,47 @@
+@startuml
+!include style.iuml
+title Commons: the containers
+skinparam nodesep 30
+skinparam ranksep 54
+
+rectangle "Sources" <<boundary>> as sources {
+  rectangle "$t('GitHub', 'issues, PRs, milestones, docs')" <<github>> as gh
+  rectangle "$t('Notion', 'pages and database rows')" <<notion>> as notion
+  ' Lands with the folder PR: the `folder` source system is not merged yet.
+  rectangle "$t('Local folders', 'lands with the folder PR')" <<pending>> as folder
+}
+
+rectangle "Agents" <<boundary>> as agents {
+  rectangle "$t('Claude Code · Codex · Kiro', 'and any MCP or ACP agent')" <<agent>> as ag
+}
+
+rectangle "One person's machine" <<boundary>> as machine {
+  rectangle "$t('commons CLI and daemon', 'MCP server · ACP launcher', 'source importer')" as cli
+  rectangle "$t('Web workspace', 'page and dedicated worker', 'source importer')" as web
+  rectangle "$t('core', 'events · Projector', 'why · check')" <<key>> as core
+  database "$t('Relate graph', 'one .rl file in Node.js', 'WebAssembly + OPFS in a browser')" as relate
+}
+
+rectangle "Network" <<boundary>> as net {
+  rectangle "$t('Relay', 'stores and forwards', 'ciphertext only')" as relay
+  rectangle "$t('Teammate devices', 'browsers and daemons', 'with the same core')" as mates
+}
+
+ag $key cli : MCP tools\nACP session
+gh --> cli : read
+gh --> web
+notion --> cli
+folder ..> cli
+cli $key core
+web --> core
+core $key relate : project\nsigned events
+core $key relay : signed, encrypted\nenvelopes
+relay $key mates : envelopes
+
+' `check` lands with LLD-14 (PR #81).
+legend bottom left
+  <color:#a3482a>━━▶</color> the key path, and the graph core in clay
+  dashed: lands with an open PR
+  check lands with LLD-14
+endlegend
+@enduml

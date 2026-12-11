@@ -1,0 +1,47 @@
+@startuml
+!include style.iuml
+title Sync: device A to the relay to device B
+skinparam maxMessageSize 300
+
+box "Ana's device" #faf9f6
+participant "core" as A <<key>>
+participant "Sync client" as AS
+end box
+participant "Relay\n(ciphertext only)" as R
+box "Bob's device" #faf9f6
+participant "Sync client" as BS
+participant "core" as B <<key>>
+end box
+
+== Write ==
+A -> A : DecisionMade event, ID = SHA-256(canonical JSON)
+A -> AS : sealEnvelope: XChaCha20-Poly1305, the event key in a KeyRecord,\nEd25519-signed by the device
+AS -> AS : outbox
+
+== Connect ==
+R -> AS : challenge {nonce, manifestVersion}
+AS -> R : hello {project, device, manifestVersion, buckets, sig}
+note right of AS
+  A bucket is (author, first hex digit of the event ID),
+  and its hash is BLAKE2b over the sorted event IDs.
+  It reveals nothing about when anyone worked.
+end note
+R -> AS : need {buckets}
+AS -> R : ids {bucket, eventIds}
+R -> AS : want {eventIds}
+AS -> R : put {envelopes, keyRecords}
+R -> R : signer in the manifest? signature verifies?\nsize and rate limits?
+R -> R : store the key record first, the envelope last
+R --> AS : ack {eventIds}
+R -> BS : put {envelopes, keyRecords}
+BS -> B : verify, open, Projector.apply
+
+== Bob was offline ==
+B -> BS : writes go to the outbox
+BS -> R : hello on reconnect
+R -> BS : need, ids, want, put both ways
+legend bottom left
+  Merging is a union of events. Every device that holds the same events
+  builds the same graph, in any order, so a merge never fails.
+endlegend
+@enduml

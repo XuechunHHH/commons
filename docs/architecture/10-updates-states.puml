@@ -1,0 +1,29 @@
+@startuml
+!include style.iuml
+title Proposed updates: every write to GitHub or Notion waits for a person
+
+state "<b>proposed</b>" as proposed <<key>> : UpdateProposed, by an agent's\npropose_update, or by Commons when\na linked task changes status
+state "<b>approved</b>" as approved : UpdateDecided {approved}\nany member, first decision wins
+state "<b>dismissed</b>" as dismissed <<muted>> : UpdateDecided {dismissed}
+state "<b>sent</b>" as sent <<key>> : UpdateSent {sent}, final
+state "<b>stale</b>" as stale <<muted>> : UpdateSent {stale}: the item's\nstate or status changed since;\nmake a new proposal
+state "<b>failed</b>" as failed <<muted>> : UpdateSent {failed}, with why
+
+[*] --> proposed
+proposed --> approved : a person approves
+proposed --> dismissed : a person dismisses
+approved --> sent : a device with a write token\nreads the item again, then sends
+approved --> stale : the read finds a change
+approved --> failed : the API refuses
+sent --> [*]
+dismissed --> [*]
+stale --> [*]
+failed --> [*]
+
+note right of proposed
+  A proposal can only close or reopen an issue,
+  set a Notion row's Status to an existing option,
+  and add one comment. Never titles, bodies,
+  pull request closes, or merges.
+end note
+@enduml

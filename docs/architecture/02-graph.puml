@@ -1,0 +1,121 @@
+@startuml
+!include style.iuml
+title The graph core: the labels and relationships the Projector writes
+skinparam nodesep 28
+skinparam ranksep 58
+
+class Reaffirmation <<pending>> {
+  id
+  reason
+  at
+  ..
+  <i>lands with LLD-14</i>
+}
+class Decision <<key>> {
+  id
+  choice
+  reason
+  at
+  agent
+}
+class Fact <<key>> {
+  id
+  text
+  scope : private | project
+  estimate
+  at
+}
+class Source {
+  kind : file | url | command | other
+  ref
+}
+class Entity {
+  name
+}
+class WorkItem <<task>> {
+  id
+  title
+  status
+}
+class Task <<task>> {
+  id
+  title
+  status
+}
+class Handoff <<task>> {
+  done
+  remaining
+}
+class SourceItem <<github>> {
+  id
+  system : github | notion
+  externalId
+  type · title · url
+  status · state
+  updatedAt
+  contentHash
+}
+class UpdateProposal <<shared>> {
+  state
+  reason
+}
+class Skill <<shared>> {
+  name
+  description
+}
+class McpServer <<shared>> {
+  name
+  transport
+  env : names only
+}
+class Member <<agent>> {
+  key
+  name
+}
+
+
+together {
+  class WorkItem
+  class Task
+  class Handoff
+}
+Fact -[hidden]down- Decision
+Decision -[hidden]down- SourceItem
+
+' REAFFIRMS lands with LLD-14 (PR #81).
+Reaffirmation ..> Decision : REAFFIRMS
+Decision --> Decision : SUPERSEDES
+Decision --> Fact : BASED_ON
+Decision --> SourceItem : BASED_ON
+Fact --> Fact : CONTRADICTS
+Fact --> SourceItem : SOURCE
+Fact --> Source : SOURCED_FROM
+Fact --> Entity : ABOUT
+WorkItem --> Decision : DECIDED
+Fact --> Task : LEARNED_WHILE
+Fact --> WorkItem : PART_OF
+WorkItem --> Task : HAS
+WorkItem --> WorkItem : CONTINUED_IN
+SourceItem --> SourceItem : IN
+SourceItem --> SourceItem : REFERS_TO
+UpdateProposal --> SourceItem : FOR
+UpdateProposal --> Task : BECAUSE
+Handoff --> Task : FOR
+Task --> Member : CLAIMED_BY\n{until, at, agent}
+Handoff --> Member : TO
+Skill --> Member : SHARED_BY
+McpServer --> Member : SHARED_BY
+Skill --> Skill : REPLACES
+McpServer --> McpServer : REPLACES
+
+note right of Member
+  <b>BY</b> links each Fact, Decision, WorkItem, Task,
+  Handoff, Release, Retraction, and UpdateProposal
+  to its author.
+  <b>SOURCED_FROM</b> also leaves Decision, WorkItem, and Task.
+  <b>BECAUSE</b> also reaches a Decision or a Fact.
+  A claim is the CLAIMED_BY link, not a node.
+  The other 18 labels, such as Event and Device,
+  are linked by ID properties, not relationships.
+end note
+@enduml
