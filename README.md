@@ -20,9 +20,11 @@ Your agents remember. Commons checks it's still true.
 
 ## The problem
 
-A small team runs several AI agents per person, from different vendors. The agents remember what they learned.
+A small team runs several AI agents per person, from different vendors. Each agent remembers what it learned.
 
-Then a GitHub issue changes, and the memory doesn't. A teammate's agent builds on a decision whose reason is gone.
+Then a GitHub issue changes, or two Notion notes disagree, and the memory doesn't notice.
+
+A teammate's agent builds on a decision whose reason is gone.
 
 Every other tool helps agents remember. Commons tells them when what they remember stopped being true. It checks the project's shared memory before an agent acts.
 
