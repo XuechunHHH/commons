@@ -17,7 +17,8 @@
     "check:references": "node scripts/check-references.mjs",
     "check:browser-safe": "node scripts/check-browser-safe.mjs",
     "check:denylist": "node scripts/check-denylist.mjs",
-    "check:history": "node scripts/check-history.mjs"
+    "check:history": "node scripts/check-history.mjs",
+    "queries": "node scripts/gen-queries.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.10",
