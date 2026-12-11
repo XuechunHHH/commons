@@ -49,7 +49,7 @@ Every other tool helps agents remember. Commons tells them when what they rememb
 
 [![Commons in two minutes (1:59): a team's agents, a decision whose source changed, and how Commons flags it. Click to play on the website.](assets/video-poster.jpg)](https://commons-memory.pages.dev/#video)
 
-**[Watch the 1:59 video](https://commons-memory.pages.dev/#video)** on the website. No login. Captions are on. It tells the team's story, then shows the graph grow from the sample's 56 events, how `check` flags the changed decision, and how to try it yourself.
+**[Watch the 1:59 video](https://commons-memory.pages.dev/#video)** on the website, or [on YouTube](https://youtu.be/nR5tNxhiWa4). No login. Captions are on. It tells the team's story, then shows the graph grow from the sample's 56 events, how `check` flags the changed decision, and how to try it yourself.
 
 ## Try it in 60 seconds
 
