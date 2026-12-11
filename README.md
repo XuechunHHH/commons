@@ -244,6 +244,7 @@ npm ci --registry=https://registry.npmjs.org/ && npx tsc -b
 uv run --no-project --with fonttools --with brotli python video/fonts.py            # Newsreader as TTF, from the web app's copy
 uv run --no-project --with kokoro-onnx --with soundfile python video/narration.py   # the voice, local Kokoro TTS
 node video/record_site.mjs                       # the site takes, in video/media/site
+node video/record_runs.mjs                       # the scripted agent without and with check, and commons agents, no tokens
 q="Why did we switch to Stripe invoices? Answer in two sentences, and name your source."
 node video/termcast.mjs kiro-before-1 /tmp/billing "kiro-cli chat --no-interactive --trust-tools= \"$q\"" -- kiro-cli chat --no-interactive --trust-tools= "$q"
 #   and kiro-before-2 and -3 with the other two questions in video/before_after.json, in an empty /tmp/billing
