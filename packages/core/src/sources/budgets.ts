@@ -11,10 +11,10 @@ export const MAX_IMPORT_REQUESTS = 20_000;
 /** An import stops once the project holds this many events. */
 export const MAX_PROJECT_EVENTS_FOR_IMPORT = 80_000;
 
-/** The most repo docs (README, `docs/`, ADRs) one GitHub import reads. */
+/** The most docs one import reads: a GitHub repo's (README, `docs/`, ADRs), or a local folder's markdown files. */
 export const MAX_IMPORT_DOCS = 200;
 
-/** The largest repo doc one GitHub import reads, in bytes. */
+/** The largest doc one GitHub or folder import reads, in bytes. */
 export const MAX_IMPORT_DOC_BYTES = 256 * 1024;
 
 /** Which budget an import has reached. */

@@ -53,6 +53,7 @@ import {
   sendGitHubUpdate,
 } from "@commons/core/sources/github";
 import type { SocketFactory } from "@commons/core/sync";
+import { CheckInputError } from "@commons/core/tools";
 import {
   BUILT_IN_TEMPLATES,
   DECISIONS_SECTION,
@@ -111,6 +112,7 @@ import {
 import { boardItem, boardView, milestoneRows, sourceUpdates } from "./board";
 import { chainFromHead } from "./chain";
 import { changeLines } from "./changes";
+import { checkView } from "./check";
 import type { Embedder } from "./embedder";
 import {
   AT_CACHE_SIZE,
@@ -532,6 +534,31 @@ export class CommonsService {
       return [...graph.facts.values()].sort((a, b) => b.at - a.at);
     },
     recordDecision: async (params) => this.#recordDecision(params),
+    check: async ({ project, decision }) => {
+      const store = await this.#project(project);
+      const graph = await store.graph(this.#deps.now());
+      try {
+        return await checkView(store.store, graph, decision === undefined ? {} : { decision });
+      } catch (error) {
+        if (error instanceof CheckInputError) {
+          throw new ServiceError("not-found", error.message);
+        }
+        throw error;
+      }
+    },
+    reaffirmDecision: async ({ project, decision, reason }) => {
+      const store = await this.#project(project);
+      const graph = await store.graph(this.#deps.now());
+      if (!graph.decisions.has(decision)) {
+        throw new ServiceError("not-found", "That decision isn't in this project.");
+      }
+      // A person says it still holds; core refuses this event from an agent.
+      const id = await this.#write(store, "DecisionReaffirmed", {
+        decision,
+        reason: requireText(reason, "A reason", MAX_TEXT_LENGTH),
+      });
+      return { id };
+    },
     remember: async ({ project, text, source, about, task, estimate }) => {
       const store = await this.#project(project);
       const ref = requireText(source?.ref, "A source", MAX_TEXT_LENGTH);
@@ -1676,6 +1703,7 @@ export class CommonsService {
       project: header,
       since,
       firstVisit,
+      toCheck: await checkView(store.store, graph),
       changes,
       disagreements: this.#disagreements(graph, overlaps),
       liveClaims: graph.claims
@@ -1722,6 +1750,7 @@ export class CommonsService {
       replacedBy: cards(replacedBy).sort((a, b) => b.at - a.at),
       basedOn,
       chain: await chainFromHead(store.store, graph, id),
+      flags: card.current ? (await checkView(store.store, graph, { decision: id })).flags : [],
     };
   }
 
@@ -1733,8 +1762,9 @@ export class CommonsService {
         throw new ServiceError("invalid", "The decision it replaces isn't in this project.");
       }
     }
+    // A decision rests on facts, or on imported items such as the one `check` says changed.
     for (const fact of params.basedOn) {
-      if (!graph.facts.has(fact)) {
+      if (!graph.facts.has(fact) && (await store.projector.sourceItem(fact)) === null) {
         throw new ServiceError("invalid", "A fact it is based on isn't in this project.");
       }
     }

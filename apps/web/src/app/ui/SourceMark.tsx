@@ -1,5 +1,5 @@
 // Where a card comes from, in words and with an icon: "GitHub issue #12",
-// "Notion row", or "Commons task". The words carry the meaning;
+// "Notion row", "Folder doc", or "Commons task". The words carry the meaning;
 // the icon is decorative, and no source is told apart by color alone.
 
 import type { SourceItemType } from "@commons/core";
@@ -59,6 +59,19 @@ function Icon({ origin }: { origin: Origin }) {
         <svg className={styles.icon} viewBox="0 0 16 16" aria-hidden="true">
           <path
             d="M4 2.5h5.5L12 5v8.5H4zM9.5 2.5V5H12"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.4"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+    case "folder":
+      // A folder with a tab.
+      return (
+        <svg className={styles.icon} viewBox="0 0 16 16" aria-hidden="true">
+          <path
+            d="M2 4.5h4l1.5 1.5H14v6.5H2z"
             fill="none"
             stroke="currentColor"
             strokeWidth="1.4"

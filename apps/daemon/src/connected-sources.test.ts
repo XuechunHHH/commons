@@ -3,7 +3,9 @@
 // 10 minutes, with fake timers: only with a token, one line per refresh,
 // and a second refresh that writes nothing.
 
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { GitHubImportError } from "@commons/core/sources/github";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -343,5 +345,100 @@ describe("a connected GitHub repo", () => {
     expect(await loadSources(home, TEST_PROJECT_ID)).toEqual([repo]);
     const raw = JSON.parse(await readFile(home.sourcesFile(TEST_PROJECT_ID), "utf8"));
     expect(raw.sources).toEqual([{ system: "jira", target: "X-1" }, repo]);
+  });
+});
+
+describe("a connected folder", () => {
+  let folder: string;
+
+  beforeEach(async () => {
+    folder = await mkdtemp(join(tmpdir(), "commons-folder-"));
+    await mkdir(join(folder, "adr"));
+    await writeFile(join(folder, "README.md"), "# Team docs\n\nSee [ADR 1](adr/0001.md).\n");
+    await writeFile(join(folder, "adr", "0001.md"), "# ADR 1: Use Relate\n");
+    // The test project's clock starts at 0, so the files are as old as it.
+    for (const path of [join(folder, "README.md"), join(folder, "adr", "0001.md"), folder]) {
+      await utimes(path, 1, 1);
+    }
+  });
+
+  afterEach(async () => {
+    await rm(folder, { recursive: true, force: true });
+  });
+
+  it("refreshes with no token: new files once, then nothing, then an edited file", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const source: ConnectedSource = {
+      system: "folder",
+      target: folder,
+      label: "docs",
+      cursor: null,
+    };
+    expect(canRefresh(source, {})).toBe(true);
+    await saveSource(home, TEST_PROJECT_ID, source);
+    const lines: string[] = [];
+    const refresher = new SourceRefresher({
+      home,
+      project,
+      projectId: TEST_PROJECT_ID,
+      tokens: {},
+      env: {},
+      out: (text) => lines.push(text),
+    });
+    refresher.start();
+    await vi.advanceTimersByTimeAsync(SOURCE_REFRESH_MS);
+    await until(() => lines.length === 1);
+    expect(lines[0]).toBe(`  Sources refreshed: Folder "docs": 3 items new or changed.`);
+    await vi.advanceTimersByTimeAsync(SOURCE_REFRESH_MS);
+    await until(() => lines.length === 2);
+    expect(lines[1]).toBe(`  Sources refreshed: Folder "docs": 0 items new or changed.`);
+    // An edit, with a later modified time.
+    await writeFile(join(folder, "adr", "0001.md"), "# ADR 1: Use Relate, revised\n");
+    await utimes(join(folder, "adr", "0001.md"), 2, 2);
+    await vi.advanceTimersByTimeAsync(SOURCE_REFRESH_MS);
+    await until(() => lines.length === 3);
+    expect(lines[2]).toBe(`  Sources refreshed: Folder "docs": 1 item new or changed.`);
+    await refresher.stop();
+    const items = await project.projector.sourceItems();
+    expect(items.map((item) => item.externalId).sort()).toEqual([
+      "docs",
+      "docs/README.md",
+      "docs/adr/0001.md",
+    ]);
+    expect(items.every((item) => item.url === null)).toBe(true);
+    // Nothing synced names where the folder is.
+    expect(JSON.stringify(items)).not.toContain(folder);
+    expect(lines.join("\n")).not.toContain(folder);
+  });
+
+  it("says in one line, without the path, when the folder is gone", async () => {
+    const source: ConnectedSource = {
+      system: "folder",
+      target: folder,
+      label: "docs",
+      cursor: null,
+    };
+    await rm(folder, { recursive: true, force: true });
+    await expect(
+      importConnectedSource(source, {
+        home,
+        sink: projectSink(project),
+        projectId: TEST_PROJECT_ID,
+        tokens: {},
+      }),
+    ).rejects.toThrow(SourceSetupError);
+    const lines: string[] = [];
+    await saveSource(home, TEST_PROJECT_ID, source);
+    await new SourceRefresher({
+      home,
+      project,
+      projectId: TEST_PROJECT_ID,
+      tokens: {},
+      env: {},
+      out: (text) => lines.push(text),
+    }).refresh();
+    expect(lines).toEqual([
+      `  Sources refreshed: Folder "docs" not refreshed: That folder does not exist, or this user cannot read it.`,
+    ]);
   });
 });

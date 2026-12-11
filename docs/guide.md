@@ -3,6 +3,7 @@
 The [README](../README.md) is the short version. This guide has every step and option.
 
 - [For judges, step by step](#for-judges-step-by-step)
+  - [Start here: To check](#start-here-to-check)
 - [Setup variants](#setup-variants)
 - [Terminal agents](#terminal-agents)
 - [`commons connect notion`](#commons-connect-notion)
@@ -15,6 +16,28 @@ The [README](../README.md) is the short version. This guide has every step and o
 ## For judges, step by step
 
 Everything below runs at https://commons-memory.pages.dev with nothing to install, except the commands. Each command runs from a clone with Node.js 22.12 or later, after `npm ci --registry=https://registry.npmjs.org/`.
+
+Start with the "To check" card. It shows what Commons is for.
+
+### Start here: To check
+
+The sample has one flag. The decision "Use Stripe invoices, not our own PDFs" is from Dec 9. It rests on GitHub issue #9. On Dec 10, finance edited the issue: the PDF must show the VAT number. So `check` flags the decision as Changed.
+
+<!-- check after #82 merges: the To check card and the flagged view -->
+
+1. Click "Try the sample" on the website. The Brief opens.
+2. The first card is "To check: 1". Its row reads Changed.
+3. Open the row. The why chain marks the weak hop.
+4. The card on the right shows what the decision used and what the source says now.
+5. Click "Make a new decision". The decide form opens with the change filled in.
+6. Record it. The row leaves "To check", and the count drops to 0.
+7. "Still holds" is the other way out. It asks for a one-line reason.
+
+Agents get the same flags over MCP. Call `check` with no argument for every current decision, or pass a decision or a task. From a clone, [Measure the why traversal](#measure-the-why-traversal) prints the sample's flag.
+
+`check` has four rules: Changed, Contradicted, No evidence, and Agent-only. Closing an issue is not a change. Commons checks provenance and consistency, not truth.
+
+### Every criterion
 
 | Criterion | Points | Where to look |
 | --- | ---: | --- |
@@ -183,6 +206,19 @@ How it handles access and limits:
 - `commons run` refreshes a connected repo every 10 minutes. A public one always refreshes, and one connected with a token refreshes while `GITHUB_TOKEN` is set.
 - `commons run` leaves `GITHUB_TOKEN` in the agent's environment, because people set it for their own tools, such as `gh`.
 
+## `commons connect folder`
+
+`commons connect folder <path>` imports a local folder's markdown files into the project's memory, such as `docs/`, `adr/`, `decisions/`, a notes folder, or an Obsidian vault. Teammates and their agents see them through sync.
+
+- It reads only `*.md` and `*.markdown` files, at most 200 of 256 KB each, the first by path. It skips dot-folders such as `.git` and `.obsidian`, and `node_modules`.
+- It only reads the folder and never writes to it. It never follows a symlink out of the folder or to a folder, and reads a symlinked file only at a path it would read anyway, so `notes.md -> .env` is not read. A file with a second hard link is not read. Your home folder, or one above it, is refused.
+- Each file becomes a doc item. Its title is the first `#` heading, or else the file name. Its text, up to 4,000 characters, is the excerpt, and its modified time is the item's time. Relative links to other files in the folder become links between the items.
+- Items go by the folder's name, or by `--name <label>`, and never by its path. A file whose path looks like a secret is left out. Agents cite a file as `folder:<label>/<path>`, such as `folder:docs/adr/0003.md`. A space in a path is written `%20`.
+- The command prints the label and the file count. The first time, it asks you to type yes, because the files' text goes to every teammate. `--yes` answers ahead, for scripts. Outside a terminal, without `--yes`, it exits 2.
+- `~/.commons/projects/<id>.sources.json` keeps the folder's path, on this device only. `commons run` refreshes the folder every 10 minutes.
+- A re-run writes only the files whose modified time moved. Text that looks like a secret is removed, as for Notion.
+- Limits: a deleted file stays in the memory with its last version, and a renamed file becomes a new item. The web app can't read local folders, so folders connect only from the `commons` command. Every teammate needs a version of Commons that knows folder items before anyone connects a folder.
+
 ## The built-in assistant
 
 The core product needs no API key. The optional built-in assistant in the web app uses your own key from Anthropic, OpenAI, or DeepSeek. It can also use a model on your computer through Ollama, which needs no key. By default it calls:
@@ -210,7 +246,7 @@ The assistant can't use other OpenAI-compatible servers. The site's security pol
 
 ## Measure the why traversal
 
-The README's time comes from this command, run from a clone after `npm ci`. It opens the committed 55-event store read-only through Relate's Node.js build. It prints the 6 rows of the 3 hops, then times 200 runs after 20 warm-up runs and prints the median.
+The README's time comes from this command, run from a clone after `npm ci`. It opens the committed 56-event store read-only through Relate's Node.js build. It prints the 7 rows of the 3 hops, then times 200 runs after 20 warm-up runs and prints the median.
 
 ```sh
 node --input-type=module -e '
@@ -230,6 +266,25 @@ console.log(`median of 200 runs: ${((t[99] + t[100]) / 2).toFixed(2)} ms`);
 ```
 
 On an Apple M4 Pro laptop, six runs on Node.js 22.22.2 and 24.14.1 gave medians from 0.09 to 0.13 ms.
+
+The README's `check` time comes from this command, after `npm ci` and `npx tsc -b`. It opens the same store read-only, prints the one flag (the Stripe decision, whose GitHub issue #9 finance edited on Dec 10), then times 200 whole `check` calls after 20 warm-up runs and prints the median.
+
+```sh
+node --input-type=module -e '
+import { Database } from "@relate/relate";
+import { relateNodeStore } from "@commons/core";
+import { check } from "@commons/core/tools";
+const store = relateNodeStore(Database.open("data/billing-rewrite.rl", { readOnly: true }).connect());
+console.log((await check(store)).flags.map((f) => `${f.kind}: ${f.decision.choice}. ${f.reason}`));
+for (let i = 0; i < 20; i++) await check(store);
+const t = [];
+for (let i = 0; i < 200; i++) { const s = performance.now(); await check(store); t.push(performance.now() - s); }
+t.sort((a, b) => a - b);
+console.log(`median of 200 runs: ${((t[99] + t[100]) / 2).toFixed(2)} ms`);
+'
+```
+
+On an Apple M4 Pro laptop under load (load average about 16), eight runs on Node.js 22.22.2 and 24.14.1 gave medians from 0.76 to 1.0 ms, 0.84 ms in the middle.
 
 ## Rebuild the README animations
 

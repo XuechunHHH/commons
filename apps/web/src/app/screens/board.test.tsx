@@ -304,7 +304,9 @@ describe("the item panel", () => {
     const memory = within(panel)
       .getByRole("heading", { name: "What the memory knows" })
       .closest("section");
-    expect(memory?.previousElementSibling?.textContent).toContain("Finance's accounting system");
+    expect(memory?.previousElementSibling?.textContent).toContain(
+      "the PDF must show the VAT number",
+    );
     const decisions = within(panel).getByRole("region", { name: "Decisions based on it" });
     const stripe = within(decisions).getByRole("link", {
       name: "Use Stripe invoices, not our own PDFs",

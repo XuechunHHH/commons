@@ -109,7 +109,7 @@ SOURCES = [
     ("fact · billing/pdf/SPIKE.md", "Our own PDFs need 4 more days", FACT_WASH),
 ]
 QUERY_NOTE = "One graph query on Relate · 0.1 ms"
-TAGLINE = "The shared memory under every agent your team runs."
+TAGLINE = "Context your agents can trust."
 URL = "commons-memory.pages.dev"
 END_NOTE_TEXT = "Any MCP agent  ·  GitHub and Notion  ·  No account  ·  Runs on Relate in your browser"
 

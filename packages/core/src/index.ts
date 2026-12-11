@@ -40,6 +40,7 @@ export {
   FACT_SCOPES,
   type FactScope,
   INITIAL_TASK_STATUS,
+  isWebSourceSystem,
   MAX_CLAIM_MS,
   MAX_EVENT_LENGTH,
   MAX_EXCERPT_LENGTH,
@@ -87,6 +88,8 @@ export {
   type UpdateDecision,
   type UpdateIssueState,
   type UpdateOutcome,
+  WEB_SOURCE_SYSTEMS,
+  type WebSourceSystem,
 } from "./events.js";
 export { sha256Hex } from "./hash.js";
 export {

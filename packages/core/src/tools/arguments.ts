@@ -23,6 +23,7 @@ export const TOOL_NAMES = [
   "brief",
   "recall",
   "why",
+  "check",
   "remember",
   "decide",
   "work",
@@ -66,8 +67,23 @@ export const TOOL_ARGUMENTS = {
     source: z
       .string()
       .optional()
-      .describe("An imported GitHub or Notion item, such as github:owner/repo#9"),
+      .describe(
+        "An imported GitHub, Notion, or folder item, such as github:owner/repo#9 or folder:docs/adr/0003.md",
+      ),
     limit,
+  },
+  check: {
+    decision: z
+      .string()
+      .optional()
+      .describe(
+        "A decision's ID, or words from its choice. Leave out decision and task to check every current decision",
+      ),
+    task: id
+      .optional()
+      .describe(
+        "A task: checks the decisions of its work item and those resting on facts learned while doing it",
+      ),
   },
   remember: {
     text: z.string().describe("The fact, in one or two sentences"),
@@ -78,7 +94,7 @@ export const TOOL_ARGUMENTS = {
         ref: z
           .string()
           .describe(
-            "For example src/tax.ts@3f2a1c, a URL, a command, or an imported item such as github:owner/repo#12",
+            "For example src/tax.ts@3f2a1c, a URL, a command, or an imported item such as github:owner/repo#12 or folder:docs/adr/0003.md",
           ),
       })
       .describe("Where the fact came from"),
@@ -101,7 +117,7 @@ export const TOOL_ARGUMENTS = {
       .array(z.string())
       .optional()
       .describe(
-        "Facts the decision rests on, by id, and imported GitHub or Notion items, such as github:owner/repo#12 or notion:<page id>",
+        "Facts the decision rests on, by id, and imported GitHub, Notion, or folder items, such as github:owner/repo#12, notion:<page id>, or folder:docs/adr/0003.md",
       ),
   },
   work: {
@@ -181,6 +197,8 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
   recall:
     "Facts, decisions, and imported GitHub and Notion items relevant to a query, matched by words, optionally as they stood at a past time.",
   why: "Why a decision was made: the chain of decisions it replaced, back to the first, with each step's reason, facts, and sources. Or, for an imported item such as github:owner/repo#9, the decisions, facts, and items that rest on it. It runs Cypher on the project graph.",
+  check:
+    "Call before acting on a decision or task. Returns what no longer holds, with sources. It checks the project's records, not the world: whether what a decision rests on was retracted, or after the decision had its content edited or was reopened (closing it is not a change), whether an agent or person recorded a later fact as contradicting a fact it rests on, and whether it rests on no evidence or only on agents' word.",
   remember:
     "Record a fact you learned. Every fact needs a source: a file and commit, a URL, or the command whose output showed it.",
   decide:

@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Projector, parseEvent, relateNodeStore } from "@commons/core";
 import { automaticUpdateProposal, boardCards, milestones } from "@commons/core/sources";
+import { check } from "@commons/core/tools";
 import { Database } from "@relate/relate";
 import { describe, expect, it } from "vitest";
 import { buildSampleFile, SAMPLE_CREATOR, SAMPLE_PROJECT_ID } from "./story";
@@ -97,5 +98,42 @@ describe("the sample's proposed updates", () => {
         await automaticUpdateProposal(before, { task, status: "done", author: proposal.author }),
       ).toEqual(proposal.body);
     }
+  });
+});
+
+describe("the sample's check (LLD-14)", () => {
+  it("flags exactly the Stripe decision, and shows the Dec 10 edit of GitHub issue #9", async () => {
+    const store = relateNodeStore(Database.open(":memory:").connect());
+    const projector = await Projector.open(store, {
+      project: SAMPLE_PROJECT_ID,
+      creator: SAMPLE_CREATOR,
+    });
+    await projector.apply(committed.events);
+    const result = await check(store);
+    expect(result.decisions).toBe(2);
+    expect(result.flags).toEqual([
+      {
+        kind: "changed",
+        decision: {
+          id: expect.any(String),
+          choice: "Use Stripe invoices, not our own PDFs",
+          at: "2026-12-09T16:35:00.000Z",
+          author: "Ana Ruiz",
+          agent: "claude",
+        },
+        reason: "Rests on GitHub #9, which changed on Dec 10.",
+        evidence: {
+          id: expect.any(String),
+          label: "GitHub #9: Finance needs a PDF attached to each invoice",
+          used: "Finance's accounting system takes invoices only as PDF attachments. HTML email alone won't do.",
+          now: "Finance needs a PDF attached to each invoice, and the PDF must show the VAT number.",
+          changedAt: "2026-12-10T16:06:30Z",
+          url: "https://github.com/commons-sample/billing/issues/9",
+        },
+      },
+    ]);
+    // As of the end of Dec 9, #9 had only closed after the decision, which
+    // the decision itself led to, so nothing was flagged.
+    expect((await check(store, { at: Date.parse("2026-12-09T23:59:00Z") })).flags).toEqual([]);
   });
 });

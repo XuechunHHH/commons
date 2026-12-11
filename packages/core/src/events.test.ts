@@ -153,6 +153,7 @@ describe("parseEvent", () => {
         env: [],
       }),
       makeEvent("SetupRemoved", { target: OTHER_ID }),
+      makeEvent("DecisionReaffirmed", { decision: OTHER_ID, reason: "It still holds" }),
     ];
     expect(events.map((event) => event.kind)).toEqual([...EVENT_KINDS]);
   });

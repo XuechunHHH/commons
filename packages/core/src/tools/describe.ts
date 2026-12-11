@@ -95,6 +95,8 @@ export function describeEvent(
       return `Shared the MCP server ${event.body.name}: ${event.body.description}. It runs only on devices that approve it`;
     case "SetupRemoved":
       return "Removed a shared skill or MCP server";
+    case "DecisionReaffirmed":
+      return `Said a decision still holds: ${event.body.reason}`;
     default:
       // A kind from a newer version of Commons, stored but not projected.
       return `Recorded a ${(event as { kind: string }).kind} event`;
@@ -127,6 +129,8 @@ function describeWithoutText(event: Event, names: ReadonlyMap<string, string>): 
       return "Shared a skill";
     case "McpServerShared":
       return "Shared an MCP server";
+    case "DecisionReaffirmed":
+      return "Said a decision still holds";
     case "TaskStatusChanged":
     case "Claimed":
     case "Released":
