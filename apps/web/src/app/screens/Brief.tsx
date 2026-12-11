@@ -1,5 +1,5 @@
-// The project brief: what changed since the last visit, open disagreements,
-// live claims, and the ask box.
+// The project brief: the decisions to check, what changed since the last
+// visit, open disagreements, live claims, and the ask box.
 
 import { useEffect, useState } from "react";
 import type { Brief as BriefData, ChangeItem, DisagreementView } from "../../shared/protocol";
@@ -9,6 +9,7 @@ import { byline, count, formatDay, formatTime, formatWeekday } from "../ui/forma
 import { Button, Empty, Note, Skeleton } from "../ui/ui";
 import { AskBox } from "./Ask";
 import { ChangeLines } from "./ChangeLines";
+import { ToCheckCard } from "./Check";
 import styles from "./screens.module.css";
 
 /** Questions the ask box offers for the sample project. */
@@ -76,6 +77,7 @@ function Disagreement({ item, project }: { item: DisagreementView; project: stri
 /** The brief's content. */
 export function BriefView({ brief }: { brief: BriefData }) {
   const project = brief.project.id;
+  const now = useNow();
   const [all, setAll] = useState(false);
   const key = keyChanges(brief.changes);
   const shown = all || key.length === 0 ? brief.changes : key;
@@ -85,6 +87,7 @@ export function BriefView({ brief }: { brief: BriefData }) {
   return (
     <div className={styles.columns}>
       <div className={`${styles.stack} ${styles.column}`} style={{ gap: "var(--s-7)" }}>
+        <ToCheckCard project={project} toCheck={brief.toCheck} now={now} />
         <AskBox project={project} suggestions={brief.project.sample ? SAMPLE_QUESTIONS : []} />
         <section className={styles.section} aria-labelledby="since-title">
           <div className={styles.sectionHead}>

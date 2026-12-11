@@ -18,6 +18,7 @@ describe("routes", () => {
       { name: "project", project: "p1", tab: "brief" },
       { name: "project", project: "p1", tab: "time" },
       { name: "decision", project: "p1", id: "a".repeat(64) },
+      { name: "check", project: "p1", id: "a".repeat(64) },
       { name: "project", project: "p1", tab: "board" },
       { name: "milestones", project: "p1" },
     ] as const) {
@@ -44,6 +45,7 @@ describe("routes", () => {
   it("treat an invite fragment as the join screen and unknown paths as missing", () => {
     expect(parseRoute("#join=abc.secret")).toEqual({ name: "join" });
     expect(parseRoute("#/p/x/nope")).toEqual({ name: "missing" });
+    expect(parseRoute("#/p/x/d/abc/nope")).toEqual({ name: "missing" });
     expect(parseRoute("#/p/%E0%A4%A")).toEqual({ name: "missing" });
   });
 

@@ -5,7 +5,13 @@
 // with status, memory actions, permission cards). The turn returns why it
 // stopped, as an ACP stop reason; the caller sends the stop.
 
-import type { SessionUpdate, ShareDigest, StopReason, ToolKind } from "../../shared/session";
+import type {
+  SessionUpdate,
+  ShareDigest,
+  StopReason,
+  ToolCall,
+  ToolKind,
+} from "../../shared/session";
 import type { ProviderConversation, StepResult, ToolResult } from "./provider";
 import { PLAN_TOOL, READ_TOOLS, runTool, type ToolContext, ToolError } from "./tools";
 
@@ -20,6 +26,7 @@ export const MAX_TOOL_RESULT_LENGTH = 20_000;
 
 const TOOL_KINDS: Record<string, ToolKind> = {
   brief: "read",
+  check: "read",
   recall: "search",
   work: "read",
   tasks: "read",
@@ -28,6 +35,7 @@ const TOOL_KINDS: Record<string, ToolKind> = {
 
 const TOOL_TITLES: Record<string, string> = {
   brief: "Read what changed in the project",
+  check: "Check what still holds",
   recall: "Search the project's facts and decisions",
   work: "List work items",
   tasks: "List tasks",
@@ -187,7 +195,12 @@ async function runCall(
       });
     }
     if (read) {
-      emit({ kind: "tool_call_update", id: row, patch: { status: "completed" } });
+      const check = call.name === "check" ? checkSummary(outcome.value) : undefined;
+      emit({
+        kind: "tool_call_update",
+        id: row,
+        patch: check === undefined ? { status: "completed" } : { status: "completed", check },
+      });
     }
     return { id: call.id, output: toolText(outcome.value), isError: false };
   } catch (error) {
@@ -219,6 +232,26 @@ async function runCall(
     }
     return { id: call.id, output: message, isError: true };
   }
+}
+
+/**
+ * What the live view's quiet card says about a `check` call: core's
+ * CheckResult, `{ flags: [{ decision: { id } }], decisions }`, counted by
+ * decision. Undefined for any other shape.
+ */
+export function checkSummary(value: unknown): ToolCall["check"] {
+  if (typeof value !== "object" || value === null) {
+    return undefined;
+  }
+  const { flags, decisions } = value as { flags?: unknown; decisions?: unknown };
+  if (!Array.isArray(flags) || typeof decisions !== "number") {
+    return undefined;
+  }
+  const ids = flags.flatMap((flag: unknown) => {
+    const id = (flag as { decision?: { id?: unknown } } | null)?.decision?.id;
+    return typeof id === "string" ? [id] : [];
+  });
+  return { decisions, flagged: new Set(ids).size, decision: ids[0] ?? null };
 }
 
 function toolText(value: unknown): string {

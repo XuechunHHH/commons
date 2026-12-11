@@ -133,6 +133,7 @@ const PLAN_SCHEMA = z.object({
 /** The read-only tools. The live view shows them as tool calls; the others as memory actions. */
 export const READ_TOOLS: ReadonlySet<string> = new Set([
   "brief",
+  "check",
   "recall",
   "why",
   "check",
