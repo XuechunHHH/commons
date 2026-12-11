@@ -21,8 +21,12 @@ const sample = JSON.parse(readFileSync(join(ROOT, "data", "sample-events.json"),
 
 /** Every node, by element ID, and every relationship, in a store. */
 function graphOf(c) {
-  const nodes = c.query("MATCH (n) RETURN elementId(n) AS id, labels(n)[0] AS label, n.system AS system").rows;
-  const rels = c.query("MATCH (a)-[r]->(b) RETURN elementId(a) AS a, elementId(b) AS b, type(r) AS type").rows;
+  const nodes = c.query(
+    "MATCH (n) RETURN elementId(n) AS id, labels(n)[0] AS label, n.system AS system",
+  ).rows;
+  const rels = c.query(
+    "MATCH (a)-[r]->(b) RETURN elementId(a) AS a, elementId(b) AS b, type(r) AS type",
+  ).rows;
   return { nodes, rels };
 }
 
@@ -31,7 +35,10 @@ try {
   const db = Database.open(join(dir, "grow.rl"));
   const c = db.connect();
   const store = relateNodeStore(c);
-  const projector = await Projector.open(store, { project: sample.project.id, creator: sample.project.creator });
+  const projector = await Projector.open(store, {
+    project: sample.project.id,
+    creator: sample.project.creator,
+  });
   // Opening the projector writes its own nodes; they are step 0.
   let seenNodes = new Set();
   let seenRels = new Set();
@@ -70,10 +77,18 @@ try {
   // The scene ends on someone opening the committed file, the way data/README.md shows, and this
   // query's real answer.
   const query = "MATCH (n) RETURN count(n) AS n";
-  const opened = Database.open(join(ROOT, "data", "billing-rewrite.rl"), { readOnly: true }).connect().query(query).rows;
-  if (opened[0].n !== last.nodes) throw new Error(`the committed file answers ${JSON.stringify(opened)}`);
-  writeFileSync(join(HERE, "grow.json"), `${JSON.stringify({ store: "data/billing-rewrite.rl", query, opened, steps })}\n`);
-  console.log(`wrote video/grow.json: ${sample.events.length} events, ${last.nodes} nodes, ${last.rels} relationships`);
+  const opened = Database.open(join(ROOT, "data", "billing-rewrite.rl"), { readOnly: true })
+    .connect()
+    .query(query).rows;
+  if (opened[0].n !== last.nodes)
+    throw new Error(`the committed file answers ${JSON.stringify(opened)}`);
+  writeFileSync(
+    join(HERE, "grow.json"),
+    `${JSON.stringify({ store: "data/billing-rewrite.rl", query, opened, steps })}\n`,
+  );
+  console.log(
+    `wrote video/grow.json: ${sample.events.length} events, ${last.nodes} nodes, ${last.rels} relationships`,
+  );
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

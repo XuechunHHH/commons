@@ -67,7 +67,11 @@ async function take(browser, name) {
  * `text`, a block is framed on its words, not its full width. Framing again while zoomed moves the
  * zoom and the ring from where they are, so the page never jumps back to its normal size.
  */
-async function focus(page, target, { fill = 0.66, most = 2.6, ms = 1400, extra = 18, text = false } = {}) {
+async function focus(
+  page,
+  target,
+  { fill = 0.66, most = 2.6, ms = 1400, extra = 18, text = false } = {},
+) {
   const locators = Array.isArray(target) ? target : [target];
   const zoomed = await page.evaluate(() => Boolean(window.__focus));
   if (!zoomed) await locators[0].scrollIntoViewIfNeeded();
@@ -78,11 +82,19 @@ async function focus(page, target, { fill = 0.66, most = 2.6, ms = 1400, extra =
       // The page's transform: translate(tx, ty) scale(s) about the body's top left, which is kept
       // in document coordinates, since a click may scroll the page while it is zoomed. Rectangles
       // are measured on screen and mapped back to the page's own coordinates.
-      let f = window.__focus && { ...window.__focus, bx: window.__focus.dx - scrollX, by: window.__focus.dy - scrollY };
+      let f = window.__focus && {
+        ...window.__focus,
+        bx: window.__focus.dx - scrollX,
+        by: window.__focus.dy - scrollY,
+      };
       const back = (r) =>
         f
-          ? { left: f.bx + (r.left - f.bx - f.tx) / f.s, top: f.by + (r.top - f.by - f.ty) / f.s,
-              right: f.bx + (r.right - f.bx - f.tx) / f.s, bottom: f.by + (r.bottom - f.by - f.ty) / f.s }
+          ? {
+              left: f.bx + (r.left - f.bx - f.tx) / f.s,
+              top: f.by + (r.top - f.by - f.ty) / f.s,
+              right: f.bx + (r.right - f.bx - f.tx) / f.s,
+              bottom: f.by + (r.bottom - f.by - f.ty) / f.s,
+            }
           : r;
       const rect = (el) => {
         if (!text) return back(el.getBoundingClientRect());
@@ -107,7 +119,15 @@ async function focus(page, target, { fill = 0.66, most = 2.6, ms = 1400, extra =
       const s = Math.min((fill * innerWidth) / box.w, (fill * innerHeight) / box.h, most);
       if (!f) {
         const rb = body.getBoundingClientRect();
-        f = { bx: rb.left, by: rb.top, dx: rb.left + scrollX, dy: rb.top + scrollY, s: 1, tx: 0, ty: 0 };
+        f = {
+          bx: rb.left,
+          by: rb.top,
+          dx: rb.left + scrollX,
+          dy: rb.top + scrollY,
+          s: 1,
+          tx: 0,
+          ty: 0,
+        };
       }
       // The box's centre goes to the window's centre.
       const tx = innerWidth / 2 - f.bx - s * (box.x + box.w / 2 - f.bx);
@@ -158,11 +178,14 @@ async function unfocus(page, ms = 700) {
 
 /** Hides the box around a line of text: notices that belong to this computer, not the product. */
 async function hideBox(page, text) {
-  await page.getByText(text).first().locator("xpath=..").evaluate((el) => {
-    el.style.display = "none";
-  });
+  await page
+    .getByText(text)
+    .first()
+    .locator("xpath=..")
+    .evaluate((el) => {
+      el.style.display = "none";
+    });
 }
-
 
 /** Moves the mouse to an element in small steps, then clicks it. */
 async function glideClick(page, locator, pause = 250) {
@@ -178,7 +201,10 @@ const SHOTS = {
   async morning(browser) {
     const { page, mark, finish } = await take(browser, "morning");
     await page.goto(SAMPLE);
-    const card = page.locator("section, div").filter({ has: page.getByRole("heading", { name: /To check/ }) }).last();
+    const card = page
+      .locator("section, div")
+      .filter({ has: page.getByRole("heading", { name: /To check/ }) })
+      .last();
     await card.waitFor({ timeout: 120000 });
     await page.waitForTimeout(1200);
     mark("brief");
@@ -186,10 +212,16 @@ const SHOTS = {
     await focus(page, card);
     mark("card");
     await page.waitForTimeout(3000);
-    const row = card.locator("a").filter({ hasText: "Use Stripe invoices, not our own PDFs" }).first();
+    const row = card
+      .locator("a")
+      .filter({ hasText: "Use Stripe invoices, not our own PDFs" })
+      .first();
     await glideClick(page, row, 400);
     await unfocus(page, 0);
-    const flagCard = page.locator("section, div, aside").filter({ has: page.getByRole("heading", { name: "The source now" }) }).last();
+    const flagCard = page
+      .locator("section, div, aside")
+      .filter({ has: page.getByRole("heading", { name: "The source now" }) })
+      .last();
     await flagCard.waitFor();
     await page.waitForTimeout(600);
     mark("flagged");
@@ -202,10 +234,15 @@ const SHOTS = {
     const form = page.locator("form").filter({ has: choice }).first();
     await focus(page, form, { fill: 0.7, ms: 900 });
     mark("decide");
-    await choice.pressSequentially("Use Stripe invoices, with the VAT number on each PDF", { delay: 28 });
+    await choice.pressSequentially("Use Stripe invoices, with the VAT number on each PDF", {
+      delay: 28,
+    });
     const reason = page.getByRole("textbox", { name: "Reason" });
     await reason.click();
-    await reason.pressSequentially("Finance changed the request on Dec 10: the PDF must show the VAT number.", { delay: 16 });
+    await reason.pressSequentially(
+      "Finance changed the request on Dec 10: the PDF must show the VAT number.",
+      { delay: 16 },
+    );
     await page.getByRole("button", { name: "Record decision" }).click();
     await page.waitForTimeout(1200);
     mark("decided");
@@ -231,7 +268,19 @@ const SHOTS = {
     const adapter = `/usr/bin/env SCRIPTED_AGENT_GO=${go} ${NODE} ${join(HERE, "scripted-agent.mjs")}`;
     const child = spawn(
       NODE,
-      [CLI, "run", "scripted", "--project", SAMPLE_PROJECT.id, "--cwd", WORK, "--adapter", adapter, "--prompt", TASK],
+      [
+        CLI,
+        "run",
+        "scripted",
+        "--project",
+        SAMPLE_PROJECT.id,
+        "--cwd",
+        WORK,
+        "--adapter",
+        adapter,
+        "--prompt",
+        TASK,
+      ],
       { env: { ...ENV, COMMONS_HOME: home }, stdio: ["pipe", "pipe", "inherit"] },
     );
     let out = "";
@@ -240,7 +289,8 @@ const SHOTS = {
     });
     const deadline = Date.now() + 60000;
     while (!/Live view: \S+, pairing code \w+/.test(out)) {
-      if (Date.now() > deadline) throw new Error(`commons run never printed its live view line:\n${out}`);
+      if (Date.now() > deadline)
+        throw new Error(`commons run never printed its live view line:\n${out}`);
       await new Promise((resolve) => setTimeout(resolve, 200));
     }
     const liveLine = out.match(/Live view: \S+, pairing code \w+/)[0];
@@ -268,7 +318,8 @@ const SHOTS = {
       // The site's CSP allows no inline style sheet, so an observer hides the summary as it appears.
       await page.evaluate(() => {
         const hide = () => {
-          for (const d of document.querySelectorAll("section[class*=_digest_]")) d.style.display = "none";
+          for (const d of document.querySelectorAll("section[class*=_digest_]"))
+            d.style.display = "none";
         };
         hide();
         new MutationObserver(hide).observe(document.body, { childList: true, subtree: true });
@@ -277,7 +328,10 @@ const SHOTS = {
       mark("paired");
       await page.waitForTimeout(1500);
       writeFileSync(go, "go");
-      await page.getByText(/So I won't build on it yet/).first().waitFor({ timeout: 30000 });
+      await page
+        .getByText(/So I won't build on it yet/)
+        .first()
+        .waitFor({ timeout: 30000 });
       // Frame the whole conversation once the agent's message is in.
       await focus(page, talk, { fill: 0.72, most: 2.0, ms: 700, extra: 40 });
       mark("checked");
@@ -335,7 +389,11 @@ const SHOTS = {
     await page.waitForTimeout(3200);
     const model = page.getByLabel("Model", { exact: true });
     const hint = page.getByText(/^Leave it empty for/).first();
-    await focus(page, [page.getByText("Provider", { exact: true }).last(), select, model, hint], { fill: 0.6, most: 2.2, ms: 900 });
+    await focus(page, [page.getByText("Provider", { exact: true }).last(), select, model, hint], {
+      fill: 0.6,
+      most: 2.2,
+      ms: 900,
+    });
     mark("select");
     for (const provider of ["Anthropic", "OpenAI", "DeepSeek", "Ollama"]) {
       await select.selectOption({ label: provider });
@@ -348,7 +406,10 @@ const SHOTS = {
     await test.waitFor({ timeout: 20000 });
     // Ollama isn't running on the recording machine; its how-to-start notice is hidden.
     const notice = page.getByText(/Ollama isn't answering/).first();
-    await notice.waitFor({ timeout: 8000 }).then(() => hideBox(page, /Ollama isn't answering/), () => {});
+    await notice.waitFor({ timeout: 8000 }).then(
+      () => hideBox(page, /Ollama isn't answering/),
+      () => {},
+    );
     // Saving changes the cards above the buttons; the frame waits for the page to settle.
     await page.waitForTimeout(900);
     await focus(page, [save, test], { fill: 0.45, most: 2.4, ms: 1000, extra: 36 });
@@ -363,10 +424,14 @@ mkdirSync(OUT, { recursive: true });
 // The Agent tab's live view reaches `commons run` on 127.0.0.1. A person's browser asks to allow
 // local network access; the recording's browser allows it ahead.
 const browser = await chromium.launch({
-  args: ["--disable-features=LocalNetworkAccessChecks,BlockInsecurePrivateNetworkRequests,PrivateNetworkAccessSendPreflights"],
+  args: [
+    "--disable-features=LocalNetworkAccessChecks,BlockInsecurePrivateNetworkRequests,PrivateNetworkAccessSendPreflights",
+  ],
 });
 try {
-  for (const name of process.argv.slice(2).length > 0 ? process.argv.slice(2) : Object.keys(SHOTS)) {
+  for (const name of process.argv.slice(2).length > 0
+    ? process.argv.slice(2)
+    : Object.keys(SHOTS)) {
     console.log(`recording ${name}`);
     await SHOTS[name](browser);
   }
