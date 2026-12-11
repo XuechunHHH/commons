@@ -19,6 +19,12 @@ import {
   parseHlc,
   type UnknownEvent,
 } from "@commons/core";
+import {
+  BOARD_CLAIMS,
+  BOARD_DECISION_AGENTS,
+  BOARD_HANDOFFS,
+  BOARD_LEARNED,
+} from "@commons/core/queries";
 import { readStoredEvents } from "@commons/core/snapshots";
 import type {
   ClaimView,
@@ -332,10 +338,7 @@ export async function readGraph(
   }
 
   // DecisionView has no agent yet, so that one field is read from the graph.
-  const agentRows = await store.run(
-    "MATCH (d:Decision) WHERE d.author IS NOT NULL AND d.retracted IS NULL " +
-      "RETURN d.id AS id, d.agent AS agent",
-  );
+  const agentRows = await store.run(BOARD_DECISION_AGENTS);
   const decisionAgents = new Map<string, string | null>();
   for (const row of agentRows) {
     decisionAgents.set(text(row.id), maybeText(row.agent));
@@ -362,11 +365,7 @@ export async function readGraph(
     }
   }
 
-  const claimRows = await store.run(
-    "MATCH (t:Task)-[c:CLAIMED_BY]->(m:Member) WHERE c.retracted IS NULL " +
-      "RETURN c.id AS id, t.id AS task, m.key AS member, c.agent AS agent, c.at AS at, " +
-      "c.until AS until, c.released AS released",
-  );
+  const claimRows = await store.run(BOARD_CLAIMS);
   const claims: ClaimRow[] = claimRows.map((row) => ({
     id: text(row.id),
     task: text(row.task),
@@ -378,10 +377,7 @@ export async function readGraph(
     ended: row.released === true,
   }));
 
-  const learnedRows = await store.run(
-    "MATCH (f:Fact)-[:LEARNED_WHILE]->(t:Task) WHERE f.author IS NOT NULL AND f.retracted IS NULL " +
-      "RETURN t.id AS task, count(f) AS n",
-  );
+  const learnedRows = await store.run(BOARD_LEARNED);
   const learned = new Map(learnedRows.map((row) => [text(row.task), Number(row.n)]));
 
   const tasks = new Map<string, TaskCard>();
@@ -406,11 +402,7 @@ export async function readGraph(
     }
   }
 
-  const handoffRows = await store.run(
-    "MATCH (h:Handoff)-[:FOR]->(t:Task) WHERE h.retracted IS NULL AND h.author IS NOT NULL " +
-      "RETURN h.id AS id, t.id AS task, h.done AS done, h.remaining AS remaining, " +
-      "h.author AS author, h.agent AS agent, h.at AS at",
-  );
+  const handoffRows = await store.run(BOARD_HANDOFFS);
   const handoffs: HandoffView[] = handoffRows
     .filter((row) => tasks.has(text(row.task)))
     .map((row) => ({

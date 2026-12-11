@@ -30,12 +30,12 @@ Every other tool helps agents remember. Commons tells them when what they rememb
 
 `check` reads every current decision, one that nothing supersedes. It flags four things:
 
-| Tag | What it flags |
-| --- | --- |
-| Changed | A source it rests on was retracted, edited, or reopened after the decision. Closing an item is not a change. |
-| Contradicted | A fact recorded after the decision contradicts a fact it rests on. |
-| No evidence | The decision has no `BASED_ON` link. |
-| Agent-only | Every fact it rests on names only an agent as its source. |
+| Tag | What it flags | Query |
+| --- | --- | --- |
+| Changed | A source it rests on was retracted, edited, or reopened after the decision. Closing an item is not a change. | [`check-decisions.cypher`](packages/core/src/queries/check-decisions.cypher), [`check-versions.cypher`](packages/core/src/queries/check-versions.cypher) |
+| Contradicted | A fact recorded after the decision contradicts a fact it rests on. | [`check-decisions.cypher`](packages/core/src/queries/check-decisions.cypher) |
+| No evidence | The decision has no `BASED_ON` link. | [`check-decisions.cypher`](packages/core/src/queries/check-decisions.cypher) |
+| Agent-only | Every fact it rests on names only an agent as its source. | [`check-decisions.cypher`](packages/core/src/queries/check-decisions.cypher) |
 
 - Commons checks provenance and consistency, not truth.
 - Agents call `check` over MCP before they act.
@@ -72,9 +72,11 @@ Commons uses Relate's single-file mode, one store per project. In Node.js that i
 | Single-file store | One `.rl` file per project, which the daemon owns | [`apps/daemon/src/open-project.ts`](apps/daemon/src/open-project.ts) |
 | WebAssembly build | The same graph runs in the browser, kept in OPFS | [`apps/web/src/worker/worker.ts`](apps/web/src/worker/worker.ts) |
 | Node.js build | The daemon, the CLI, and the committed sample store | [`packages/core/src/store.ts`](packages/core/src/store.ts) |
-| Cypher | Every read: `why`, `check`, `recall`, the board, and the time slider | [`packages/core/src/tools/`](packages/core/src/tools/) |
+| Cypher | The reads for `why`, `check`, `recall`, the board, and Ask | [`packages/core/src/queries/`](packages/core/src/queries/) |
 | Vector index, then a traversal | "Ask the project" in the web app: `db.index.vector.queryNodes` on all-MiniLM-L6-v2 embeddings, then a traversal of the links | [`apps/web/src/worker/ask.ts`](apps/web/src/worker/ask.ts) |
 | Transactions | Each signed event becomes graph writes in one transaction. The store runs one at a time, so agents writing at once lose no writes. | [`packages/core/src/projector.ts`](packages/core/src/projector.ts) |
+
+The queries: [`packages/core/src/queries/`](packages/core/src/queries/) (42 `.cypher` files).
 
 The graph has these links:
 
