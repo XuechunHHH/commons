@@ -178,7 +178,7 @@ function Video() {
         {VIDEO.title}
       </h2>
       <div className={styles.frame}>
-        {/* preload="none": the 13 MB file loads only when someone presses play. */}
+        {/* preload="none": the 14 MB file loads only when someone presses play. */}
         <video
           className={styles.player}
           controls
@@ -189,6 +189,7 @@ function Video() {
         >
           <source src={VIDEO.src} type="video/mp4" />
           <track kind="captions" src={VIDEO.captions} srcLang="en" label="English" />
+          <a href={VIDEO.src}>Download the video (MP4)</a>
         </video>
       </div>
     </section>
