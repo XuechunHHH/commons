@@ -9,11 +9,13 @@
 // fresh project, an invite, and two browsers that sync through the live relay.
 // A drawn cursor shows where each click lands, since headless video has none.
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { CLI, ENV, NODE, SAMPLE as SAMPLE_PROJECT, sampleHome, WORK } from "./sample-home.mjs";
+import { TASK } from "./task.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(join(HERE, "..", "apps", "web", "package.json"));
@@ -22,6 +24,8 @@ const { chromium } = require("@playwright/test");
 const SITE = process.env.COMMONS_SITE ?? "https://commons-memory.pages.dev";
 const APP = `${SITE}/app/`;
 const SAMPLE = `${APP}#/p/sample-billing-rewrite`;
+const SAMPLE_URL = SAMPLE;
+
 const OUT = join(HERE, "media", "site");
 const QUESTION = "Why did we switch to Stripe invoices?";
 // The December day the time slider goes back to, from video/narration.py's SLIDER_DAY.
@@ -268,7 +272,8 @@ const SHOTS = {
     await page.waitForTimeout(800);
     await scrollTo(page, toCheck, 30, 600);
     mark("brief");
-    await page.waitForTimeout(2600);
+    // Long enough for the narration to say what Ana sees before she opens it.
+    await page.waitForTimeout(6800);
     const row = page
       .locator("a")
       .filter({ hasText: "Use Stripe invoices, not our own PDFs" })
@@ -323,6 +328,127 @@ const SHOTS = {
     await heading.waitFor({ timeout: 120000 });
     await scrollTo(page, heading, 30, 800);
     mark("sources");
+    await page.waitForTimeout(3000);
+    mark("end");
+    await finish();
+  },
+
+  // Bob's agent in the web app: a real `commons run` of the scripted agent on the sample, paired to
+  // the Agent tab's live view, calling `check` before it builds.
+  async agentlive(browser) {
+    const home = sampleHome();
+    const go = join(WORK, "go");
+    rmSync(go, { force: true });
+    // `commons run` gives the adapter a clean environment, so the go file is passed through env(1).
+    const adapter = `/usr/bin/env SCRIPTED_AGENT_GO=${go} ${NODE} ${join(HERE, "scripted-agent.mjs")}`;
+    const child = spawn(
+      NODE,
+      [
+        CLI,
+        "run",
+        "scripted",
+        "--project",
+        SAMPLE_PROJECT.id,
+        "--cwd",
+        WORK,
+        "--adapter",
+        adapter,
+        "--prompt",
+        TASK,
+      ],
+      {
+        env: { ...ENV, COMMONS_HOME: home, SCRIPTED_AGENT_GO: go },
+        stdio: ["pipe", "pipe", "inherit"],
+      },
+    );
+    let out = "";
+    child.stdout.on("data", (chunk) => {
+      out += chunk.toString("utf8");
+    });
+    const deadline = Date.now() + 60000;
+    while (!/Live view: \S+, pairing code \w+/.test(out)) {
+      if (Date.now() > deadline)
+        throw new Error(`commons run never printed its live view line:\n${out}`);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    const liveLine = out.match(/Live view: \S+, pairing code \w+/)[0];
+    const { page, mark, finish } = await take(browser, "agentlive", {
+      width: 1200,
+      height: 675,
+      scale: 1.6,
+    });
+    try {
+      await page.goto(`${SAMPLE_URL}/agent`);
+      const field = page.getByLabel("Live view line");
+      await field.waitFor({ timeout: 120000 });
+      await field.fill(liveLine);
+      await page.getByRole("button", { name: "Connect" }).click();
+      await page
+        .getByText(/Build the invoice PDF/)
+        .first()
+        .waitFor({ timeout: 60000 })
+        .catch(() => undefined);
+      await page.waitForTimeout(2500);
+      await page.screenshot({ path: join(OUT, "agentlive-paired.png") });
+      mark("paired");
+      await page.waitForTimeout(1200);
+      writeFileSync(go, "go");
+      await page
+        .getByText(/to check|Commons says/i)
+        .first()
+        .waitFor({ timeout: 30000 })
+        .catch(async (error) => {
+          await page.screenshot({ path: join(OUT, "agentlive-failed.png"), fullPage: true });
+          throw error;
+        });
+      await page.waitForTimeout(800);
+      mark("checked");
+      await page.screenshot({ path: join(OUT, "agentlive-checked.png") });
+      await page.waitForTimeout(3500);
+      const why = page.getByRole("link", { name: /See why/ }).first();
+      if ((await why.count()) > 0) {
+        await glideClick(page, why, 400);
+        await page.waitForTimeout(2500);
+        mark("why");
+      }
+      await page.waitForTimeout(1500);
+      mark("end");
+    } finally {
+      child.stdin.end();
+      child.kill();
+      await finish();
+    }
+  },
+
+  // The landing page's "Works with" list, for the montage.
+  async workswith(browser) {
+    const { page, mark, finish } = await take(browser, "workswith", {
+      width: 1200,
+      height: 675,
+      scale: 1.6,
+    });
+    await page.goto(SITE);
+    const heading = page.getByRole("heading", { name: "Works with" });
+    await heading.waitFor({ timeout: 60000 });
+    await scrollTo(page, heading, 120, 800);
+    mark("workswith");
+    await page.waitForTimeout(3000);
+    mark("end");
+    await finish();
+  },
+
+  // Settings, Shared setup: the skills and MCP servers every agent in the project gets.
+  async shared(browser) {
+    const { page, mark, finish } = await take(browser, "shared", {
+      width: 1200,
+      height: 675,
+      scale: 1.6,
+    });
+    await page.goto(`${SAMPLE}/settings`);
+    const heading = page.getByRole("heading", { name: "Shared setup" });
+    await heading.waitFor({ timeout: 60000 });
+    await scrollTo(page, heading, 40, 800);
+    mark("shared");
     await page.waitForTimeout(3000);
     mark("end");
     await finish();
@@ -484,7 +610,13 @@ const SHOTS = {
 };
 
 mkdirSync(OUT, { recursive: true });
-const browser = await chromium.launch();
+// The Agent tab's live view reaches `commons run` on 127.0.0.1. A person's browser asks to allow
+// local network access; the recording's browser allows it ahead.
+const browser = await chromium.launch({
+  args: [
+    "--disable-features=LocalNetworkAccessChecks,BlockInsecurePrivateNetworkRequests,PrivateNetworkAccessSendPreflights",
+  ],
+});
 try {
   for (const name of process.argv.slice(2).length > 0
     ? process.argv.slice(2)
