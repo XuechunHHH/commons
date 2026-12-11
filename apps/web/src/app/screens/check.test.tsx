@@ -24,7 +24,7 @@ import { EMPTY_SESSION, reduceSession } from "../agent/session";
 import type { Client } from "../client";
 import { SessionView } from "./Agent";
 import { Brief } from "./Brief";
-import { Check, holdsLine, itemName, ToCheckCard } from "./Check";
+import { Check, causeDate, holdsLine, itemName, ToCheckCard } from "./Check";
 
 const P = "p1";
 const NOW = Date.UTC(2026, 11, 11, 18);
@@ -140,26 +140,26 @@ describe("the To check card", () => {
         <ToCheckCard
           project={P}
           toCheck={{ flags: [flagOf(STRIPE), flagOf(STRIPE, "agent-only")], decisions: 4 }}
-          now={NOW}
         />
       </main>,
     );
     const card = screen.getByRole("region", { name: "To check: 1" });
     const rows = within(card).getAllByRole("listitem");
     expect(rows).toHaveLength(1);
-    const link = within(card).getByRole("link", { name: /Rests on GitHub #9/ });
+    // The row names the decision, and dates the cause, not the decision's agent.
+    const link = within(card).getByRole("link", { name: `"${STRIPE.choice}"` });
     expect(link.getAttribute("href")).toBe(`#/p/${P}/d/${STRIPE.id}/check`);
+    expect(link.parentElement?.textContent).toBe(
+      `"${STRIPE.choice}" rests on GitHub #9, which changed on Dec 10.`,
+    );
     expect(within(card).getByText("Changed")).toBeTruthy();
-    expect(within(card).getByText(/Ana Ruiz's Claude · Dec 10/)).toBeTruthy();
+    expect(within(card).getByText("Decided by Ana Ruiz's Claude · changed Dec 10")).toBeTruthy();
     await noAxeViolations();
   });
 
   it("shows at most three rows", () => {
     const flags = ["a", "b", "c", "d"].map((c) => flagOf({ ...STRIPE, id: id(c) }));
-    renderWith(
-      fakeClient(),
-      <ToCheckCard project={P} toCheck={{ flags, decisions: 4 }} now={NOW} />,
-    );
+    renderWith(fakeClient(), <ToCheckCard project={P} toCheck={{ flags, decisions: 4 }} />);
     const card = screen.getByRole("region", { name: "To check: 4" });
     expect(within(card).getAllByRole("listitem")).toHaveLength(3);
     expect(within(card).getByText("1 more to check.")).toBeTruthy();
@@ -169,7 +169,7 @@ describe("the To check card", () => {
     renderWith(
       fakeClient(),
       <main>
-        <ToCheckCard project={P} toCheck={{ flags: [], decisions: 4 }} now={NOW} />
+        <ToCheckCard project={P} toCheck={{ flags: [], decisions: 4 }} />
       </main>,
     );
     expect(screen.getByText("All 4 decisions hold. Checked just now.")).toBeTruthy();
@@ -181,7 +181,7 @@ describe("the To check card", () => {
   it("is not there when the project has no decisions", () => {
     const { container } = renderWith(
       fakeClient(),
-      <ToCheckCard project={P} toCheck={{ flags: [], decisions: 0 }} now={NOW} />,
+      <ToCheckCard project={P} toCheck={{ flags: [], decisions: 0 }} />,
     );
     expect(container.textContent).toBe("");
   });
@@ -191,6 +191,8 @@ describe("the flagged-decision view", () => {
   it("names an imported item the way people say it", () => {
     expect(itemName("github:acme/billing#9")).toBe("GitHub #9");
     expect(itemName("notion:b4e5f607-1829")).toBe("Notion");
+    expect(causeDate(flagOf(STRIPE))).toBe("changed Dec 10");
+    expect(causeDate(flagOf(STRIPE, "no-evidence"))).toBe("decided Dec 9");
   });
 
   it("marks only the weak hop, and sets what the decision used against the source now", async () => {

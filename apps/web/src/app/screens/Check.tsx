@@ -14,7 +14,7 @@ import type {
 } from "../../shared/protocol";
 import { useApi, useClient } from "../api";
 import { links, navigate } from "../router";
-import { byline, formatAgo, formatDay } from "../ui/format";
+import { byline, formatDay } from "../ui/format";
 import { Button, Field, inputClass, isSafeLink, Note, Skeleton, Tag } from "../ui/ui";
 import styles from "./check.module.css";
 import { RecordDecision } from "./Decisions";
@@ -29,6 +29,24 @@ export function flaggedDecisions(flags: CheckFlagView[]): CheckFlagView[][] {
   return [...groups.values()];
 }
 
+/** "Rests on GitHub #9" as it reads after the decision's title: "rests on GitHub #9". */
+export function lowerFirst(sentence: string): string {
+  return sentence.charAt(0).toLowerCase() + sentence.slice(1);
+}
+
+/**
+ * The date of what caused a flag, so a row never reads as if the decision's
+ * agent did something that day: "changed Dec 10", or "decided Dec 9" for a
+ * flag about the decision itself.
+ */
+export function causeDate(flag: CheckFlagView): string {
+  const changed = flag.evidence?.changedAt ?? null;
+  if (changed !== null && (flag.kind === "changed" || flag.kind === "contradicted")) {
+    return `${flag.kind} ${formatDay(changed)}`;
+  }
+  return `decided ${formatDay(flag.decision.at)}`;
+}
+
 /** The sentence of the card's clean state. */
 export function holdsLine(decisions: number): string {
   return decisions === 1
@@ -37,15 +55,7 @@ export function holdsLine(decisions: number): string {
 }
 
 /** The Brief's "To check" card: a count and at most three rows, or one grey line. */
-export function ToCheckCard({
-  project,
-  toCheck,
-  now,
-}: {
-  project: string;
-  toCheck: CheckView;
-  now: number;
-}) {
+export function ToCheckCard({ project, toCheck }: { project: string; toCheck: CheckView }) {
   if (toCheck.decisions === 0) {
     return null;
   }
@@ -65,16 +75,18 @@ export function ToCheckCard({
       <ul className={styles.rows}>
         {flagged.slice(0, BRIEF_CHECK_FLAGS).map(([flag]) => {
           const lead = flag as CheckFlagView;
-          const at = lead.evidence?.changedAt ?? lead.decision.at;
           return (
             <li key={lead.decision.id} className={styles.row}>
               <span className={styles.dot} aria-hidden="true" />
               <span className={styles.rowBody}>
-                <a className={styles.rowLink} href={links.check(project, lead.decision.id)}>
-                  {lead.reason}
-                </a>
+                <span className={styles.rowSentence}>
+                  <a className={styles.rowLink} href={links.check(project, lead.decision.id)}>
+                    "{lead.decision.choice}"
+                  </a>{" "}
+                  {lowerFirst(lead.reason)}
+                </span>
                 <span className={styles.rowMeta}>
-                  {byline(lead.decision.author, lead.decision.agent)} · {formatAgo(at, now)}
+                  Decided by {byline(lead.decision.author, lead.decision.agent)} · {causeDate(lead)}
                 </span>
               </span>
               <span className={styles.rowTag}>

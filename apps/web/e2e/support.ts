@@ -61,7 +61,7 @@ export async function recordDecision(
 export async function openFlagged(page: Page): Promise<void> {
   await page
     .getByRole("region", { name: "To check: 1" })
-    .getByRole("link", { name: /GitHub #9/ })
+    .getByRole("link", { name: /Use Stripe invoices, not our own PDFs/ })
     .click();
   await expect(page.getByRole("list", { name: "Why chain" })).toBeVisible();
 }

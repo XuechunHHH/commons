@@ -77,7 +77,6 @@ function Disagreement({ item, project }: { item: DisagreementView; project: stri
 /** The brief's content. */
 export function BriefView({ brief }: { brief: BriefData }) {
   const project = brief.project.id;
-  const now = useNow();
   const [all, setAll] = useState(false);
   const key = keyChanges(brief.changes);
   const shown = all || key.length === 0 ? brief.changes : key;
@@ -87,7 +86,7 @@ export function BriefView({ brief }: { brief: BriefData }) {
   return (
     <div className={styles.columns}>
       <div className={`${styles.stack} ${styles.column}`} style={{ gap: "var(--s-7)" }}>
-        <ToCheckCard project={project} toCheck={brief.toCheck} now={now} />
+        <ToCheckCard project={project} toCheck={brief.toCheck} />
         <AskBox project={project} suggestions={brief.project.sample ? SAMPLE_QUESTIONS : []} />
         <section className={styles.section} aria-labelledby="since-title">
           <div className={styles.sectionHead}>

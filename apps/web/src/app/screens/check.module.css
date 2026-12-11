@@ -66,6 +66,10 @@
   min-width: 0;
 }
 
+.rowSentence {
+  color: var(--ink-2);
+}
+
 .rowLink {
   color: var(--ink);
   font-weight: 500;

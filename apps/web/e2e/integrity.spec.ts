@@ -11,7 +11,7 @@ test('the sample shows "To check: 1", and Make a new decision clears it', async 
   const card = page.getByRole("region", { name: "To check: 1" });
   await expect(card).toBeVisible();
   await expect(card.getByText("Changed", { exact: true })).toBeVisible();
-  await card.getByRole("link", { name: /GitHub #9/ }).click();
+  await card.getByRole("link", { name: /Use Stripe invoices, not our own PDFs/ }).click();
 
   await expect(
     page.getByRole("heading", { name: "Use Stripe invoices, not our own PDFs", level: 2 }),
@@ -37,7 +37,7 @@ test("Still holds asks for a reason, and the row leaves To check", async ({ page
   await open(page, `#/p/${SAMPLE}`);
   await page
     .getByRole("region", { name: "To check: 1" })
-    .getByRole("link", { name: /GitHub #9/ })
+    .getByRole("link", { name: /Use Stripe invoices, not our own PDFs/ })
     .click();
   await page.getByRole("button", { name: "Still holds" }).click();
   await page.getByLabel("Why it still holds").fill("Stripe's PDF already shows the VAT number.");

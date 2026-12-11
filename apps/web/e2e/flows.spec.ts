@@ -195,7 +195,8 @@ test("a task can be claimed, blocked with a reason, and shows on the home page",
 }) => {
   await open(page, `#/p/${SAMPLE}/work`);
   await page.getByRole("button", { name: "Claim Webhook retries for 2 hours" }).click();
-  await expect(page.getByText(/Claimed by You's|Claimed by You until/)).toBeVisible();
+  // A new device is named Commons-user-NNNN until the person renames it (#71).
+  await expect(page.getByText(/Claimed by Commons-user-\d{4}('s| until)/)).toBeVisible();
   await page.getByLabel("Status of Webhook retries").selectOption("blocked");
   await page
     .getByRole("dialog")
