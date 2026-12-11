@@ -16,13 +16,14 @@ from pathlib import Path
 HERE = Path(__file__).parent
 CUT = Path.home() / "Downloads" / "commons-video" / "commons-video.mp4"
 MODEL = "small.en"
-VOCABULARY = "Commons, Relate, Stripe invoices, GitHub issue, Notion, Kiro, PR, the why chain, a .rl file."
+VOCABULARY = "Commons, Relate, Stripe invoices, GitHub issue #9, Notion, Kiro, Codex, Claude Code, check, the VAT number, CLI, MCP, a .rl file."
 # Spellings that are the same word: the caption's form, then what Whisper may write for it.
 SAME = {"129": {"one hundred twenty-nine", "one hundred and twenty-nine"},
         "#9": {"number nine", "number 9", "# 9"},
         "one": {"1"},
         "3": {"3rd", "third"},
         "8": {"8th", "eighth"},
+        "10": {"10th", "tenth"},
         # Spellings Whisper picks for a word the voice says right, or for words that sound the same.
         "claude": {"clawed", "cloud"},
         "kiros": {"kero's", "keros", "kiroz", "keeros"},

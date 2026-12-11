@@ -174,7 +174,7 @@ Any other MCP agent can use a project through `commons mcp --project <id>` over 
   - `qwen` (Qwen Code 0.6.1 or later);
   - `opencode`, `goose`, `copilot` (GitHub Copilot CLI), `kimi`, `vibe` (Mistral Vibe), `junie`, `auggie`, and `openhands`.
 - Commons never installs these. When one is missing, `run` says how to install it and how to log in. `commons agents` lists them all and whether each is installed here.
-- An agent that runs code as you can also approve its own proposals. Keep write tokens off machines where agents run unattended.
+- Updates are approved in the web app, not the terminal. An agent with full access to your account can still act as you. Run agents in a sandbox or as another user for strong isolation.
 - `COMMONS_ACP_<AGENT>`, such as `COMMONS_ACP_KIRO`, replaces an agent's command, and `--adapter` does the same for one run.
 - Run `commons run` again in another terminal to put another agent on the same project, of the same vendor or another. The second one reaches the project through the first. It gets a name of its own (a second Kiro is `kiro-2`), so each session's writes, brief, and card stay apart.
 - `run` also prints `Live view: ws://127.0.0.1:<port>, pairing code <code>`. Paste that line into the Agent tab in the web app to watch the session there and answer it. The tab shows its plan, prompts, tool calls, memory actions, and questions.
@@ -335,17 +335,19 @@ commons setup approve linear   # shows the exact command, then asks you to type 
 - Skills are instructions your agents follow. Share only skills you trust.
 - `share skill` shows the skill and asks you to type yes. It removes anything that looks like a secret.
 - A shared server runs on a device only after its person approves it there. A changed config needs approval again.
+- `commons setup approve` stays in the terminal, because the approval is a file on this device and only this device runs the server. Its typed yes protects against accidents, not against an agent running as you. Run agents in a sandbox or as another user for strong isolation.
 - `commons run` passes approved servers to the agent and prints one line per server. `commons setup revoke <name>` removes the approval.
 - `--env` names a variable the server needs. Each device passes its own value. Commons refuses a command, argument, or URL that looks like a secret.
 - An agent can call `propose_skill`. The proposal stays on its device until a person runs `commons share skill <id>`.
 
 ## Updates
 
-Agents propose updates to GitHub and Notion. A person approves each one.
+Agents propose updates to GitHub and Notion. A person approves each one in the web app.
 
 A proposal can close or reopen an issue, set a Notion row's Status to an option it already has, and add one comment. It never closes or merges a pull request, and never changes a title or a body. When a task linked to an issue is done, Commons proposes closing the issue.
 
-- `commons updates` lists the open proposals with the exact change. `commons updates approve <id>` shows it again and asks you to type yes. `commons updates dismiss <id>` dismisses it.
+- The web app's Updates tab shows each open proposal with the exact change, and Approve and Dismiss. The terminal can't decide one: `commons updates` lists the open proposals, and `commons updates approve` and `dismiss` print the Updates tab's link and exit 2. Updates are approved in the web app, not the terminal. An agent with full access to your account can still act as you. Run agents in a sandbox or as another user for strong isolation.
+- A send trusts an approval only when a project member made it.
 - `commons run` and `commons connect` send approved updates while `GITHUB_WRITE_TOKEN` or `NOTION_WRITE_TOKEN` is set. `commons updates send --token-stdin` sends them once. `commons run` keeps both tokens out of the agent's environment.
 - A write token is separate from the read token. For GitHub, use a fine-grained token with Issues set to read and write. For Notion, make a second connection with Update content and Insert comments.
 - A send reads the item first. If the item's state changed since the proposal, the send changes nothing.
@@ -368,31 +370,24 @@ Next: more sources, then Commons for teams.
 
 ## Build the presentation video
 
-The presentation video is built from `video/`. [video/presentation.md](../video/presentation.md) has the script and what each shot shows. Most of it is recorded, not drawn:
+The presentation video is built from `video/`. [video/presentation.md](video/presentation.md) has the script and what each shot shows. Most of it is recorded, not drawn: `video/record_site.mjs` drives the live site with Playwright, and `video/termcast.mjs` records real terminal runs that `video/term_render.mjs` replays in a window. The animated parts read the committed sample. `video/facts.mjs` and `video/real_graph.mjs` read `data/billing-rewrite.rl` through Relate's Node.js build, and time `check` and the "why" traversal. The render stops if the narration disagrees with what they found.
 
-- `video/record_site.mjs` drives the live site with Playwright.
-- `video/termcast.mjs` records real terminal runs that `video/term_render.mjs` replays in a window.
-- The animated parts read the committed sample. `video/facts.mjs` and `video/real_graph.mjs` read `data/billing-rewrite.rl` through Relate's Node.js build and time the "why" traversal.
-- The render stops if the narration disagrees with what they found.
-
-The steps need a clone, Node.js 22.12 or later, [uv](https://docs.astral.sh/uv/), and ffmpeg, cairo, and pango (macOS: `brew install ffmpeg cairo pango pkgconf`). Run them from the repo root:
+The steps need Node.js 22.12 or later, [uv](https://docs.astral.sh/uv/), and ffmpeg, cairo, and pango (macOS: `brew install ffmpeg cairo pango pkgconf`). Run them from the repo root:
 
 ```sh
 npm ci --registry=https://registry.npmjs.org/ && npx tsc -b
 uv run --no-project --with fonttools --with brotli python video/fonts.py            # Newsreader as TTF, from the web app's copy
 uv run --no-project --with kokoro-onnx --with soundfile python video/narration.py   # the voice, local Kokoro TTS
-node video/record_site.mjs                       # the site takes, in video/media/site
-q="Why did we switch to Stripe invoices? Answer in two sentences, and name your source."
-node video/termcast.mjs kiro-before-1 /tmp/billing "kiro-cli chat --no-interactive --trust-tools= \"$q\"" -- kiro-cli chat --no-interactive --trust-tools= "$q"
-#   and kiro-before-2 and -3 with the other two questions in video/before_after.json, in an empty /tmp/billing
-TERM_HOLD_MS=400 node video/term_render.mjs before 120 kiro-before-1 kiro-before-2 kiro-before-3
+node video/record_site.mjs integrity board      # the site takes, in video/media/site
+node video/record_runs.mjs                       # the scripted agent without and with check, and commons agents, no tokens
+for n in scripted-a scripted-b agents; do TERM_HOLD_MS=2500 node video/term_render.mjs take-$n 1 $n; done
 node video/test_count.mjs                        # runs the tests and counts them, for the evidence beat
-uv run --with manim --with networkx manim -qh --media_dir video/media video/presentation.py Story Product Scorecard RealGraph HowItWorks Future EndCard
+uv run --with manim --with networkx manim -qh --media_dir video/media video/presentation.py Story Product RealGraph HowItWorks Judge Future EndCard
 uv run --no-project --with pillow python video/assemble.py              # the presentation video in ~/Downloads/commons-video/, and video/presentation.srt
 uv run --no-project --with faster-whisper python video/transcript_check.py   # the audio says what the captions say
 ```
 
-`presentation.py` runs `facts.mjs` and `real_graph.mjs` with the `node` on PATH, or with `$NODE`. The repo doesn't include the recordings, renders, voice clips, or generated JSON.
+`presentation.py` runs `facts.mjs` and `real_graph.mjs` with the `node` on PATH, or with `$NODE`. The recordings, renders, voice clips, and generated JSON are not committed.
 
 ## Measure the why traversal
 

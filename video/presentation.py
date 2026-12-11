@@ -20,12 +20,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 from look import (  # noqa: E402
-    CARD, CLAY, HAIRLINE, INK, MONO, MUTED, WASH, Voiced, arrow, bubble, card, clip, edge_label, envelope,
+    CARD, CLAY, HAIRLINE, INK, MONO, MUTED, SERIF, WASH, Voiced, arrow, bubble, card, clip, edge_label, envelope,
     mono, node, node_height, person, pill, sans, serif, server, terminal,
 )
 from manim import (  # noqa: E402
     DOWN, LEFT, RIGHT, UP, Circle, Create, DashedLine, Dot, FadeIn, FadeOut, LaggedStart, Line, ReplacementTransform,
-    RoundedRectangle, ShowPassingFlash, Text, VGroup, Write, linear, rate_functions,
+    Indicate, RoundedRectangle, ShowPassingFlash, Text, VGroup, Write, linear, rate_functions,
 )
 from narration import text  # noqa: E402
 
@@ -43,8 +43,7 @@ def facts() -> dict:
     f = json.loads((HERE / "facts.json").read_text())
     g = json.loads((HERE / "graph.json").read_text())
     tests = json.loads((HERE / "tests.json").read_text())
-    ba = json.loads((HERE / "before_after.json").read_text())
-    f["graph"], f["tests"], f["before_after"] = g, tests, ba
+    f["graph"], f["tests"] = g, tests
 
     issue_no = f["issue"]["ext"].rsplit("#", 1)[1]
     # The story: the sample's three people, each with the agent the story names, and Ana's decision.
@@ -57,20 +56,22 @@ def facts() -> dict:
     assert list(names.values()) == ["Ana", "Bob", "Chen"], names
     for member, agent in (("ana", "claude"), ("bob", "codex"), ("chen", "kiro")):
         assert agent in agents.get(member, set()), (member, agents)
-    assert "Claude Code" in text("story", "s3") and "Codex" in text("story", "s3") and "Kiro" in text("story", "s3")
+    assert all(a in text("story", "s2") for a in ("Claude Code", "Codex", "Kiro"))
     assert f["decisionEvent"]["author"] == "ana" and f["decisionEvent"]["agent"] == "claude", f["decisionEvent"]
-    assert f["question"] == "Use Stripe invoices, not our own PDFs" and "use Stripe invoices, not their own PDFs" in text("story", "s5")
+    assert f["question"] == "Use Stripe invoices, not our own PDFs" and "use Stripe invoices, not their own PDFs" in text("story", "s4")
     f["names"] = names
-    # d2 names issue #9, which is one node with its derived ID.
-    assert f"Issue #{issue_no}" in text("demo", "d2"), issue_no
+    # The one flag check finds: the Stripe decision, Changed, because #9 changed on Dec 10.
+    flags = f["check"]["flags"]
+    assert len(flags) == 1 and flags[0]["kind"] == "changed" and flags[0]["choice"] == f["question"], flags
+    assert flags[0]["reason"] == f"Rests on GitHub #{issue_no}, which changed on Dec 10.", flags[0]
+    assert f"issue #{issue_no}" in text("story", "s5") and f"December 10, finance changes #{issue_no}" in text("story", "s6")
+    assert "VAT number" in flags[0]["evidence"]["now"] and "VAT number" in text("story", "s6"), flags[0]["evidence"]
+    assert f"told #{issue_no} changed" in text("demo", "d3") and "one thing to check" in text("demo", "d1")
+    # v4: the check call, measured on this render.
+    # "About a millisecond" holds from 0.5 to 1.5 ms; a busier machine fails here, and the render
+    # should run again when it is quiet.
+    assert 0.5 <= f["check"]["medianMs"] <= 1.5 and "about a millisecond" in text("evidence", "v4"), f["check"]
     assert f["issue"]["nodes"] == 1 and f["issue"]["id"] == f["issue"]["derivedId"], f["issue"]
-    # p2 and e1: the before-and-after counts.
-    qs = ba["questions"]
-    without, with_ = sum(q["without"]["counts"] for q in qs), sum(q["with"]["counts"] for q in qs)
-    assert f"answered {WORDS[without]} of our {WORDS[len(qs)]}" in text("before", "p2"), (without, len(qs))
-    assert f"{WORDS[with_]} of the {WORDS[len(qs)]}" in text("evidence", "e1"), (with_, len(qs))
-    # e4: the traversal, measured on this render.
-    assert f["traversal"]["medianMs"] < 1.0 and "under a millisecond" in text("evidence", "e4"), f["traversal"]
     # The chain is three decisions; the oldest rests on nothing.
     hops = sorted({c["hop"] for c in g["chain"]})
     assert hops == [0, 1, 2] and all(c["why"] is None for c in g["chain"] if c["hop"] == 2), g["chain"]
@@ -174,10 +175,9 @@ def mini_graph() -> VGroup:
 # Part 1: the story, drawn. Part 2: Commons in one breath.
 # =====================================================================================================
 
-def badge(name: str | None = None, faint: bool = False) -> VGroup:
-    """An agent: a small terminal with the agents' wash, and its name under it once it has one."""
-    t = terminal(1.15, 0.78)
-    g = VGroup(t)
+def badge(faint: bool = False) -> VGroup:
+    """An agent: a small terminal with the agents' wash."""
+    g = VGroup(terminal(1.15, 0.78))
     if faint:
         g.set_opacity(0.35)
     return g
@@ -188,69 +188,40 @@ class Story(Voiced):
 
     def construct(self):
         f = facts()
+        flag = f["check"]["flags"][0]
+        ev = flag["evidence"]
         names = list(f["names"].values())
         xs = (-4.6, 0.0, 4.6)
-        people = [VGroup(person(0.9), sans(n, 26, INK)).arrange(DOWN, buff=0.2).move_to(RIGHT * x + DOWN * 0.6) for n, x in zip(names, xs)]
-        with self.line("s1"):
-            self.play(LaggedStart(*[Create(p[0]) for p in people], lag_ratio=0.25), run_time=1.4)
-            self.play(*[FadeIn(p[1], shift=UP * 0.1) for p in people], run_time=0.5)
+        people = [VGroup(person(0.9), sans(n, 26, INK)).arrange(DOWN, buff=0.2).move_to(RIGHT * x + DOWN * 1.2) for n, x in zip(names, xs)]
         badges = [badge().next_to(p[0], RIGHT, buff=0.35).shift(UP * 0.35) for p in people]
+        tags = [sans(a, 18, MUTED).next_to(b, UP, buff=0.12) for a, b in zip(("Claude Code", "Codex", "Kiro"), badges)]
+        with self.line("s1"):
+            self.play(LaggedStart(*[Create(p[0]) for p in people], lag_ratio=0.25), run_time=1.3)
+            self.play(*[FadeIn(p[1], shift=UP * 0.1) for p in people], run_time=0.5)
         with self.line("s2"):
-            self.play(LaggedStart(*[FadeIn(b, shift=LEFT * 0.2) for b in badges], lag_ratio=0.2), run_time=1.0)
-        agent_names = ("Claude Code", "Codex", "Kiro")
-        tags = [sans(a, 18, MUTED).next_to(b, UP, buff=0.12) for a, b in zip(agent_names, badges)]
-        other = VGroup(badge(faint=True), sans("Gemini, and others", 16, MUTED)).arrange(DOWN, buff=0.12).to_corner(UP + RIGHT, buff=0.6)
-        other[1].set_opacity(0.6)
-        with self.line("s3"):
-            for t in tags:
-                self.play(FadeIn(t, shift=DOWN * 0.1), run_time=0.45)
-                self.wait(0.35)
-            self.play(FadeIn(other), run_time=0.5)
-        # Ana and her agent talk for an hour: a chat bubble that keeps growing.
-        ana, bob, chen = people
-        chat_lines = VGroup(*[Line(LEFT * 0.9, RIGHT * 0.9, stroke_color=INK, stroke_width=2) for _ in range(5)]).arrange(DOWN, buff=0.16)
-        chat = VGroup(bubble(2.4, 1.5, CARD), chat_lines).move_to(ana[0].get_top() + UP * 1.5 + RIGHT * 0.5)
-        chat_lines.move_to(chat[0][0])
-        hour = sans("an hour of chat", 16, MUTED).next_to(chat, UP, buff=0.12)
+            self.play(LaggedStart(*[FadeIn(b, shift=LEFT * 0.2) for b in badges], lag_ratio=0.2), run_time=0.8)
+            self.play(LaggedStart(*[FadeIn(t, shift=DOWN * 0.1) for t in tags], lag_ratio=0.35), run_time=1.4)
+        decision = node("decision · Dec 9", f["question"], CARD, width=3.4, chars=26, size=20).move_to(LEFT * 3.2 + UP * 2.0)
         with self.line("s4"):
-            self.play(Create(chat[0][0]), FadeIn(chat[0][1:]), run_time=0.6)
-            self.play(LaggedStart(*[Create(ln) for ln in chat_lines], lag_ratio=0.35), FadeIn(hour), run_time=1.8)
-        decision = node("decision", f["question"], CARD, width=3.3, chars=26, size=20).move_to(UP * 1.6 + LEFT * 0.4)
+            self.play(ReplacementTransform(badges[0].copy(), decision), run_time=1.0, rate_func=SMOOTH)
+        issue_no = f["issue"]["ext"].rsplit("#", 1)[1]
+        used = node(f"GitHub · issue #{issue_no}", clip(ev["used"], 9), WASH["github"], width=3.6, chars=30, size=17).move_to(RIGHT * 2.6 + UP * 2.0)
+        based = arrow(decision[0][1].get_right(), used[0][1].get_left(), INK, 1.8)
+        based_l = edge_label("based on", "BASED_ON").next_to(based, UP, buff=0.08)
         with self.line("s5"):
-            self.play(ReplacementTransform(VGroup(chat, hour), decision), run_time=0.9, rate_func=SMOOTH)
-            self.play(decision[0][1].animate.set_stroke(INK, 2), run_time=0.3)
-        # The decision never reaches Bob's agent: a dashed line that stops short.
-        reach = DashedLine(decision[0][1].get_right(), badges[1].get_top() + UP * 0.25 + LEFT * 0.05, stroke_color=MUTED, stroke_width=2, dash_length=0.12)
-        gap = Line(reach.get_end(), badges[1].get_top() + UP * 0.02, stroke_width=0)
-        reach.put_start_and_end_on(decision[0][1].get_bottom() + RIGHT * 0.6, badges[1].get_top() + UP * 0.55)
+            self.play(FadeIn(used, shift=LEFT * 0.2), Create(based), FadeIn(based_l), run_time=0.9)
+        now = node(f"GitHub · issue #{issue_no} · changed Dec 10", clip(ev["now"], 14), WASH["github"], width=3.6, chars=30, size=17).move_to(used)
+        now[0][1].set_stroke(CLAY, 2.5)
         with self.line("s6"):
-            self.play(Create(reach), run_time=1.0)
-            self.play(badges[1].animate.set_stroke(opacity=0.3), run_time=0.4)
-        redo = node("Bob's agent, the next day", "Render invoice PDFs", CARD, width=2.8, chars=24, size=20)
-        redo.next_to(badges[1], RIGHT, buff=0.3).shift(UP * 0.9)
-        redo[0][1].set_stroke(CLAY, 2.5)
-        redo[2].set_color(CLAY)
+            self.play(ReplacementTransform(used, now), run_time=1.1, rate_func=SMOOTH)
+            self.play(Indicate(now[1], color=CLAY, scale_factor=1.05), run_time=0.6)
+        reach = arrow(badges[1].get_top() + UP * 0.05, decision[0][1].get_bottom() + RIGHT * 0.9, INK, 1.8)
+        building = sans("building on it", 16, MUTED).next_to(reach.get_center(), RIGHT, buff=0.15)
         with self.line("s7"):
-            self.play(badges[1].animate.set_stroke(opacity=1), FadeIn(redo, shift=UP * 0.2), run_time=0.7)
-        ask = VGroup(bubble(2.9, 0.75, CARD), sans("why did we switch?", 20, INK))
-        ask[1].move_to(ask[0][0])
-        ask.next_to(chen[0], UP, buff=0.5).shift(LEFT * 0.4)
-        qmark = serif("?", 72, CLAY).next_to(ask, LEFT, buff=0.3)
-        with self.line("s8"):
-            self.play(FadeOut(other), FadeOut(redo), FadeOut(reach), FadeIn(ask, shift=UP * 0.15), run_time=0.6)
-            self.play(FadeIn(qmark, scale=0.7), run_time=0.5)
-        # Where the answer is: a chat, an issue, a Notion page, scattered and fading.
-        scattered = VGroup(
-            VGroup(bubble(2.4, 0.7, CARD), sans("so, PDFs or not?", 17, INK)),
-            node(f"GitHub · issue #{f['issue']['ext'].rsplit('#', 1)[1]}", clip(f["issue"]["title"], 6), WASH["github"], width=2.9, chars=26, size=17),
-            node("Notion · row", "Tell finance about Stripe invoice PDFs", WASH["notion"], width=2.9, chars=26, size=17),
-        )
-        scattered[0][1].move_to(scattered[0][0][0])
-        for m, (x, y) in zip(scattered, ((-4.4, 2.6), (0.6, 2.9), (4.6, 2.45))):
-            m.move_to(RIGHT * x + UP * y)
-        with self.line("s9", gap=0.5):
-            self.play(FadeOut(decision), LaggedStart(*[FadeIn(m, shift=DOWN * 0.2) for m in scattered], lag_ratio=0.3), run_time=1.2)
-            self.play(scattered.animate.set_opacity(0.2), run_time=1.4, rate_func=linear)
+            self.play(Create(reach), FadeIn(building), run_time=0.9)
+        qmark = serif("?", 72, CLAY).move_to(based.get_center() + DOWN * 0.45)
+        with self.line("s8", gap=0.5):
+            self.play(based.animate.set_stroke(CLAY, 2.5).set_fill(CLAY), FadeIn(qmark, scale=0.7), run_time=0.8)
 
 
 class Product(Voiced):
@@ -258,75 +229,32 @@ class Product(Voiced):
 
     def construct(self):
         f = facts()
-        word = serif("Commons", 110, medium=True)
-        with self.line("r1"):
-            self.play(FadeIn(word, scale=0.96), run_time=0.8, rate_func=SMOOTH)
-        mem = card(3.4, 1.35)
-        mem_t = VGroup(serif("One memory", 40), sans("under every agent", 16, MUTED)).arrange(DOWN, buff=0.1)
-        hub = VGroup(mem, mem_t.move_to(mem[1])).move_to(DOWN * 0.2)
+        word = serif("Commons", 56, medium=True).to_edge(UP, buff=0.4)
+        mem = card(3.6, 1.35)
+        mem_t = VGroup(serif("Shared memory", 38), sans("checked", 16, CLAY)).arrange(DOWN, buff=0.1)
+        hub = VGroup(mem, mem_t.move_to(mem[1])).move_to(UP * 0.3)
         names = list(f["names"].values())
-        agents = ("Claude Code", "Codex", "Kiro")
-        xs = (-4.8, 0.0, 4.8)
         teams = []
-        for n, a, x in zip(names, agents, xs):
+        for n, a, x in zip(names, ("Claude Code", "Codex", "Kiro"), (-4.8, 0.0, 4.8)):
             b = badge()
-            g = VGroup(b, sans(f"{n}'s {a}", 17, INK).next_to(b, DOWN, buff=0.12)).move_to(RIGHT * x + DOWN * 2.35)
-            teams.append(g)
-        links = [Line(t[0].get_top(), mem[1].get_bottom() + RIGHT * (x * 0.12), stroke_color=INK, stroke_width=1.6) for t, x in zip(teams, xs)]
+            teams.append(VGroup(b, sans(f"{n}'s {a}", 17, INK).next_to(b, DOWN, buff=0.12)).move_to(RIGHT * x + DOWN * 2.3))
+        links = [Line(t[0].get_top(), mem[1].get_bottom() + RIGHT * (x * 0.12), stroke_color=INK, stroke_width=1.6) for t, x in zip(teams, (-4.8, 0.0, 4.8))]
+        with self.line("r1"):
+            self.play(FadeIn(word), FadeIn(hub, scale=0.95), LaggedStart(*[FadeIn(t, shift=UP * 0.2) for t in teams], lag_ratio=0.15), run_time=0.9)
+            self.play(LaggedStart(*[Create(ln) for ln in links], lag_ratio=0.15), run_time=0.7)
+        fact = node("fact", "Finance needs a PDF attached to each invoice", CARD, width=3.0, chars=26, size=16).move_to(LEFT * 4.9 + UP * 0.6)
+        src = pill(f"source: GitHub #{f['issue']['ext'].rsplit('#', 1)[1]}", INK, WASH["github"], 15).next_to(fact, DOWN, buff=0.12)
+        dec = node("decision", f["question"], CARD, width=3.0, chars=26, size=16).move_to(RIGHT * 4.9 + UP * 0.6)
+        n_based = sum(1 for w in f["why"] if w["decision"] == f["question"])
+        evi = pill(f"evidence: {n_based} links", INK, CARD, 15).next_to(dec, DOWN, buff=0.12)
         with self.line("r2"):
-            self.play(word.animate.scale(0.34).to_corner(UP + LEFT, buff=0.45), FadeIn(hub, scale=0.95), run_time=0.8, rate_func=SMOOTH)
-            self.play(LaggedStart(*[FadeIn(t, shift=UP * 0.2) for t in teams], lag_ratio=0.15), run_time=0.8)
-            self.play(LaggedStart(*[Create(ln) for ln in links], lag_ratio=0.15), mem[1].animate.set_stroke(CLAY, 2.5), run_time=0.8)
-        gh = node(f"GitHub · issue #{f['issue']['ext'].rsplit('#', 1)[1]}", clip(f["issue"]["title"], 6), WASH["github"], width=2.9, chars=26, size=17).move_to(LEFT * 4.3 + UP * 1.7)
-        nt = node("Notion · row", "Tell finance about Stripe invoice PDFs", WASH["notion"], width=2.9, chars=26, size=17).move_to(RIGHT * 4.3 + UP * 1.7)
-        with self.line("r3"):
-            self.play(FadeIn(gh, shift=DOWN * 0.2), FadeIn(nt, shift=DOWN * 0.2), run_time=0.5)
-            self.play(gh.animate.scale(0.45).move_to(mem[1].get_left() + RIGHT * 0.55 + UP * 0.25).set_opacity(0.0),
-                      nt.animate.scale(0.45).move_to(mem[1].get_right() + LEFT * 0.55 + UP * 0.25).set_opacity(0.0), run_time=1.0, rate_func=SMOOTH)
-            sources = sans("+ GitHub and Notion", 16, MUTED).next_to(hub, UP, buff=0.2)
-            self.play(FadeIn(sources), run_time=0.4)
-        keep = sans("your agents stay the same", 18, MUTED).next_to(VGroup(*teams), UP, buff=0.15)
-        with self.line("r4", gap=0.4):
-            self.play(*[t[0][0][1].animate.set_fill(WASH["agent"], 1) for t in teams], run_time=0.4)
-            self.play(FadeIn(keep), run_time=0.4)
-
-
-# =====================================================================================================
-# Evidence: the same questions, scored.
-# =====================================================================================================
-
-class Scorecard(Voiced):
-    SCRIPT = "evidence"
-
-    def construct(self):
-        f = facts()
-        ba = f["before_after"]
-        qs = ba["questions"]
-        head = VGroup(sans("An agent, no memory", 20, MUTED), sans("Commons' memory", 20, INK, bold=True))
-        rows = VGroup()
-        for q in qs:
-            marks = VGroup(*[sans("✓" if side["counts"] else "✗", 34, INK if side["counts"] else MUTED) for side in (q["without"], q["with"])])
-            rows.add(VGroup(sans(q["question"], 24, INK), marks))
-        x_q, x_a, x_b = -6.0, 2.2, 5.2
-        head[0].move_to(RIGHT * x_a + UP * 2.2)
-        head[1].move_to(RIGHT * x_b + UP * 2.2)
-        for i, r in enumerate(rows):
-            y = 1.2 - i * 1.0
-            r[0].move_to(RIGHT * x_q + UP * y, aligned_edge=LEFT)
-            r[1][0].move_to(RIGHT * x_a + UP * y)
-            r[1][1].move_to(RIGHT * x_b + UP * y)
-        rule = Line(LEFT * 6.2, RIGHT * 6.2, stroke_color=HAIRLINE, stroke_width=1.5).move_to(DOWN * 1.55)
-        without = sum(q["without"]["counts"] for q in qs)
-        with_ = sum(q["with"]["counts"] for q in qs)
-        totals = VGroup(sans(f"{without} of {len(qs)}", 36, MUTED, bold=True).move_to(RIGHT * x_a + DOWN * 2.2),
-                        sans(f"{with_} of {len(qs)}", 36, CLAY, bold=True).move_to(RIGHT * x_b + DOWN * 2.2))
-        note = sans("correct, with a source", 18, MUTED).move_to(RIGHT * x_q + DOWN * 2.2, aligned_edge=LEFT)
-        title = serif("The same three questions", 40).to_edge(UP, buff=0.45)
-        with self.line("e1", gap=0.9):
-            self.play(FadeIn(title), FadeIn(head), LaggedStart(*[FadeIn(r[0], shift=RIGHT * 0.2) for r in rows], lag_ratio=0.15), run_time=0.8)
-            self.play(LaggedStart(*[FadeIn(r[1][0]) for r in rows], lag_ratio=0.12), run_time=0.5)
-            self.play(LaggedStart(*[FadeIn(r[1][1], scale=1.2) for r in rows], lag_ratio=0.15), Create(rule), run_time=0.7)
-            self.play(FadeIn(note), FadeIn(totals[0]), FadeIn(totals[1], scale=1.1), run_time=0.6)
+            self.play(FadeIn(fact, shift=DOWN * 0.2), FadeIn(src), run_time=0.7)
+            self.play(FadeIn(dec, shift=DOWN * 0.2), FadeIn(evi), run_time=0.7)
+        g = mini_graph().scale(0.7).move_to(hub)
+        relate = sans("Relate · graph database", 16, MUTED).next_to(hub, UP, buff=0.2)
+        with self.line("r3", gap=0.4):
+            self.play(FadeOut(mem_t), ReplacementTransform(mem, VGroup(card(4.6, 2.0)).move_to(hub)), run_time=0.6)
+            self.play(FadeIn(g, scale=0.9), FadeIn(relate), run_time=0.8)
 
 
 # =====================================================================================================
@@ -399,42 +327,40 @@ class RealGraph(Voiced):
             else:
                 legend_rows.append((LABEL_COLOR.get(lab, "#cfc9bd"), f"{lab}  {counts[lab]}"))
         legend = VGroup(*[VGroup(Dot(radius=0.07, color=c), sans(t, 15, INK)).arrange(RIGHT, buff=0.14) for c, t in legend_rows])
-        legend.arrange(DOWN, buff=0.11, aligned_edge=LEFT).move_to(RIGHT * 4.6 + DOWN * 0.2, aligned_edge=LEFT)
+        legend.arrange(DOWN, buff=0.09, aligned_edge=LEFT).move_to(RIGHT * 4.6 + DOWN * 1.0, aligned_edge=LEFT)
         legend.shift(LEFT * (legend.get_left()[0] - 3.2))
         totals = sans(f"{len(nodes)} nodes · {len(g['rels'])} relationships", 16, MUTED).next_to(legend, UP, buff=0.25, aligned_edge=LEFT)
 
-        with self.line("q3"):
-            self.play(FadeIn(title), run_time=0.4)
+        chk = f["check"]
+        card_t = VGroup(sans(f"{chk['medianMs']:.2f} ms", 34, INK, bold=True),
+                        sans(f"check: {chk['decisions']} current decisions, {len(chk['flags'])} flag · median of {chk['runs']} runs", 16, MUTED),
+                        sans(f"Relate 1.5.0, Node.js build", 15, MUTED)).arrange(DOWN, buff=0.06, aligned_edge=LEFT)
+        card_b = RoundedRectangle(corner_radius=0.12, width=card_t.width + 0.6, height=card_t.height + 0.5, stroke_color=HAIRLINE,
+                                  stroke_width=1.2, fill_color=CARD, fill_opacity=0.97)
+        timing = VGroup(card_b, card_t.move_to(card_b)).to_corner(UP + RIGHT, buff=0.45)
+        with self.line("v4"):
+            self.play(FadeIn(title), FadeIn(timing, shift=UP * 0.1), run_time=0.5)
             self.play(LaggedStart(*[FadeIn(d, scale=0.4) for d in dots.values()], lag_ratio=0.004), Create(edges, lag_ratio=0.01),
                       FadeIn(legend), FadeIn(totals), run_time=2.2)
 
-        # The why chain: zoom in on it, then light it back along SUPERSEDES, then BASED_ON.
+        # The flagged decision and the issue that changed under it, lit in the real graph.
         chain = g["chain"]
-        decisions = sorted({(c["hop"], c["decision"]) for c in chain})
-        on_chain = {d for _, d in decisions} | {c["why"] for c in chain if c["why"] is not None}
-        focus = VGroup(*[dots[i] for i in on_chain])
-        tim = f["traversal"]
-        clock = VGroup(sans(f"{tim['medianMs']:.2f} ms", 30, INK, bold=True),
-                       sans(f"the why chain, median of {tim['runs']} runs", 15, MUTED)).arrange(DOWN, buff=0.05, aligned_edge=LEFT)
-        t = f["tests"]
-        proof = sans(f"{t['passed']:,} tests pass · {len(t['agents'])} terminal agents can join", 16, MUTED)
-        with self.line("e4", gap=0.5):
-            self.play(cloud.animate.set_opacity(0.35), FadeOut(legend), run_time=0.4)
-            zoom = min(2.0, 4.5 / max(focus.width, focus.height, 0.5))
-            shift = (LEFT * 0.6 + DOWN * 0.2) - focus.get_center()
-            self.play(cloud.animate.scale(zoom, about_point=focus.get_center()).shift(shift), run_time=1.1, rate_func=SMOOTH)
-            supers = [Line(dots[a].get_center(), dots[b].get_center(), stroke_color=CLAY, stroke_width=4) for (_, a), (_, b) in zip(decisions, decisions[1:])]
-            basis = [Line(dots[c["decision"]].get_center(), dots[c["why"]].get_center(), stroke_color=CLAY, stroke_width=2.5) for c in chain if c["why"] is not None]
-            for k, (_, d) in enumerate(decisions):
-                self.play(dots[d].animate.set_color(CLAY).set_opacity(1).scale(1.3), *([Create(supers[k - 1])] if k > 0 else []), run_time=0.3)
-            self.play(LaggedStart(*[Create(b) for b in basis], lag_ratio=0.15),
-                      *[dots[c["why"]].animate.set_color(CLAY).set_opacity(1).scale(1.15) for c in chain if c["why"] is not None], run_time=0.7)
-            VGroup(clock, proof).arrange(DOWN, buff=0.2, aligned_edge=LEFT).to_corner(DOWN + RIGHT, buff=0.7).shift(UP * 1.1)
-            backing = RoundedRectangle(corner_radius=0.12, width=max(clock.width, proof.width) + 0.5, height=clock.height + proof.height + 0.6,
-                                       stroke_color=HAIRLINE, stroke_width=1.2, fill_color=CARD, fill_opacity=0.96).move_to(VGroup(clock, proof))
-            self.add(backing.set_opacity(0))
-            self.play(backing.animate.set_fill(CARD, 0.96).set_stroke(HAIRLINE, 1.2, 1), run_time=0.2)
-            self.play(FadeIn(clock, shift=UP * 0.1), FadeIn(proof), run_time=0.4)
+        flagged_d = next(c["decision"] for c in chain if c["hop"] == 0)
+        issue_n = next(c["why"] for c in chain if c["hop"] == 0 and c["ref"] == f["issue"]["ext"])
+        focus = VGroup(dots[flagged_d], dots[issue_n])
+        link = Line(at[flagged_d], at[issue_n], stroke_color=CLAY, stroke_width=4)
+        tag_d = VGroup(sans("decision", 13, MUTED), sans(clip(f["question"], 5), 16, INK)).arrange(DOWN, buff=0.03, aligned_edge=LEFT)
+        tag_i = VGroup(sans(f"GitHub #{f['issue']['ext'].rsplit('#', 1)[1]} · Changed", 13, CLAY), sans(clip(f["issue"]["title"], 5), 16, INK)).arrange(DOWN, buff=0.03, aligned_edge=LEFT)
+        with self.line("v5", gap=0.5):
+            self.play(LaggedStart(*[FadeIn(d, scale=0.4) for d in dots.values()], lag_ratio=0.004), Create(edges, lag_ratio=0.01),
+                      FadeIn(legend), FadeIn(totals), run_time=1.8)
+            self.play(cloud.animate.set_opacity(0.4), Create(link), dots[flagged_d].animate.set_color(CLAY).set_opacity(1).scale(2.2),
+                      dots[issue_n].animate.set_color(CLAY).set_opacity(1).scale(2.2), run_time=0.7)
+            tag_d.to_corner(UP + LEFT, buff=0.5).shift(DOWN * 1.2)
+            tag_i.to_corner(DOWN + LEFT, buff=0.5).shift(UP * 1.2)
+            leads = VGroup(Line(tag_d.get_right() + RIGHT * 0.1, dots[flagged_d].get_center(), stroke_color=MUTED, stroke_width=1),
+                           Line(tag_i.get_right() + RIGHT * 0.1, dots[issue_n].get_center(), stroke_color=MUTED, stroke_width=1))
+            self.play(FadeIn(tag_d), FadeIn(tag_i), Create(leads), run_time=0.4)
 
 
 # =====================================================================================================
@@ -461,8 +387,8 @@ class HowItWorks(Voiced):
         on_path = VGroup(*[nodes[k][0] for k in path_keys], *[ln for (a, b), ln in lines.items() if a in path_keys[:3]],
                          *[lb for (a, b), lb in label_of.items() if a in path_keys[:3]])
         on_path.shift(DOWN * 0.3)
-        q = serif("Why did we switch to Stripe invoices?", 40).to_edge(UP, buff=0.3)
-        across = sans("one traversal, across every agent, GitHub, and Notion", 17, MUTED).next_to(q, DOWN, buff=0.12)
+        q = VGroup(mono("why", 26, INK), sans("and", 20, MUTED), mono("check", 26, CLAY)).arrange(RIGHT, buff=0.25).to_edge(UP, buff=0.4)
+        across = sans("graph queries on Relate, across every agent, GitHub, and Notion", 17, MUTED).next_to(q, DOWN, buff=0.14)
 
         def light(n):
             return n[0][1].animate.set_stroke(CLAY, 3)
@@ -471,7 +397,8 @@ class HowItWorks(Voiced):
             return [ShowPassingFlash(ln.copy().set_stroke(CLAY, 6), time_width=0.6), ln.animate.set_stroke(CLAY, 2.6).set_fill(CLAY)]
 
         basis = [("d0", "issue"), ("d0", "fa"), ("d0", "fb"), ("d0", "fs"), ("d1", "fs"), ("d1", "fd")]
-        with self.line("f3", gap=1.0):
+        changed = sans("Changed", 14, CLAY).next_to(nodes["issue"][0], DOWN, buff=0.08)
+        with self.line("f1", gap=0.6):
             self.play(FadeIn(q, shift=DOWN * 0.1), FadeIn(across), LaggedStart(*[FadeIn(nodes[k][0], scale=0.95) for k in path_keys], lag_ratio=0.05),
                       run_time=0.9)
             self.play(LaggedStart(*[Create(ln) for (a, b), ln in lines.items() if a in path_keys[:3]], lag_ratio=0.06),
@@ -480,11 +407,25 @@ class HowItWorks(Voiced):
             self.play(*hop(lines[("d0", "d1")]), light(nodes["d1"][0]), run_time=0.5)
             self.play(*hop(lines[("d1", "d2")]), light(nodes["d2"][0]), run_time=0.5)
             self.play(*[a for e in basis for a in hop(lines[e])], *[light(nodes[k][0]) for k in ("issue", "fa", "fb", "fs", "fd")], run_time=0.8)
+            self.play(FadeIn(changed, shift=UP * 0.1), nodes["issue"][0][0][1].animate.set_stroke(CLAY, 4), run_time=0.4)
 
 
 # =====================================================================================================
 # What comes next, and the end card.
 # =====================================================================================================
+
+class Judge(Voiced):
+    SCRIPT = "judge"
+
+    def construct(self):
+        a = serif(text("judge", "j1"), 44)
+        b = Text(text("judge", "j2"), font=SERIF, font_size=36, color=INK, t2c={"stopped being true": CLAY})
+        VGroup(a, b).arrange(DOWN, buff=0.6)
+        with self.line("j1"):
+            self.play(FadeIn(a, shift=UP * 0.1), run_time=0.7)
+        with self.line("j2", gap=0.6):
+            self.play(FadeIn(b, shift=UP * 0.1), run_time=0.8)
+
 
 class Future(Voiced):
     SCRIPT = "future"
@@ -492,25 +433,23 @@ class Future(Voiced):
     def construct(self):
         title = serif("Next", 44).to_corner(UP + LEFT, buff=0.6)
         names = ("Google Docs", "Obsidian", "Linear", "Jira", "Slack")
-        sources = VGroup(*[pill(n, INK, CARD, 22) for n in names]).arrange(RIGHT, buff=0.3).move_to(UP * 1.4)
+        sources = VGroup(*[pill(n, INK, CARD, 22) for n in names]).arrange(RIGHT, buff=0.3).move_to(UP * 1.0)
         src_l = sans("more sources", 18, MUTED).next_to(sources, UP, buff=0.25, aligned_edge=LEFT)
-        host = VGroup(server(0.9), sans("a hosted platform for teams", 24, INK)).arrange(RIGHT, buff=0.4).move_to(DOWN * 1.0)
-        later = sans("later", 18, MUTED).next_to(host, UP, buff=0.2, aligned_edge=LEFT)
-        with self.line("g1"):
-            self.play(FadeIn(title), FadeIn(src_l), LaggedStart(*[FadeIn(s, shift=UP * 0.15) for s in sources], lag_ratio=0.12), run_time=1.0)
-        with self.line("g3", gap=0.3):
-            self.play(FadeIn(later), FadeIn(host, shift=UP * 0.15), run_time=0.6)
+        host = VGroup(server(0.9), sans("a hosted platform for teams", 24, INK)).arrange(RIGHT, buff=0.4).move_to(DOWN * 1.2)
+        with self.line("g1", gap=0.3):
+            self.play(FadeIn(title), FadeIn(src_l), LaggedStart(*[FadeIn(s, shift=UP * 0.15) for s in sources], lag_ratio=0.1), run_time=0.9)
+            self.play(FadeIn(host, shift=UP * 0.15), run_time=0.5)
 
 
 class EndCard(Voiced):
     SCRIPT = "end"
 
     def construct(self):
-        word = serif("Commons", 120, medium=True)
-        on = sans("on Relate", 24, INK)
-        head = serif(text("end", "z1"), 40, MUTED)
+        word = serif("Commons", 110, medium=True)
+        head = serif(text("end", "z1"), 46, INK)
+        sub = sans("Your agents remember. Commons checks it's still true.", 22, MUTED)
         links = VGroup(mono("commons-memory.pages.dev", 24, CLAY), mono("github.com/XuechunHHH/commons", 20, INK)).arrange(DOWN, buff=0.14)
-        VGroup(word, on, head, links).arrange(DOWN, buff=0.3).shift(UP * 0.2)
-        with self.line("z1", gap=0.9):
-            self.play(FadeIn(word, shift=UP * 0.15), run_time=0.6, rate_func=SMOOTH)
-            self.play(FadeIn(on), FadeIn(head), FadeIn(links, shift=UP * 0.1), run_time=0.6)
+        VGroup(word, head, sub, links).arrange(DOWN, buff=0.3).shift(UP * 0.2)
+        with self.line("z1", gap=1.2):
+            self.play(FadeIn(word, shift=UP * 0.15), FadeIn(head), run_time=0.6, rate_func=SMOOTH)
+            self.play(FadeIn(sub), FadeIn(links, shift=UP * 0.1), run_time=0.5)

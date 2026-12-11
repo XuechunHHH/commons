@@ -8,7 +8,7 @@ Your agents remember. Commons checks it's still true.
 
 ![tests](https://img.shields.io/badge/tests-1514%20passing-brightgreen) ![relate](https://img.shields.io/badge/Relate-1.5%20WebAssembly%20and%20single%20file-blue) ![license](https://img.shields.io/badge/license-Apache--2.0-lightgrey)
 
-**[Website](https://commons-memory.pages.dev)** · **[Try the sample in your browser, nothing to install](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite)** · **[Video](#demo-video)** · **[Full guide](docs/guide.md)**
+**[Website](https://commons-memory.pages.dev)** · **[Playground](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite)** · **[Video](#demo-video)** · **[Full guide](docs/guide.md)**
 
 | Commons is | Commons is not |
 | --- | --- |
@@ -195,7 +195,7 @@ The core product needs no key. The key stays in the browser and goes only to the
 | Notion | Daemon only | Read, and approved updates |
 | Local markdown folders, such as an Obsidian vault | Daemon | Read-only |
 
-Agents propose updates to GitHub and Notion. A person approves each one.
+Agents propose updates to GitHub and Notion. A person approves each one in the web app.
 
 The guide covers [what an update can change and the sources coming next](docs/guide.md#updates), and how the [GitHub](docs/guide.md#commons-connect-github), [Notion](docs/guide.md#commons-connect-notion), and [local folder](docs/guide.md#commons-connect-folder) connectors work.
 
@@ -217,7 +217,7 @@ All five run with nothing to clone. The first three run on the website, the last
 - **One browser holds a project's recent history.** The web app keeps up to 100,000 events per project, in OPFS. A browser that refuses persistent storage may clear it and says so in the status bar, so export a copy.
 - **The sample doesn't sync.** It stays in the browser it was made in. Invites, sync, and offline merging work on a project you create.
 - **The browser can't open a `.rl` file.** Relate's WebAssembly build keeps its own layout in OPFS. The browser moves projects as `.commons` files.
-- **Approvals trust the machine.** An agent that runs code as you can also approve its own proposals. Keep write tokens off machines where agents run unattended.
+- **Updates are approved in the web app, not the terminal.** An agent with full access to your account can still act as you. Run agents in a sandbox or as another user for strong isolation.
 - **The relay is a mailbox, not storage.** Your devices hold the whole project. The relay holds only ciphertext.
 - **The hosted relay clears a project after 30 idle days.** The next device to connect fills it again. Open invite links stop working, so make new ones. A member who joins after the cleanup doesn't see the names of members who joined before it.
 - **Want other limits? Run your own relay.** Follow [apps/relay-worker/DEPLOY.md](apps/relay-worker/DEPLOY.md), which also lists the hosted relay's abuse limits, then pass `--relay` to `commons connect`.
