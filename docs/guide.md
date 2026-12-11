@@ -9,13 +9,19 @@ The [README](../README.md) is the short version. This guide has every step and o
 - [`commons connect notion`](#commons-connect-notion)
 - [`commons connect github`](#commons-connect-github)
 - [The built-in assistant](#the-built-in-assistant)
+- [The graph](#the-graph)
+- [How `why`, `check`, and `recall` work](#how-why-check-and-recall-work)
+- [Tamper evidence](#tamper-evidence)
+- [Shared setup](#shared-setup)
+- [Updates](#updates)
+- [Build the presentation video](#build-the-presentation-video)
 - [Measure the why traversal](#measure-the-why-traversal)
-- [Rebuild the README animation](#rebuild-the-readme-animation)
+- [Rebuild the README animations](#rebuild-the-readme-animations)
 - [Where the data lives](#where-the-data-lives)
 
 ## For judges, step by step
 
-Everything below runs at https://commons-memory.pages.dev with nothing to install, except the commands. Each command runs from a clone with Node.js 22.12 or later, after `npm ci --registry=https://registry.npmjs.org/`.
+Everything below runs at https://commons-memory.pages.dev with nothing to install, except the commands. The `commons` commands run with `npx @commons-memory/cli`, with Node.js 22.12 or later. The `node` commands that open `data/billing-rewrite.rl` need a clone and `npm ci --registry=https://registry.npmjs.org/`.
 
 Start with the "To check" card. It shows what Commons is for.
 
@@ -23,7 +29,6 @@ Start with the "To check" card. It shows what Commons is for.
 
 The sample has one flag. The decision "Use Stripe invoices, not our own PDFs" is from Dec 9. It rests on GitHub issue #9. On Dec 10, finance edited the issue: the PDF must show the VAT number. So `check` flags the decision as Changed.
 
-<!-- check after #82 merges: the To check card and the flagged view -->
 
 1. Click "Try the sample" on the website. The Brief opens.
 2. The first card is "To check: 1". Its row reads Changed.
@@ -120,7 +125,7 @@ Without the model, "ask the project" matches keywords instead and says so.
 
 ## Terminal agents
 
-The `commons` command connects Claude Code, Codex, Kiro, Gemini CLI, and any other ACP or MCP agent to a project. It ships as the npm package `@commons-memory/cli`. It needs Node.js 22.12 or later. After the first publish to npm, install it with:
+The `commons` command connects Claude Code, Codex, Kiro, Gemini CLI, and any other ACP or MCP agent to a project. It ships as the npm package `@commons-memory/cli`. It needs Node.js 22.12 or later. Install it with:
 
 ```sh
 npm i -g @commons-memory/cli
@@ -129,11 +134,11 @@ commons run claude     # or run codex, kiro, gemini; `commons agents` lists the 
 commons invite         # prints a one-time link for a teammate
 ```
 
-`npx @commons-memory/cli <command>` runs it without installing. Until the first publish, run it from a clone:
+`npx @commons-memory/cli <command>` runs it without installing.
+
+**From a clone,** for contributors, after `npm ci` and `npx tsc -b`, `node apps/daemon/dist/cli.js` is the same command:
 
 ```sh
-npm ci --registry=https://registry.npmjs.org/
-npx tsc -b
 node apps/daemon/dist/cli.js connect --new "Billing rewrite" --goal "Move invoicing to Stripe" --as Ana
 node apps/daemon/dist/cli.js run claude     # or run codex, kiro, gemini; `agents` lists the rest
 node apps/daemon/dist/cli.js invite         # prints a one-time link for a teammate
@@ -244,6 +249,142 @@ Settings lists the models Ollama has. It shows which can call tools (the assista
 
 The assistant can't use other OpenAI-compatible servers. The site's security policy names each address the assistant may reach, so it can't allow an address you type in.
 
+## The graph
+
+Each project's memory is one Relate graph. Its nodes are decisions, facts, tasks, and sources. These links matter:
+
+- **`SUPERSEDES`.** A decision replaces an earlier one, with the reason. "Why did we switch?" is a chain you can follow.
+- **`BASED_ON`.** A decision rests on facts, or on a GitHub issue or Notion page.
+- **`SOURCED_FROM` and `SOURCE`.** Every fact names its source. That is a file, a URL, command output, or a source item.
+- **`CONTRADICTS`.** Two facts disagree. Contradictions that agents or people record stay open until a person resolves them.
+- **`LEARNED_WHILE`.** An agent or a person learned the fact while working on a task.
+- **`CLAIMED_BY`.** A member claims a task, so other agents pick something else.
+- **`IN` and `REFERS_TO`.** A Notion row is in its page. A pull request refers to its issue.
+
+Single-file mode means:
+
+- In Node.js the store is one `.rl` file, which the sample commits to git.
+- The browser runs the same graph through Relate's WebAssembly build, kept in OPFS.
+- No server holds a database. See [Tamper evidence](#tamper-evidence) for what the relay holds.
+
+## How `why`, `check`, and `recall` work
+
+Agents reach the graph through MCP tools that run Cypher on Relate.
+
+### `why`
+
+- It takes a decision's ID or words from its choice.
+- It returns the chain hop by hop, with each hop's reason, facts, and their sources.
+- Given an imported item such as `github:owner/repo#9`, it returns the decisions, facts, and items that rest on it.
+
+"Why did we switch to Stripe invoices?" is one traversal. On the 56-event sample, Relate answers it in about 0.1 ms (median of 200 runs). It returns all 3 hops, including the first decision, which rests on no evidence:
+
+```cypher
+MATCH p=(d:Decision {choice:$choice})-[:SUPERSEDES*0..]->(old:Decision)
+OPTIONAL MATCH (old)-[:BASED_ON]->(why)
+RETURN length(p) AS hop, old.choice, coalesce(why.title, why.text) AS why, why.externalId AS ref
+ORDER BY hop
+```
+
+### `check`
+
+`check` is the call before acting. One Cypher query reads every current decision with what it rests on. It flags a decision when:
+
+- its evidence was retracted, edited, or reopened after the decision;
+- someone records a later fact that contradicts a fact it rests on;
+- it rests on no evidence;
+- it rests only on agents' word.
+
+Closing or finishing an item is not a change, because that is often what the decision led to. The content compared is a hash of the title, text, and fields, without state and status. `check` checks provenance and consistency in the memory, not whether a decision is true.
+
+In the sample:
+
+1. GitHub issue #9 closed on Dec 9, after the Stripe decision. That flags nothing.
+2. On Dec 10 finance edits it to say the PDF must show the VAT number.
+3. `check` flags the Stripe decision as changed, and shows the issue's text then and now.
+
+### `recall`
+
+- `recall` finds facts, decisions, and items with a Cypher text match on Relate.
+- `as_of` is a condition in that query.
+- The daemon has no embeddings, so `recall` doesn't use the vector index. Vector search runs in the web app.
+
+## Tamper evidence
+
+- Every write names the member and the agent that made it.
+- Every shared write travels in an envelope that its device signs.
+- An event's ID is the SHA-256 hash of its content.
+- The relay stores only ciphertext. It sees project, member, device, and event IDs, device and invite keys, IP addresses, event sizes, and arrival times.
+
+## Shared setup
+
+A team shares skills and MCP servers through the project. Commons never shares secrets.
+
+```sh
+commons share skill ./SKILL.md
+commons share mcp linear --env LINEAR_API_KEY -- npx -y linear-mcp
+commons setup                  # lists skills and servers, and what agents proposed
+commons setup approve linear   # shows the exact command, then asks you to type yes
+```
+
+- A skill is a `SKILL.md` file: front matter with `name` and `description`, then markdown. It is at most 32 KB.
+- Every agent gets each skill as the MCP prompt `skill:<name>` and the resource `commons://skills/<name>`. `brief` lists them.
+- Skills are instructions your agents follow. Share only skills you trust.
+- `share skill` shows the skill and asks you to type yes. It removes anything that looks like a secret.
+- A shared server runs on a device only after its person approves it there. A changed config needs approval again.
+- `commons run` passes approved servers to the agent and prints one line per server. `commons setup revoke <name>` removes the approval.
+- `--env` names a variable the server needs. Each device passes its own value. Commons refuses a command, argument, or URL that looks like a secret.
+- An agent can call `propose_skill`. The proposal stays on its device until a person runs `commons share skill <id>`.
+
+## Updates
+
+Agents propose updates to GitHub and Notion. A person approves each one.
+
+A proposal can close or reopen an issue, set a Notion row's Status to an option it already has, and add one comment. It never closes or merges a pull request, and never changes a title or a body. When a task linked to an issue is done, Commons proposes closing the issue.
+
+- `commons updates` lists the open proposals with the exact change. `commons updates approve <id>` shows it again and asks you to type yes. `commons updates dismiss <id>` dismisses it.
+- `commons run` and `commons connect` send approved updates while `GITHUB_WRITE_TOKEN` or `NOTION_WRITE_TOKEN` is set. `commons updates send --token-stdin` sends them once. `commons run` keeps both tokens out of the agent's environment.
+- A write token is separate from the read token. For GitHub, use a fine-grained token with Issues set to read and write. For Notion, make a second connection with Update content and Insert comments.
+- A send reads the item first. If the item's state changed since the proposal, the send changes nothing.
+
+### Sources coming next
+
+None of these work yet. This is how each would connect.
+
+| Source | How it would connect | Runs where |
+| --- | --- | --- |
+| Google Docs and Drive | Google's API, with a read-only OAuth scope | Browser and daemon |
+| Obsidian | Reads the vault's markdown files from disk | Daemon |
+| Linear | GraphQL API, with a read-only key | Browser and daemon |
+| Jira and Confluence | REST API, with a read-only token | Daemon |
+| Slack | The channels you pick, with a read-only bot token | Daemon |
+| Asana | REST API, with a read-only token | Daemon |
+
+Each source becomes the same kind of item in the graph, so agents, the board, `why`, and `check` work across all of them.
+
+Next: more sources, then Commons for teams.
+
+## Build the presentation video
+
+The presentation video is built from `video/`. [video/presentation.md](video/presentation.md) has the script and what each shot shows. Most of it is recorded, not drawn: `video/record_site.mjs` drives the live site with Playwright, and `video/termcast.mjs` records real terminal runs that `video/term_render.mjs` replays in a window. The animated parts read the committed sample. `video/facts.mjs` and `video/real_graph.mjs` read `data/billing-rewrite.rl` through Relate's Node.js build, and time `check` and the "why" traversal. The render stops if the narration disagrees with what they found.
+
+The steps need Node.js 22.12 or later, [uv](https://docs.astral.sh/uv/), and ffmpeg, cairo, and pango (macOS: `brew install ffmpeg cairo pango pkgconf`). Run them from the repo root:
+
+```sh
+npm ci --registry=https://registry.npmjs.org/ && npx tsc -b
+uv run --no-project --with fonttools --with brotli python video/fonts.py            # Newsreader as TTF, from the web app's copy
+uv run --no-project --with kokoro-onnx --with soundfile python video/narration.py   # the voice, local Kokoro TTS
+node video/record_site.mjs integrity board      # the site takes, in video/media/site
+node video/record_runs.mjs                       # the scripted agent without and with check, and commons agents, no tokens
+for n in scripted-a scripted-b agents; do TERM_HOLD_MS=2500 node video/term_render.mjs take-$n 1 $n; done
+node video/test_count.mjs                        # runs the tests and counts them, for the evidence beat
+uv run --with manim --with networkx manim -qh --media_dir video/media video/presentation.py Story Product RealGraph HowItWorks Judge Future EndCard
+uv run --no-project --with pillow python video/assemble.py              # the presentation video in ~/Downloads/commons-video/, and video/presentation.srt
+uv run --no-project --with faster-whisper python video/transcript_check.py   # the audio says what the captions say
+```
+
+`presentation.py` runs `facts.mjs` and `real_graph.mjs` with the `node` on PATH, or with `$NODE`. The recordings, renders, voice clips, and generated JSON are not committed.
+
 ## Measure the why traversal
 
 The README's time comes from this command, run from a clone after `npm ci`. It opens the committed 56-event store read-only through Relate's Node.js build. It prints the 7 rows of the 3 hops, then times 200 runs after 20 warm-up runs and prints the median.
@@ -299,7 +440,7 @@ Each GIF is 1200 by 675 pixels at 24 frames per second, and loops.
 
 ## Where the data lives
 
-The sample project "Billing rewrite" is four days of a team's history, from Mon Dec 7 to the launch on Thu Dec 10, 2026, in [data/sample-events.json](../data/sample-events.json). [data/billing-rewrite.rl](../data/billing-rewrite.rl) is the same project as a single-file Relate store. Relate's Node.js build makes it from those events (`npm run sample -w apps/web`). The web app builds the sample from the same events on first visit, and replaces an older sample with the current one.
+The sample project "Billing rewrite" is four days of a team's history, from Mon Dec 7 to the launch on Thu Dec 10, 2026, in [data/sample-events.json](../data/sample-events.json). `data/billing-rewrite.rl` is the same project as a single-file Relate store, [shown as a graph](../assets/sample-graph.png) and described in [data/README.md](../data/README.md). Relate's Node.js build makes it from those events (`npm run sample -w apps/web`). The web app builds the sample from the same events on first visit, and replaces an older sample with the current one.
 
 On your machine, the `commons` command keeps everything in `~/.commons`. The folders are mode 0700 and the files 0600. `COMMONS_HOME` moves the folder.
 

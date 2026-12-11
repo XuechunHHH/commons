@@ -1,0 +1,40 @@
+@startuml
+!include style.iuml
+title Validation: check(store, input) over each current decision
+
+start
+:One Cypher query on Relate reads every **current** decision in scope:
+a decision that nothing SUPERSEDES, as of input.at;
+partition "The four rules" {
+  if (A BASED_ON target, or a SourceItem a fact cites through SOURCE,\nwas retracted, or its content changed or it was reopened\nafter the decision? Closing never counts.) then (yes)
+    :Flag **Changed**
+    with what the decision used and the source now; <<key>>
+  else (no)
+  endif
+  if (A fact it rests on has CONTRADICTS\nto a fact recorded after the decision?) then (yes)
+    :Flag **Contradicted**; <<key>>
+  else (no)
+  endif
+  if (The decision has no BASED_ON link?) then (yes)
+    :Flag **No evidence**; <<key>>
+  else (no)
+  endif
+  if (Every fact it rests on names only an agent:\nno file, URL, command, or source item?) then (yes)
+    :Flag **Agent-only**; <<key>>
+  else (no)
+  endif
+}
+partition "Reaffirmed" {
+  if (A person's Reaffirmation REAFFIRMS the decision\nafter every cause of a flag?) then (yes)
+    :Drop that flag;
+  else (no)
+  endif
+}
+:Return CheckResult { flags, decisions, ms },
+newest cause first;
+stop
+
+legend bottom left
+  Commons checks provenance and consistency, not truth.
+endlegend
+@enduml

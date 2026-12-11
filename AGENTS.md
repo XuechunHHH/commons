@@ -102,6 +102,8 @@ Every pull request states the highest level it reached.
 - `npm run check:history` is the one-time history scan described under "Ask the owner first". It is not part of `npm run check`.
 - `npm run check:denylist` reads the terms from the `DENYLIST` environment variable, or from the untracked file `.git/info/denylist`. Without either, it skips with exit 0 locally and on pull requests from forks, and fails on every other CI run. A local skip scans nothing and prints a warning, so ask the owner for `.git/info/denylist` before you push.
 
+- `sh scripts/diagrams.sh` renders the PlantUML sources in `docs/architecture/` to SVG on this machine, with no PlantUML server. It needs the MIT-licensed PlantUML jar (`net.sourceforge.plantuml:plantuml-mit`), pinned by version and SHA-256 in the script, plus Java 17 and Graphviz. The jar is a dev-only tool and is never committed. Commit each `.puml` with its rendered `.svg`.
+
 `.npmrc` sets `engine-strict=true`, so `npm ci` refuses a Node version outside `engines` in `package.json`. CI runs on Node 22 and Node 24, on every pull request and on every push to `main`. It runs the denylist check as its own step, so only that step sees the secret.
 
 ## Decisions

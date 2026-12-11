@@ -1,0 +1,319 @@
+' The shared look of every Commons diagram: the site's palette (paper, ink,
+' one clay accent for the key path) and pastel washes per kind of thing.
+' Included by each diagram with !include style.iuml.
+
+!$paper = "#faf9f6"
+!$surface = "#ffffff"
+!$sunk = "#f3f1ec"
+!$ink = "#1d1c1a"
+!$ink2 = "#4a4743"
+!$ink3 = "#6b6661"
+!$line = "#d3cec4"
+!$clay = "#a3482a"
+!$clayWash = "#f6ebe5"
+!$agentWash = "#e7f0f7"
+!$githubWash = "#f1efea"
+!$notionWash = "#fbf3db"
+!$taskWash = "#edf3ec"
+!$font = "Helvetica"
+' The key path: a bold clay arrow.
+!$key = "-[#a3482a,bold]->"
+
+' A box label: a bold title, then up to two muted lines of detail.
+!function $t($title, $a="", $b="")
+  !$r = "<b>" + $title + "</b>"
+  !if ($a != "")
+    !$r = $r + "\n<size:12><color:" + $ink3 + ">" + $a + "</color></size>"
+  !endif
+  !if ($b != "")
+    !$r = $r + "\n<size:12><color:" + $ink3 + ">" + $b + "</color></size>"
+  !endif
+  !return $r
+!endfunction
+
+skinparam backgroundColor $paper
+skinparam shadowing false
+skinparam roundCorner 14
+skinparam defaultFontName $font
+skinparam defaultFontColor $ink
+skinparam defaultFontSize 13
+skinparam padding 4
+skinparam nodesep 40
+skinparam ranksep 52
+skinparam arrowColor $ink2
+skinparam arrowFontColor $ink2
+skinparam arrowFontSize 12
+skinparam arrowThickness 1.1
+skinparam titleFontName $font
+skinparam titleFontSize 18
+skinparam titleFontColor $ink
+skinparam titleFontStyle bold
+skinparam legendBackgroundColor $surface
+skinparam legendBorderColor $line
+skinparam legendFontSize 12
+skinparam noteBackgroundColor $surface
+skinparam noteBorderColor $line
+skinparam noteFontColor $ink2
+skinparam noteFontSize 12
+skinparam stereotypeFontColor $ink3
+skinparam stereotypeFontSize 10
+skinparam hyperlinkColor $clay
+
+skinparam rectangle {
+  BackgroundColor $surface
+  BorderColor $line
+  BorderThickness 1.2
+  FontStyle plain
+}
+skinparam rectangle<<boundary>> {
+  BackgroundColor $paper
+  BorderColor $line
+  BorderStyle dashed
+  FontColor $ink3
+  FontStyle bold
+  FontSize 12
+}
+skinparam rectangle<<agent>> {
+  BackgroundColor $agentWash
+  BorderColor #b9cfe0
+}
+skinparam rectangle<<github>> {
+  BackgroundColor $githubWash
+  BorderColor #d6d1c6
+}
+skinparam rectangle<<notion>> {
+  BackgroundColor $notionWash
+  BorderColor #e8d9a6
+}
+skinparam rectangle<<task>> {
+  BackgroundColor $taskWash
+  BorderColor #c4d6c1
+}
+skinparam rectangle<<key>> {
+  BackgroundColor $clayWash
+  BorderColor $clay
+  BorderThickness 1.6
+}
+skinparam rectangle<<shared>> {
+  BackgroundColor $surface
+  BorderColor $line
+}
+skinparam rectangle<<pending>> {
+  BackgroundColor $paper
+  BorderColor $ink3
+  BorderStyle dashed
+  FontColor $ink2
+}
+
+skinparam database {
+  BackgroundColor $clayWash
+  BorderColor $clay
+  BorderThickness 1.4
+  FontStyle plain
+}
+skinparam database<<pending>> {
+  BackgroundColor $paper
+  BorderColor $ink3
+  BorderStyle dashed
+}
+skinparam queue {
+  BackgroundColor $sunk
+  BorderColor $line
+}
+skinparam component {
+  BackgroundColor $surface
+  BorderColor $line
+  BorderThickness 1.2
+  Style rectangle
+  FontStyle plain
+}
+skinparam component<<key>> {
+  BackgroundColor $clayWash
+  BorderColor $clay
+}
+skinparam component<<agent>> {
+  BackgroundColor $agentWash
+  BorderColor #b9cfe0
+}
+skinparam component<<github>> {
+  BackgroundColor $githubWash
+  BorderColor #d6d1c6
+}
+skinparam component<<task>> {
+  BackgroundColor $taskWash
+  BorderColor #c4d6c1
+}
+skinparam component<<pending>> {
+  BackgroundColor $paper
+  BorderColor $ink3
+  BorderStyle dashed
+}
+skinparam package {
+  BackgroundColor $paper
+  BorderColor $line
+  FontColor $ink3
+  FontSize 12
+  Style rectangle
+}
+skinparam frame {
+  BackgroundColor $paper
+  BorderColor $line
+  FontColor $ink3
+}
+
+skinparam class {
+  BackgroundColor $surface
+  BorderColor $line
+  BorderThickness 1.2
+  HeaderBackgroundColor $sunk
+  AttributeFontColor $ink2
+  AttributeFontSize 11
+  FontStyle bold
+  StereotypeFontColor $ink3
+}
+skinparam class<<key>> {
+  HeaderBackgroundColor $clayWash
+  BorderColor $clay
+}
+skinparam class<<github>> {
+  HeaderBackgroundColor $githubWash
+}
+skinparam class<<task>> {
+  HeaderBackgroundColor $taskWash
+}
+skinparam class<<agent>> {
+  HeaderBackgroundColor $agentWash
+}
+skinparam class<<notion>> {
+  HeaderBackgroundColor $notionWash
+}
+skinparam class<<shared>> {
+  HeaderBackgroundColor $surface
+}
+skinparam class<<pending>> {
+  HeaderBackgroundColor $paper
+  BorderColor $ink3
+  BorderStyle dashed
+}
+skinparam circledCharacterFontSize 0
+skinparam circledCharacterRadius 0
+hide circle
+hide empty members
+hide stereotype
+
+skinparam object {
+  BackgroundColor $surface
+  BorderColor $line
+  AttributeFontColor $ink2
+  AttributeFontSize 11
+  FontStyle plain
+}
+skinparam object<<key>> {
+  BackgroundColor $clayWash
+  BorderColor $clay
+}
+
+skinparam sequence {
+  ArrowColor $ink2
+  LifeLineBorderColor $line
+  LifeLineBackgroundColor $sunk
+  ParticipantBackgroundColor $surface
+  ParticipantBorderColor $line
+  ParticipantFontStyle bold
+  ActorBackgroundColor $agentWash
+  ActorBorderColor $ink3
+  ActorFontStyle bold
+  BoxBackgroundColor $paper
+  BoxBorderColor $line
+  BoxFontColor $ink3
+  GroupBackgroundColor $sunk
+  GroupBorderColor $line
+  GroupFontColor $ink2
+  GroupHeaderFontColor $ink2
+  DividerBackgroundColor $sunk
+  DividerBorderColor $line
+  DividerFontColor $ink2
+  ReferenceBackgroundColor $surface
+  ReferenceBorderColor $line
+  MessageAlign left
+}
+skinparam participant<<agent>> {
+  BackgroundColor $agentWash
+  BorderColor #b9cfe0
+}
+skinparam participant<<key>> {
+  BackgroundColor $clayWash
+  BorderColor $clay
+}
+skinparam participant<<github>> {
+  BackgroundColor $githubWash
+  BorderColor #d6d1c6
+}
+skinparam participant<<notion>> {
+  BackgroundColor $notionWash
+  BorderColor #e8d9a6
+}
+skinparam participant<<task>> {
+  BackgroundColor $taskWash
+  BorderColor #c4d6c1
+}
+skinparam database<<seq>> {
+  BackgroundColor $clayWash
+  BorderColor $clay
+}
+skinparam responseMessageBelowArrow true
+skinparam sequenceMessageAlign left
+skinparam maxMessageSize 420
+
+skinparam activity {
+  BackgroundColor $surface
+  BorderColor $line
+  BorderThickness 1.2
+  FontColor $ink
+  DiamondBackgroundColor $sunk
+  DiamondBorderColor $line
+  DiamondFontColor $ink2
+  StartColor $ink
+  EndColor $ink
+  BarColor $ink2
+}
+skinparam activity<<key>> {
+  BackgroundColor $clayWash
+  BorderColor $clay
+}
+skinparam ConditionEndStyle diamond
+skinparam partition {
+  BackgroundColor $paper
+  BorderColor $line
+  FontColor $ink3
+}
+skinparam swimlane {
+  BorderColor $line
+  TitleFontColor $ink3
+  TitleFontStyle bold
+}
+
+skinparam state {
+  BackgroundColor $surface
+  BorderColor $line
+  BorderThickness 1.2
+  FontStyle plain
+  AttributeFontColor $ink2
+  AttributeFontSize 11
+  StartColor $ink
+  EndColor $ink
+}
+skinparam state<<key>> {
+  BackgroundColor $clayWash
+  BorderColor $clay
+}
+skinparam state<<task>> {
+  BackgroundColor $taskWash
+  BorderColor #c4d6c1
+}
+skinparam state<<muted>> {
+  BackgroundColor $sunk
+  BorderColor $line
+}
+
+hide footbox

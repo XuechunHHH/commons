@@ -1,0 +1,43 @@
+@startuml
+!include style.iuml
+title The commons CLI and daemon: commands, the store host, and its links
+skinparam nodesep 18
+skinparam ranksep 50
+
+rectangle "$t('Agent', 'Claude Code, Codex, Kiro,', 'Gemini CLI, and others')" <<agent>> as agent
+rectangle "$t('ACP adapter', 'started over stdio,', 'given mcpServers')" <<agent>> as adapter
+
+rectangle "commons, on one machine" <<boundary>> {
+  rectangle "$t('Commands', 'connect · run · mcp · sync · status', 'share · setup · updates · invite · rotate · remove · agents')" as cmds
+  rectangle "$t('ACP launcher', 'commons run <agent>', 'plan, tool calls, permission rules')" as acp
+  rectangle "$t('MCP server', 'stdio · 14 tools, check among them', 'prompts and resources')" as mcp
+  rectangle "$t('Store host', 'first process opens the .rl file;', 'others use the control socket')" as host
+  rectangle "$t('Control socket', '<U+007E>/.commons/run, mode 0600,', 'plus a token file')" as sock
+  rectangle "$t('Live view', 'WebSocket on 127.0.0.1,', 'random port, pairing code')" as live
+  rectangle "$t('Source refresh', 'every 10 minutes in commons run,', 'and approved update sends')" as refresh
+  rectangle "$t('Sync service', 'file store, outbox, reconnect')" as sync
+  rectangle "$t('core', 'events · Projector · why · check')" <<key>> as core
+  database "$t('Relate', 'one .rl file per project')" as relate
+}
+
+rectangle "$t('Web workspace', 'shows the live session')" as web
+rectangle "$t('Relay', 'ciphertext only')" as relay
+rectangle "$t('GitHub and Notion', 'read and write tokens', 'stay in this process')" <<github>> as apis
+
+cmds --> acp
+cmds --> host
+agent <-- adapter : ACP
+adapter <-- acp : session/new
+agent --> mcp : MCP over stdio
+mcp --> sock : later processes
+sock --> host
+mcp --> host : first process
+acp --> live : session updates
+live --> web
+host $key core
+core $key relate
+host --> refresh
+refresh --> apis
+host --> sync
+sync --> relay : encrypted envelopes
+@enduml
