@@ -31,6 +31,7 @@ const TOOL_KINDS: Record<string, ToolKind> = {
   work: "read",
   tasks: "read",
   timeline: "search",
+  why: "read",
 };
 
 const TOOL_TITLES: Record<string, string> = {
@@ -40,6 +41,7 @@ const TOOL_TITLES: Record<string, string> = {
   work: "List work items",
   tasks: "List tasks",
   timeline: "Read the project's timeline",
+  why: "Trace why a decision was made",
 };
 
 /** The row title of a write that failed. */
