@@ -6,7 +6,7 @@
 
 Your agents remember. Commons checks it's still true.
 
-![tests](https://img.shields.io/badge/tests-1514%20passing-brightgreen) ![relate](https://img.shields.io/badge/Relate-1.5%20WebAssembly%20and%20single%20file-blue) ![license](https://img.shields.io/badge/license-Apache--2.0-lightgrey)
+[![CI](https://github.com/XuechunHHH/commons/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/XuechunHHH/commons/actions/workflows/ci.yml) [![npm](https://img.shields.io/npm/v/@commons-memory/cli?label=npm%20%40commons-memory%2Fcli)](https://www.npmjs.com/package/@commons-memory/cli) [![release](https://img.shields.io/github/v/release/XuechunHHH/commons)](https://github.com/XuechunHHH/commons/releases) ![tests](https://img.shields.io/badge/tests-1526%20passing-brightgreen) ![relate](https://img.shields.io/badge/Relate-1.5%20WebAssembly%20and%20single%20file-blue) [![license](https://img.shields.io/badge/license-Apache--2.0-lightgrey)](LICENSE)
 
 **[Website](https://commons-memory.pages.dev)** · **[Playground](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite)** · **[Video](#demo-video)** · **[Full guide](docs/guide.md)**
 
@@ -20,9 +20,11 @@ Your agents remember. Commons checks it's still true.
 
 ## The problem
 
-A small team runs several AI agents per person, from different vendors. The agents remember what they learned.
+A small team runs several AI agents per person, from different vendors. Each agent remembers what it learned.
 
-Then a GitHub issue changes, and the memory doesn't. A teammate's agent builds on a decision whose reason is gone.
+Then a GitHub issue changes, or two Notion notes disagree, and the memory doesn't notice.
+
+A teammate's agent builds on a decision whose reason is gone.
 
 Every other tool helps agents remember. Commons tells them when what they remember stopped being true. It checks the project's shared memory before an agent acts.
 
@@ -50,11 +52,13 @@ The video (1 minute 53 seconds) is coming. Until then, [try the sample](https://
 
 ## Try it in 60 seconds
 
-1. Open [the sample](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite). Nothing to install, no sign-up.
-2. Ask "Why did we switch to Stripe invoices?". The answer is the decision chain and its sources.
-3. Open the Brief. "To check" flags the Stripe decision, because its GitHub issue changed.
+**The sample:** a team of three is rebuilding the billing system of an invoicing app. Ana works with Claude Code, Bob with Codex, and Chen with Kiro. On Dec 9, Ana's agent decided to send invoices through Stripe, because finance needed PDF invoices. On Dec 10, finance added a rule to that GitHub request: every PDF must show the VAT number.
 
-From a terminal, with Node.js 22.12 or later:
+1. Open [the playground](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite). Nothing to install, no sign-up.
+2. Ask "Why did we switch to Stripe invoices?". You get the decision, what it replaced, and the sources behind it.
+3. Look at "To check" on the Brief. It flags the Stripe decision, because finance's request changed after it.
+
+To start your own project from a terminal, with Node.js 22.12 or later:
 
 ```sh
 npx @commons-memory/cli connect --new "Billing rewrite" --as Ana
@@ -142,7 +146,7 @@ Measured on the committed sample store, `data/billing-rewrite.rl` ([shown as a g
 | The 3-hop "why" traversal on the 56-event sample, Relate 1.5.0 Node.js build | 0.10 ms, median of 200 runs |
 | `check` of the sample's 2 current decisions, which flags 1, Relate 1.5.0 Node.js build | 0.84 ms, median of 200 runs |
 | `SUPERSEDES` chain, 50 hops, with each decision's facts, on 100,000 events, Node.js | 0.83 ms (1.6 ms) |
-| Tests in `npm run check` | 1514 passing |
+| Tests in `npm run check` | 1526 passing |
 
 Sample times are medians of 200 runs after 20 warm-up runs, on an Apple M4 Pro laptop. The 100,000-event time is the median of 20 runs, first run in parentheses, from [RESULTS.md](packages/bench/RESULTS.md).
 
