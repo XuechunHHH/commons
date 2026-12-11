@@ -31,19 +31,20 @@ OUT_DIR = Path.home() / "Downloads" / "commons-video"
 OUT = OUT_DIR / "commons-video.mp4"
 SRT = HERE / "presentation.srt"
 LIMIT = 115.0  # 1:55, under the hackathon's 2-minute limit
-GAP = 0.15  # the least silence between two lines
+GAP = 0.15  # the silence between two lines of a recorded segment
+LEAD = 0.15  # the most a recorded segment shows before its first line
+TAIL = 0.25  # the picture after a recorded segment's last line
 FONT = "/System/Library/Fonts/HelveticaNeue.ttc"
 PAPER, INK, HAIRLINE = (250, 249, 246), (29, 28, 26), (230, 226, 218)
 
 # Each recorded segment: its source, the pieces of it to keep (from mark + offset to mark + offset,
-# in the source's own seconds), its lines, each placed at a mark of the source (or after the line
-# before it, whichever is later), and its labels. A segment ends when its pieces end or its last
-# line ends, whichever is later; the last frame holds until then.
+# in the source's own seconds), its lines, each tied to a mark of the source, and its labels. The
+# lines play back to back, and `recorded` re-times the video so each mark lands on its line.
 RECORDED = {
     # Ana opens Commons: the page appears, the To check card, then the flagged decision.
     "brief": {"src": "site/morning", "pieces": [("brief", -2.2, "used-now", 3.8)],
-              "lines": [("demo", "d1", "brief", -2.1), ("demo", "d2", "card", -1.4), ("demo", "d3", "flagged", -2.2),
-                        ("demo", "d4", "used-now", 0.0)],
+              "lines": [("demo", "d1", "brief", -2.1), ("demo", "d2", "card", -2.0), ("demo", "d3", "flagged", -2.2),
+                        ("demo", "d4", "used-now", -0.6)],
               "labels": [("brief", -2.2, "Ana's project, the next morning"), ("flagged", -0.2, "Her decision, and what changed under it")]},
     # Bob's agent, live in the Agent tab: a real `commons run` of the scripted agent, calling check.
     "agent": {"src": "site/agentlive", "pieces": [("paired", -1.2, "end", 0.0)],
@@ -54,13 +55,13 @@ RECORDED = {
                "lines": [("demo", "d7", "decide", -0.8)],
                "labels": [("decide", -0.9, "Ana decides again")]},
     # How to try it: the landing page, then the sample's Brief and its copy button.
-    "guide": {"src": "site/guide", "pieces": [("landing", -1.0, "ctas", 3.6), ("brief", -0.6, "end", 0.0)],
-              "lines": [("guide", "k1", "landing", -0.9), ("guide", "k2", "ctas", -0.6), ("guide", "k3", "copy", -0.8)],
-              "labels": [("landing", -1.0, "commons-memory.pages.dev"), ("brief", -0.6, "The sample, in your browser")]},
+    "guide": {"src": "site/guide", "pieces": [("landing", -0.2, "ctas", 3.6), ("brief", -0.6, "end", 0.0)],
+              "lines": [("guide", "k1", "landing", -0.1), ("guide", "k2", "ctas", 0.6), ("guide", "k3", "copy", -0.8)],
+              "labels": [("landing", -0.2, "commons-memory.pages.dev"), ("brief", -0.6, "The sample, in your browser")]},
     # Settings, Assistant: the providers and their default models, Ollama, and Test connection.
     "assistant": {"src": "site/assistant",
-                  "pieces": [("providers", -0.4, "providers", 3.4), ("deepseek", -0.4, "ollama", 1.0), ("test", -1.1, "test", 1.2)],
-                  "lines": [("guide", "k4", "providers", -0.3), ("guide", "k6", "ollama", -1.5), ("guide", "k7", "test", -1.1)],
+                  "pieces": [("providers", -0.4, "providers", 3.2), ("deepseek", 0.0, "ollama", 3.1), ("test", -1.1, "test", 1.2)],
+                  "lines": [("guide", "k4", "providers", -0.3), ("guide", "k6", "ollama", 0.15), ("guide", "k7", "test", -1.1)],
                   "labels": [("providers", -0.4, "Settings · Assistant")]},
 }
 # The order of the cut: recorded segments by name, Manim scenes by class name.
@@ -107,21 +108,44 @@ def recorded(name: str, spec: dict, tmp: Path) -> tuple[Path, list[tuple[str, st
                 return base + s - a
         return min(max(0.0, s - pieces[0][0]), cut)
 
-    lines, end = [], 0.0
-    for script, key, mark, offset in spec["lines"]:
-        start = max(to_cut(mark, offset), end + GAP if lines else 0.0)
-        lines.append((script, key, start))
-        end = start + clip_length(script, key)
-    # A segment ends at most 0.6 s after its last line, so no shot runs on with no one speaking.
-    length = min(cut, end + 0.6) if lines else cut
-    length = max(length, end + 0.35)
+    # The lines run back to back, GAP apart, from the first line's mark. The video between two
+    # lines' marks is re-timed, sped up or slowed down, so each mark still lands on its line and
+    # no one waits on the picture. Knots pair a time in the cut with a time in the output.
+    knots, out_t, last = [(0.0, 0.0)], 0.0, 0.0
+    lines = []
+    for i, (script, key, mark, offset) in enumerate(spec["lines"]):
+        a = max(to_cut(mark, offset), last + 0.2)
+        out_t = min(a, LEAD) if i == 0 else out_t
+        knots.append((a, out_t))
+        lines.append((script, key, out_t))
+        last = a
+        out_t += clip_length(script, key) + GAP
+    length = out_t - GAP + TAIL
+    knots.append((max(cut, last + 0.2), length))
+    speeds = []
+    for (a, x), (b, y) in zip(knots, knots[1:]):
+        speeds.append((a, b, (y - x) / (b - a)))
+    slowest, fastest = max(f for *_, f in speeds), min(f for *_, f in speeds)
+    print(f"    {name}: video stretched {fastest:.2f}x to {slowest:.2f}x")
+    if slowest > 2.6 or fastest < 0.3:
+        sys.exit(f"{name}: the video would play at {1 / slowest:.2f}x to {1 / fastest:.2f}x speed; move its marks")
+
+    def to_out(t: float) -> float:
+        for (a, x), (b, y) in zip(knots, knots[1:]):
+            if t <= b:
+                return x + (max(t, a) - a) * (y - x) / (b - a)
+        return length
+
     view = "scale=1920:1080"
     filt = "".join(f"[0:v]trim={a:.3f}:{b:.3f},setpts=PTS-STARTPTS,fps=60,{view},setsar=1[p{i}];" for i, (a, b) in enumerate(pieces))
-    filt += "".join(f"[p{i}]" for i in range(len(pieces))) + f"concat=n={len(pieces)}:v=1:a=0[c];"
-    filt += f"[c]tpad=stop_mode=clone:stop_duration={max(0.0, length - cut) + 0.1:.3f},trim=0:{length:.3f},format=yuv420p[v]"
+    filt += "".join(f"[p{i}]" for i in range(len(pieces))) + f"concat=n={len(pieces)}:v=1:a=0,tpad=stop_mode=clone:stop_duration=1[c];"
+    filt += f"[c]split={len(speeds)}" + "".join(f"[s{i}]" for i in range(len(speeds))) + ";"
+    filt += "".join(f"[s{i}]trim={a:.3f}:{b:.3f},setpts=(PTS-STARTPTS)*{f:.5f}[r{i}];" for i, (a, b, f) in enumerate(speeds))
+    filt += "".join(f"[r{i}]" for i in range(len(speeds))) + f"concat=n={len(speeds)}:v=1:a=0,fps=60,"
+    filt += f"tpad=stop_mode=clone:stop_duration=0.2,trim=0:{length:.3f},format=yuv420p[v]"
     out = tmp / f"{name}.mp4"
     run(["-i", str(src), "-filter_complex", filt, "-map", "[v]", "-c:v", "libx264", "-crf", "16", "-preset", "fast", "-r", "60", str(out)])
-    labels = [(to_cut(mark, offset) if mark else offset, words) for mark, offset, words in spec.get("labels", [])]
+    labels = [(to_out(to_cut(mark, offset)) if mark else offset, words) for mark, offset, words in spec.get("labels", [])]
     return out, lines, labels
 
 

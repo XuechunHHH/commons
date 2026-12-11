@@ -252,6 +252,8 @@ class Product(Voiced):
         word = serif("Commons", 72, medium=True)
         with self.line("r1"):
             self.play(FadeIn(word, scale=0.96), run_time=0.7, rate_func=SMOOTH)
+            # The wordmark keeps growing a little while the line plays, so the frame isn't still.
+            self.play(word.animate.scale(1.05), run_time=1.3, rate_func=linear)
         mem = card(3.8, 1.35)
         mem_t = VGroup(serif("One shared memory", 36), sans("that checks itself", 16, CLAY)).arrange(DOWN, buff=0.1)
         hub = VGroup(mem, mem_t.move_to(mem[1])).move_to(UP * 0.3)
@@ -426,7 +428,7 @@ class Chain(Voiced):
         stats = VGroup(sans(f"why: {tim['medianMs']:.2f} ms", 22, INK, bold=True), sans(f"check: {chk['medianMs']:.2f} ms", 22, INK, bold=True),
                        sans(f"on Relate, the median of {tim['runs']} runs", 15, MUTED)).arrange(DOWN, buff=0.08, aligned_edge=LEFT).to_corner(DOWN + RIGHT, buff=0.7).shift(UP * 1.0)
         changed = sans("changed", 15, CLAY).next_to(facts_[0], DOWN, buff=0.1)
-        with self.line("h4", gap=0.4):
+        with self.line("h4", gap=0.15):
             self.play(light(d[0]), run_time=0.3)
             self.play(*hop(sup[0]), light(d[1]), run_time=0.45)
             self.play(*hop(sup[1]), light(d[2]), run_time=0.45)

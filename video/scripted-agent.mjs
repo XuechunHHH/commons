@@ -106,6 +106,8 @@ agent({ name: "scripted-agent" })
     } else {
       await say("Commons says the decision holds. Building the invoice PDF.");
     }
+    // A recording holds on the last message; the turn, and the live view with it, stays open a little.
+    if (go !== undefined) await new Promise((resolve) => setTimeout(resolve, 6000));
     return { stopReason: "end_turn" };
   })
   .connect(ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin)));

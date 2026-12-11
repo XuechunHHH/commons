@@ -3,113 +3,113 @@
 Ana, Bob, and Chen build an invoicing app, each with an AI agent.
 
 2
-00:00:04,700 --> 00:00:09,692
+00:00:04,717 --> 00:00:09,709
 Finance asked for PDF invoices, so Ana's agent chose Stripe invoices.
 
 3
-00:00:09,933 --> 00:00:14,349
+00:00:09,967 --> 00:00:14,383
 Then finance added a rule: every PDF must show the VAT number.
 
 4
-00:00:14,583 --> 00:00:18,231
+00:00:14,633 --> 00:00:18,281
 Bob's agent never heard. It starts building the old way.
 
 5
-00:00:18,467 --> 00:00:21,880
+00:00:18,533 --> 00:00:21,947
 Agents remember. But is what they remember still true?
 
 6
-00:00:22,117 --> 00:00:24,250
+00:00:22,200 --> 00:00:24,333
 That's the problem Commons fixes.
 
 7
-00:00:24,483 --> 00:00:28,345
+00:00:24,600 --> 00:00:28,461
 It's one shared memory for your team's agents, and it checks itself.
 
 8
-00:00:28,733 --> 00:00:31,016
+00:00:28,917 --> 00:00:31,199
 So what does Ana see the next morning?
 
 9
-00:00:32,891 --> 00:00:36,817
+00:00:31,349 --> 00:00:35,275
 Commons has already found the problem. One decision needs a check.
 
 10
-00:00:36,967 --> 00:00:38,823
+00:00:35,425 --> 00:00:37,281
 She opens it to see what changed.
 
 11
-00:00:40,473 --> 00:00:45,423
+00:00:37,431 --> 00:00:42,380
 Her decision used the old request. The source now asks for the VAT number.
 
 12
-00:00:45,883 --> 00:00:48,678
+00:00:42,783 --> 00:00:45,578
 Now Bob's agent is about to start work.
 
 13
-00:00:48,828 --> 00:00:52,647
+00:00:45,728 --> 00:00:49,547
 Before building, it checks with Commons. It's told the rule changed.
 
 14
-00:00:53,100 --> 00:00:56,279
+00:00:49,950 --> 00:00:53,129
 So Ana makes a new decision, and the warning clears.
 
 15
-00:00:56,883 --> 00:00:58,505
+00:00:53,383 --> 00:00:55,005
 How does Commons know?
 
 16
-00:00:58,655 --> 00:01:02,836
+00:00:55,167 --> 00:00:59,348
 It's not just a demo. Here are the sample's 56 events, replayed.
 
 17
-00:01:02,921 --> 00:01:06,463
+00:00:59,450 --> 00:01:02,991
 Each event adds its facts, decisions, and links to one graph.
 
 18
-00:01:06,655 --> 00:01:10,516
+00:01:03,200 --> 00:01:07,061
 It's one Relate file. You can open the same file yourself.
 
 19
-00:01:10,850 --> 00:01:14,519
+00:01:07,417 --> 00:01:11,086
 Each decision links to what it replaced, and the facts behind it.
 
 20
-00:01:14,767 --> 00:01:19,055
+00:01:11,350 --> 00:01:15,638
 So asking why just follows those links: one query on Relate.
 
 21
-00:01:19,550 --> 00:01:22,494
+00:01:15,950 --> 00:01:18,894
 Here's how to try it yourself, in about a minute.
 
 22
-00:01:22,644 --> 00:01:25,865
+00:01:19,044 --> 00:01:22,265
 Click Try the sample, or start a project of your own.
 
 23
-00:01:26,663 --> 00:01:29,735
+00:01:22,415 --> 00:01:25,487
 Copy it into a real project to invite teammates.
 
 24
-00:01:30,450 --> 00:01:33,885
+00:01:25,883 --> 00:01:29,318
 In Settings, every provider has its own default model.
 
 25
-00:01:34,157 --> 00:01:37,037
+00:01:29,468 --> 00:01:32,348
 Ollama runs on your computer, with no key.
 
 26
-00:01:37,187 --> 00:01:39,214
+00:01:32,498 --> 00:01:34,524
 Save, then click Test connection.
 
 27
-00:01:39,567 --> 00:01:41,615
+00:01:34,766 --> 00:01:36,814
 Terminal agents need one line.
 
 28
-00:01:41,865 --> 00:01:45,619
+00:01:37,066 --> 00:01:40,821
 Claude Code, Codex, and Kiro are tested, and more work too.
 
 29
-00:01:45,950 --> 00:01:50,025
+00:01:41,183 --> 00:01:45,257
 Every agent, every tool, one memory your team can trust.

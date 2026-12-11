@@ -14,8 +14,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from manim import (
-    DOWN, LEFT, RIGHT, UP, Arc, Circle, Dot, Line, Polygon, Rectangle, RoundedRectangle, Scene,
-    Text, VGroup, config,
+    DOWN, LEFT, RIGHT, UP, Arc, Circle, Dot, Line, MovingCameraScene, Polygon, Rectangle,
+    RoundedRectangle, Text, VGroup, config,
 )
 
 HERE = Path(__file__).parent
@@ -224,13 +224,16 @@ def edge_label(word: str, relate: str) -> VGroup:
 
 # ---- The narrated scene -------------------------------------------------------------------------------
 
-class Voiced(Scene):
+class Voiced(MovingCameraScene):
     """A scene narrated by one part of video/narration.py. Each `line(key)` block shows that sentence
     as a caption, runs the animations inside it, then waits for the sentence's clip to end. tear_down
     writes video/srt/<scene>.srt, and video/assemble.py lays the clips onto the render at those times."""
 
     SCRIPT = ""
     GAP = 0.25  # silence after each sentence
+    # The camera pushes in slowly for the whole scene, a fraction of the frame per second, so no
+    # frame holds still under a line. Vector shapes redraw at each size, so nothing blurs.
+    PUSH = 0.0025
     # video/assemble.py lays every caption on the whole cut, so the scenes draw none.
     CAPTIONS = False
 
@@ -240,6 +243,9 @@ class Voiced(Scene):
         sys.path.insert(0, str(HERE))
         from narration import text
 
+        frame = self.camera.frame
+        frame.add_updater(lambda m, dt: m.scale(1 - self.PUSH * dt))
+        self.add(frame)
         audio = HERE / "audio" / self.SCRIPT
         self.cues = []
         holder = [None]
@@ -274,7 +280,7 @@ class Voiced(Scene):
 
     def others(self) -> list:
         """Everything on screen but the caption, for a wipe."""
-        return [m for m in self.mobjects if m is not self.caption]
+        return [m for m in self.mobjects if m is not self.caption and m is not self.camera.frame]
 
     def tear_down(self):
         def ts(s: float) -> str:

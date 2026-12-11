@@ -32,6 +32,54 @@ const OUT = join(HERE, "media", "site");
 // The window: the video's own size, so nothing is scaled after the browser draws it.
 const VIEW = { width: 1920, height: 1080 };
 
+// The drift (see `focus`). `__drift_start` scales the page slowly about the window's centre, where
+// the framed box sits, and grows the ring with it. `__settle` stops it where it is: the page keeps
+// that zoom, and `window.__focus` learns it. A click needs that, since Playwright waits for a moving
+// element to come to rest; `act` stops the drift, acts, and starts it again.
+const SETTLE = `
+  window.__drift_start = () => {
+    const f = window.__focus;
+    if (!f || window.__drift) return;
+    const body = document.body;
+    const k = 1.04;
+    const timing = { duration: 10000, fill: "forwards", easing: "linear" };
+    const bx = f.dx - scrollX;
+    const by = f.dy - scrollY;
+    const tx2 = (innerWidth / 2) * (1 - k) + k * (bx + f.tx) - bx;
+    const ty2 = (innerHeight / 2) * (1 - k) + k * (by + f.ty) - by;
+    const from = "translate(" + f.tx + "px, " + f.ty + "px) scale(" + f.s + ")";
+    const to = "translate(" + tx2 + "px, " + ty2 + "px) scale(" + k * f.s + ")";
+    window.__drift = [[body, body.animate([{ transform: from }, { transform: to }], timing)]];
+    const ring = document.getElementById("rec-spot");
+    if (ring) {
+      const r0 = getComputedStyle(ring).transform;
+      const base = r0 === "none" ? "" : r0 + " ";
+      window.__drift.push([ring, ring.animate([{ transform: base + "scale(1)" }, { transform: base + "scale(" + k + ")" }], timing)]);
+    }
+  };
+  window.__settle = () => {
+    if (!window.__drift) return;
+    for (const [el, a] of window.__drift) {
+      el.style.transition = "none";
+      a.commitStyles();
+      a.cancel();
+      el.getBoundingClientRect();
+    }
+    window.__drift = undefined;
+    if (window.__focus) {
+      const m = new DOMMatrix(getComputedStyle(document.body).transform);
+      window.__focus = { ...window.__focus, s: m.a, tx: m.e, ty: m.f };
+    }
+  };
+`;
+
+/** Stops the drift, runs one action (a click, a choice), and starts the drift again. */
+async function act(page, action) {
+  await page.evaluate(() => window.__settle());
+  await action();
+  await page.evaluate(() => window.__drift_start?.()).catch(() => {});
+}
+
 /**
  * One take: a browser context that records video, and the markers the edit uses.
  * @param {any} browser
@@ -41,6 +89,7 @@ async function take(browser, name) {
   const dir = join(OUT, `.${name}`);
   rmSync(dir, { recursive: true, force: true });
   const ctx = await browser.newContext({ viewport: VIEW, recordVideo: { dir, size: VIEW } });
+  await ctx.addInitScript(SETTLE);
   const page = await ctx.newPage();
   const t0 = Date.now();
   /** @type {Record<string, number | string>} */
@@ -64,21 +113,25 @@ async function take(browser, name) {
  * Frames one element, or several as one box: scrolls it to the middle, zooms the page in on it
  * over `ms` until it fills `fill` of the frame (at most `most` times), and dims the rest with a
  * clay-ringed spotlight. `extra` widens the box, in CSS pixels, to keep a little context; with
- * `text`, a block is framed on its words, not its full width. Framing again while zoomed moves the
- * zoom and the ring from where they are, so the page never jumps back to its normal size.
+ * `text`, a block is framed on its words, not its full width; with `ring: false` nothing is dimmed.
+ * Framing again while zoomed moves the zoom and the ring from where they are, so the page never
+ * jumps back to its normal size. Once framed, the view keeps drifting in, about 4% over 12 s, so
+ * no frame holds still while the narration speaks.
  */
 async function focus(
   page,
   target,
-  { fill = 0.66, most = 2.6, ms = 1400, extra = 18, text = false } = {},
+  { fill = 0.66, most = 2.6, ms = 1400, extra = 18, text = false, ring: showRing = true } = {},
 ) {
   const locators = Array.isArray(target) ? target : [target];
   const zoomed = await page.evaluate(() => Boolean(window.__focus));
   if (!zoomed) await locators[0].scrollIntoViewIfNeeded();
   const handles = await Promise.all(locators.map((l) => l.elementHandle()));
   await page.evaluate(
-    async ([els, fill, most, ms, extra, text]) => {
+    async ([els, fill, most, ms, extra, text, showRing]) => {
       const body = document.body;
+      // A drift in progress stops where it is, and the frame moves on from there.
+      window.__settle();
       // The page's transform: translate(tx, ty) scale(s) about the body's top left, which is kept
       // in document coordinates, since a click may scroll the page while it is zoomed. Rectangles
       // are measured on screen and mapped back to the page's own coordinates.
@@ -136,14 +189,14 @@ async function focus(
       body.style.transformOrigin = "0 0";
       body.style.transition = `transform ${ms}ms cubic-bezier(.45,0,.25,1)`;
       // The ring sits on the root element, outside the scaled body, and moves to the box's final place.
-      let ring = document.getElementById("rec-spot");
+      let ring = showRing ? document.getElementById("rec-spot") : null;
       const place = (x, y, w, h) => {
         ring.style.left = `${x}px`;
         ring.style.top = `${y}px`;
         ring.style.width = `${w}px`;
         ring.style.height = `${h}px`;
       };
-      if (!ring) {
+      if (showRing && !ring) {
         ring = document.createElement("div");
         ring.id = "rec-spot";
         ring.style.cssText =
@@ -153,14 +206,18 @@ async function focus(
         document.documentElement.append(ring);
         ring.getBoundingClientRect();
       }
-      ring.style.transition = `all ${ms}ms cubic-bezier(.45,0,.25,1)`;
+      if (ring) ring.style.transition = `all ${ms}ms cubic-bezier(.45,0,.25,1)`;
       requestAnimationFrame(() => {
         body.style.transform = `translate(${tx}px, ${ty}px) scale(${s})`;
-        place((innerWidth - box.w * s) / 2, (innerHeight - box.h * s) / 2, box.w * s, box.h * s);
-        ring.style.opacity = "1";
+        if (ring) {
+          place((innerWidth - box.w * s) / 2, (innerHeight - box.h * s) / 2, box.w * s, box.h * s);
+          ring.style.transform = "none";
+          ring.style.opacity = "1";
+        }
       });
+      setTimeout(() => window.__drift_start(), ms + 30);
     },
-    [handles, fill, most, ms, extra, text],
+    [handles, fill, most, ms, extra, text, showRing],
   );
   await page.waitForTimeout(ms + 150);
 }
@@ -168,6 +225,8 @@ async function focus(
 /** Zooms back out and removes the spotlight. */
 async function unfocus(page, ms = 700) {
   await page.evaluate((ms) => {
+    for (const [, a] of window.__drift ?? []) a.cancel();
+    window.__drift = undefined;
     window.__focus = undefined;
     document.getElementById("rec-spot")?.remove();
     document.body.style.transition = ms ? `transform ${ms}ms ease` : "";
@@ -176,24 +235,39 @@ async function unfocus(page, ms = 700) {
   if (ms) await page.waitForTimeout(ms + 100);
 }
 
-/** Hides the box around a line of text: notices that belong to this computer, not the product. */
-async function hideBox(page, text) {
-  await page
-    .getByText(text)
-    .first()
-    .locator("xpath=..")
-    .evaluate((el) => {
-      el.style.display = "none";
+/**
+ * Hides, for the rest of the take, the box around any line of text that starts with one of
+ * `starts`: notices that belong to the recording machine, not the product. An observer hides each
+ * one the moment it appears, so no frame shows it.
+ */
+async function hideAlways(page, starts) {
+  await page.evaluate((starts) => {
+    const hide = () => {
+      for (const el of document.body.querySelectorAll("*")) {
+        const own = [...el.childNodes].find((n) => n.nodeType === 3 && n.textContent.trim());
+        if (own && starts.some((t) => own.textContent.trim().startsWith(t)) && el.parentElement) {
+          el.parentElement.style.display = "none";
+        }
+      }
+    };
+    hide();
+    new MutationObserver(hide).observe(document.body, {
+      childList: true,
+      subtree: true,
+      characterData: true,
     });
+  }, starts);
 }
 
 /** Moves the mouse to an element in small steps, then clicks it. */
 async function glideClick(page, locator, pause = 250) {
+  await page.evaluate(() => window.__settle());
   await locator.scrollIntoViewIfNeeded();
   const box = await locator.boundingBox();
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 25 });
   await page.waitForTimeout(pause);
   await locator.click();
+  await page.evaluate(() => window.__drift_start?.()).catch(() => {});
 }
 
 const SHOTS = {
@@ -206,9 +280,16 @@ const SHOTS = {
       .filter({ has: page.getByRole("heading", { name: /To check/ }) })
       .last();
     await card.waitFor({ timeout: 120000 });
-    await page.waitForTimeout(1200);
+    await page.waitForTimeout(400);
     mark("brief");
-    await page.waitForTimeout(1800);
+    // The Brief, pushed in a little while the narration asks what Ana sees.
+    await focus(page, page.locator("main"), {
+      fill: 1,
+      most: 1.05,
+      ms: 1800,
+      extra: 0,
+      ring: false,
+    });
     await focus(page, card);
     mark("card");
     await page.waitForTimeout(3000);
@@ -238,12 +319,12 @@ const SHOTS = {
       delay: 28,
     });
     const reason = page.getByRole("textbox", { name: "Reason" });
-    await reason.click();
+    await act(page, () => reason.click());
     await reason.pressSequentially(
       "Finance changed the request on Dec 10: the PDF must show the VAT number.",
       { delay: 16 },
     );
-    await page.getByRole("button", { name: "Record decision" }).click();
+    await act(page, () => page.getByRole("button", { name: "Record decision" }).click());
     await page.waitForTimeout(1200);
     mark("decided");
     await unfocus(page, 0);
@@ -335,9 +416,9 @@ const SHOTS = {
       // Frame the whole conversation once the agent's message is in.
       await focus(page, talk, { fill: 0.72, most: 2.0, ms: 700, extra: 40 });
       mark("checked");
-      // `commons run` ends the session about two seconds after the agent's last message, and the
-      // live view clears; the edit holds the last frame for longer lines.
-      await page.waitForTimeout(1800);
+      // The scripted agent keeps its turn open a few seconds after its last message, so the live
+      // view stays on screen for the hold.
+      await page.waitForTimeout(4000);
       mark("end");
     } finally {
       child.stdin.end();
@@ -366,7 +447,7 @@ const SHOTS = {
     await unfocus(page, 0);
     const copy = page.getByRole("button", { name: "Copy into a real project" });
     await copy.waitFor({ timeout: 60000 });
-    await page.waitForTimeout(800);
+    await page.waitForTimeout(300);
     mark("brief");
     await focus(page, copy, { fill: 0.4, most: 2.6, ms: 1100, extra: 12 });
     mark("copy");
@@ -381,8 +462,9 @@ const SHOTS = {
     await page.goto(`${SAMPLE}/settings`);
     const select = page.getByLabel("Provider");
     await select.waitFor({ timeout: 60000 });
-    // "No provider set" says the assistant is off; the shot is about turning it on.
-    await hideBox(page, "No provider set");
+    // "No provider set" says the assistant is off; the shot is about turning it on. Ollama isn't
+    // running on the recording machine, so its how-to-start notice is hidden too.
+    await hideAlways(page, ["No provider set", "Ollama isn't answering"]);
     const table = page.locator("table").filter({ hasText: "Default model" }).first();
     await focus(page, table, { fill: 0.72, most: 2.2, ms: 1300, extra: 20 });
     mark("providers");
@@ -396,20 +478,15 @@ const SHOTS = {
     });
     mark("select");
     for (const provider of ["Anthropic", "OpenAI", "DeepSeek", "Ollama"]) {
-      await select.selectOption({ label: provider });
+      await act(page, () => select.selectOption({ label: provider }));
       mark(provider.toLowerCase());
-      await page.waitForTimeout(1100);
+      // Ollama stays on screen for its whole line.
+      await page.waitForTimeout(provider === "Ollama" ? 3200 : 1100);
     }
     const save = page.getByRole("button", { name: "Save" }).last();
-    await save.click();
+    await act(page, () => save.click());
     const test = page.getByRole("button", { name: "Test connection" });
     await test.waitFor({ timeout: 20000 });
-    // Ollama isn't running on the recording machine; its how-to-start notice is hidden.
-    const notice = page.getByText(/Ollama isn't answering/).first();
-    await notice.waitFor({ timeout: 8000 }).then(
-      () => hideBox(page, /Ollama isn't answering/),
-      () => {},
-    );
     // Saving changes the cards above the buttons; the frame waits for the page to settle.
     await page.waitForTimeout(900);
     await focus(page, [save, test], { fill: 0.45, most: 2.4, ms: 1000, extra: 36 });
