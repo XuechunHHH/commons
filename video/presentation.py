@@ -7,13 +7,14 @@ video/real_graph.mjs read data/billing-rewrite.rl through Relate's Node.js build
 replays the sample's events into a fresh store, and `facts()` runs them again before every render.
 The render stops if the narration disagrees with the data.
 
-    uv run --with manim --with networkx manim -qh --media_dir video/media video/presentation.py Story Product GrowGraph Chain Terminals EndCard
+    uv run --with manim --with networkx manim -qh --media_dir video/media video/presentation.py Story Product GrowGraph Chain Check Terminals Proof EndCard
 """
 
 from __future__ import annotations
 
 import json
 import os
+import textwrap
 import subprocess
 import sys
 from pathlib import Path
@@ -21,7 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 from look import (  # noqa: E402
-    CARD, CLAY, HAIRLINE, INK, MONO, MUTED, SERIF, WASH, Voiced, arrow, bubble, card, clip, edge_label, envelope,
+    CARD, CLAY, HAIRLINE, INK, MONO, MUTED, PAPER, SERIF, WASH, Voiced, arrow, bubble, card, clip, edge_label, envelope,
     mono, node, node_height, person, pill, sans, serif, server, terminal,
 )
 from manim import (  # noqa: E402
@@ -32,6 +33,8 @@ from narration import text  # noqa: E402
 
 HERE = Path(__file__).parent
 SMOOTH = rate_functions.ease_in_out_sine
+# How long the first line's voice plays over the cover, before the story's first frame.
+LEAD = 0.45
 WORDS = {0: "none", 1: "one", 2: "two", 3: "three", 4: "four"}
 
 
@@ -67,10 +70,12 @@ def facts() -> dict:
         if e.get("agent"):
             agents.setdefault(e["author"], set()).add(e["agent"])
     assert list(names.values()) == ["Ana", "Bob", "Chen"] and "Ana, Bob, and Chen" in text("story", "s2"), names
+    # The finance team is always "the finance team", never bare "finance".
+    assert all("finance team" in text("story", k) for k in ("s3", "s4")), (text("story", "s3"), text("story", "s4"))
     for member, agent in (("ana", "claude"), ("bob", "codex"), ("chen", "kiro")):
         assert agent in agents.get(member, set()), (member, agents)
     assert f["decisionEvent"]["author"] == "ana" and f["decisionEvent"]["agent"] == "claude", f["decisionEvent"]
-    assert f["question"] == "Use Stripe invoices, not our own PDFs" and "chose Stripe invoices" in text("story", "s3")
+    assert f["question"] == "Use Stripe invoices, not our own PDFs" and "chose Stripe invoices" in text("story", "s3b")
     f["names"] = names
     # The one flag check finds: Ana's decision, Changed, because the PDF request changed on Dec 10.
     flags = f["check"]["flags"]
@@ -91,7 +96,6 @@ def facts() -> dict:
     for name in ("claude", "codex", "kiro", "gemini", "qwen"):
         assert name in tests["agents"], (name, tests["agents"])
     assert "npx @commons-memory/cli run claude" in (HERE.parent / "README.md").read_text()
-    assert "Claude Code, Codex, and Kiro" in text("terminals", "t2")
     # The check time shows on screen: it must be a real measurement on a quiet machine.
     assert 0.3 <= f["check"]["medianMs"] <= 1.5, f["check"]
     assert f["issue"]["nodes"] == 1 and f["issue"]["id"] == f["issue"]["derivedId"], f["issue"]
@@ -99,6 +103,15 @@ def facts() -> dict:
     hops = sorted({c["hop"] for c in g["chain"]})
     assert hops == [0, 1, 2] and all(c["why"] is None for c in g["chain"] if c["hop"] == 2), g["chain"]
     assert tests["failed"] == 0 and tests["passed"] > 0 and len(tests["agents"]) > 0, tests
+    # The check beat shows the committed query, timed on the sample, and its four flags.
+    q = f["checkQuery"]
+    assert q["sameAsBuilt"] and q["decisions"] == f["check"]["decisions"] == 2, q
+    assert 0.2 <= q["medianMs"] <= 1.5, q
+    assert "one graph query over every current decision" in text("check", "c1")
+    assert "changed, contradicted, no evidence, or agent-only" in text("check", "c2")
+    # The proof beat: the test count it says is a floor of the count `npm run check` passed.
+    assert tests["passed"] >= 1500 and "over 1,500 tests" in text("proof", "m3"), tests
+    assert "same core on Relate" in text("proof", "m2") or "one core on Relate" in text("proof", "m2")
     assert f["decisionEvent"]["id"] == f["decisionEvent"]["nodeId"], f["decisionEvent"]
     return f
 
@@ -219,19 +232,20 @@ class Story(Voiced):
         tags = [sans(a, 18, MUTED).next_to(b, UP, buff=0.12) for a, b in zip(("Claude Code", "Codex", "Kiro"), badges)]
         app = VGroup(sans("an invoicing app", 22, MUTED))
         app.to_edge(UP, buff=0.6)
-        with self.line("s2"):
+        with self.line("s2", lead=LEAD):
             self.play(LaggedStart(*[Create(p[0]) for p in people], lag_ratio=0.2), FadeIn(app), run_time=0.9)
             self.play(*[FadeIn(p[1], shift=UP * 0.1) for p in people], run_time=0.3)
             self.play(LaggedStart(*[FadeIn(b, shift=LEFT * 0.2) for b in badges], lag_ratio=0.2), run_time=0.7)
             self.play(LaggedStart(*[FadeIn(t, shift=DOWN * 0.1) for t in tags], lag_ratio=0.3), run_time=0.9)
-        request = node("finance's request, on GitHub", "Invoices as PDFs", WASH["github"], width=3.3, chars=26, size=22).move_to(RIGHT * 2.7 + UP * 1.9)
+        request = node("the finance team's request, on GitHub", "Invoices as PDFs", WASH["github"], width=3.6, chars=26, size=22).move_to(RIGHT * 2.9 + UP * 1.9)
         decision = node("Ana's agent decides", "Use Stripe invoices", CARD, width=3.3, chars=26, size=22).move_to(LEFT * 2.9 + UP * 1.9)
         based = arrow(decision[0][1].get_right(), request[0][1].get_left(), INK, 1.8)
         with self.line("s3"):
             self.play(FadeOut(app), FadeIn(request, shift=DOWN * 0.2), run_time=0.6)
-            self.wait(0.8)
+            self.play(Indicate(request[2], color=CLAY, scale_factor=1.04), run_time=0.9)
+        with self.line("s3b"):
             self.play(ReplacementTransform(badges[0].copy(), decision), Create(based), run_time=0.9, rate_func=SMOOTH)
-        changed = node("finance's request · changed", "Every PDF must show the VAT number", WASH["github"], width=3.3, chars=24, size=20).move_to(request)
+        changed = node("the finance team's request · changed", "Every PDF must show the VAT number", WASH["github"], width=3.6, chars=24, size=20).move_to(request)
         changed[0][1].set_stroke(CLAY, 2.5)
         with self.line("s4"):
             self.play(ReplacementTransform(request, changed), run_time=1.0, rate_func=SMOOTH)
@@ -254,8 +268,9 @@ class Product(Voiced):
             self.play(FadeIn(word, scale=0.96), run_time=0.7, rate_func=SMOOTH)
             # The wordmark keeps growing a little while the line plays, so the frame isn't still.
             self.play(word.animate.scale(1.05), run_time=1.3, rate_func=linear)
-        mem = card(3.8, 1.35)
         mem_t = VGroup(serif("One shared memory", 36), sans("that checks itself", 16, CLAY)).arrange(DOWN, buff=0.1)
+        # The card fits its text, with padding on every side.
+        mem = card(mem_t.width + 0.9, mem_t.height + 0.6)
         hub = VGroup(mem, mem_t.move_to(mem[1])).move_to(UP * 0.3)
         names = list(f["names"].values())
         teams = []
@@ -326,43 +341,126 @@ class GrowGraph(Voiced):
         for k, i in enumerate(alone):
             a = 2 * math.pi * k / len(alone)
             at[i] = center + RIGHT * 3.1 * math.cos(a) + UP * 3.1 * math.sin(a)
-        dot = {i: Dot(at[i], radius=0.055 if G.degree(i) > 0 else 0.04, color=dot_color(n)) for i, n in labels.items()}
+        # Each node is coloured by where it came from: an agent's memory, GitHub, Notion, or a person.
+        actor = {n["id"]: st["actor"] for st in steps for n in st["nodes"]}
+        agents = {"claude", "codex", "kiro"}
+
+        def kind(n):
+            if n["system"] in ("github", "notion"):
+                return n["system"]
+            if n["label"] in ("Decision", "Fact", "Task", "Member", "WorkItem", "Handoff"):
+                return "agent" if actor[n["id"]] in agents else "person"
+            return "other"
+
+        colors = {"agent": "#4f7fb0", "github": "#8b8579", "notion": "#d9a21b", "person": "#6f9a68", "other": "#d6d1c7"}
+        dot = {i: Dot(at[i], radius=0.07 if kind(n) != "other" else 0.04, color=colors[kind(n)]) for i, n in labels.items()}
 
         def edge(r):
             return Line(at[r["a"]], at[r["b"]], stroke_color="#cfc9bd", stroke_width=1.0)
 
-        title = VGroup(mono(grow["store"], 26, INK), sans(f"the sample's {len(steps) - 1} events, replayed in order", 18, MUTED))
+        title = VGroup(mono(grow["store"], 26, INK), sans(f"the sample's {len(steps) - 1} events, replayed by where they came from", 18, MUTED))
         title.arrange(DOWN, buff=0.08, aligned_edge=LEFT).to_corner(UP + LEFT, buff=0.45)
+        X = 1.75  # the left edge of the panel on the right
 
         def counter(t):
             rows = [(t["events"], "events"), (t["nodes"], "nodes"), (t["rels"], "relationships")]
-            return VGroup(*[VGroup(serif(str(v), 60), sans(w, 18, MUTED)).arrange(DOWN, buff=0.04, aligned_edge=LEFT)
-                            for v, w in rows]).arrange(DOWN, buff=0.32, aligned_edge=LEFT).move_to(RIGHT * 4.9 + DOWN * 0.1, aligned_edge=LEFT)
+            g = VGroup(*[VGroup(serif(str(v), 50), sans(w, 17, MUTED)).arrange(DOWN, buff=0.02, aligned_edge=LEFT) for v, w in rows])
+            g.arrange(RIGHT, buff=0.55, aligned_edge=DOWN)
+            return g.move_to(RIGHT * X + UP * 2.55, aligned_edge=LEFT)
+
+        def term(word, plain, small):
+            return VGroup(sans(word, 19, INK, bold=True), sans(plain, 16, INK), mono(small, 12, MUTED)).arrange(DOWN, buff=0.05, aligned_edge=LEFT)
+
+        # What the three words mean. Every relationship type named is one the replay adds.
+        types = {r["type"] for r in rels}
+        named = ["SUPERSEDES", "BASED_ON", "SOURCE", "CONTRADICTS"]
+        assert set(named) <= types, types
+        first_agent_fact = next(st for st in steps if st["kind"] == "FactAdded" and st["actor"] in agents)
+        assert first_agent_fact["actor"] == "claude" and f["names"]["ana"] == "Ana", first_agent_fact
+        terms = VGroup(term("An event", "one signed write, like Ana's agent saving a fact", "FactAdded, by ana, with claude"),
+                       term("A node", "a decision, fact, task, member, or source item", ":Decision  :Fact  :Task  :Member  :SourceItem"),
+                       term("A relationship", "a link between two nodes", "  ".join(named))).arrange(DOWN, buff=0.22, aligned_edge=LEFT)
+        terms.move_to(RIGHT * X + UP * 0.75, aligned_edge=LEFT)
+
+        def key(c, words):
+            return VGroup(Dot(radius=0.08, color=colors[c]), sans(words, 16, INK)).arrange(RIGHT, buff=0.15)
+
+        keys = {"agent": key("agent", "agent memories: Claude Code, Codex, Kiro"), "github": key("github", "GitHub issues and pull requests"),
+                "notion": key("notion", "Notion pages and rows"), "person": key("person", "people, and what they wrote"),
+                "other": key("other", "events, sources, and versions")}
+        legend = VGroup(*[keys[k] for k in ("person", "agent", "github", "notion", "other")]).arrange(DOWN, buff=0.12, aligned_edge=LEFT)
+        legend.move_to(RIGHT * X + DOWN * 1.75, aligned_edge=LEFT)
 
         count = counter(steps[0]["totals"])
-        count.shift(LEFT * (count.get_left()[0] - 3.9))
-        q = serif(text("grow", "h1"), 56)
+        # The question, tied to the demo: the decision, the request it rests on, now changed.
+        ev = f["check"]["flags"][0]["evidence"]
+        dec = node("Ana's decision", "Use Stripe invoices", CARD, width=3.2, chars=24, size=21).move_to(LEFT * 3.0 + UP * 0.4)
+        req = node("the finance team's request · changed", "Every PDF must show the VAT number", WASH["github"], width=3.6, chars=24, size=19)
+        req.move_to(RIGHT * 3.0 + UP * 0.4)
+        req[0][1].set_stroke(CLAY, 2.5)
+        link = arrow(dec[0][1].get_right(), req[0][1].get_left(), INK, 1.8)
+        qm = serif("?", 64, CLAY).next_to(link, DOWN, buff=0.15)
+        assert "VAT number" in ev["now"], ev
         with self.line("h1", gap=0.15):
-            self.play(FadeIn(q, shift=UP * 0.1), run_time=0.6)
+            self.play(FadeIn(dec, shift=RIGHT * 0.1), FadeIn(req, shift=LEFT * 0.1), Create(link), run_time=0.7)
+            self.play(FadeIn(qm, scale=0.7), run_time=0.4)
+
+        # The events, grouped by where they came from, as sources plug in: the team's own writes,
+        # then the agents' memories, then GitHub, then Notion. Each group keeps the events' order.
+        # A relationship is drawn once both its ends are, so the counts are always the drawn graph's,
+        # and they end at the committed file's.
+        events = json.loads((HERE.parent / "data" / "sample-events.json").read_text())["events"]
+        assert [st["kind"] for st in steps[1:]] == [e["kind"] for e in events], "grow.json and the sample disagree"
+
+        def origin(e):
+            return e["body"].get("system") or ("agent" if e.get("agent") else "person")
+
+        phases = [("person", "the team: people, tasks, decisions"), ("agent", "agent memories plug in"),
+                  ("github", "GitHub plugs in"), ("notion", "Notion plugs in")]
+        groups = {k: [st for st, e in zip(steps[1:], events) if origin(e) == k] for k, _ in phases}
+        assert sum(len(g) for g in groups.values()) == len(events), {k: len(g) for k, g in groups.items()}
+        seen = {n["id"] for n in steps[0]["nodes"]}
+        drawn: set[int] = set()
+        totals = {"events": 0, "nodes": len(seen), "rels": 0}
+        stage = None
 
         def replay(chunk):
             nonlocal count
             for st in chunk:
-                new = counter(st["totals"])
-                new.shift(LEFT * (new.get_left()[0] - 3.9))
+                seen.update(n["id"] for n in st["nodes"])
+                ready = [i for i, r in enumerate(rels) if i not in drawn and r["a"] in seen and r["b"] in seen]
+                drawn.update(ready)
+                totals.update(events=totals["events"] + 1, nodes=len(seen), rels=len(drawn))
+                new = counter(totals)
                 # The numbers change at once, like a counter, not by morphing one glyph into another.
                 self.remove(count)
                 self.add(new)
                 count = new
-                anims = [FadeIn(dot[n["id"]], scale=0.3) for n in st["nodes"]] + [Create(edge(r)) for r in st["rels"]]
-                self.play(*anims, run_time=0.11, rate_func=linear) if anims else self.wait(0.11)
+                anims = [FadeIn(dot[n["id"]], scale=0.3) for n in st["nodes"]] + [Create(edge(rels[i])) for i in ready]
+                self.play(*anims, run_time=0.075, rate_func=linear) if anims else self.wait(0.075)
 
-        half = (len(steps) + 1) // 2
+        def phase(k, words):
+            nonlocal stage
+            tag = sans(words, 17, CLAY).next_to(legend, UP, buff=0.18, aligned_edge=LEFT)
+            anims = [FadeIn(tag, shift=UP * 0.08), FadeIn(keys[k], shift=LEFT * 0.1)]
+            if stage is not None:
+                anims.append(FadeOut(stage))
+            stage = tag
+            self.play(*anims, run_time=0.15)
+            replay(groups[k])
+
+        story = VGroup(dec, req, link, qm)
         with self.line("p1", gap=0.1):
-            self.play(FadeOut(q), FadeIn(title), FadeIn(count), *[FadeIn(dot[n["id"]]) for n in steps[0]["nodes"]], run_time=0.5)
-            replay(steps[1:half])
+            self.play(story.animate.scale(0.25).move_to(center).set_opacity(0), FadeIn(title), FadeIn(count), FadeIn(terms[0]),
+                      FadeIn(keys["other"]), *[FadeIn(dot[n["id"]]) for n in steps[0]["nodes"]], run_time=0.4)
+            phase(*phases[0])
+            phase(*phases[1])
         with self.line("p2", gap=0.2):
-            replay(steps[half:])
+            self.play(FadeIn(terms[1], shift=LEFT * 0.1), FadeIn(terms[2], shift=LEFT * 0.1), run_time=0.3)
+            phase(*phases[2])
+            phase(*phases[3])
+        assert totals == steps[-1]["totals"] and len(drawn) == len(rels), (totals, steps[-1]["totals"])
+        legend.add(stage)
         # The committed file, opened read-only, and the query's real answer.
         rows = grow["opened"]
         code = VGroup(
@@ -374,10 +472,10 @@ class GrowGraph(Voiced):
         code[2].shift(RIGHT * 0.5)
         box = card(code.width + 0.9, code.height + 0.8)
         snippet = VGroup(box, code.move_to(box[1])).to_edge(DOWN, buff=1.15)
-        cloud = VGroup(*dot.values(), *[m for m in self.mobjects if isinstance(m, Line)])
+        cloud = VGroup(*dot.values(), *[m for m in self.mobjects if isinstance(m, Line) and m is not link])
         with self.line("p3", gap=0.35):
-            self.play(cloud.animate.scale(0.46).move_to(LEFT * 2.4 + UP * 0.95), count.animate.scale(0.62).move_to(RIGHT * 3.4 + UP * 1.1),
-                      run_time=0.7, rate_func=SMOOTH)
+            self.play(cloud.animate.scale(0.46).move_to(LEFT * 2.4 + UP * 0.95), count.animate.scale(0.8).move_to(RIGHT * 3.6 + UP * 1.1),
+                      FadeOut(terms), FadeOut(legend), run_time=0.7, rate_func=SMOOTH)
             self.play(FadeIn(snippet, shift=UP * 0.15), run_time=0.6)
             self.play(Indicate(count[1][0], color=CLAY, scale_factor=1.08), run_time=0.6)
 
@@ -403,7 +501,7 @@ class Chain(Voiced):
         d = [short("decision", "Stripe invoices").move_to(LEFT * 4.3 + UP * 1.4),
              short("it replaced", "Render PDFs ourselves").move_to(UP * 1.4),
              short("which replaced", "HTML email").move_to(RIGHT * 4.3 + UP * 1.4)]
-        facts_ = [short("the request on GitHub", "Finance: PDF needed", WASH["github"], 2.9).move_to(LEFT * 5.0 + DOWN * 1.1),
+        facts_ = [short("the request on GitHub", "Finance team: PDF needed", WASH["github"], 2.9).move_to(LEFT * 5.0 + DOWN * 1.1),
                   short("a fact", "4 more days", CARD).move_to(LEFT * 1.9 + DOWN * 1.1)]
         extra = VGroup(*[Dot(radius=0.06, color="#cfc9bd").move_to(p) for p in (LEFT * 0.2 + DOWN * 1.1, RIGHT * 0.5 + DOWN * 1.1, RIGHT * 1.2 + DOWN * 1.1)])
         sup = [arrow(d[0][0][1].get_right(), d[1][0][1].get_left(), INK, 1.8), arrow(d[1][0][1].get_right(), d[2][0][1].get_left(), INK, 1.8)]
@@ -425,8 +523,30 @@ class Chain(Voiced):
 
         tim = f["traversal"]
         chk = f["check"]
-        stats = VGroup(sans(f"why: {tim['medianMs']:.2f} ms", 22, INK, bold=True), sans(f"check: {chk['medianMs']:.2f} ms", 22, INK, bold=True),
-                       sans(f"on Relate, the median of {tim['runs']} runs", 15, MUTED)).arrange(DOWN, buff=0.08, aligned_edge=LEFT).to_corner(DOWN + RIGHT, buff=0.7).shift(UP * 1.0)
+        # The graph math, each with its Cypher, small, and a measured time. why and check are
+        # measured on the sample by facts.mjs; ask's time is the bench's, from packages/bench/RESULTS.md.
+        bench = (HERE.parent / "packages" / "bench" / "RESULTS.md").read_text()
+        assert "| Vector search, top 10 of about 60,000 facts, plus author and decisions | 10 ms (84 ms) |" in bench
+        ask = (HERE.parent / "packages" / "core" / "src" / "queries" / "ask-vector-facts.cypher").read_text()
+        ask_line = next(ln for ln in ask.splitlines() if ln.startswith("CALL db.index.vector.queryNodes"))
+
+        def math(head, ms, what, cypher):
+            top = VGroup(sans(head, 19, INK, bold=True), sans(ms, 19, CLAY, bold=True)).arrange(RIGHT, buff=0.2)
+            code = VGroup(*[mono(ln, 11, MUTED) for ln in textwrap.wrap(cypher, 62)]).arrange(DOWN, buff=0.04, aligned_edge=LEFT)
+            return VGroup(top, sans(what, 15, MUTED), code).arrange(DOWN, buff=0.05, aligned_edge=LEFT)
+
+        why_q = "MATCH (d:Decision {choice: $choice})-[:SUPERSEDES*0..]->(old:Decision)-[:BASED_ON]->(why)"
+        assert why_q in f["cypher"], f["cypher"]
+        stats = VGroup(
+            math("why", f"{tim['medianMs']:.2f} ms", "a variable-length walk: SUPERSEDES back, then BASED_ON", why_q),
+            math("check", f"{chk['medianMs']:.2f} ms", "one pass over current decisions, comparing source versions",
+                 next(ln for ln in f["checkQuery"]["cypher"].splitlines() if ln.startswith("MATCH (d:Decision)"))),
+            math("ask", "10 ms at 60,000 facts", "cosine similarity on all-MiniLM-L6-v2 embeddings, then a walk", ask_line),
+            sans(f"why and check on the sample, median of {tim['runs']} runs; ask from the bench", 13, MUTED),
+        ).arrange(DOWN, buff=0.14, aligned_edge=LEFT)
+        if stats.width > 5.0:
+            stats.scale_to_fit_width(5.0)
+        stats.move_to(RIGHT * 1.35 + DOWN * 1.25, aligned_edge=LEFT)
         changed = sans("changed", 15, CLAY).next_to(facts_[0], DOWN, buff=0.1)
         with self.line("h4", gap=0.15):
             self.play(light(d[0]), run_time=0.3)
@@ -436,12 +556,99 @@ class Chain(Voiced):
             self.play(FadeIn(changed), FadeIn(stats, shift=UP * 0.1), run_time=0.4)
 
 
+class Check(Voiced):
+    """How it works, part three: check, the committed query over every current decision, timed on
+    the sample, and the four flags it can raise, in plain words with their Relate labels."""
+
+    SCRIPT = "check"
+
+    def construct(self):
+        f = facts()
+        q = f["checkQuery"]
+        title = VGroup(mono("check-decisions.cypher", 26, INK), sans("the real check query, timed on data/billing-rewrite.rl", 18, MUTED))
+        title.arrange(DOWN, buff=0.08, aligned_edge=LEFT).to_corner(UP + LEFT, buff=0.45)
+        body = [ln for ln in q["cypher"].splitlines() if ln and not ln.startswith("//")]
+        code = VGroup(*[mono(ln, 12, INK) for ln in body]).arrange(DOWN, buff=0.07, aligned_edge=LEFT)
+        code.scale_to_fit_width(6.1)
+        box = card(code.width + 0.5, code.height + 0.5)
+        query = VGroup(box, code.move_to(box[1])).move_to(LEFT * 3.35 + DOWN * 0.45)
+        timing = VGroup(sans(f"{q['medianMs']:.2f} ms", 30, INK, bold=True),
+                        sans(f"this query on the sample, median of {q['runs']} runs", 15, MUTED)).arrange(DOWN, buff=0.06, aligned_edge=LEFT)
+        timing.next_to(query, UP, buff=0.2, aligned_edge=RIGHT)
+
+        def flag(word, plain, relate, w=3.05, h=1.45):
+            c = card(w, h)
+            t = VGroup(sans(word, 26, INK, bold=True), sans(plain, 15, MUTED), mono(relate, 12, MUTED)).arrange(DOWN, buff=0.1, aligned_edge=LEFT)
+            t.move_to(c[1].get_left() + RIGHT * 0.22, aligned_edge=LEFT)
+            return VGroup(c, t)
+
+        every = flag("Every current decision", "one that nothing replaced", ":Decision, no newer SUPERSEDES", w=6.3, h=1.2)
+        flags = [flag("Changed", "a source it rests on changed", ":SourceItem, via BASED_ON"),
+                 flag("Contradicted", "a later fact disagrees", ":Fact, CONTRADICTS"),
+                 flag("No evidence", "nothing backs it", "no BASED_ON link"),
+                 flag("Agent-only", "only agents vouch for it", ":Fact, no firsthand source")]
+        grid = VGroup(VGroup(flags[0], flags[1]).arrange(RIGHT, buff=0.2), VGroup(flags[2], flags[3]).arrange(RIGHT, buff=0.2)).arrange(DOWN, buff=0.2)
+        right = VGroup(every, grid).arrange(DOWN, buff=0.45).scale(0.92).move_to(RIGHT * 3.3 + DOWN * 0.3)
+        with self.line("c1"):
+            self.play(FadeIn(title), FadeIn(box), run_time=0.4)
+            self.play(LaggedStart(*[FadeIn(ln, shift=RIGHT * 0.05) for ln in code], lag_ratio=0.08), run_time=1.5)
+            self.play(FadeIn(every, shift=LEFT * 0.15), FadeIn(timing, shift=UP * 0.1), run_time=0.5)
+        # The four words land as the voice says them.
+        sample = pill("the sample's flag", CLAY, CARD, 13).move_to(flags[0][0][1].get_corner(UP + RIGHT) + LEFT * 0.75)
+        with self.line("c2", gap=0.2):
+            self.play(Indicate(every[1][0], color=CLAY, scale_factor=1.03), run_time=0.4)
+            self.wait(0.3)
+            for fl in flags:
+                self.play(FadeIn(fl, scale=0.96), run_time=0.45)
+                self.wait(0.35)
+            self.play(flags[0][0][1].animate.set_stroke(CLAY, 2.6), FadeIn(sample), run_time=0.4)
+
+
+class Proof(Voiced):
+    """It isn't a mock-up: the web app, the command line, and the MCP server agents call all run
+    @commons/core on Relate, and `npm run check` runs the tests (video/tests.json)."""
+
+    SCRIPT = "proof"
+
+    def construct(self):
+        f = facts()
+        tests = f["tests"]
+        title = sans("What runs Commons", 22, MUTED).to_corner(UP + LEFT, buff=0.45)
+
+        def box(word, small, w=3.75, h=1.15, stroke=None):
+            c = card(w, h)
+            if stroke:
+                c[1].set_stroke(stroke, 2.4)
+            t = VGroup(sans(word, 28, INK, bold=True), mono(small, 13, MUTED)).arrange(DOWN, buff=0.1)
+            return VGroup(c, t.move_to(c[1]))
+
+        apps = [box("Web app", "apps/web, Relate in WebAssembly"), box("Command line", "@commons-memory/cli"),
+                box("MCP server", "commons mcp, for every agent")]
+        top = VGroup(*apps).arrange(RIGHT, buff=0.4).move_to(UP * 1.75)
+        core = box("One core", "@commons/core: check, why, recall", w=4.4, stroke=CLAY).move_to(DOWN * 0.35)
+        relate = box("Relate", "graph database, one .rl file", w=4.4).move_to(DOWN * 2.3)
+        links = [arrow(a[0][1].get_bottom(), core[0][1].get_top() + RIGHT * x, INK, 1.6) for a, x in zip(apps, (-1.2, 0.0, 1.2))]
+        down = arrow(core[0][1].get_bottom(), relate[0][1].get_top(), INK, 1.6)
+        passed = VGroup(sans(f"✓ {tests['passed']:,} tests pass", 26, INK, bold=True), mono("npm run check", 15, MUTED)).arrange(DOWN, buff=0.1, aligned_edge=LEFT)
+        passed.next_to(core, RIGHT, buff=0.6)
+        with self.line("m1", gap=0.15):
+            self.play(FadeIn(title), LaggedStart(*[FadeIn(a, shift=DOWN * 0.15) for a in apps], lag_ratio=0.25), run_time=1.0)
+        with self.line("m2", gap=0.15):
+            self.play(LaggedStart(*[Create(ln) for ln in links], lag_ratio=0.2), FadeIn(core, scale=0.96), run_time=1.3)
+            self.play(Create(down), FadeIn(relate, shift=UP * 0.1), run_time=0.8)
+            self.play(*[ShowPassingFlash(ln.copy().set_stroke(CLAY, 5), time_width=0.6) for ln in [*links, down]], run_time=0.9)
+        with self.line("m3", gap=0.3):
+            self.play(FadeIn(passed, shift=LEFT * 0.15), run_time=0.5)
+            self.play(Indicate(passed[0], color=CLAY, scale_factor=1.05), run_time=0.8)
+
+
 # =====================================================================================================
 # Terminal agents, and the end card.
 # =====================================================================================================
 
 class Terminals(Voiced):
-    """Terminal agents: the ones tested, the others `commons run` knows, and the one line to run."""
+    """Agents and tools: the one line for terminal agents, the ones tested and the others `commons run`
+    knows, then the sources: watched now, facts from any tool with their link, and connectors to come."""
 
     SCRIPT = "terminals"
 
@@ -453,15 +660,37 @@ class Terminals(Voiced):
         chip = card(cmd_t.width + 0.9, cmd_t.height + 0.7)
         chip[1].set_stroke(CLAY, 2.2)
         cmd = VGroup(chip, cmd_t.move_to(chip[1]))
-        names = VGroup(sans("Claude Code · Codex · Kiro", 40, INK), pill("tested", INK, WASH["task"], 20)).arrange(RIGHT, buff=0.35)
-        more = sans("plus Gemini CLI, Qwen Code, and more", 26, MUTED)
-        VGroup(head, cmd, names, more).arrange(DOWN, buff=0.45)
-        names.shift(UP * 0.0)
-        with self.line("t1"):
-            self.play(FadeIn(head, shift=UP * 0.1), FadeIn(cmd, shift=UP * 0.1), run_time=0.7, rate_func=SMOOTH)
-        with self.line("t2", gap=0.35):
-            self.play(FadeIn(names, shift=UP * 0.1), run_time=0.6)
-            self.play(FadeIn(more, shift=UP * 0.1), run_time=0.5)
+        names = VGroup(sans("Claude Code · Codex · Kiro", 34, INK), pill("tested", INK, WASH["task"], 20)).arrange(RIGHT, buff=0.35)
+        more = sans("plus Gemini CLI, Qwen Code, and more", 24, MUTED)
+        top = VGroup(head, cmd, names, more).arrange(DOWN, buff=0.4)
+        # The sources, as the README states them: what Commons watches, what agents bring in with a
+        # link, and the connectors to come, which do not exist yet.
+        readme = (HERE.parent / "README.md").read_text()
+        assert "**Commons watches GitHub, Notion, and markdown folders for edits.** Facts from other tools keep their link" in readme
+
+        def column(heading, items, note, fill=CARD, dashed=False):
+            body = VGroup(sans(heading, 22, INK, bold=True), *[sans(i, 22, INK) for i in items], sans(note, 14, MUTED))
+            body.arrange(DOWN, buff=0.14, aligned_edge=LEFT)
+            c = card(max(body.width + 0.6, 3.9), body.height + 0.55, fill)
+            if dashed:
+                c[1].set_stroke(MUTED, 1.4).set_fill(fill, 0.6)
+            return VGroup(c, body.move_to(c[1].get_left() + RIGHT * 0.3, aligned_edge=LEFT))
+
+        cols = VGroup(column("Watched now", ["GitHub", "Notion", "Markdown folders"], "a change flags what rests on it", WASH["task"]),
+                      column("Facts from any tool", ["Google Docs", "Slack", "Jira"], "an agent reads it, the fact keeps its link"),
+                      column("Connectors coming soon", ["Google Drive", "Jira", "Confluence"], "not built yet", PAPER, dashed=True))
+        cols.arrange(RIGHT, buff=0.35, aligned_edge=UP).move_to(DOWN * 1.15)
+        heading = sans("Agents and sources", 22, MUTED).to_corner(UP + LEFT, buff=0.45)
+        with self.line("t1", gap=0.15):
+            self.play(FadeIn(head, shift=UP * 0.1), FadeIn(cmd, shift=UP * 0.1), run_time=0.6, rate_func=SMOOTH)
+            self.play(FadeIn(names, shift=UP * 0.1), FadeIn(more, shift=UP * 0.1), run_time=0.6)
+        with self.line("t3", gap=0.15):
+            self.play(top.animate.scale(0.62).move_to(UP * 2.05), ReplacementTransform(head.copy(), heading), run_time=0.6, rate_func=SMOOTH)
+            self.play(FadeIn(cols[0], shift=UP * 0.15), run_time=0.5)
+            self.play(LaggedStart(*[Indicate(m, color=CLAY, scale_factor=1.06) for m in cols[0][1][1:4]], lag_ratio=0.3), run_time=1.2)
+        with self.line("t4", gap=0.25):
+            self.play(FadeIn(cols[1], shift=UP * 0.15), run_time=0.5)
+            self.play(FadeIn(cols[2], shift=UP * 0.15), run_time=0.5)
 
 
 class EndCard(Voiced):

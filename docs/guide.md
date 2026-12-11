@@ -399,12 +399,12 @@ uv run --no-project --with fonttools --with brotli python video/fonts.py        
 uv run --no-project --with kokoro-onnx --with soundfile python video/narration.py   # the voice, local Kokoro TTS
 node video/record_site.mjs                       # the site takes: morning, agentlive, guide, assistant
 node video/test_count.mjs && node video/facts.mjs   # the counts and timings, measured before the render
-uv run --with manim --with networkx manim -qh --media_dir video/media video/presentation.py Story Product GrowGraph Chain Terminals EndCard
+uv run --with manim --with networkx manim -qh --media_dir video/media video/presentation.py Story Product GrowGraph Chain Check Terminals Proof EndCard
 uv run --no-project --with pillow python video/assemble.py              # the presentation video in ~/Downloads/commons-video/, and video/presentation.srt
 uv run --no-project --with faster-whisper python video/transcript_check.py   # the audio says what the captions say
 ```
 
-`presentation.py` reads `facts.json` if it was measured within the hour, otherwise runs `facts.mjs`, and runs `real_graph.mjs` and `grow_graph.mjs`, with the `node` on PATH, or with `$NODE`. The recordings, renders, voice clips, and generated JSON are not committed.
+The first frame is the YouTube cover, read from `~/Downloads/commons-video/youtube-cover-clay.png` (not committed). `presentation.py` reads `facts.json` if it was measured within the hour, otherwise runs `facts.mjs`, and runs `real_graph.mjs` and `grow_graph.mjs`, with the `node` on PATH, or with `$NODE`. The recordings, renders, voice clips, and generated JSON are not committed.
 
 ## Measure the why traversal
 

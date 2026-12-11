@@ -103,6 +103,8 @@ def node(kind: str, title: str, fill: str = CARD, width: float = 2.25, chars: in
         chars -= 1
         title_t = sans(wrap(title, chars), size, INK)
     kind_t = sans(kind, max(13, size - 4), MUTED)
+    # The card is never narrower than its kind line, so no text runs past its edge.
+    width = max(width, kind_t.width + 2 * pad, title_t.width + 2 * pad)
     need = title_t.height + kind_t.height + 0.08 + 2 * pad
     height = max(height or 0.78, need)
     c = card(width, height, fill, radius=0.12)
@@ -251,9 +253,11 @@ class Voiced(MovingCameraScene):
         holder = [None]
 
         @contextmanager
-        def line(key: str, gap: float | None = None):
+        def line(key: str, gap: float | None = None, lead: float = 0.0):
+            # `lead`: the voice starts this long before the block, over what the cut shows before
+            # the scene (the cover, for the first line), so the block waits that much less.
             with wave.open(str(audio / f"{key}.wav")) as w:
-                dur = w.getnframes() / w.getframerate()
+                dur = w.getnframes() / w.getframerate() - lead
             start = self.renderer.time
             words = text(self.SCRIPT, key)
             if self.CAPTIONS:
@@ -268,7 +272,7 @@ class Voiced(MovingCameraScene):
             if rest > 0:
                 self.wait(rest)
             self.wait(self.GAP if gap is None else gap)
-            self.cues.append((key, start, start + dur, words))
+            self.cues.append((key, start - lead, start + dur, words))
 
         self.line = line
         self.caption = None

@@ -16,9 +16,10 @@ from pathlib import Path
 HERE = Path(__file__).parent
 CUT = Path.home() / "Downloads" / "commons-video" / "commons-video.mp4"
 MODEL = "small.en"
-VOCABULARY = "Commons, Relate, Stripe invoices, GitHub issue #9, Notion, Kiro, Codex, Claude Code, Ollama, check, the VAT number, CLI, MCP, a .rl file."
+VOCABULARY = "Commons, Relate, OpenAI, Anthropic, DeepSeek, Stripe invoices, GitHub issue #9, Notion, Kiro, Codex, Claude Code, Ollama, check, the VAT number, CLI, MCP, a .rl file."
 # Spellings that are the same word: the caption's form, then what Whisper may write for it.
-SAME = {"129": {"one hundred twenty-nine", "one hundred and twenty-nine"},
+SAME = {"1500": {"1,500", "fifteen hundred"},
+        "129": {"one hundred twenty-nine", "one hundred and twenty-nine"},
         "#9": {"number nine", "number 9", "# 9"},
         "one": {"1"},
         "3": {"3rd", "third"},
@@ -34,6 +35,11 @@ SAME = {"129": {"one hundred twenty-nine", "one hundred and twenty-nine"},
         "records": {"record's"},
         # Whisper writes the name Chen as "Chin".
         "chen": {"chin"},
+        "openai": {"open ai"},
+        "deepseek": {"deep seek", "deep-seek"},
+        "github": {"get hub", "git hub"},
+        # "signed write" and "sign right" sound the same.
+        "signed write": {"sign right", "signed right"},
         "why": {"y"},
         "prs": {"pr's"},
         "node.js": {"node. js", "node js", "node.js"}}

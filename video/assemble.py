@@ -30,7 +30,13 @@ MANIM = MEDIA / "videos" / "presentation" / "1080p60"
 OUT_DIR = Path.home() / "Downloads" / "commons-video"
 OUT = OUT_DIR / "commons-video.mp4"
 SRT = HERE / "presentation.srt"
-LIMIT = 115.0  # 1:55, under the hackathon's 2-minute limit
+LIMIT = 119.5  # 1:59.5, under the hackathon's 2-minute limit
+# The first frame is the YouTube cover, the PNG scaled to 1920 by 1080 with nothing on it. It holds
+# COVER_HOLD s, pushing in slowly after its first frame, then the story cuts in. The first line's
+# voice starts over the cover (presentation.py's LEAD), so no pause runs past 0.7 s, and its
+# caption waits for the story.
+COVER = OUT_DIR / "youtube-cover-clay.png"
+COVER_HOLD = 1.0
 GAP = 0.15  # the silence between two lines of a recorded segment
 LEAD = 0.15  # the most a recorded segment shows before its first line
 TAIL = 0.25  # the picture after a recorded segment's last line
@@ -54,19 +60,19 @@ RECORDED = {
     "decide": {"src": "site/morning", "pieces": [("decide", -0.9, "decide", 1.0), ("clean", -1.0, "clean", 2.0)],
                "lines": [("demo", "d7", "decide", -0.8)],
                "labels": [("decide", -0.9, "Ana decides again")]},
-    # How to try it: the landing page, then the sample's Brief and its copy button.
-    "guide": {"src": "site/guide", "pieces": [("landing", -0.2, "ctas", 3.6), ("brief", -0.6, "end", 0.0)],
-              "lines": [("guide", "k1", "landing", -0.1), ("guide", "k2", "ctas", 0.6), ("guide", "k3", "copy", -0.8)],
-              "labels": [("landing", -0.2, "commons-memory.pages.dev"), ("brief", -0.6, "The sample, in your browser")]},
-    # Settings, Assistant: the providers and their default models, Ollama, and Test connection.
+    # How to try it: the landing page and its two buttons.
+    "guide": {"src": "site/guide", "pieces": [("landing", -0.2, "ctas", 3.6)],
+              "lines": [("guide", "k1", "landing", -0.1), ("guide", "k2", "ctas", 0.6)],
+              "labels": [("landing", -0.2, "commons-memory.pages.dev")]},
+    # Settings, Assistant: OpenAI with its empty API key field, then Ollama, and Test connection.
     "assistant": {"src": "site/assistant",
-                  "pieces": [("providers", -0.4, "providers", 3.2), ("deepseek", 0.0, "ollama", 3.1), ("test", -1.1, "test", 1.2)],
-                  "lines": [("guide", "k4", "providers", -0.3), ("guide", "k6", "ollama", 0.15), ("guide", "k7", "test", -1.1)],
-                  "labels": [("providers", -0.4, "Settings · Assistant")]},
+                  "pieces": [("openai", -0.5, "ollama", 3.1), ("test", -1.1, "test", 1.2)],
+                  "lines": [("guide", "k4", "openai", -0.4), ("guide", "k6", "ollama", 0.15), ("guide", "k7", "test", -1.1)],
+                  "labels": [("openai", -0.5, "Settings · Assistant")]},
 }
 # The order of the cut: recorded segments by name, Manim scenes by class name.
-ORDER = ("Story", "Product", "brief", "agent", "decide", "GrowGraph", "Chain", "guide", "assistant", "Terminals",
-         "EndCard")
+ORDER = ("Story", "Product", "brief", "agent", "decide", "GrowGraph", "Chain", "Check", "guide", "assistant", "Terminals",
+         "Proof", "EndCard")
 
 
 def duration(path: Path) -> float:
@@ -154,6 +160,17 @@ def manim(scene: str) -> tuple[Path, list[tuple[str, str, float]], list[tuple[fl
     return MANIM / f"{scene}.mp4", [(c["script"], c["key"], c["start"]) for c in cues], []
 
 
+def with_cover(path: Path, tmp: Path) -> Path:
+    """The first part with the cover before it, cut straight into the part."""
+    out = tmp / "cover-story.mp4"
+    filt = (f"[0:v]scale=1920:1080:flags=lanczos,fps=60,scale=w='trunc(1920*(1+0.012*t)/2)*2':h=-2:eval=frame:flags=lanczos,"
+            f"crop=1920:1080,trim=0:{COVER_HOLD:.3f},setpts=PTS-STARTPTS,setsar=1,format=yuv420p[c];"
+            f"[1:v]fps=60,scale=1920:1080,setsar=1,format=yuv420p[s];[c][s]concat=n=2:v=1:a=0[v]")
+    run(["-loop", "1", "-framerate", "60", "-t", f"{COVER_HOLD + 0.2:.3f}", "-i", str(COVER), "-i", str(path), "-filter_complex", filt,
+         "-map", "[v]", "-c:v", "libx264", "-crf", "10", "-preset", "fast", "-r", "60", str(out)])
+    return out
+
+
 def caption_png(words: str, path: Path) -> None:
     """One caption: ink sans on a paper pill with a hairline, for the bottom of a 1920x1080 frame."""
     from PIL import Image, ImageDraw, ImageFont
@@ -201,6 +218,10 @@ def main() -> None:
                 path, lines, marks = recorded(name, RECORDED[name], tmp)
             else:
                 path, lines, marks = manim(name)
+            if not parts:
+                path = with_cover(path, tmp)
+                lines = [(script, key, at + COVER_HOLD) for script, key, at in lines]
+                assert lines[0][2] < COVER_HOLD, "the first line should start over the cover"
             parts.append(path)
             length = duration(path)
             print(f"  {name}: {length:.2f} s")
@@ -225,7 +246,7 @@ def main() -> None:
         for i, (script, key, at) in enumerate(voice):
             png = tmp / f"cap{i}.png"
             caption_png(text(script, key), png)
-            caps.append((png, at, at + clip_length(script, key)))
+            caps.append((png, max(at, COVER_HOLD), at + clip_length(script, key)))
             args += ["-i", str(png)]
         tags = []
         for j, (a, b, words) in enumerate(labels):
@@ -248,7 +269,9 @@ def main() -> None:
         fc += "".join(f"[{k0 + i}:a]aresample=48000,adelay={int(round(at * 1000))}:all=1[a{i}];" for i, (_, _, at) in enumerate(voice))
         fc += "".join(f"[a{i}]" for i in range(len(voice))) + f"amix=inputs={len(voice)}:normalize=0,apad[a]"
         args += ["-filter_complex", fc, "-map", f"[{last}]", "-map", "[a]", "-t", f"{offset:.3f}", "-c:v", "libx264",
-                 "-preset", "medium", "-crf", "18", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(OUT)]
+                 "-preset", "medium", "-crf", "18",
+                 # The cover's second is kept near lossless, so the first frame matches the PNG.
+                 "-x264-params", f"zones=0,{int(COVER_HOLD * 60) - 1},q=1", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(OUT)]
         run(args)
     SRT.write_text("\n".join(f"{i}\n{ts(a)} --> {ts(b)}\n{text(s, k)}\n" for i, ((s, k, _), (_, a, b)) in enumerate(zip(voice, caps), 1)))
     total = duration(OUT)

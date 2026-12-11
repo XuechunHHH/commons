@@ -15,7 +15,14 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
-import { eventId, GRAPH_LABELS as L, RELATIONSHIPS as R, relateNodeStore } from "@commons/core";
+import {
+  eventId,
+  GRAPH_LABELS as L,
+  RELATIONSHIPS as R,
+  relateNodeStore,
+  SOURCE_KINDS,
+} from "@commons/core";
+import { CHECK_DECISIONS } from "@commons/core/queries";
 import { sourceEntityId } from "@commons/core/sources";
 import { check } from "@commons/core/tools";
 import { Database } from "@relate/relate";
@@ -28,6 +35,8 @@ const ROOT = join(HERE, "..");
 const EVENTS = join(ROOT, "data", "sample-events.json");
 const STORE = join(ROOT, "data", "billing-rewrite.rl");
 const OUT = join(HERE, "facts.json");
+// The query the check beat shows, as committed.
+const CHECK_QUERY_FILE = join(ROOT, "packages", "core", "src", "queries", "check-decisions.cypher");
 
 // The decision the video asks about, and the issue it shows twice.
 const QUESTION_CHOICE = "Use Stripe invoices, not our own PDFs";
@@ -170,6 +179,22 @@ async function main() {
       checkMs.push(performance.now() - start);
     }
 
+    // The check query alone, the one the video shows, with the parameters `check` passes it.
+    const checkParams = {
+      at: Number.MAX_SAFE_INTEGER,
+      decision: null,
+      task: null,
+      firsthand: SOURCE_KINDS.filter((kind) => kind !== "other"),
+    };
+    for (let i = 0; i < WARMUP_RUNS; i++) rows(c, CHECK_DECISIONS, checkParams);
+    const queryMs = [];
+    for (let i = 0; i < TIMED_RUNS; i++) {
+      const start = performance.now();
+      rows(c, CHECK_DECISIONS, checkParams);
+      queryMs.push(performance.now() - start);
+    }
+    const queryText = readFileSync(CHECK_QUERY_FILE, "utf8");
+
     const facts = {
       measuredAt: new Date().toISOString(),
       project,
@@ -231,6 +256,19 @@ async function main() {
         })),
         runs: TIMED_RUNS,
         medianMs: median(checkMs),
+      },
+      checkQuery: {
+        file: "packages/core/src/queries/check-decisions.cypher",
+        cypher: queryText,
+        sameAsBuilt:
+          queryText
+            .split("\n")
+            .filter((line) => !line.startsWith("//"))
+            .join(" ")
+            .trim() === CHECK_DECISIONS,
+        decisions: rows(c, CHECK_DECISIONS, checkParams).length,
+        runs: TIMED_RUNS,
+        medianMs: median(queryMs),
       },
       traversal: {
         runtime: "Relate 1.5.0, Node.js build",

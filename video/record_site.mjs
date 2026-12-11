@@ -321,7 +321,7 @@ const SHOTS = {
     const reason = page.getByRole("textbox", { name: "Reason" });
     await act(page, () => reason.click());
     await reason.pressSequentially(
-      "Finance changed the request on Dec 10: the PDF must show the VAT number.",
+      "The finance team changed the request on Dec 10: each PDF must show the VAT number.",
       { delay: 16 },
     );
     await act(page, () => page.getByRole("button", { name: "Record decision" }).click());
@@ -456,7 +456,8 @@ const SHOTS = {
     await finish();
   },
 
-  // Settings, Assistant: each provider's default model, then Ollama with no key, and Test connection.
+  // Settings, Assistant: OpenAI picked, with its API key field shown and left empty (no key is
+  // ever typed), then Ollama, which takes no key, and Test connection.
   async assistant(browser) {
     const { page, mark, finish } = await take(browser, "assistant");
     await page.goto(`${SAMPLE}/settings`);
@@ -465,24 +466,28 @@ const SHOTS = {
     // "No provider set" says the assistant is off; the shot is about turning it on. Ollama isn't
     // running on the recording machine, so its how-to-start notice is hidden too.
     await hideAlways(page, ["No provider set", "Ollama isn't answering"]);
-    const table = page.locator("table").filter({ hasText: "Default model" }).first();
-    await focus(page, table, { fill: 0.72, most: 2.2, ms: 1300, extra: 20 });
-    mark("providers");
-    await page.waitForTimeout(3200);
+    await select.selectOption({ label: "OpenAI" });
+    const key = page.getByLabel("OpenAI API key");
+    await key.waitFor({ timeout: 20000 });
     const model = page.getByLabel("Model", { exact: true });
-    const hint = page.getByText(/^Leave it empty for/).first();
-    await focus(page, [page.getByText("Provider", { exact: true }).last(), select, model, hint], {
-      fill: 0.6,
-      most: 2.2,
-      ms: 900,
-    });
-    mark("select");
-    for (const provider of ["Anthropic", "OpenAI", "DeepSeek", "Ollama"]) {
-      await act(page, () => select.selectOption({ label: provider }));
-      mark(provider.toLowerCase());
-      // Ollama stays on screen for its whole line.
-      await page.waitForTimeout(provider === "Ollama" ? 3200 : 1100);
-    }
+    const sent = page.getByText(/^Sent only to/).first();
+    await focus(
+      page,
+      [page.getByText("Provider", { exact: true }).last(), select, model, key, sent],
+      {
+        fill: 0.62,
+        most: 2.2,
+        ms: 1100,
+        extra: 24,
+      },
+    );
+    mark("openai");
+    if ((await key.inputValue()) !== "") throw new Error("the API key field must stay empty");
+    await page.waitForTimeout(3800);
+    await act(page, () => select.selectOption({ label: "Ollama" }));
+    mark("ollama");
+    // Ollama stays on screen for its whole line.
+    await page.waitForTimeout(3200);
     const save = page.getByRole("button", { name: "Save" }).last();
     await act(page, () => save.click());
     const test = page.getByRole("button", { name: "Test connection" });
