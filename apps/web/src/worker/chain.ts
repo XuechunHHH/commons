@@ -1,6 +1,6 @@
 // The "why" traversal for the web app's screens: core's Cypher query, from a
 // decision back along SUPERSEDES to the first decision it replaced, with the
-// facts each step was BASED_ON. The daemon's MCP tool `why` runs the same
+// facts and imported items each step was BASED_ON. The daemon's MCP tool `why` runs the same
 // query, so agents and the app read one chain.
 
 import type { GraphStore } from "@commons/core";
@@ -23,6 +23,7 @@ export async function chainFromHead(
       const found = graph.facts.get(fact.id);
       return found === undefined ? [] : [found];
     });
-    return [{ ...card, basedOn }];
+    const items = step.items.map(({ id, ref, title, url }) => ({ id, ref, title, url }));
+    return [{ ...card, basedOn, items }];
   });
 }

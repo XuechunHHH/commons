@@ -22,11 +22,15 @@ import {
   VIDEO_EMBED_URL,
 } from "./config";
 import {
-  AGENTS_ASK_WHY,
+  AGENTS_ASK,
   ASSISTANT_NOTE,
+  CHECKS,
+  CHECKS_SCOPE,
   CRITERIA,
   IS_AND_IS_NOT,
+  LAYERS,
   Landing,
+  MEMORY,
   PRIVATE,
   PROBLEM,
   ROADMAP,
@@ -145,10 +149,43 @@ describe("the landing page", () => {
       ),
     ).toEqual(IS_AND_IS_NOT.map((row) => [row.is, row.isNot]));
     expect(table.textContent).toContain("The relay sees only ciphertext.");
+    // Context integrity, not memory (owner decision, Dec 10 2026).
+    expect(IS_AND_IS_NOT[0]?.isNot).toBe("Another memory or retrieval layer.");
     const how = screen.getByRole("region", { name: "How it works" });
-    expect(how.textContent).toContain(AGENTS_ASK_WHY);
+    expect(how.textContent).toContain(AGENTS_ASK);
     expect(document.body.textContent).toContain(ROADMAP);
     expect(document.body.textContent).not.toMatch(/pric|\$\d|per seat|free tier/i);
+  });
+
+  it("names the four checks, what they don't claim, how the memory works, and each layer", () => {
+    render(<Landing />);
+    const checks = screen.getByRole("region", { name: "What Commons checks" });
+    expect(
+      within(checks)
+        .getAllByRole("heading", { level: 3 })
+        .map((h) => h.textContent),
+    ).toEqual(["Changed", "Contradicted", "No evidence", "Agent-only"]);
+    expect(CHECKS.map((check) => check.tag)).toEqual([
+      "Changed",
+      "Contradicted",
+      "No evidence",
+      "Agent-only",
+    ]);
+    expect(checks.textContent).toContain(CHECKS_SCOPE);
+    expect(CHECKS_SCOPE).toBe("Commons checks provenance and consistency, not truth.");
+    const memory = screen.getByRole("region", { name: "How the memory works" });
+    expect(
+      within(memory)
+        .getAllByRole("heading", { level: 3 })
+        .map((h) => h.textContent),
+    ).toEqual(MEMORY.map((item) => item.title));
+    const built = screen.getByRole("region", { name: "Built end to end" });
+    expect(
+      within(built)
+        .getAllByRole("rowheader")
+        .map((th) => th.textContent),
+    ).toEqual(["Graph core", "Validation", "Workspace", "CLI", "MCP", "Sources", "Sync"]);
+    expect(LAYERS.map((row) => row.layer)).toHaveLength(7);
   });
 
   it("opens only external links in a new tab", () => {
@@ -189,7 +226,7 @@ describe("the landing page", () => {
     expect(rows.map((row) => within(row).getByRole("link").getAttribute("href"))).toEqual([
       TRY_URL,
       START_URL,
-      sampleUrl("work"),
+      TRY_URL,
       README_URL,
       sampleUrl("agent"),
     ]);

@@ -218,3 +218,14 @@
   color: var(--ink-2);
   font-size: var(--t-sm);
 }
+
+/* A `check` call (LLD-14): a quiet card, no accent, linking to the flagged decision. */
+.checkCard {
+  background: var(--sunk);
+  border-color: transparent;
+}
+
+.checkCard .rowTitle {
+  font-weight: 500;
+  color: var(--ink-2);
+}

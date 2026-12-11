@@ -10,6 +10,7 @@ import type {
   UpdateProposalState,
 } from "@commons/core";
 import type { BoardColumn, Origin } from "@commons/core/sources";
+import type { CheckKind } from "@commons/core/tools";
 import type { AssistantProvider } from "./assistant";
 import type { SessionUpdate } from "./session";
 
@@ -55,8 +56,40 @@ export type DecisionCard = {
   current: boolean;
 };
 
-/** One decision in a "why" chain, with what it was based on. */
-export type ChainStep = DecisionCard & { basedOn: FactCard[] };
+/** An imported GitHub or Notion item a decision rests on. */
+export type ItemRef = { id: string; ref: string; title: string; url: string };
+
+/** One decision in a "why" chain, with the facts and imported items it was based on. */
+export type ChainStep = DecisionCard & { basedOn: FactCard[]; items: ItemRef[] };
+
+/**
+ * What core's `check` flags (LLD-14): a current decision whose evidence
+ * changed or was contradicted after it, that has no evidence, or that rests
+ * only on what agents said.
+ */
+export type { CheckKind };
+
+/** One flag of core's `check`, with the decision as the screens show it. */
+export type CheckFlagView = {
+  kind: CheckKind;
+  decision: DecisionCard;
+  /** One short sentence, such as "Rests on GitHub #9, which changed on Dec 10." */
+  reason: string;
+  evidence: null | {
+    id: string;
+    label: string;
+    /** The text the decision relied on, as it was when the decision was made. */
+    used: string | null;
+    /** The text now. */
+    now: string | null;
+    /** When it changed, in ms since the epoch. */
+    changedAt: number | null;
+    url: string | null;
+  };
+};
+
+/** What `check` found: the flags, and how many current decisions it read. */
+export type CheckView = { flags: CheckFlagView[]; decisions: number };
 
 /** A decision with the decisions around it and the facts behind it. */
 export type DecisionDetail = DecisionCard & {
@@ -68,6 +101,8 @@ export type DecisionDetail = DecisionCard & {
   basedOn: FactCard[];
   /** This decision and everything it replaced, newest first. */
   chain: ChainStep[];
+  /** What `check` flags on this decision. Empty when it holds or is replaced. */
+  flags: CheckFlagView[];
 };
 
 /** A live or ended claim on a task. */
@@ -173,6 +208,8 @@ export type Brief = {
   /** The time "what changed" starts from: the last visit, or two days before the latest change. */
   since: number;
   firstVisit: boolean;
+  /** What `check` flags on the current decisions, newest first. */
+  toCheck: CheckView;
   changes: ChangeItem[];
   disagreements: DisagreementView[];
   liveClaims: { claim: ClaimView; task: { id: string; title: string } }[];
@@ -689,6 +726,13 @@ export type Api = {
     };
     result: { id: string };
   };
+  /** Every flag on the project's current decisions, or on one decision (LLD-14). */
+  check: { params: { project: string; decision?: string }; result: CheckView };
+  /** A person says a flagged decision still holds, with a one-line reason (LLD-14). */
+  reaffirmDecision: {
+    params: { project: string; decision: string; reason: string };
+    result: { id: string };
+  };
   remember: {
     params: {
       project: string;
@@ -848,6 +892,8 @@ export const METHOD_KINDS = {
   decisions: "read",
   facts: "read",
   recordDecision: "write",
+  check: "read",
+  reaffirmDecision: "write",
   remember: "write",
   workItems: "read",
   board: "read",
@@ -898,7 +944,7 @@ export const METHOD_KINDS = {
  * page asks the person to reload their other windows. Bump it on any change
  * to Api, Reply, or Notice that an older tab could misread.
  */
-export const PROTOCOL_VERSION = 13;
+export const PROTOCOL_VERSION = 14;
 
 /** The params of a method. */
 export type Params<M extends Method> = Api[M]["params"];

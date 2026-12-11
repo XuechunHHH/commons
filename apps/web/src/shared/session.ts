@@ -32,6 +32,8 @@ export type ToolCall = {
   refused?: "rule" | "person" | "withdrawn";
   /** What the rule that refused it says, shown on the row. */
   note?: string;
+  /** For a `check` call (LLD-14): how many current decisions it read, and the first flagged one. */
+  check?: { decisions: number; flagged: number; decision: string | null };
 };
 
 /** A call to one of Commons' own tools, linked into the project. */

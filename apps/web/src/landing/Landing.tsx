@@ -1,6 +1,7 @@
-// The landing page (LLD-09, HLD section 20 "What judges do"): the pitch, a
-// real screen of the sample, the video once it exists, how it works, and
-// where each judging criterion shows. The copy is short on purpose: no
+// The landing page (LLD-09, HLD section 20 "What judges do"; LLD-14 for the
+// context-integrity copy): the pitch, a real screen of the sample, the video
+// once it exists, what Commons checks, how it works, the layers it is built
+// from, and where each judging criterion shows. The copy is short on purpose: no
 // sentence over about 12 words, one idea per block. It is a plain page: it
 // starts no worker and opens no store.
 
@@ -32,15 +33,15 @@ export const TRY_URL = sampleUrl();
 /** "Start a project": the app, with the new-project dialog open. */
 export const START_URL = `${APP_PATH}${NEW_PROJECT_HASH}`;
 
-/** What Commons is, and what it is not (owner decision): one row per pair. */
+/** What Commons is, and what it is not (owner decision, Dec 10 2026): one row per pair. */
 export const IS_AND_IS_NOT: { is: string; isNot: string }[] = [
   {
-    is: "A memory layer. Any MCP agent reads and writes it.",
-    isNot: "An agent harness. Your agents run where they already run.",
+    is: "Context integrity: every fact has a source, every decision has evidence.",
+    isNot: "Another memory or retrieval layer.",
   },
   {
-    is: 'A Relate graph in your browser. "Why" is one traversal.',
-    isNot: "A chat log or a vector dump.",
+    is: "A Relate graph that says why, and whether it still holds.",
+    isNot: "A vector dump that returns similar text.",
   },
   {
     is: "Yours. No account. The relay sees only ciphertext.",
@@ -48,28 +49,63 @@ export const IS_AND_IS_NOT: { is: string; isNot: string }[] = [
   },
 ];
 
-/** What agents get from the graph, under How it works. */
-export const AGENTS_ASK_WHY = "Agents ask why with one MCP call, why, which runs Cypher on Relate.";
-
-/** What comes next (owner decision): no pricing. */
-export const ROADMAP = "Next: more sources, then Commons for teams.";
-
 /** The problem, one short line each. */
 export const PROBLEM = [
-  "Each agent starts from zero.",
-  "The why is lost in issues, docs, and chats.",
-  "Your team asks again.",
+  "Your agents remember what they learned.",
+  "Then a source changes, and the memory doesn't.",
+  "The next agent acts on what stopped being true.",
 ];
+
+/** What `check` flags on a current decision (LLD-14): one tag and one line each. */
+export const CHECKS = [
+  { tag: "Changed", text: "Its evidence or source changed after the decision." },
+  { tag: "Contradicted", text: "A newer fact contradicts a fact it rests on." },
+  { tag: "No evidence", text: "Nothing backs the decision." },
+  { tag: "Agent-only", text: "Its only sources are agents, with no file, URL, or item." },
+];
+
+/** What `check` does not claim, under the four rules. */
+export const CHECKS_SCOPE = "Commons checks provenance and consistency, not truth.";
 
 /** How it works: three numbered steps. */
 export const STEPS = [
-  { title: "Open a URL", text: "No install. No account." },
   {
-    title: "Connect your sources",
+    title: "Connect your agents",
     text: "Agents write to one memory. GitHub and Notion are read in.",
   },
-  { title: "Ask why", text: "Get the decision, its reasons, and their sources." },
+  {
+    title: "Commons checks every decision",
+    text: "It tests each one against its sources and newer facts.",
+  },
+  {
+    title: "Act on what still holds",
+    text: "A person resolves each flag with a new decision.",
+  },
 ];
+
+/** What agents get from the graph, under How it works. */
+export const AGENTS_ASK = "Agents call the MCP tool check before they act.";
+
+/** How the memory works: stored, retrieved, and queried, one line each. */
+export const MEMORY = [
+  { title: "Stored", text: "Signed events, projected into a Relate graph." },
+  { title: "Retrieved", text: "A text match or vector search, then a traversal." },
+  { title: "Queried", text: "The why and check tools are each one graph query." },
+];
+
+/** Built end to end: one line per layer. */
+export const LAYERS = [
+  { layer: "Graph core", text: "Decisions, facts, tasks, and sources on Relate." },
+  { layer: "Validation", text: "check runs four rules over the graph." },
+  { layer: "Workspace", text: "The web app: Brief, Board, Updates, Decisions, and Time." },
+  { layer: "CLI", text: "The commons command, with launchers for 13 ACP agents." },
+  { layer: "MCP", text: "14 tools and shared skills for any MCP agent." },
+  { layer: "Sources", text: "GitHub and Notion in, approved updates back." },
+  { layer: "Sync", text: "End-to-end encrypted, with no account." },
+];
+
+/** What comes next (owner decision): no pricing. */
+export const ROADMAP = "Next: more sources, then Commons for teams.";
 
 /** What connects to a project's memory. Text only, no third-party logos. */
 export const WORKS_WITH = [
@@ -116,10 +152,11 @@ export const CRITERIA: {
     link: { href: START_URL, label: "Start a project" },
   },
   {
+    // check after #82 merges: the sample's Brief shows "To check: 1".
     name: "Usefulness",
     points: 20,
-    action: "See four days of a team's work in one memory.",
-    link: { href: sampleUrl("work"), label: "See the work" },
+    action: "Open the decision under To check. Its source changed.",
+    link: { href: TRY_URL, label: "Open To check" },
   },
   {
     name: "Documentation and reproducibility",
@@ -246,6 +283,21 @@ export function Landing() {
           </ul>
         </section>
 
+        <section className={styles.section} aria-labelledby="checks-title">
+          <h2 id="checks-title" className={styles.heading}>
+            What Commons checks
+          </h2>
+          <ul className={`${styles.facts} ${styles.checks}`}>
+            {CHECKS.map((check) => (
+              <li key={check.tag} className={styles.fact}>
+                <h3 className={styles.factTitle}>{check.tag}</h3>
+                <p className={styles.factText}>{check.text}</p>
+              </li>
+            ))}
+          </ul>
+          <p className={styles.note}>{CHECKS_SCOPE}</p>
+        </section>
+
         <section className={styles.section} aria-labelledby="how-title">
           <h2 id="how-title" className={styles.heading}>
             How it works
@@ -261,7 +313,45 @@ export function Landing() {
               </li>
             ))}
           </ol>
-          <p className={styles.note}>{AGENTS_ASK_WHY}</p>
+          <p className={styles.note}>{AGENTS_ASK}</p>
+        </section>
+
+        <section className={styles.section} aria-labelledby="memory-title">
+          <h2 id="memory-title" className={styles.heading}>
+            How the memory works
+          </h2>
+          <ul className={styles.facts}>
+            {MEMORY.map((item) => (
+              <li key={item.title} className={styles.fact}>
+                <h3 className={styles.factTitle}>{item.title}</h3>
+                <p className={styles.factText}>{item.text}</p>
+              </li>
+            ))}
+          </ul>
+        </section>
+
+        <section className={styles.section} aria-labelledby="built-title">
+          <h2 id="built-title" className={styles.heading}>
+            Built end to end
+          </h2>
+          <table className={styles.criteria}>
+            <thead>
+              <tr>
+                <th scope="col">Layer</th>
+                <th scope="col">What it is</th>
+              </tr>
+            </thead>
+            <tbody>
+              {LAYERS.map((row) => (
+                <tr key={row.layer}>
+                  <th scope="row" className={styles.criterionName}>
+                    {row.layer}
+                  </th>
+                  <td className={styles.criterionAction}>{row.text}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </section>
 
         <section className={styles.section} aria-labelledby="with-title">

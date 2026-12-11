@@ -5,7 +5,7 @@
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, type Page, test } from "@playwright/test";
-import { JUDGING_DAY, open, openCard, SAMPLE } from "./support";
+import { JUDGING_DAY, open, openCard, openFlagged, SAMPLE } from "./support";
 
 const OUT = join(dirname(fileURLToPath(import.meta.url)), "..", "screenshots");
 
@@ -25,6 +25,44 @@ const SHOTS: Shot[] = [
     prepare: async (page) => {
       await page.getByRole("button", { name: "Why did we switch to Stripe invoices?" }).click();
       await expect(page.getByRole("list", { name: "Decision chain" })).toBeVisible();
+    },
+  },
+  {
+    name: "to-check",
+    hash: `#/p/${SAMPLE}`,
+    prepare: async (page) => {
+      await expect(page.getByRole("region", { name: "To check: 1" })).toBeVisible();
+    },
+  },
+  { name: "flagged", hash: `#/p/${SAMPLE}`, prepare: openFlagged },
+  {
+    name: "flagged-decide",
+    hash: `#/p/${SAMPLE}`,
+    prepare: async (page) => {
+      await openFlagged(page);
+      await page.getByRole("button", { name: "Make a new decision" }).click();
+    },
+  },
+  {
+    name: "flagged-holds",
+    hash: `#/p/${SAMPLE}`,
+    prepare: async (page) => {
+      await openFlagged(page);
+      await page.getByRole("button", { name: "Still holds" }).click();
+    },
+  },
+  {
+    name: "to-check-clean",
+    hash: `#/p/${SAMPLE}`,
+    prepare: async (page) => {
+      await openFlagged(page);
+      await page.getByRole("button", { name: "Make a new decision" }).click();
+      await page
+        .getByLabel("Decision", { exact: true })
+        .fill("Use Stripe invoices with the VAT number");
+      await page.getByLabel("Reason").fill("Finance now needs the VAT number on each PDF.");
+      await page.getByRole("button", { name: "Record decision" }).click();
+      await expect(page.getByText(/decisions hold\. Checked just now\./)).toBeVisible();
     },
   },
   { name: "work", hash: `#/p/${SAMPLE}/work` },

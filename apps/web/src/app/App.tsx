@@ -9,6 +9,7 @@ import { Shell } from "./Shell";
 import { Agent } from "./screens/Agent";
 import { Board, Milestones } from "./screens/Board";
 import { Brief } from "./screens/Brief";
+import { Check } from "./screens/Check";
 import { Decision, Decisions } from "./screens/Decisions";
 import { Home } from "./screens/Home";
 import { Join } from "./screens/Join";
@@ -37,6 +38,12 @@ function Screens() {
       return (
         <ProjectLayout project={route.project} tab="decisions">
           <Decision project={route.project} id={route.id} />
+        </ProjectLayout>
+      );
+    case "check":
+      return (
+        <ProjectLayout project={route.project} tab="brief">
+          <Check project={route.project} id={route.id} />
         </ProjectLayout>
       );
     case "milestones":
