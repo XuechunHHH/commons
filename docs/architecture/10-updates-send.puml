@@ -1,0 +1,26 @@
+@startuml
+!include style.iuml
+title Approve and send one proposed update
+
+participant "Agent" as agent <<agent>>
+participant "Commons" as c <<key>>
+participant "Ana" as ana <<agent>>
+participant "Device with\nGITHUB_WRITE_TOKEN" as dev
+participant "GitHub" as gh <<github>>
+
+agent -> c : propose_update(target github:owner/repo#9,\nchange close + comment, reason)
+c -> c : UpdateProposed event, synced to the team
+ana -> c : Updates tab, or commons updates approve <id>, typed yes
+c -> c : UpdateDecided {approved}
+dev -> gh : read the issue again
+alt its state changed since baseUpdatedAt
+  dev -> c : UpdateSent {stale}
+else unchanged
+  dev -> gh : PATCH the issue state, POST one comment\nwith a hidden commons:proposal marker
+  dev -> c : UpdateSent {sent}
+end
+note over dev, gh
+  After a crash, the sender looks for the marker in recent comments,
+  so it records sent once instead of sending twice.
+end note
+@enduml

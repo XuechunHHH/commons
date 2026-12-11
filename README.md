@@ -93,6 +93,10 @@ The sample times are the median of 200 runs after 20 warm-up runs, on an Apple M
 
 ## How it uses Relate
 
+![Agents and sources feed the commons CLI and the web workspace. Both use core, which writes signed events into the Relate graph and sends encrypted envelopes through the relay to teammates' devices.](docs/architecture/01-overview.svg)
+
+[Architecture](docs/architecture.md) has 12 diagrams: this overview, each layer, and the main workflows.
+
 ![The question "Why did we switch to Stripe invoices?" and its answer: the decision "Use Stripe invoices" replaced "Render PDFs ourselves", which replaced "Email HTML invoices", and it rests on GitHub issue #9 and two facts. One graph query on Relate, 0.1 ms.](assets/why.gif)
 
 The "why" query on the sample graph: the decision chain, and what each decision is based on.

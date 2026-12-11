@@ -1,0 +1,40 @@
+@startuml
+!include style.iuml
+title Sources: one import run, shared by every connector (SourceImport)
+
+start
+:Read this device's cursor
+(the newest updatedAt seen, in local settings, never in events);
+repeat
+  :Fetch the next page from the API
+  (GitHub REST and GraphQL, Notion,
+or a local folder's markdown files);
+  :request() counts it against the budgets,
+  and waits on Retry-After or a 429;
+  :Map each answer to a SourceItemSeen body:
+  system, externalId, type, title, status, url, updatedAt;
+partition "SourceImport.offer" {
+  :scrubSourceItem replaces anything that looks like a secret
+  with [removed: looks like a secret];
+  if (The project retracted this item?) then (yes)
+    :Skip it, now and on every later import;
+  elseif (needsWrite(projected, body)?) then (no)
+    :Skip it. Same updatedAt and content hash,
+    so a re-import writes 0 events;
+  else (yes)
+    :Write one signed **SourceItemSeen** event; <<key>>
+    :The Projector keeps the latest version on one
+    SourceItem node, with a derived ID;
+  endif
+}
+repeat while (More items, and no budget reached?) is (yes)
+->no;
+:Save the new cursor;
+:Report items kept, events written, and secrets removed;
+stop
+
+legend bottom left
+  GitHub runs in the browser worker and the daemon. Notion runs in the daemon only.
+  Local folders run in the daemon only, as source system folder.
+endlegend
+@enduml

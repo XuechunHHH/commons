@@ -1,0 +1,35 @@
+@startuml
+!include style.iuml
+skinparam maxMessageSize 320
+title The integrity workflow, end to end
+
+participant "Ana's agent" as aa <<agent>>
+participant "Commons" as c <<key>>
+participant "Relate graph" as g <<key>>
+participant "GitHub #9" as gh <<github>>
+participant "Bob's agent" as ba <<agent>>
+participant "Bob" as bob <<agent>>
+
+aa -> c : decide("Use Stripe invoices", basedOn github:…#9)
+c -> g : DecisionMade, BASED_ON SourceItem #9
+c -> c : sync to the team, signed and encrypted
+
+gh -> gh : Finance edits #9: the PDF must show the VAT number
+c -> gh : import
+c -> g : SourceItemSeen, a newer version of #9
+
+ba -[#a3482a]> c : check()
+c -> g : one graph pass over current decisions
+g --> c : GitHub #9 changed after the decision
+c -[#a3482a]-> ba : **Changed**: rests on GitHub #9, which changed after the decision
+c --> bob : the Brief's To check card: 1
+
+alt the decision no longer holds
+  bob -> c : Make a new decision
+  c -> g : DecisionMade, SUPERSEDES the old one,\nBASED_ON the new version of #9
+else it still holds
+  bob -> c : Still holds, with a reason
+  c -> g : DecisionReaffirmed:\nReaffirmation REAFFIRMS the decision
+end
+c --> bob : To check: 0. The old decision stays in the history.
+@enduml

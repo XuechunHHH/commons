@@ -1,0 +1,38 @@
+@startuml
+!include style.iuml
+title An MCP session: an agent reads, checks, and decides
+
+participant "Bob's agent" as agent <<agent>>
+participant "commons mcp\n(stdio)" as mcp
+participant "core tools" as tools <<key>>
+participant "Relate" as relate <<key>>
+
+agent -> mcp : initialize
+mcp --> agent : server info, tools, prompts, resources
+agent -> mcp : tools/list
+mcp --> agent : brief, recall, why, remember, decide, work, tasks,\nclaim, release, handoff, timeline, propose_update,\npropose_skill, and check
+
+agent -> mcp : brief()
+mcp -> tools : brief
+tools -> relate : Cypher: what changed since this agent last looked
+relate --> tools : rows
+mcp --> agent : decisions, tasks, claims, open source items,\nand to_check
+
+agent -> mcp : check()
+mcp -> tools : check(store, {})
+tools -> relate : one graph pass over current decisions
+mcp --> agent : Changed: "Use Stripe invoices" rests on GitHub #9,\nwhich changed after the decision
+
+agent -> mcp : why("Stripe invoices")
+mcp -> tools : why
+tools -> relate : SUPERSEDES*0.. then BASED_ON
+mcp --> agent : 3 hops, each with its reason, facts, and sources
+
+agent -> mcp : decide(choice, reason, supersedes, basedOn)
+mcp -> tools : draft a DecisionMade event
+tools -> relate : Projector.apply
+mcp --> agent : the new decision's ID
+legend bottom left
+  A write becomes one event. A read is a Cypher query on the project's store.
+endlegend
+@enduml

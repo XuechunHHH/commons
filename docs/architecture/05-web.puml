@@ -1,0 +1,40 @@
+@startuml
+!include style.iuml
+title The web workspace: tabs, one worker, and its stores
+skinparam nodesep 24
+skinparam ranksep 60
+
+rectangle "Browser" <<boundary>> {
+  rectangle "Tabs" <<boundary>> {
+    rectangle "$t('Owner tab', 'holds the Web Lock', 'commons-store-owner')" <<agent>> as owner
+    rectangle "$t('Other tabs', 'send requests on the', 'BroadcastChannel commons-tabs')" <<agent>> as others
+  }
+  rectangle "Dedicated worker" <<boundary>> {
+    rectangle "$t('Worker service', 'projects, ask, board,', 'updates, setup, sources')" as service
+    rectangle "$t('core', 'events · Projector · why')" <<key>> as core
+    rectangle "$t('Embedder', 'all-MiniLM-L6-v2 on', 'onnxruntime-web, 384 dims')" as embed
+    rectangle "$t('Built-in assistant', 'anthropic · openai', 'deepseek · ollama')" as assist
+    rectangle "$t('Sync client', 'outbox, buckets, reconnect')" as sync
+    rectangle "$t('GitHub importer', 'reads api.github.com')" <<github>> as gh
+  }
+  database "$t('Relate WebAssembly', 'OPFS folder relate')" as relate
+  database "$t('Sync store', 'OPFS folder commons-sync')" as syncstore
+}
+
+rectangle "$t('Relay', 'ciphertext only')" as relay
+rectangle "$t('Model provider', 'your own API key', 'goes only there')" as llm
+rectangle "$t('Daemon live view', 'WebSocket on 127.0.0.1')" as live
+
+others --> owner : BroadcastChannel
+owner --> service : postMessage
+service $key core
+service --> embed
+service --> assist
+service --> gh
+core $key relate
+core $key sync
+sync --> syncstore
+sync $key relay : encrypted envelopes
+assist --> llm
+owner ..> live : optional pairing
+@enduml

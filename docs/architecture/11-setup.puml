@@ -1,0 +1,36 @@
+@startuml
+!include style.iuml
+skinparam maxMessageSize 300
+title Shared setup: share once, approve per device, run with what you approved
+
+participant "Ana" as ana <<agent>>
+participant "Ana's commons" as ac <<key>>
+participant "Relay" as r
+participant "Bob's commons" as bc <<key>>
+participant "Bob" as bob <<agent>>
+participant "Bob's agent" as agent <<agent>>
+
+ana -> ac : commons share skill ./SKILL.md
+ac -> ac : SkillShared {name, description, body}, secrets scrubbed
+ana -> ac : commons share mcp linear <U+002D><U+002D>env LINEAR_API_KEY <U+002D><U+002D> <command>
+ac -> ac : McpServerShared {name, transport, env names}
+ac -> r : encrypted envelopes
+r -> bc : encrypted envelopes
+bc -> bc : Skill and McpServer nodes, SHARED_BY Ana
+
+== Skills need no approval ==
+agent -> bc : prompts/get skill:<name>,\nresources/read commons://skills/<name>
+bc --> agent : the shared skill
+
+== MCP servers run only after this device approves them ==
+bob -> bc : commons setup approve linear
+bc --> bob : the exact command, args, and env names
+bob -> bc : yes
+bc -> bc : approval {name, version, approvedAt}\nin a local 0600 file, never in events
+bob -> bc : commons run claude
+bc -> agent : ACP session/new, mcpServers = Commons\nand every approved shared server
+note right of bc
+  Env values come from Bob's own environment.
+  A changed config is a new version, so it needs approval again.
+end note
+@enduml
