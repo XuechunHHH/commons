@@ -235,9 +235,11 @@ async function searchSourceItems(
             id: hit.id,
             system: SOURCE_SYSTEM_NAMES[String(row.system) as SourceSystem],
             type: SOURCE_TYPE_NAMES[String(row.type) as SourceItemType],
+            origin: String(row.system) as SourceSystem,
+            itemType: String(row.type) as SourceItemType,
             title: String(row.title),
             status: String(row.status),
-            url: String(row.url),
+            url: typeof row.url === "string" ? row.url : null,
             score: hit.score,
           },
         ];

@@ -72,6 +72,9 @@ export function isSourceSystem(word: string | undefined): word is SourceCommandS
   return (SOURCE_COMMAND_SYSTEMS as readonly string[]).includes(word ?? "");
 }
 
+/** A source that reads a system on the web with a token: GitHub or Notion. */
+type WebConnectedSource = Exclude<ConnectedSource, { system: "folder" }>;
+
 /** How long the import waits for what it wrote to reach the relay. */
 const SEND_WAIT_MS = 15_000;
 
@@ -101,7 +104,7 @@ written to disk, or printed.`;
 
 // The source the command connects, before the token is read: the target is
 // checked first, so a wrong command line costs nothing.
-function sourceToConnect(options: SourceCommandOptions): ConnectedSource {
+function sourceToConnect(options: SourceCommandOptions): WebConnectedSource {
   if (options.system === "notion") {
     if ((options.boards ?? []).length > 0) {
       throw new UsageError("--project-board goes with commons connect github.");
@@ -170,10 +173,11 @@ export async function connectSourceCommand(
   const { identity, settings } = setUp;
   const out = (text: string) => io.stdout.write(`${text}\n`);
   const existing = (await loadSources(home, settings.id)).find(
-    (source) => source.system === wanted.system && source.target === wanted.target,
+    (source): source is WebConnectedSource =>
+      source.system === wanted.system && source.target === wanted.target,
   );
   // A cursor carries over; the boards and whether it needs a token are as asked now.
-  const source: ConnectedSource =
+  const source: WebConnectedSource =
     wanted.system === "github"
       ? {
           ...wanted,
@@ -323,7 +327,10 @@ export async function connectSourceCommand(
  * (it is gone, or older than source imports). The token and the Notion
  * calls stay in this process.
  */
-async function remoteSink(home: CommonsHome, project: string): Promise<ImportSink | undefined> {
+export async function remoteSink(
+  home: CommonsHome,
+  project: string,
+): Promise<ImportSink | undefined> {
   const call = async (request: SourceControlCall): Promise<unknown> => {
     const reply = await controlRequest(home, project, { op: "source", ...request });
     if (reply === undefined) {

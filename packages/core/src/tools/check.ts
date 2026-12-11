@@ -154,7 +154,8 @@ type Version = {
   finished: boolean;
   text: string;
   updatedAt: string;
-  url: string;
+  /** Null for a local folder's doc, which has no page on the web. */
+  url: string | null;
 };
 
 // A cause found by a rule: the time the graph learned of it, and how to show it.
@@ -328,7 +329,7 @@ async function itemVersions(
       finished: FINISHED_STATUSES.has(body.status),
       text: String(body.excerpt ?? body.title),
       updatedAt: String(body.updatedAt),
-      url: String(body.url),
+      url: body.url ?? null,
     };
     byItem.set(String(row.item), [...(byItem.get(String(row.item)) ?? []), version]);
   }

@@ -184,8 +184,9 @@ Agents propose updates to GitHub and Notion. A person approves each one.
 | --- | --- | --- |
 | GitHub | Browser and daemon | Read, and approved updates |
 | Notion | Daemon only | Read, and approved updates |
+| Local folders | Daemon | Read-only |
 
-How each connector works: [GitHub](docs/guide.md#commons-connect-github) and [Notion](docs/guide.md#commons-connect-notion).
+How each connector works: [GitHub](docs/guide.md#commons-connect-github), [Notion](docs/guide.md#commons-connect-notion), and [local folders](docs/guide.md#commons-connect-folder).
 
 ### Updates
 
@@ -208,7 +209,6 @@ None of these work yet. This is how each would connect.
 | Jira and Confluence | REST API, with a read-only token | Daemon |
 | Slack | The channels you pick, with a read-only bot token | Daemon |
 | Asana | REST API, with a read-only token | Daemon |
-| Local markdown folders, such as `docs/` or ADRs | Files on disk | Daemon |
 
 Each source becomes the same kind of item in the graph, so agents, the board, `why`, and `check` work across all of them.
 

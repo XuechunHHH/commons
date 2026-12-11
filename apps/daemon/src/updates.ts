@@ -18,10 +18,10 @@ import { mkdir, open, readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
   EVENT_ID_PATTERN,
-  SOURCE_SYSTEMS,
-  type SourceSystem,
   type UpdateDecision,
   type UpdateOutcome,
+  WEB_SOURCE_SYSTEMS,
+  type WebSourceSystem,
 } from "@commons/core";
 import {
   checkNotionWriteToken,
@@ -58,7 +58,7 @@ import { isRunning } from "./processes.js";
 export const UPDATE_TOKEN_ENV = {
   github: "GITHUB_WRITE_TOKEN",
   notion: "NOTION_WRITE_TOKEN",
-} as const satisfies Record<SourceSystem, string>;
+} as const satisfies Record<WebSourceSystem, string>;
 
 /**
  * For tests only: a fake GitHub API on this machine. Any value that is not
@@ -95,7 +95,7 @@ export function takeWriteTokens(env: NodeJS.ProcessEnv = process.env): WriteToke
 }
 
 /** Checks a write token's shape before any request, in words for the terminal. */
-export function writeTokenProblem(system: SourceSystem, token: string): string | null {
+export function writeTokenProblem(system: WebSourceSystem, token: string): string | null {
   try {
     if (system === "github") {
       checkGitHubWriteToken(token);
@@ -113,7 +113,7 @@ export function writeTokenProblem(system: SourceSystem, token: string): string |
 
 /** A system's API origin: its own, or a test's fake on 127.0.0.1 named in `env`. */
 export function updateApiOrigin(
-  system: SourceSystem,
+  system: WebSourceSystem,
   env: NodeJS.ProcessEnv = process.env,
 ): string {
   const name = system === "github" ? GITHUB_TEST_API_ENV : NOTION_TEST_API_ENV;
@@ -414,7 +414,7 @@ export async function sendApprovedUpdates(context: SendContext): Promise<SendRep
   const env = context.env ?? process.env;
   // A token of the wrong kind never reaches a claim or a request.
   const tokens: WriteTokens = {};
-  for (const system of SOURCE_SYSTEMS) {
+  for (const system of WEB_SOURCE_SYSTEMS) {
     const token = context.tokens[system];
     if (token !== undefined && writeTokenProblem(system, token) === null) {
       tokens[system] = token;

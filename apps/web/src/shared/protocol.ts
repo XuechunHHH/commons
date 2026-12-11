@@ -296,13 +296,17 @@ export type AskResult = {
 /** An imported item an answer found: where it lives, and how well it matched. */
 export type SourceItemHit = {
   id: string;
-  /** "GitHub" or "Notion". */
+  /** "GitHub", "Notion", or "Folder". */
   system: string;
   /** Its kind, as a sentence names it, such as "issue" or "pull request". */
   type: string;
+  /** Where it comes from and its kind, for its source mark. */
+  origin: Origin;
+  itemType: SourceItemType;
   title: string;
   status: string;
-  url: string;
+  /** Its page on the web; null for a local folder's doc, which has none. */
+  url: string | null;
   score: number;
 };
 

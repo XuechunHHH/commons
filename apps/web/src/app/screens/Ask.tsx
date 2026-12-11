@@ -4,7 +4,8 @@
 import { type FormEvent, useId, useRef, useState } from "react";
 import type { AskResult } from "../../shared/protocol";
 import { useClient, useHello } from "../api";
-import { Button, Note, Skeleton } from "../ui/ui";
+import { SourceMark } from "../ui/SourceMark";
+import { Button, isSafeLink, Note, Skeleton } from "../ui/ui";
 import styles from "./ask.module.css";
 import { Chain, Fact } from "./Chain";
 import chainStyles from "./chain.module.css";
@@ -57,12 +58,15 @@ export function Answer({ project, result }: { project: string; result: AskResult
           <ul className={chainStyles.facts}>
             {result.items.map((item) => (
               <li key={item.id}>
-                <a href={item.url} target="_blank" rel="noopener noreferrer">
-                  {item.title}
-                </a>{" "}
-                <span>
-                  ({item.system} {item.type}, {item.status})
-                </span>
+                <SourceMark origin={item.origin} type={item.itemType} />{" "}
+                {item.url !== null && isSafeLink(item.url) ? (
+                  <a href={item.url} target="_blank" rel="noopener noreferrer">
+                    {item.title}
+                  </a>
+                ) : (
+                  <span>{item.title}</span>
+                )}{" "}
+                <span>({item.status})</span>
               </li>
             ))}
           </ul>

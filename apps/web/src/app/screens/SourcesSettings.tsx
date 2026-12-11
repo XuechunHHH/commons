@@ -275,6 +275,10 @@ export function SourcesSettings({ project }: { project: string }) {
         read GitHub. Imported items sync to teammates like any other change. The connection and its
         token stay in this browser.
       </p>
+      <p className={styles.muted}>
+        Folders connect from the commons command: <code>commons connect folder &lt;path&gt;</code>{" "}
+        imports a local folder's markdown files. This browser can't read local folders.
+      </p>
       {sources.state === "loading" ? (
         <Skeleton lines={2} label="Loading the sources" />
       ) : sources.state === "error" ? (

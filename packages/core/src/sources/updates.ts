@@ -11,9 +11,9 @@
 import { compareCodeUnits } from "../canonical.js";
 import {
   type EventBody,
+  isWebSourceSystem,
   MAX_NAME_LENGTH,
   MAX_UPDATE_COMMENT_LENGTH,
-  type SourceSystem,
   type TaskStatus,
   UPDATE_STATE_OPS,
 } from "../events.js";
@@ -118,13 +118,20 @@ export async function prepareUpdateProposal(
   projector: Projector,
   input: UpdateProposalInput,
 ): Promise<PreparedProposal> {
-  const item = await resolveTarget(projector, input.target);
-  if (item === null) {
+  const found = await resolveTarget(projector, input.target);
+  if (found === null) {
     return {
       ok: false,
       message: `No imported GitHub or Notion item is "${cutText(input.target, MAX_QUOTED_LENGTH)}". Name it as github:owner/repo#12 or notion:<page id>, and import it first.`,
     };
   }
+  if (!isWebSourceSystem(found.system)) {
+    return {
+      ok: false,
+      message: "Commons only reads a local folder, so it proposes no updates to one.",
+    };
+  }
+  const item = { ...found, system: found.system };
   if (input.change.length === 0 || input.change.length > 2) {
     return {
       ok: false,
