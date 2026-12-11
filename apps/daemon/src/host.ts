@@ -20,9 +20,7 @@ import {
   MAX_EXTERNAL_ID_LENGTH,
   SOURCE_SYSTEMS,
   type SourceSystem,
-  UPDATE_DECISIONS,
   UPDATE_OUTCOMES,
-  type UpdateDecision,
   type UpdateOutcome,
 } from "@commons/core";
 import type { McpServerInput, SkillFile } from "@commons/core/setup";
@@ -79,7 +77,8 @@ export type ControlRequest =
   | ({ op: "source" } & SourceControlCall)
   /**
    * A proposed update's call from `commons updates` or a send in another
-   * process (LLD-12): list the proposals, decide one, or record a send.
+   * process (LLD-12): list the proposals and members, or record a send.
+   * Nothing decides a proposal here: a person decides in the web app.
    * The write token and the calls to GitHub or Notion stay in that process.
    */
   | ({ op: "updates" } & UpdateControlCall)
@@ -99,7 +98,7 @@ export type SetupControlCall =
 /** The calls `commons updates` makes on the host. */
 export type UpdateControlCall =
   | { call: "rows" }
-  | { call: "decide"; proposal: string; decision: UpdateDecision }
+  | { call: "members" }
   | { call: "sent"; proposal: string; outcome: UpdateOutcome; detail?: string };
 
 /** The calls a source import makes on the host, as `ImportSink` defines them. */
@@ -315,7 +314,7 @@ async function answerControl(
     return answerSource(request as Partial<SourceControlCall>, project);
   }
   if (request?.op === "updates") {
-    // An agent session's connection never decides or records a send.
+    // An agent session's connection never records a send.
     if (connection.session !== undefined) {
       return { ok: false, error: "Not a control request." };
     }
@@ -410,12 +409,12 @@ async function answerSource(
   return { ok: false, error: "Not a control request." };
 }
 
-// A proposed update's call, answered from this process's store. Decisions
-// and sends are written by this device's writer, never as an agent.
+// A proposed update's call, answered from this process's store. Sends are
+// recorded by this device's writer, never as an agent. There is no call that
+// decides a proposal, so no local process can approve through this host.
 async function answerUpdates(
   request: Partial<UpdateControlCall> & {
     proposal?: unknown;
-    decision?: unknown;
     outcome?: unknown;
     detail?: unknown;
   },
@@ -430,15 +429,8 @@ async function answerUpdates(
     switch (request.call) {
       case "rows":
         return { ok: true, result: await store.rows() };
-      case "decide":
-        if (
-          proposal !== undefined &&
-          (UPDATE_DECISIONS as readonly unknown[]).includes(request.decision)
-        ) {
-          await store.decide(proposal, request.decision as UpdateDecision);
-          return { ok: true, result: null };
-        }
-        break;
+      case "members":
+        return { ok: true, result: await store.members() };
       case "sent":
         if (
           proposal !== undefined &&

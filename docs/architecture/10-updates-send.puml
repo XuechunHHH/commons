@@ -10,7 +10,7 @@ participant "GitHub" as gh <<github>>
 
 agent -> c : propose_update(target github:owner/repo#9,\nchange close + comment, reason)
 c -> c : UpdateProposed event, synced to the team
-ana -> c : Updates tab, or commons updates approve <id>, typed yes
+ana -> c : Updates tab in the web app (the terminal can't approve)
 c -> c : UpdateDecided {approved}
 dev -> gh : read the issue again
 alt its state changed since baseUpdatedAt

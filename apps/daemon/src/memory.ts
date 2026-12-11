@@ -320,8 +320,7 @@ export class ProjectMemory {
 
   /**
    * Proposes an update to an imported GitHub or Notion item (LLD-12). It
-   * sends nothing: a person approves it with `commons updates approve` or
-   * the web app's Updates tab, once it ships.
+   * sends nothing: a person approves it in the web app's Updates tab.
    */
   async proposeUpdate(
     agent: string | undefined,
