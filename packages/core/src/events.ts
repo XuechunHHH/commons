@@ -31,7 +31,11 @@ import {
  * an upgrade. A change older code must be able to store, not refuse, needs
  * version 2. The shared setup kinds (LLD-13: SkillShared, McpServerShared,
  * SetupRemoved) are such new kinds, so they stay version 1 too, as does
- * LLD-14's DecisionReaffirmed.
+ * LLD-14's DecisionReaffirmed. The `folder` source system (LLD-10, local
+ * markdown folders) is a new value of `SourceItemSeen.system`, and makes
+ * `url` optional for that system, so it also stays version 1 under this
+ * rule: a peer whose code predates it refuses a folder item, so every
+ * teammate upgrades before anyone connects a folder.
  */
 export const EVENT_SCHEMA_VERSION = 1;
 
@@ -128,20 +132,36 @@ export const RETRACTABLE_KINDS = [
 /** A kind of event a `Retracted` can target. */
 export type RetractableKind = (typeof RETRACTABLE_KINDS)[number];
 
-/** The systems a source item can come from (LLD-10). */
-export const SOURCE_SYSTEMS = ["github", "notion"] as const;
+/**
+ * The systems a source item can come from (LLD-10). `folder` is a local
+ * markdown folder that the daemon reads; see EVENT_SCHEMA_VERSION for why
+ * it stays version 1.
+ */
+export const SOURCE_SYSTEMS = ["github", "notion", "folder"] as const;
 
 /** A system a source item comes from. */
 export type SourceSystem = (typeof SOURCE_SYSTEMS)[number];
 
+/** The systems whose items have a page on the web, and so a `url`. */
+export const WEB_SOURCE_SYSTEMS = ["github", "notion"] as const;
+
+/** A system whose items have a page on the web. */
+export type WebSourceSystem = (typeof WEB_SOURCE_SYSTEMS)[number];
+
 /**
- * The one host each system's item URLs may name. A source item's `url` is
- * https on exactly this host, so a card never links anywhere else.
+ * The one host each web system's item URLs may name. A source item's `url`
+ * is https on exactly this host, so a card never links anywhere else. A
+ * folder item has no `url`, so no event carries a local path.
  */
 export const SOURCE_URL_HOSTS = {
   github: "github.com",
   notion: "www.notion.so",
-} as const satisfies Record<SourceSystem, string>;
+} as const satisfies Record<WebSourceSystem, string>;
+
+/** Whether a system's items have a page on the web, and so must have a `url`. */
+export function isWebSourceSystem(system: SourceSystem): system is WebSourceSystem {
+  return (WEB_SOURCE_SYSTEMS as readonly string[]).includes(system);
+}
 
 /** The kinds of source item. */
 export const SOURCE_ITEM_TYPES = [
@@ -439,10 +459,13 @@ const bodies = {
     system: z.enum(SOURCE_SYSTEMS),
     // github: "owner/repo#123", "owner/repo/milestone/4",
     // "owner/repo/doc/docs/adr/0003.md", "project/<node id>/item/<node id>";
-    // notion: the page or row UUID.
+    // notion: the page or row UUID;
+    // folder: "<folder label>/<path in the folder>", or the label alone for the folder.
     externalId,
     type: z.enum(SOURCE_ITEM_TYPES),
-    url: httpsUrl,
+    // Required for a web system, and absent for a folder (checked with the
+    // whole event).
+    url: httpsUrl.optional(),
     title: name,
     status: z.enum(SOURCE_ITEM_STATUSES),
     state: unicode.min(1).max(MAX_STATE_LENGTH).optional(),
@@ -469,7 +492,8 @@ const bodies = {
   // ID, which the Projector checks against `system` and `externalId`.
   UpdateProposed: z.strictObject({
     target: entityId,
-    system: z.enum(SOURCE_SYSTEMS),
+    // A folder is read-only, and nothing is ever sent to it.
+    system: z.enum(WEB_SOURCE_SYSTEMS),
     externalId,
     // The item's `updatedAt` when the proposal was made, so a send can tell
     // whether the item changed since.
@@ -661,12 +685,28 @@ export const eventSchema = z
         message: "the rotation and manifest must name the event's epoch and key ID",
       });
     }
-    if (event.kind === "SourceItemSeen" && !urlIsOnHost(event.body.url, event.body.system)) {
-      context.addIssue({
-        code: "custom",
-        path: ["body", "url"],
-        message: "must be an https URL on the system's own host",
-      });
+    if (event.kind === "SourceItemSeen") {
+      const { system, url } = event.body;
+      if (
+        isWebSourceSystem(system)
+          ? url === undefined || !urlIsOnHost(url, system)
+          : url !== undefined
+      ) {
+        context.addIssue({
+          code: "custom",
+          path: ["body", "url"],
+          message: isWebSourceSystem(system)
+            ? "must be an https URL on the system's own host"
+            : "a folder item has no url",
+        });
+      }
+      if (system === "folder" && event.body.type !== "doc") {
+        context.addIssue({
+          code: "custom",
+          path: ["body", "type"],
+          message: "a folder item is a doc",
+        });
+      }
     }
     if (event.kind === "UpdateProposed") {
       updateChangeIssues(event.body.system, event.body.change, context);
@@ -761,7 +801,7 @@ export const eventSchema = z
 // set-status, never both and never the other system's, and at most one
 // comment.
 function updateChangeIssues(
-  system: SourceSystem,
+  system: WebSourceSystem,
   change: readonly { op: string }[],
   context: z.core.$RefinementCtx,
 ): void {
@@ -790,7 +830,7 @@ function updateChangeIssues(
 export const UPDATE_STATE_OPS = {
   github: "set-state",
   notion: "set-status",
-} as const satisfies Record<SourceSystem, string>;
+} as const satisfies Record<WebSourceSystem, string>;
 
 // Printable ASCII with no space, percent sign, backslash, or "@": nothing for the URL parser
 // to decode, and no user name.
@@ -813,7 +853,7 @@ function isPlainHttpsUrl(value: string): boolean {
   return parsedPlainHttps(value) !== null;
 }
 
-function urlIsOnHost(value: string, system: SourceSystem): boolean {
+function urlIsOnHost(value: string, system: WebSourceSystem): boolean {
   return parsedPlainHttps(value)?.hostname === SOURCE_URL_HOSTS[system];
 }
 

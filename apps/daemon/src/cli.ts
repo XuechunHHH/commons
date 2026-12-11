@@ -22,6 +22,7 @@ import {
   syncCommand,
   UsageError,
 } from "./commands.js";
+import { connectFolderCommand } from "./connect-folder.js";
 import { connectSourceCommand, isSourceSystem } from "./connect-source.js";
 import { SOURCE_REFRESH_MINUTES, SOURCE_TOKEN_ENV } from "./connected-sources.js";
 import { CommonsHome } from "./home.js";
@@ -32,7 +33,7 @@ import { ProjectError } from "./project.js";
 import { SetupStoreError } from "./setup.js";
 import { type ShareSetupOptions, setupCommand, shareSetupCommand } from "./setup-command.js";
 import { UPDATE_TOKEN_ENV } from "./updates.js";
-import { updatesCommand } from "./updates-command.js";
+import { isUpdateSystem, updatesCommand } from "./updates-command.js";
 
 /** How long the CLI waits for output to flush before it ends the process. */
 const EXIT_GRACE_MS = 2_000;
@@ -63,7 +64,15 @@ export const COMMAND_USAGE = {
       (README, docs/, ADRs), and Projects boards into the project's memory. It only
       reads GitHub. A public repo needs no token; a private repo or a board needs a
       fine-grained read-only token from --token-stdin, else ${SOURCE_TOKEN_ENV.github}. A classic
-      token is refused. commons run refreshes it every ${SOURCE_REFRESH_MINUTES} minutes.`,
+      token is refused. commons run refreshes it every ${SOURCE_REFRESH_MINUTES} minutes.
+  commons connect folder <path> [--name <label>] [--yes] [--project <id>]
+      Imports a local folder's markdown files (*.md, *.markdown), such as docs/, adr/,
+      or a notes vault, into the project's memory, so teammates and their agents see
+      them through sync. It only reads the folder, skips dot-folders and node_modules,
+      and never follows a symlink out of it. Items go by the folder's name, or --name,
+      and never by its path: agents cite a file as folder:<label>/<path>. It shows the
+      file count and asks you to type yes the first time; --yes answers ahead.
+      commons run refreshes it every ${SOURCE_REFRESH_MINUTES} minutes.`,
   invite: `  commons invite [--project <id>] [--site <origin>] [--wait <minutes>]
       Creates a one-time invite link (admins only), on ${DEFAULT_SITE_ORIGIN}
       unless --site or COMMONS_WEB_ORIGIN names another site. If no Commons process holds the project,
@@ -146,6 +155,8 @@ Exit codes: 0 done, 1 not ready or failed (the message says why), 2 wrong comman
 commons connect notion and github exit 1 without a token they need, when the system
 refuses the token or the target, and when an import stopped before it read
 everything (it keeps what it read, and says why).
+commons connect folder exits 2 outside a terminal the first time unless --yes is
+given, and 1 when you don't type yes or it cannot read the folder.
 commons share skill and commons setup approve exit 2 outside a terminal, and 1 when
 you don't type yes.
 commons updates approve exits 2 outside a terminal, and 1 when you don't type yes or
@@ -280,12 +291,48 @@ export async function main(args: readonly string[], io: Io, cliPath: string): Pr
             "token-stdin": { type: "boolean" },
             project: { type: "string" },
             "project-board": { type: "string", multiple: true },
+            name: { type: "string" },
+            yes: { type: "boolean" },
           },
         });
         if (values.help === true) {
           return help(COMMAND_USAGE.connect);
         }
         const [first, target, extra] = positionals;
+        if (first === "folder") {
+          const otherFlags = [
+            "new",
+            "goal",
+            "as",
+            "template",
+            "relay",
+            "wait",
+            "token-stdin",
+            "project-board",
+          ] as const;
+          const wrong = otherFlags.find((flag) => values[flag] !== undefined);
+          if (wrong !== undefined) {
+            throw new UsageError(`--${wrong} does not go with commons connect folder.`);
+          }
+          if (extra !== undefined) {
+            throw new UsageError("connect folder takes one folder.");
+          }
+          return await connectFolderCommand(
+            home,
+            {
+              ...(target === undefined ? {} : { path: target }),
+              ...(values.name === undefined ? {} : { name: values.name }),
+              yes: values.yes === true,
+              ...(values.project === undefined ? {} : { project: values.project }),
+            },
+            io,
+          );
+        }
+        for (const flag of ["name", "yes"] as const) {
+          if (values[flag] !== undefined) {
+            throw new UsageError(`--${flag} goes with commons connect folder.`);
+          }
+        }
         if (isSourceSystem(first)) {
           const projectFlags = ["new", "goal", "as", "template", "relay", "wait"] as const;
           const wrong = projectFlags.find((flag) => values[flag] !== undefined);
@@ -539,7 +586,7 @@ export async function main(args: readonly string[], io: Io, cliPath: string): Pr
         if ((action === "approve" || action === "dismiss") && target !== undefined) {
           return await updatesCommand(home, { action, id: target, ...projectOption }, io);
         }
-        if (action === "send" && (target === undefined || isSourceSystem(target))) {
+        if (action === "send" && (target === undefined || isUpdateSystem(target))) {
           return await updatesCommand(
             home,
             {

@@ -30,6 +30,26 @@ export {
   reachedBudget,
 } from "./budgets.js";
 export {
+  FOLDER_ITEM_TYPE,
+  FOLDER_SYSTEM,
+  type FolderFile,
+  type FolderImportOptions,
+  firstHeading,
+  folderDocExternalId,
+  folderDocItem,
+  folderExternalId,
+  folderItem,
+  folderLinks,
+  importFolder,
+  isFolderDoc,
+  isFolderLabel,
+  isFolderPath,
+  isSkippedFolder,
+  labelFromName,
+  MAX_FOLDER_LABEL_LENGTH,
+  SKIPPED_FOLDER_NAMES,
+} from "./folder.js";
+export {
   formatSourceRef,
   parseSourceRef,
   type SourceRef,

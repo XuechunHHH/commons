@@ -1,14 +1,19 @@
-// The sources connected on this device (LLD-10), Notion pages and GitHub
-// repos: which ones, their cursors, one import of a source into a project,
+// The sources connected on this device (LLD-10), Notion pages, GitHub
+// repos, and local markdown folders: which ones, their cursors, one import of a source into a project,
 // and the refresh `commons run` does every SOURCE_REFRESH_MS. Tokens never
 // reach this file's settings: they come from the environment or stdin, for
 // one process.
 
-import { EventValidationError, GRAPH_LABELS, type SourceSystem } from "@commons/core";
+import { EventValidationError, GRAPH_LABELS, type WebSourceSystem } from "@commons/core";
 import {
   type ImportBudget,
   type ImportSink,
+  importFolder,
   importNotion,
+  isFolderLabel,
+  MAX_FOLDER_LABEL_LENGTH,
+  MAX_IMPORT_DOC_BYTES,
+  MAX_IMPORT_DOCS,
   MAX_IMPORT_ITEMS,
   MAX_IMPORT_REQUESTS,
   MAX_NOTION_RETRY_WAIT_MS,
@@ -29,6 +34,7 @@ import {
 import { z } from "zod";
 import { terminalSafe } from "./acp/render.js";
 import { EventRejectedError } from "./event-writer.js";
+import { FolderReadError, readFolder } from "./folder-reader.js";
 import { type CommonsHome, readJsonFile, writePrivateJson } from "./home.js";
 import type { OpenProject } from "./open-project.js";
 
@@ -36,7 +42,7 @@ import type { OpenProject } from "./open-project.js";
 export const SOURCE_TOKEN_ENV = {
   github: "GITHUB_TOKEN",
   notion: "NOTION_TOKEN",
-} as const satisfies Record<SourceSystem, string>;
+} as const satisfies Record<WebSourceSystem, string>;
 
 /**
  * For tests only: a fake Notion API on this machine. Any value that is not
@@ -96,6 +102,15 @@ const sourceSchema = z.discriminatedUnion("system", [
     withToken: z.boolean(),
     title: z.string().max(200).optional(),
     cursor: githubCursorSchema.nullable(),
+  }),
+  z.strictObject({
+    system: z.literal("folder"),
+    /** The folder's absolute path. It stays in this file on this device, and is never synced or printed. */
+    target: z.string().min(1).max(4096),
+    /** The name its items go by: `folder:<label>/<path>`. */
+    label: z.string().max(MAX_FOLDER_LABEL_LENGTH).refine(isFolderLabel),
+    /** A folder has no cursor: each import reads every file and writes only what changed. */
+    cursor: z.null(),
   }),
 ]);
 
@@ -254,10 +269,71 @@ export async function importConnectedSource(
   const outcome =
     source.system === "notion"
       ? await importNotionSource(source, context)
-      : await importGitHubSource(source, context);
+      : source.system === "folder"
+        ? await importFolderSource(source, context)
+        : await importGitHubSource(source, context);
   await context.home.ensure();
   await saveSource(context.home, context.projectId, outcome.source);
   return outcome;
+}
+
+/**
+ * Reads a connected folder and imports its markdown files. It only reads
+ * the folder. Throws SourceSetupError when the folder is gone or unreadable.
+ */
+async function importFolderSource(
+  source: Extract<ConnectedSource, { system: "folder" }>,
+  context: ImportContext,
+): Promise<SourceImportOutcome> {
+  let read: Awaited<ReturnType<typeof readFolder>>;
+  try {
+    read = await readFolder(source.target);
+  } catch (error) {
+    throw error instanceof FolderReadError ? new SourceSetupError(error.message) : error;
+  }
+  const report = await importFolder({
+    label: source.label,
+    modifiedAt: read.modifiedAt,
+    files: read.files,
+    sink: context.sink,
+    ...(context.signal === undefined ? {} : { signal: context.signal }),
+  });
+  const notes: string[] = [];
+  if (read.tooMany > 0) {
+    notes.push(
+      `${plural(read.tooMany, "markdown file")} left out: an import reads at most ${plural(MAX_IMPORT_DOCS, "file")}, the first by path.`,
+    );
+  }
+  if (read.tooLarge > 0) {
+    notes.push(
+      `${plural(read.tooLarge, "file")} left out: larger than ${MAX_IMPORT_DOC_BYTES / 1024} KB.`,
+    );
+  }
+  if (read.links > 0) {
+    notes.push(
+      `${plural(read.links, "symlink")} not followed: to a folder, or to something outside the folder.`,
+    );
+  }
+  if (read.truncated) {
+    notes.push("The folder is too large or too deep to read in full; part of it was left out.");
+  }
+  const stop: SourceStop | null =
+    report.stopped === null
+      ? null
+      : report.stopped === "cancelled"
+        ? { kind: "cancelled", reason: "it was cancelled" }
+        : report.stopped === "rateLimited" || report.stopped === "failed"
+          ? { kind: report.stopped, reason: "it stopped: the import failed" }
+          : { kind: report.stopped, reason: BUDGET_REASONS[report.stopped] };
+  return {
+    source,
+    written: report.written,
+    unchanged: report.unchanged,
+    skipped: report.retracted + report.invalid,
+    secretsRemoved: report.secretsRemoved,
+    stop,
+    notes,
+  };
 }
 
 async function importNotionSource(
@@ -370,9 +446,13 @@ async function importGitHubSource(
   };
 }
 
-/** A source as a message names it: `Notion "Launch notes"`. */
+/**
+ * A source as a message names it: `Notion "Launch notes"`. A folder goes by
+ * its label, never its path.
+ */
 export function sourceName(source: ConnectedSource): string {
-  return `${SOURCE_SYSTEM_NAMES[source.system]} "${terminalSafe(source.title ?? source.target)}"`;
+  const name = source.system === "folder" ? source.label : (source.title ?? source.target);
+  return `${SOURCE_SYSTEM_NAMES[source.system]} "${terminalSafe(name)}"`;
 }
 
 /** Why an import stopped, and what to do, or null when it read everything. */
@@ -447,6 +527,9 @@ export type RefresherOptions = {
 
 /** Whether a refresh with `tokens` can import `source`. */
 export function canRefresh(source: ConnectedSource, tokens: SourceTokens): boolean {
+  if (source.system === "folder") {
+    return true;
+  }
   return source.system === "notion"
     ? tokens.notion !== undefined
     : !source.withToken || tokens.github !== undefined;

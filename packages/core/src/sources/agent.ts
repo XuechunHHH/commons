@@ -29,7 +29,8 @@ export type SourceItemRow = {
   title: string;
   status: string;
   state: string | null;
-  url: string;
+  /** Its page on the web; null for a local folder's doc. */
+  url: string | null;
   updated: string;
 };
 

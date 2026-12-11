@@ -22,6 +22,7 @@ export type SourceItemBody = EventBody<"SourceItemSeen">;
 export const SOURCE_SYSTEM_NAMES = {
   github: "GitHub",
   notion: "Notion",
+  folder: "Folder",
 } as const satisfies Record<SourceSystem, string>;
 
 /** Each kind of source item, as a sentence names it. */

@@ -67,7 +67,9 @@ export const TOOL_ARGUMENTS = {
     source: z
       .string()
       .optional()
-      .describe("An imported GitHub or Notion item, such as github:owner/repo#9"),
+      .describe(
+        "An imported GitHub, Notion, or folder item, such as github:owner/repo#9 or folder:docs/adr/0003.md",
+      ),
     limit,
   },
   check: {
@@ -92,7 +94,7 @@ export const TOOL_ARGUMENTS = {
         ref: z
           .string()
           .describe(
-            "For example src/tax.ts@3f2a1c, a URL, a command, or an imported item such as github:owner/repo#12",
+            "For example src/tax.ts@3f2a1c, a URL, a command, or an imported item such as github:owner/repo#12 or folder:docs/adr/0003.md",
           ),
       })
       .describe("Where the fact came from"),
@@ -115,7 +117,7 @@ export const TOOL_ARGUMENTS = {
       .array(z.string())
       .optional()
       .describe(
-        "Facts the decision rests on, by id, and imported GitHub or Notion items, such as github:owner/repo#12 or notion:<page id>",
+        "Facts the decision rests on, by id, and imported GitHub, Notion, or folder items, such as github:owner/repo#12, notion:<page id>, or folder:docs/adr/0003.md",
       ),
   },
   work: {

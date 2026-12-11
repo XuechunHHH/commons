@@ -4,7 +4,7 @@
 // exact change; outside a terminal it is refused, so an agent running
 // commands in a shell cannot approve what it proposed.
 
-import type { SourceSystem } from "@commons/core";
+import { WEB_SOURCE_SYSTEMS, type WebSourceSystem } from "@commons/core";
 import { terminalSafe } from "./acp/render.js";
 import {
   checkedWriteTokens,
@@ -41,7 +41,12 @@ import {
 export type UpdatesOptions =
   | { action: "list"; project?: string }
   | { action: "approve" | "dismiss"; id: string; project?: string }
-  | { action: "send"; system?: SourceSystem; tokenStdin: boolean; project?: string };
+  | { action: "send"; system?: WebSourceSystem; tokenStdin: boolean; project?: string };
+
+/** Whether `word` names a system updates are sent to: GitHub or Notion, not a folder. */
+export function isUpdateSystem(word: string | undefined): word is WebSourceSystem {
+  return (WEB_SOURCE_SYSTEMS as readonly string[]).includes(word ?? "");
+}
 
 /** How long a decision waits to reach the relay, as `commons connect` waits. */
 const SEND_WAIT_MS = 15_000;

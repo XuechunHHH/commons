@@ -26,6 +26,7 @@ import {
   type TaskStatus,
   type UpdateDecision,
   type UpdateIssueState,
+  type WebSourceSystem,
 } from "./events.js";
 import { parseSourceRef, sourceEntityId } from "./sources/ids.js";
 import { type ProjectedSourceItem, sourceContentHash } from "./sources/item.js";
@@ -384,7 +385,8 @@ export type SourceItemView = {
   system: SourceSystem;
   externalId: string;
   type: SourceItemType;
-  url: string;
+  /** Its page on the web; null for a local folder's doc (LLD-10). */
+  url: string | null;
   title: string;
   status: SourceItemStatus;
   /** The system's own word for its state, such as "merged". */
@@ -445,7 +447,7 @@ export type UpdateProposalView = {
   id: string;
   /** The source item's derived ID. */
   target: string;
-  system: SourceSystem;
+  system: WebSourceSystem;
   externalId: string;
   baseUpdatedAt: string;
   /** The item's state or status when the proposal was made, if it had one. */
@@ -1067,7 +1069,7 @@ export class Projector {
       system: String(row.system) as SourceSystem,
       externalId: String(row.externalId),
       type: String(row.type) as SourceItemType,
-      url: String(row.url),
+      url: nullableString(row.url),
       title: String(row.title),
       status: String(row.status) as SourceItemStatus,
       state: nullableString(row.state),
@@ -1169,7 +1171,7 @@ export class Projector {
       .map((row) => ({
         id: String(row.id),
         target: String(row.target),
-        system: String(row.system) as SourceSystem,
+        system: String(row.system) as WebSourceSystem,
         externalId: String(row.externalId),
         baseUpdatedAt: String(row.baseUpdatedAt),
         baseState: nullableString(row.baseState),
@@ -2373,7 +2375,7 @@ async function sourceItemSeen(run: GraphRun, event: EventOf<"SourceItemSeen">, b
       system: body.system,
       externalId: body.externalId,
       type: body.type,
-      url: body.url,
+      url: body.url ?? null,
       title: body.title,
       status: body.status,
       state: body.state ?? null,
