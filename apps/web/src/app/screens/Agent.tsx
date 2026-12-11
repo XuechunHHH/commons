@@ -18,6 +18,7 @@ import {
   type SessionUpdate,
   type ShareDigest,
   type StopReason,
+  type ToolCall,
   type ToolKind,
 } from "../agent/session";
 import { useApi, useNow } from "../api";
@@ -69,12 +70,41 @@ const REFUSED_TEXT = {
   withdrawn: "Not run",
 } as const;
 
+/** The quiet card of a `check` call (LLD-14), linking to the first flagged decision. */
+function CheckCard({
+  check,
+  project,
+}: {
+  check: NonNullable<ToolCall["check"]>;
+  project: string | undefined;
+}) {
+  return (
+    <li className={`${styles.row} ${styles.checkCard}`}>
+      <div className={styles.rowHead}>
+        <Icon kind="read" label="Check" />
+        <span className={styles.rowTitle}>
+          {check.flagged === 0
+            ? `Checked ${count(check.decisions, "decision")}. All hold.`
+            : `Checked ${count(check.decisions, "decision")}. ${check.flagged} to check.`}
+        </span>
+        {check.flagged > 0 && check.decision !== null && project !== undefined ? (
+          <a href={links.check(project, check.decision)}>See why</a>
+        ) : (
+          <span />
+        )}
+      </div>
+    </li>
+  );
+}
+
 function Row({
   item,
   onAnswer,
+  project,
 }: {
   item: SessionItem;
   onAnswer: (request: string, option: string) => void;
+  project?: string | undefined;
 }) {
   if (item.kind === "turn") {
     return (
@@ -175,6 +205,9 @@ function Row({
     );
   }
   const { call } = item;
+  if (call.check !== undefined && call.status === "completed") {
+    return <CheckCard check={call.check} project={project} />;
+  }
   return (
     <li className={styles.row}>
       <div className={styles.rowHead}>
@@ -232,6 +265,7 @@ export function SessionView({
   onAnswer,
   onStop,
   shareNote,
+  project,
 }: {
   state: SessionState;
   running: boolean;
@@ -240,6 +274,8 @@ export function SessionView({
   onStop: () => void;
   /** Shown instead of the share buttons, for a session whose writes are already in the project. */
   shareNote?: string | undefined;
+  /** The project the view is in, for links such as a `check` call's. */
+  project?: string | undefined;
 }) {
   const { digest } = state.stop ?? { digest: null };
   // A share question card says the digest and asks; the digest isn't shown again.
@@ -296,6 +332,7 @@ export function SessionView({
             }`}
             item={item}
             onAnswer={onAnswer}
+            project={project}
           />
         ))}
       </ol>
@@ -621,6 +658,7 @@ export function Agent({
           }}
           onStop={() => source.cancel()}
           shareNote={source.shareNote ?? (source.live ? SHARE_NOTE : undefined)}
+          project={project}
         />
       </>
     );

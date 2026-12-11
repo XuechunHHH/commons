@@ -21,6 +21,9 @@ export const PROJECT_TABS = [
 /** One of PROJECT_TABS. */
 export type ProjectTab = (typeof PROJECT_TABS)[number];
 
+/** The path of a flagged decision's view under the decision's own path. */
+export const CHECK_PATH = "check";
+
 /** The path of the milestones screen under a project, next to the board. */
 export const MILESTONES_PATH = "milestones";
 
@@ -29,6 +32,8 @@ export type Route =
   | { name: "home"; create?: boolean }
   | { name: "project"; project: string; tab: ProjectTab }
   | { name: "decision"; project: string; id: string }
+  /** A flagged decision: what it used against the source now (LLD-14). */
+  | { name: "check"; project: string; id: string }
   | { name: "milestones"; project: string }
   | { name: "join" }
   | { name: "missing" };
@@ -53,7 +58,7 @@ export function parseRoute(hash: string): Route {
       return "";
     }
   });
-  const [first, project, second, third] = parts;
+  const [first, project, second, third, fourth] = parts;
   if (first !== "p" || project === undefined || project === "") {
     return { name: "missing" };
   }
@@ -61,7 +66,10 @@ export function parseRoute(hash: string): Route {
     return { name: "project", project, tab: "brief" };
   }
   if (second === "d" && third !== undefined && third !== "") {
-    return { name: "decision", project, id: third };
+    if (fourth === CHECK_PATH && parts.length === 5) {
+      return { name: "check", project, id: third };
+    }
+    return fourth === undefined ? { name: "decision", project, id: third } : { name: "missing" };
   }
   if (second === MILESTONES_PATH && third === undefined) {
     return { name: "milestones", project };
@@ -83,6 +91,8 @@ export function href(route: Route): string {
         : `#/p/${encodeURIComponent(route.project)}/${route.tab}`;
     case "decision":
       return `#/p/${encodeURIComponent(route.project)}/d/${encodeURIComponent(route.id)}`;
+    case "check":
+      return `#/p/${encodeURIComponent(route.project)}/d/${encodeURIComponent(route.id)}/${CHECK_PATH}`;
     case "milestones":
       return `#/p/${encodeURIComponent(route.project)}/${MILESTONES_PATH}`;
     case "join":
@@ -96,6 +106,7 @@ export const links = {
   home: () => href({ name: "home" }),
   tab: (project: string, tab: ProjectTab) => href({ name: "project", project, tab }),
   decision: (project: string, id: string) => href({ name: "decision", project, id }),
+  check: (project: string, id: string) => href({ name: "check", project, id }),
   milestones: (project: string) => href({ name: "milestones", project }),
   board: (project: string, query: Partial<BoardQuery> = {}) => boardHref(project, query),
 };
