@@ -1,115 +1,139 @@
 1
-00:00:00,000 --> 00:00:02,795
-Meet a small team building an invoicing app.
+00:00:01,000 --> 00:00:05,318
+Imagine Ana, Bob, and Chen building an invoicing app, each with an AI agent.
 
 2
-00:00:03,033 --> 00:00:06,617
-Ana, Bob, and Chen each work with an AI agent.
+00:00:05,583 --> 00:00:09,700
+Their finance team asks, on GitHub, for invoices as PDFs.
 
 3
-00:00:06,867 --> 00:00:13,032
-Finance asked for invoices as PDFs. Ana's agent decided to use Stripe invoices.
+00:00:09,967 --> 00:00:12,144
+So Ana's agent chose Stripe invoices.
 
 4
-00:00:13,267 --> 00:00:17,683
-Then finance added a rule: every PDF must show the VAT number.
+00:00:12,400 --> 00:00:16,984
+Then the finance team added a rule: every PDF must show the VAT number.
 
 5
-00:00:17,917 --> 00:00:21,565
+00:00:17,250 --> 00:00:20,675
 Bob's agent never heard. It starts building the old way.
 
 6
-00:00:21,800 --> 00:00:25,213
+00:00:20,933 --> 00:00:24,077
 Agents remember. But is what they remember still true?
 
 7
-00:00:25,450 --> 00:00:27,583
+00:00:24,333 --> 00:00:26,167
 That's the problem Commons fixes.
 
 8
-00:00:27,833 --> 00:00:31,695
+00:00:26,583 --> 00:00:30,060
 It's one shared memory for your team's agents, and it checks itself.
 
 9
-00:00:31,933 --> 00:00:35,219
-Every fact has a source. Every decision has evidence.
+00:00:30,517 --> 00:00:32,449
+So what does Ana see the next morning?
 
 10
-00:00:35,617 --> 00:00:39,201
-So what does Ana see when she opens Commons the next morning?
-
-11
-00:00:39,351 --> 00:00:43,276
+00:00:32,599 --> 00:00:36,232
 Commons has already found the problem. One decision needs a check.
 
-12
-00:00:43,703 --> 00:00:45,559
+11
+00:00:36,382 --> 00:00:38,105
 She opens it to see what changed.
 
-13
-00:00:47,134 --> 00:00:52,083
+12
+00:00:38,255 --> 00:00:42,650
 Her decision used the old request. The source now asks for the VAT number.
 
-14
-00:00:52,533 --> 00:00:55,328
+13
+00:00:43,050 --> 00:00:45,479
 Now Bob's agent is about to start work.
 
-15
-00:00:55,478 --> 00:00:59,297
+14
+00:00:45,629 --> 00:00:49,177
 Before building, it checks with Commons. It's told the rule changed.
 
-16
-00:00:59,850 --> 00:01:03,029
+15
+00:00:49,583 --> 00:00:52,642
 So Ana makes a new decision, and the warning clears.
 
+16
+00:00:52,900 --> 00:00:55,578
+But how did Commons know the decision was outdated?
+
 17
-00:01:03,833 --> 00:01:06,969
-Here's that moment side by side, in a scripted run.
+00:00:55,728 --> 00:00:59,622
+Watch the sample's 56 events replay. Each is one signed write.
 
 18
-00:01:07,119 --> 00:01:11,749
-Without Commons, Bob's agent builds the old PDF, with no warning.
+00:00:59,728 --> 00:01:04,073
+Each adds nodes, like decisions and facts, and relationships between them.
 
 19
-00:01:11,899 --> 00:01:15,035
-With Commons, it stops, and Commons names the change.
+00:01:04,278 --> 00:01:07,844
+It's one Relate file. You can open the same file yourself.
 
 20
-00:01:15,400 --> 00:01:17,021
-How does Commons know?
-
-21
-00:01:17,267 --> 00:01:21,000
-Everything the team and the agents write goes into one graph.
-
-22
-00:01:21,300 --> 00:01:24,969
+00:01:08,200 --> 00:01:11,551
 Each decision links to what it replaced, and the facts behind it.
 
-23
-00:01:25,217 --> 00:01:29,505
+21
+00:01:11,801 --> 00:01:15,635
 So asking why just follows those links: one query on Relate.
 
+22
+00:01:15,817 --> 00:01:18,973
+And check is one graph query over every current decision.
+
+23
+00:01:19,233 --> 00:01:23,876
+It flags four things: changed, contradicted, no evidence, or agent-only.
+
 24
-00:01:30,100 --> 00:01:34,004
-And it's not just a demo. It's a complete product, for any agent.
+00:01:24,233 --> 00:01:26,929
+You can try all of this yourself, in about a minute.
 
 25
-00:01:35,617 --> 00:01:38,262
-Every other tool helps agents remember.
+00:01:27,079 --> 00:01:29,954
+Click Try the sample, or start a project of your own.
 
 26
-00:01:38,512 --> 00:01:42,139
-Commons tells them when what they remember stopped being true.
+00:01:30,350 --> 00:01:34,369
+OpenAI, Anthropic, and DeepSeek just need your API key.
 
 27
-00:01:42,317 --> 00:01:45,431
-So what's coming? More places your team already works.
+00:01:34,519 --> 00:01:37,079
+Ollama runs on your computer, with no key.
 
 28
-00:01:45,667 --> 00:01:49,763
-Google Docs, Linear, Jira, and Slack. Later, a hosted Commons.
+00:01:37,229 --> 00:01:38,995
+Save, then click Test connection.
 
 29
-00:01:50,050 --> 00:01:54,125
+00:01:39,250 --> 00:01:41,725
+Agents in your terminal need just one line.
+
+30
+00:01:41,883 --> 00:01:45,105
+Commons watches GitHub, Notion, and markdown folders.
+
+31
+00:01:45,267 --> 00:01:47,146
+Facts from any other tool keep their link.
+
+32
+00:01:47,400 --> 00:01:48,537
+It isn't a mock-up.
+
+33
+00:01:48,687 --> 00:01:52,608
+The web app, the command line, and every agent share one core on Relate.
+
+34
+00:01:52,770 --> 00:01:54,722
+And over 1,500 tests check it.
+
+35
+00:01:55,049 --> 00:01:58,766
 Every agent, every tool, one memory your team can trust.

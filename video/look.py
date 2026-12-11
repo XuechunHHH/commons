@@ -14,8 +14,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from manim import (
-    DOWN, LEFT, RIGHT, UP, Arc, Circle, Dot, Line, Polygon, Rectangle, RoundedRectangle, Scene,
-    Text, VGroup, config,
+    DOWN, LEFT, RIGHT, UP, Arc, Circle, Dot, Line, MovingCameraScene, Polygon, Rectangle,
+    RoundedRectangle, Text, VGroup, config,
 )
 
 HERE = Path(__file__).parent
@@ -103,6 +103,8 @@ def node(kind: str, title: str, fill: str = CARD, width: float = 2.25, chars: in
         chars -= 1
         title_t = sans(wrap(title, chars), size, INK)
     kind_t = sans(kind, max(13, size - 4), MUTED)
+    # The card is never narrower than its kind line, so no text runs past its edge.
+    width = max(width, kind_t.width + 2 * pad, title_t.width + 2 * pad)
     need = title_t.height + kind_t.height + 0.08 + 2 * pad
     height = max(height or 0.78, need)
     c = card(width, height, fill, radius=0.12)
@@ -224,13 +226,16 @@ def edge_label(word: str, relate: str) -> VGroup:
 
 # ---- The narrated scene -------------------------------------------------------------------------------
 
-class Voiced(Scene):
+class Voiced(MovingCameraScene):
     """A scene narrated by one part of video/narration.py. Each `line(key)` block shows that sentence
     as a caption, runs the animations inside it, then waits for the sentence's clip to end. tear_down
     writes video/srt/<scene>.srt, and video/assemble.py lays the clips onto the render at those times."""
 
     SCRIPT = ""
     GAP = 0.25  # silence after each sentence
+    # The camera pushes in slowly for the whole scene, a fraction of the frame per second, so no
+    # frame holds still under a line. Vector shapes redraw at each size, so nothing blurs.
+    PUSH = 0.0025
     # video/assemble.py lays every caption on the whole cut, so the scenes draw none.
     CAPTIONS = False
 
@@ -240,14 +245,19 @@ class Voiced(Scene):
         sys.path.insert(0, str(HERE))
         from narration import text
 
+        frame = self.camera.frame
+        frame.add_updater(lambda m, dt: m.scale(1 - self.PUSH * dt))
+        self.add(frame)
         audio = HERE / "audio" / self.SCRIPT
         self.cues = []
         holder = [None]
 
         @contextmanager
-        def line(key: str, gap: float | None = None):
+        def line(key: str, gap: float | None = None, lead: float = 0.0):
+            # `lead`: the voice starts this long before the block, over what the cut shows before
+            # the scene (the cover, for the first line), so the block waits that much less.
             with wave.open(str(audio / f"{key}.wav")) as w:
-                dur = w.getnframes() / w.getframerate()
+                dur = w.getnframes() / w.getframerate() - lead
             start = self.renderer.time
             words = text(self.SCRIPT, key)
             if self.CAPTIONS:
@@ -262,7 +272,7 @@ class Voiced(Scene):
             if rest > 0:
                 self.wait(rest)
             self.wait(self.GAP if gap is None else gap)
-            self.cues.append((key, start, start + dur, words))
+            self.cues.append((key, start - lead, start + dur, words))
 
         self.line = line
         self.caption = None
@@ -274,7 +284,7 @@ class Voiced(Scene):
 
     def others(self) -> list:
         """Everything on screen but the caption, for a wipe."""
-        return [m for m in self.mobjects if m is not self.caption]
+        return [m for m in self.mobjects if m is not self.caption and m is not self.camera.frame]
 
     def tear_down(self):
         def ts(s: float) -> str:

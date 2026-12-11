@@ -2,8 +2,8 @@
 
 Each entry is (caption, speed) or (caption, speed, spoken). `spoken` is what the voice reads when
 the caption's spelling would be misread. Every sentence is short, at most about 12 words. The parts
-follow the cut: the story, Commons in one breath, the live integrity demo, the evidence, how it
-works, a montage of what is built, the line to remember, what comes next, and the end card.
+follow the cut: the story, Commons in one breath, the live integrity demo, how it works (the
+sample's events growing the graph, then the "why" links), a guide to trying it, and the end card.
 
     uv run --no-project --with kokoro-onnx --with soundfile python video/narration.py
 
@@ -13,80 +13,87 @@ files go to ~/.cache/querymem-tts on the first run.
 
 from __future__ import annotations
 
-RELATE = "re-late"
-
-# The day the time-slider take drags back to, in December. video/record_site.mjs reads it from
-# here, and video/assemble.py checks the take reached it.
-SLIDER_DAY = 8
-ORDINAL = {3: "third", 7: "seventh", 8: "eighth", 9: "ninth"}
-
 # Part 1, the story, drawn, in plain words: who, what, and the change no agent passed on.
 STORY = {
-    "s1": ("Meet a small team building an invoicing app.", 1.0),
-    "s2": ("Ana, Bob, and Chen each work with an AI agent.", 1.0),
-    "s3": ("Finance asked for invoices as PDFs. Ana's agent decided to use Stripe invoices.", 1.1),
-    "s4": ("Then finance added a rule: every PDF must show the VAT number.", 1.1),
-    "s5": ("Bob's agent never heard. It starts building the old way.", 1.1),
-    "s6": ("Agents remember. But is what they remember still true?", 1.0),
+    "s2": ("Imagine Ana, Bob, and Chen building an invoicing app, each with an AI agent.", 1.2),
+    "s3": ("Their finance team asks, on GitHub, for invoices as PDFs.", 1.15),
+    "s3b": ("So Ana's agent chose Stripe invoices.", 1.15),
+    "s4": ("Then the finance team added a rule: every PDF must show the VAT number.", 1.2),
+    "s5": ("Bob's agent never heard. It starts building the old way.", 1.15),
+    "s6": ("Agents remember. But is what they remember still true?", 1.1),
 }
 
 # Part 2, the product, bridged from the story.
 PRODUCT = {
-    "r1": ("That's the problem Commons fixes.", 1.0),
-    "r2": ("It's one shared memory for your team's agents, and it checks itself.", 1.1),
-    "r3": ("Every fact has a source. Every decision has evidence.", 1.1),
+    "r1": ("That's the problem Commons fixes.", 1.1),
+    "r2": ("It's one shared memory for your team's agents, and it checks itself.", 1.2),
 }
 
 # Part 3, the demo, on the live site. Each shot gets a lead-in before it, and a label on screen.
 DEMO = {
-    "d1": ("So what does Ana see when she opens Commons the next morning?", 1.1),
-    "d2": ("Commons has already found the problem. One decision needs a check.", 1.1),
-    "d3": ("She opens it to see what changed.", 1.1),
-    "d4": ("Her decision used the old request. The source now asks for the VAT number.", 1.1),
-    "d5": ("Now Bob's agent is about to start work.", 1.1),
-    "d6": ("Before building, it checks with Commons. It's told the rule changed.", 1.1),
-    "d7": ("So Ana makes a new decision, and the warning clears.", 1.1),
+    "d1": ("So what does Ana see the next morning?", 1.15),
+    "d2": ("Commons has already found the problem. One decision needs a check.", 1.2),
+    "d3": ("She opens it to see what changed.", 1.15),
+    "d4": ("Her decision used the old request. The source now asks for the VAT number.", 1.2),
+    "d5": ("Now Bob's agent is about to start work.", 1.15),
+    "d6": ("Before building, it checks with Commons. It's told the rule changed.", 1.2),
+    "d7": ("So Ana makes a new decision, and the warning clears.", 1.15),
 }
 
-# The before and after, side by side.
-EVIDENCE = {
-    "v1": ("Here's that moment side by side, in a scripted run.", 1.1),
-    "v2": ("Without Commons, Bob's agent builds the old PDF, with no warning.", 1.1),
-    "v3": ("With Commons, it stops, and Commons names the change.", 1.1),
+# How it works: the question, tied to the demo, then the sample's events growing the real graph.
+GROW = {
+    "h1": ("But how did Commons know the decision was outdated?", 1.15),
+    "p1": ("Watch the sample's 56 events replay. Each is one signed write.", 1.2),
+    "p2": ("Each adds nodes, like decisions and facts, and relationships between them.", 1.2),
+    "p3": ("It's one Relate file. You can open the same file yourself.", 1.15),
+}
+# Then the links that answer "why".
+CHAIN = {
+    "h3": ("Each decision links to what it replaced, and the facts behind it.", 1.2),
+    "h4": ("So asking why just follows those links: one query on Relate.", 1.15),
 }
 
-# How it works, led in plainly before any graph word.
-HOW = {
-    "h1": ("How does Commons know?", 1.0),
-    "h2": ("Everything the team and the agents write goes into one graph.", 1.1),
-    "h3": ("Each decision links to what it replaced, and the facts behind it.", 1.1),
-    "h4": ("So asking why just follows those links: one query on Relate.", 1.0),
+# Then check: the one query over every current decision, and its four flags.
+CHECK = {
+    "c1": ("And check is one graph query over every current decision.", 1.2),
+    "c2": ("It flags four things: changed, contradicted, no evidence, or agent-only.", 1.2),
 }
 
-# What is ready: a complete product.
-MONTAGE = {
-    "m1": ("And it's not just a demo. It's a complete product, for any agent.", 1.1),
+# How to try it: the real site, step by step.
+GUIDE = {
+    "k1": ("You can try all of this yourself, in about a minute.", 1.15),
+    "k2": ("Click Try the sample, or start a project of your own.", 1.2),
+    "k4": ("OpenAI, Anthropic, and DeepSeek just need your API key.", 1.2),
+    "k6": ("Ollama runs on your computer, with no key.", 1.15, "Oh-lahma runs on your computer, with no key."),
+    "k7": ("Save, then click Test connection.", 1.15),
+}
+# The agents and the tools: one line for terminal agents, then the sources Commons reads.
+TERMINALS = {
+    "t1": ("Agents in your terminal need just one line.", 1.15),
+    "t3": ("Commons watches GitHub, Notion, and markdown folders.", 1.2),
+    "t4": ("Facts from any other tool keep their link.", 1.2),
 }
 
-# The line to remember.
-JUDGE = {
-    "j1": ("Every other tool helps agents remember.", 1.0),
-    "j2": ("Commons tells them when what they remember stopped being true.", 1.0),
-}
-
-# What's coming, as a bridge and a short list.
-FUTURE = {
-    "g1": ("So what's coming? More places your team already works.", 1.1),
-    "g2": ("Google Docs, Linear, Jira, and Slack. Later, a hosted Commons.", 1.1),
+# The proof before the end card: every surface runs the same core, and the tests check it.
+PROOF = {
+    "m1": ("It isn't a mock-up.", 1.15),
+    "m2": ("The web app, the command line, and every agent share one core on Relate.", 1.2),
+    "m3": ("And over 1,500 tests check it.", 1.15, "And over fifteen hundred tests check it."),
 }
 
 END = {
-    "z1": ("Every agent, every tool, one memory your team can trust.", 1.0),
+    "z1": ("Every agent, every tool, one memory your team can trust.", 1.1),
 }
 
-SCRIPTS = {"story": STORY, "product": PRODUCT, "demo": DEMO, "evidence": EVIDENCE, "how": HOW,
-           "montage": MONTAGE, "judge": JUDGE, "future": FUTURE, "end": END}
+SCRIPTS = {"story": STORY, "product": PRODUCT, "demo": DEMO, "grow": GROW, "chain": CHAIN,
+           "check": CHECK, "guide": GUIDE, "terminals": TERMINALS, "proof": PROOF, "end": END}
 VOICE = "am_michael"
+# Kokoro pads each clip with up to 0.4 s of quiet. Each clip keeps this much before its first sound
+# and after its last, so the cut's pauses come from the scenes' gaps, not from the clips.
+KEEP_LEAD, KEEP_TAIL = 0.03, 0.08
+# Lines whose first sound starts soft, below the quiet level, keep more of their start.
+LEADS = {("proof", "m3"): 0.12}
+QUIET = 10 ** (-40 / 20)  # -40 dB, the level the cut's silence check treats as quiet
 
 
 def text(script: str, key: str) -> str:
@@ -104,6 +111,7 @@ def main() -> None:
     import sys
     from pathlib import Path
 
+    import numpy as np
     import soundfile as sf
     from kokoro_onnx import Kokoro
 
@@ -123,6 +131,9 @@ def main() -> None:
         part = 0.0
         for key, entry in SCRIPTS[script].items():
             samples, rate = tts.create(spoken(script, key), voice=VOICE, speed=entry[1], lang="en-us")
+            loud = np.flatnonzero(np.abs(samples) > QUIET)
+            lead = LEADS.get((script, key), KEEP_LEAD)
+            samples = samples[max(0, loud[0] - int(lead * rate)):loud[-1] + int(KEEP_TAIL * rate)]
             sf.write(out / f"{key}.wav", samples, rate)
             part += len(samples) / rate
             print(f"  {script}/{key}: {len(samples) / rate:.2f} s  {len(entry[0].split())} words")
