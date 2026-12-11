@@ -1,6 +1,6 @@
 # The sample data
 
-`sample-events.json` is the sample project "Billing rewrite": 55 events from four days of a team of 3 and its agents.
+`sample-events.json` is the sample project "Billing rewrite": 56 events from four days of a team of 3 and its agents.
 
 `billing-rewrite.rl` is the same project as a single-file Relate store. Relate's Node.js build makes it from `sample-events.json`:
 
