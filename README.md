@@ -285,7 +285,7 @@ commons setup approve linear   # shows the exact command, then asks you to type 
 
 ## The video
 
-The presentation video is built from `video/`. [video/presentation.md](video/presentation.md) has the script and what each shot shows. Most of it is recorded, not drawn: `video/record_site.mjs` drives the live site with Playwright, and `video/termcast.mjs` records real terminal runs that `video/term_render.mjs` replays in a window. The animated parts read the committed sample. `video/facts.mjs` and `video/real_graph.mjs` read `data/billing-rewrite.rl` through Relate's Node.js build and time the "why" traversal. The render stops if the narration disagrees with what they found.
+The presentation video is built from `video/`. [video/presentation.md](video/presentation.md) has the script and what each shot shows. Most of it is recorded, not drawn: `video/record_site.mjs` drives the live site with Playwright, and `video/termcast.mjs` records real terminal runs that `video/term_render.mjs` replays in a window. The animated parts read the committed sample. `video/facts.mjs` and `video/real_graph.mjs` read `data/billing-rewrite.rl` through Relate's Node.js build, and time `check` and the "why" traversal. The render stops if the narration disagrees with what they found.
 
 The steps need Node.js 22.12 or later, [uv](https://docs.astral.sh/uv/), and ffmpeg, cairo, and pango (macOS: `brew install ffmpeg cairo pango pkgconf`). Run them from the repo root:
 
@@ -293,14 +293,11 @@ The steps need Node.js 22.12 or later, [uv](https://docs.astral.sh/uv/), and ffm
 npm ci --registry=https://registry.npmjs.org/ && npx tsc -b
 uv run --no-project --with fonttools --with brotli python video/fonts.py            # Newsreader as TTF, from the web app's copy
 uv run --no-project --with kokoro-onnx --with soundfile python video/narration.py   # the voice, local Kokoro TTS
-node video/record_site.mjs                       # the site takes, in video/media/site
+node video/record_site.mjs integrity board      # the site takes, in video/media/site
 node video/record_runs.mjs                       # the scripted agent without and with check, and commons agents, no tokens
-q="Why did we switch to Stripe invoices? Answer in two sentences, and name your source."
-node video/termcast.mjs kiro-before-1 /tmp/billing "kiro-cli chat --no-interactive --trust-tools= \"$q\"" -- kiro-cli chat --no-interactive --trust-tools= "$q"
-#   and kiro-before-2 and -3 with the other two questions in video/before_after.json, in an empty /tmp/billing
-TERM_HOLD_MS=400 node video/term_render.mjs before 120 kiro-before-1 kiro-before-2 kiro-before-3
+for n in scripted-a scripted-b agents; do TERM_HOLD_MS=2500 node video/term_render.mjs take-$n 1 $n; done
 node video/test_count.mjs                        # runs the tests and counts them, for the evidence beat
-uv run --with manim --with networkx manim -qh --media_dir video/media video/presentation.py Story Product Scorecard RealGraph HowItWorks Future EndCard
+uv run --with manim --with networkx manim -qh --media_dir video/media video/presentation.py Story Product RealGraph HowItWorks Judge Future EndCard
 uv run --no-project --with pillow python video/assemble.py              # the presentation video in ~/Downloads/commons-video/, and video/presentation.srt
 uv run --no-project --with faster-whisper python video/transcript_check.py   # the audio says what the captions say
 ```
