@@ -194,7 +194,7 @@ describe("commons sync between two homes", () => {
     await until(
       async () =>
         (await cli(bo, ["status"])).stdout.includes(
-          "Not shared yet: 1 agent write (commons share sends them; private facts stay on this device and are not counted)",
+          "Not shared yet: 1 agent write (commons share sends them; private facts are not counted)",
         ),
       "bo's agent write to wait unshared",
     );

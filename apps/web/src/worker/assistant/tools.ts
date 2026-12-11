@@ -26,7 +26,6 @@ import {
   GRAPH_LABELS,
   type GraphStore,
   type LiveClaim,
-  MAX_LIST_LENGTH,
   parseHlc,
   RELATIONSHIPS,
   type SOURCE_KINDS,
@@ -55,6 +54,7 @@ import {
   nameOf,
   parseTime,
   parseUntil,
+  queryWords,
   recallMatches,
   replacesText,
   showDate,
@@ -926,14 +926,6 @@ function rejectSecrets(fields: Record<string, string>): void {
       );
     }
   }
-}
-
-function queryWords(query: string): string[] {
-  const words = query
-    .toLowerCase()
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter((word) => word.length >= 2);
-  return [...new Set(words)].slice(0, MAX_LIST_LENGTH);
 }
 
 function stringValues(value: unknown): string[] {

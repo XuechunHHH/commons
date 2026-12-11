@@ -140,7 +140,7 @@ async function whyDecision(
       ok: false,
       message: byId
         ? `No decision has id "${decision}". Call recall with words from that decision to find its id.`
-        : `No decision's choice holds "${decision}". Call recall with other words to find the decision's id.`,
+        : `No decision's choice holds all the words in "${decision}". Call recall with other words to find the decision's id.`,
     };
   }
   const wanted = decision.toLowerCase();

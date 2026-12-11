@@ -231,7 +231,7 @@ describe("why", () => {
     });
     expect(await call("why", { decision: "carrier pigeons" })).toEqual({
       isError: true,
-      text: `No decision's choice holds "carrier pigeons". Call recall with other words to find the decision's id.`,
+      text: `No decision's choice holds all the words in "carrier pigeons". Call recall with other words to find the decision's id.`,
     });
     expect(await call("why", { source: "github:commons-sample/billing#999" })).toEqual({
       isError: true,
@@ -324,7 +324,7 @@ describe("check", () => {
     ]);
     expect(await call("check", { decision: "carrier pigeons" })).toEqual({
       isError: true,
-      text: `No decision's choice holds "carrier pigeons". Call recall with other words to find the decision's id.`,
+      text: `No decision's choice holds all the words in "carrier pigeons". Call recall with other words to find the decision's id.`,
     });
   });
 

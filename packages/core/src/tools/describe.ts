@@ -25,7 +25,8 @@ export function replacesText(ids: readonly string[], choices: ReadonlyMap<string
     if (choice === undefined) {
       return id.slice(0, SHORT_ID_LENGTH);
     }
-    const chars = [...choice.trim()];
+    // One line: a choice with line breaks or runs of spaces reads as one.
+    const chars = [...choice.replace(/\s+/g, " ").trim()];
     return `"${chars.length > REPLACED_CHOICE_LENGTH ? `${chars.slice(0, REPLACED_CHOICE_LENGTH - 3).join("")}...` : chars.join("")}"`;
   });
   return ` (replaces ${shown.join(", ")})`;

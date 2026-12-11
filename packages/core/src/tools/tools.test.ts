@@ -6,10 +6,12 @@ import { MAX_CLAIM_MS } from "../events.js";
 import { makeEvent } from "../test-support.js";
 import {
   argumentName,
+  choiceWords,
   describeEvent,
   findSecret,
   parseTime,
   parseUntil,
+  queryWords,
   showDate,
   showTime,
   TimeArgumentError,
@@ -54,6 +56,14 @@ describe("agent tool helpers", () => {
     expect(argumentName("body.sources.0.ref")).toBe("source.0.ref");
     expect(argumentName("")).toBe("(event)");
     expect(argumentName("hlc")).toBe("hlc");
+  });
+});
+
+describe("queryWords and choiceWords", () => {
+  it("split a query into words, and fall back to the whole text when it has none", () => {
+    expect(queryWords("Postgres, invoices! postgres")).toEqual(["postgres", "invoices"]);
+    expect(choiceWords("Postgres invoices")).toEqual(["postgres", "invoices"]);
+    expect(choiceWords("C")).toEqual(["c"]);
   });
 });
 

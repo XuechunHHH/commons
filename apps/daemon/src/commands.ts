@@ -603,6 +603,7 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
     if (
       choice === undefined &&
       !unansweredHinted &&
+      !cancelling &&
       question.id.startsWith(PERMISSION_QUESTION_PREFIX) &&
       lines.closed &&
       !isTerminal(io.stdin)
@@ -1591,9 +1592,9 @@ export function statusLines(
     lines.push(`  Waiting to send: ${status.outbox} ${status.outbox === 1 ? "change" : "changes"}`);
     if (status.unshared > 0) {
       lines.push(
-        // Private facts are not counted: they never leave this device, so
-        // commons share cannot send them, though a turn's "keep" kept them too.
-        `  Not shared yet: ${plural(status.unshared, "agent write")} (commons share sends them; private facts stay on this device and are not counted)`,
+        // Private facts stay on this device for good, so commons share cannot
+        // send them, and they are not in this count.
+        `  Not shared yet: ${plural(status.unshared, "agent write")} (commons share sends them; private facts are not counted)`,
       );
     }
     lines.push(
