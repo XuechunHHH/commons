@@ -2,8 +2,8 @@
 
 Each entry is (caption, speed) or (caption, speed, spoken). `spoken` is what the voice reads when
 the caption's spelling would be misread. Every sentence is short, at most about 12 words. The parts
-follow the cut: the story, Commons in one breath, the live integrity demo, the evidence, how it
-works, a montage of what is built, the line to remember, what comes next, and the end card.
+follow the cut: the story, Commons in one breath, the live integrity demo, how it works (the
+sample's events growing the graph, then the "why" links), a guide to trying it, and the end card.
 
     uv run --no-project --with kokoro-onnx --with soundfile python video/narration.py
 
@@ -13,18 +13,10 @@ files go to ~/.cache/querymem-tts on the first run.
 
 from __future__ import annotations
 
-RELATE = "re-late"
-
-# The day the time-slider take drags back to, in December. video/record_site.mjs reads it from
-# here, and video/assemble.py checks the take reached it.
-SLIDER_DAY = 8
-ORDINAL = {3: "third", 7: "seventh", 8: "eighth", 9: "ninth"}
-
 # Part 1, the story, drawn, in plain words: who, what, and the change no agent passed on.
 STORY = {
-    "s1": ("Meet a small team building an invoicing app.", 1.0),
-    "s2": ("Ana, Bob, and Chen each work with an AI agent.", 1.0),
-    "s3": ("Finance asked for invoices as PDFs. Ana's agent decided to use Stripe invoices.", 1.1),
+    "s2": ("Ana, Bob, and Chen build an invoicing app, each with an AI agent.", 1.05),
+    "s3": ("Finance asked for PDF invoices, so Ana's agent chose Stripe invoices.", 1.1),
     "s4": ("Then finance added a rule: every PDF must show the VAT number.", 1.1),
     "s5": ("Bob's agent never heard. It starts building the old way.", 1.1),
     "s6": ("Agents remember. But is what they remember still true?", 1.0),
@@ -34,12 +26,11 @@ STORY = {
 PRODUCT = {
     "r1": ("That's the problem Commons fixes.", 1.0),
     "r2": ("It's one shared memory for your team's agents, and it checks itself.", 1.1),
-    "r3": ("Every fact has a source. Every decision has evidence.", 1.1),
 }
 
 # Part 3, the demo, on the live site. Each shot gets a lead-in before it, and a label on screen.
 DEMO = {
-    "d1": ("So what does Ana see when she opens Commons the next morning?", 1.1),
+    "d1": ("So what does Ana see the next morning?", 1.1),
     "d2": ("Commons has already found the problem. One decision needs a check.", 1.1),
     "d3": ("She opens it to see what changed.", 1.1),
     "d4": ("Her decision used the old request. The source now asks for the VAT number.", 1.1),
@@ -48,44 +39,40 @@ DEMO = {
     "d7": ("So Ana makes a new decision, and the warning clears.", 1.1),
 }
 
-# The before and after, side by side.
-EVIDENCE = {
-    "v1": ("Here's that moment side by side, in a scripted run.", 1.1),
-    "v2": ("Without Commons, Bob's agent builds the old PDF, with no warning.", 1.1),
-    "v3": ("With Commons, it stops, and Commons names the change.", 1.1),
-}
-
-# How it works, led in plainly before any graph word.
-HOW = {
+# How it works: the question, then the proof, the sample's events growing the real graph.
+GROW = {
     "h1": ("How does Commons know?", 1.0),
-    "h2": ("Everything the team and the agents write goes into one graph.", 1.1),
+    "p1": ("It's not just a demo. Here are the sample's 56 events, replayed.", 1.1),
+    "p2": ("Each event adds its facts, decisions, and links to one graph.", 1.1),
+    "p3": ("It's one Relate file. You can open the same file yourself.", 1.0),
+}
+# Then the links that answer "why".
+CHAIN = {
     "h3": ("Each decision links to what it replaced, and the facts behind it.", 1.1),
     "h4": ("So asking why just follows those links: one query on Relate.", 1.0),
 }
 
-# What is ready: a complete product.
-MONTAGE = {
-    "m1": ("And it's not just a demo. It's a complete product, for any agent.", 1.1),
+# How to try it: the real site, step by step.
+GUIDE = {
+    "k1": ("Here's how to try it yourself, in about a minute.", 1.05),
+    "k2": ("Click Try the sample, or start a project of your own.", 1.1),
+    "k3": ("Copy it into a real project to invite teammates.", 1.1),
+    "k4": ("In Settings, every provider has its own default model.", 1.1),
+    "k6": ("Ollama runs on your computer, with no key.", 1.05, "Oh-lahma runs on your computer, with no key."),
+    "k7": ("Save, then click Test connection.", 1.05),
 }
-
-# The line to remember.
-JUDGE = {
-    "j1": ("Every other tool helps agents remember.", 1.0),
-    "j2": ("Commons tells them when what they remember stopped being true.", 1.0),
-}
-
-# What's coming, as a bridge and a short list.
-FUTURE = {
-    "g1": ("So what's coming? More places your team already works.", 1.1),
-    "g2": ("Google Docs, Linear, Jira, and Slack. Later, a hosted Commons.", 1.1),
+TERMINALS = {
+    "t1": ("Terminal agents need one line.", 1.05),
+    "t2": ("Claude Code, Codex, and Kiro are tested, and more work too.", 1.05,
+           "Claude Code, Codex, and Keero are tested, and more work too."),
 }
 
 END = {
     "z1": ("Every agent, every tool, one memory your team can trust.", 1.0),
 }
 
-SCRIPTS = {"story": STORY, "product": PRODUCT, "demo": DEMO, "evidence": EVIDENCE, "how": HOW,
-           "montage": MONTAGE, "judge": JUDGE, "future": FUTURE, "end": END}
+SCRIPTS = {"story": STORY, "product": PRODUCT, "demo": DEMO, "grow": GROW, "chain": CHAIN,
+           "guide": GUIDE, "terminals": TERMINALS, "end": END}
 VOICE = "am_michael"
 
 

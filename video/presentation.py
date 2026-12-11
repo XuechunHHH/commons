@@ -1,12 +1,13 @@
 """The animated parts of the Commons video, as Manim scenes (plan: video/presentation.md). The
-rest of the cut is live recordings of the site and real terminal runs (video/record_site.mjs,
-video/termcast.mjs), and video/assemble.py joins them and lays the narration and captions on top.
+rest of the cut is live recordings of the site (video/record_site.mjs), and video/assemble.py
+joins them and lays the narration and captions on top.
 
 Every number and name on screen comes from the committed sample: video/facts.mjs and
-video/real_graph.mjs read data/billing-rewrite.rl through Relate's Node.js build, and `facts()`
-runs them again before every render. The render stops if the narration disagrees with the data.
+video/real_graph.mjs read data/billing-rewrite.rl through Relate's Node.js build, video/grow_graph.mjs
+replays the sample's events into a fresh store, and `facts()` runs them again before every render.
+The render stops if the narration disagrees with the data.
 
-    uv run --with manim --with networkx manim -qh --media_dir video/media video/presentation.py Scorecard RealGraph HowItWorks Future EndCard
+    uv run --with manim --with networkx manim -qh --media_dir video/media video/presentation.py Story Product GrowGraph Chain Terminals EndCard
 """
 
 from __future__ import annotations
@@ -50,10 +51,12 @@ def facts() -> dict:
     if not fresh:
         subprocess.run([node_bin, str(HERE / "facts.mjs")], check=True)
     subprocess.run([node_bin, str(HERE / "real_graph.mjs")], check=True)
+    subprocess.run([node_bin, str(HERE / "grow_graph.mjs")], check=True)
     f = json.loads((HERE / "facts.json").read_text())
     g = json.loads((HERE / "graph.json").read_text())
     tests = json.loads((HERE / "tests.json").read_text())
-    f["graph"], f["tests"] = g, tests
+    grow = json.loads((HERE / "grow.json").read_text())
+    f["graph"], f["tests"], f["grow"] = g, tests, grow
 
     issue_no = f["issue"]["ext"].rsplit("#", 1)[1]
     # The story: the sample's three people, each with an agent, and Ana's decision.
@@ -67,7 +70,7 @@ def facts() -> dict:
     for member, agent in (("ana", "claude"), ("bob", "codex"), ("chen", "kiro")):
         assert agent in agents.get(member, set()), (member, agents)
     assert f["decisionEvent"]["author"] == "ana" and f["decisionEvent"]["agent"] == "claude", f["decisionEvent"]
-    assert f["question"] == "Use Stripe invoices, not our own PDFs" and "use Stripe invoices" in text("story", "s3")
+    assert f["question"] == "Use Stripe invoices, not our own PDFs" and "chose Stripe invoices" in text("story", "s3")
     f["names"] = names
     # The one flag check finds: Ana's decision, Changed, because the PDF request changed on Dec 10.
     flags = f["check"]["flags"]
@@ -76,7 +79,19 @@ def facts() -> dict:
     assert "VAT number" in flags[0]["evidence"]["now"] and "VAT number" in text("story", "s4"), flags[0]["evidence"]
     assert "VAT number" not in flags[0]["evidence"]["used"] and "VAT number" in text("demo", "d4"), flags[0]["evidence"]
     assert "One decision needs a check" in text("demo", "d2") and "told the rule changed" in text("demo", "d6")
-    assert "one query on Relate" in text("how", "h4")
+    assert "one query on Relate" in text("chain", "h4")
+    # The replay: every event of the sample, in order, ending at the committed file's counts, and the
+    # committed file opened read-only gives the same answer.
+    last = grow["steps"][-1]["totals"]
+    assert last["events"] == len(sample["events"]) and f"{last['events']} events" in text("grow", "p1"), last
+    assert last["nodes"] == len(g["nodes"]) and last["rels"] == len(g["rels"]), (last, len(g["nodes"]), len(g["rels"]))
+    assert grow["opened"] == [{"n": last["nodes"]}] and grow["store"] == g["store"], grow["opened"]
+    assert "one Relate file" in text("grow", "p3")
+    # The terminal agents on the card are ones `commons run` knows, and the line is the README's.
+    for name in ("claude", "codex", "kiro", "gemini", "qwen"):
+        assert name in tests["agents"], (name, tests["agents"])
+    assert "npx @commons-memory/cli run claude" in (HERE.parent / "README.md").read_text()
+    assert "Claude Code, Codex, and Kiro" in text("terminals", "t2")
     # The check time shows on screen: it must be a real measurement on a quiet machine.
     assert 0.3 <= f["check"]["medianMs"] <= 1.5, f["check"]
     assert f["issue"]["nodes"] == 1 and f["issue"]["id"] == f["issue"]["derivedId"], f["issue"]
@@ -204,10 +219,9 @@ class Story(Voiced):
         tags = [sans(a, 18, MUTED).next_to(b, UP, buff=0.12) for a, b in zip(("Claude Code", "Codex", "Kiro"), badges)]
         app = VGroup(sans("an invoicing app", 22, MUTED))
         app.to_edge(UP, buff=0.6)
-        with self.line("s1"):
-            self.play(LaggedStart(*[Create(p[0]) for p in people], lag_ratio=0.2), FadeIn(app), run_time=1.1)
-            self.play(*[FadeIn(p[1], shift=UP * 0.1) for p in people], run_time=0.4)
         with self.line("s2"):
+            self.play(LaggedStart(*[Create(p[0]) for p in people], lag_ratio=0.2), FadeIn(app), run_time=0.9)
+            self.play(*[FadeIn(p[1], shift=UP * 0.1) for p in people], run_time=0.3)
             self.play(LaggedStart(*[FadeIn(b, shift=LEFT * 0.2) for b in badges], lag_ratio=0.2), run_time=0.7)
             self.play(LaggedStart(*[FadeIn(t, shift=DOWN * 0.1) for t in tags], lag_ratio=0.3), run_time=0.9)
         request = node("finance's request, on GitHub", "Invoices as PDFs", WASH["github"], width=3.3, chars=26, size=22).move_to(RIGHT * 2.7 + UP * 1.9)
@@ -247,17 +261,9 @@ class Product(Voiced):
             b = badge()
             teams.append(VGroup(b, sans(f"{n}'s {a}", 17, INK).next_to(b, DOWN, buff=0.12)).move_to(RIGHT * x + DOWN * 2.3))
         links = [Line(t[0].get_top(), mem[1].get_bottom() + RIGHT * (x * 0.12), stroke_color=INK, stroke_width=1.6) for t, x in zip(teams, (-4.8, 0.0, 4.8))]
-        with self.line("r2"):
+        with self.line("r2", gap=0.3):
             self.play(word.animate.scale(0.7).to_edge(UP, buff=0.4), FadeIn(hub, scale=0.95), run_time=0.7, rate_func=SMOOTH)
             self.play(LaggedStart(*[FadeIn(t, shift=UP * 0.2) for t in teams], lag_ratio=0.15), LaggedStart(*[Create(ln) for ln in links], lag_ratio=0.15), run_time=0.9)
-        fact = node("a fact", "Finance: PDF needed", CARD, width=2.8, chars=24, size=18).move_to(LEFT * 4.9 + UP * 0.5)
-        src = pill("source: the request on GitHub", INK, WASH["github"], 15).next_to(fact, DOWN, buff=0.12)
-        dec = node("a decision", "Use Stripe invoices", CARD, width=2.8, chars=24, size=18).move_to(RIGHT * 4.9 + UP * 0.5)
-        n_based = sum(1 for w in f["why"] if w["decision"] == f["question"])
-        evi = pill(f"evidence: {n_based} links", INK, CARD, 15).next_to(dec, DOWN, buff=0.12)
-        with self.line("r3", gap=0.3):
-            self.play(FadeIn(fact, shift=RIGHT * 0.2), FadeIn(src), run_time=0.6)
-            self.play(FadeIn(dec, shift=LEFT * 0.2), FadeIn(evi), run_time=0.6)
 
 
 # =====================================================================================================
@@ -279,27 +285,31 @@ def dot_color(n: dict) -> str:
     return LABEL_COLOR.get(n["label"], "#cfc9bd")
 
 
-class RealGraph(Voiced):
-    """How it works, part one: the question, then the real graph in the sample's .rl file."""
+class GrowGraph(Voiced):
+    """How it works, part one: the question, then the proof. The sample's 56 events replay in order
+    into a fresh store, each adding its nodes and relationships, from video/grow.json. It ends on
+    the committed file opened the way data/README.md shows, with the query's real answer."""
 
-    SCRIPT = "how"
+    SCRIPT = "grow"
 
     def construct(self):
+        import math
+
         import networkx as nx
 
         f = facts()
-        g = f["graph"]
-        nodes = {n["id"]: n for n in g["nodes"]}
+        grow = f["grow"]
+        steps = grow["steps"]
+        labels = {n["id"]: n for s in steps for n in s["nodes"]}
+        rels = [r for s in steps for r in s["rels"]]
         G = nx.Graph()
-        G.add_nodes_from(nodes)
-        G.add_edges_from((r["a"], r["b"]) for r in g["rels"])
-        import math
-
+        G.add_nodes_from(labels)
+        G.add_edges_from((r["a"], r["b"]) for r in rels)
         # Each connected part gets its own seeded force layout: the largest fills the middle, the
         # small ones sit beside it. Nodes with no relationship go on a ring around them.
         parts = sorted((c for c in nx.connected_components(G) if len(c) > 1), key=len, reverse=True)
-        alone = [i for i in nodes if G.degree(i) == 0]
-        center = LEFT * 1.9 + DOWN * 0.1
+        alone = sorted((i for i in labels if G.degree(i) == 0), key=lambda i: (labels[i]["label"], i))
+        center = LEFT * 2.2 + DOWN * 0.35
         at = {}
         for k, part in enumerate(parts):
             pos = nx.spring_layout(G.subgraph(part), seed=7, iterations=400)
@@ -307,42 +317,67 @@ class RealGraph(Voiced):
             ys = [p[1] for p in pos.values()]
             cx, cy = (max(xs) + min(xs)) / 2, (max(ys) + min(ys)) / 2
             span = max(max(xs) - min(xs), max(ys) - min(ys)) or 1.0
-            size = 4.6 if k == 0 else 0.7
-            origin = center if k == 0 else center + RIGHT * 2.25 + DOWN * (2.0 - 0.9 * (k - 1))
+            size = 4.4 if k == 0 else 0.7
+            origin = center if k == 0 else center + RIGHT * 2.2 + DOWN * (2.0 - 0.9 * (k - 1))
             for i, p in pos.items():
                 at[i] = origin + RIGHT * (p[0] - cx) * size / span + UP * (p[1] - cy) * size / span
-        alone.sort(key=lambda i: (nodes[i]["label"], i))
         for k, i in enumerate(alone):
             a = 2 * math.pi * k / len(alone)
-            at[i] = center + RIGHT * 3.3 * math.cos(a) + UP * 3.3 * math.sin(a)
-        dots = {i: Dot(at[i], radius=0.05 if G.degree(i) > 0 else 0.035, color=dot_color(nodes[i])) for i in nodes}
-        edges = VGroup(*[Line(at[r["a"]], at[r["b"]], stroke_color="#d6d1c7", stroke_width=0.9) for r in g["rels"]])
-        cloud = VGroup(edges, *dots.values())
+            at[i] = center + RIGHT * 3.1 * math.cos(a) + UP * 3.1 * math.sin(a)
+        dot = {i: Dot(at[i], radius=0.055 if G.degree(i) > 0 else 0.04, color=dot_color(n)) for i, n in labels.items()}
 
-        title = VGroup(mono(g["store"], 22, INK), sans("opened by Relate, Node.js build", 16, MUTED)).arrange(DOWN, buff=0.06, aligned_edge=LEFT)
-        title.to_corner(UP + LEFT, buff=0.4)
-        counts = g["labels"]
-        order = sorted(counts, key=lambda k: -counts[k])
-        legend_rows = []
-        for lab in order:
-            if lab == "SourceItem":
-                for sys_, name in (("github", "GitHub item"), ("notion", "Notion item")):
-                    n = sum(1 for x in g["nodes"] if x["label"] == lab and x["system"] == sys_)
-                    legend_rows.append((SOURCE_COLOR[sys_], f"{name}  {n}"))
-            else:
-                legend_rows.append((LABEL_COLOR.get(lab, "#cfc9bd"), f"{lab}  {counts[lab]}"))
-        legend = VGroup(*[VGroup(Dot(radius=0.07, color=c), sans(t, 15, INK)).arrange(RIGHT, buff=0.14) for c, t in legend_rows])
-        legend.arrange(DOWN, buff=0.09, aligned_edge=LEFT).move_to(RIGHT * 4.6 + DOWN * 1.0, aligned_edge=LEFT)
-        legend.shift(LEFT * (legend.get_left()[0] - 3.2))
-        totals = sans(f"{len(nodes)} nodes · {len(g['rels'])} relationships", 16, MUTED).next_to(legend, UP, buff=0.25, aligned_edge=LEFT)
+        def edge(r):
+            return Line(at[r["a"]], at[r["b"]], stroke_color="#cfc9bd", stroke_width=1.0)
 
-        q = serif(text("how", "h1"), 56)
-        with self.line("h1"):
+        title = VGroup(mono(grow["store"], 26, INK), sans(f"the sample's {len(steps) - 1} events, replayed in order", 18, MUTED))
+        title.arrange(DOWN, buff=0.08, aligned_edge=LEFT).to_corner(UP + LEFT, buff=0.45)
+
+        def counter(t):
+            rows = [(t["events"], "events"), (t["nodes"], "nodes"), (t["rels"], "relationships")]
+            return VGroup(*[VGroup(serif(str(v), 60), sans(w, 18, MUTED)).arrange(DOWN, buff=0.04, aligned_edge=LEFT)
+                            for v, w in rows]).arrange(DOWN, buff=0.32, aligned_edge=LEFT).move_to(RIGHT * 4.9 + DOWN * 0.1, aligned_edge=LEFT)
+
+        count = counter(steps[0]["totals"])
+        count.shift(LEFT * (count.get_left()[0] - 3.9))
+        q = serif(text("grow", "h1"), 56)
+        with self.line("h1", gap=0.15):
             self.play(FadeIn(q, shift=UP * 0.1), run_time=0.6)
-        with self.line("h2", gap=0.3):
-            self.play(q.animate.scale(0.55).to_edge(UP, buff=0.35).shift(RIGHT * 2.2), FadeIn(title), run_time=0.5)
-            self.play(LaggedStart(*[FadeIn(d, scale=0.4) for d in dots.values()], lag_ratio=0.004), Create(edges, lag_ratio=0.01),
-                      FadeIn(legend), FadeIn(totals), run_time=2.0)
+
+        def replay(chunk):
+            nonlocal count
+            for st in chunk:
+                new = counter(st["totals"])
+                new.shift(LEFT * (new.get_left()[0] - 3.9))
+                # The numbers change at once, like a counter, not by morphing one glyph into another.
+                self.remove(count)
+                self.add(new)
+                count = new
+                anims = [FadeIn(dot[n["id"]], scale=0.3) for n in st["nodes"]] + [Create(edge(r)) for r in st["rels"]]
+                self.play(*anims, run_time=0.11, rate_func=linear) if anims else self.wait(0.11)
+
+        half = (len(steps) + 1) // 2
+        with self.line("p1", gap=0.1):
+            self.play(FadeOut(q), FadeIn(title), FadeIn(count), *[FadeIn(dot[n["id"]]) for n in steps[0]["nodes"]], run_time=0.5)
+            replay(steps[1:half])
+        with self.line("p2", gap=0.2):
+            replay(steps[half:])
+        # The committed file, opened read-only, and the query's real answer.
+        rows = grow["opened"]
+        code = VGroup(
+            sans("Open it yourself, from the repo, as data/README.md shows", 17, MUTED),
+            mono(f'Database.open("{grow["store"]}", {{ readOnly: true }})', 21, INK),
+            mono(f'  .connect().query("{grow["query"]}").rows', 21, INK),
+            mono(f"→ [ {{ n: {rows[0]['n']} }} ]", 23, CLAY),
+        ).arrange(DOWN, buff=0.2, aligned_edge=LEFT)
+        code[2].shift(RIGHT * 0.5)
+        box = card(code.width + 0.9, code.height + 0.8)
+        snippet = VGroup(box, code.move_to(box[1])).to_edge(DOWN, buff=1.15)
+        cloud = VGroup(*dot.values(), *[m for m in self.mobjects if isinstance(m, Line)])
+        with self.line("p3", gap=0.35):
+            self.play(cloud.animate.scale(0.46).move_to(LEFT * 2.4 + UP * 0.95), count.animate.scale(0.62).move_to(RIGHT * 3.4 + UP * 1.1),
+                      run_time=0.7, rate_func=SMOOTH)
+            self.play(FadeIn(snippet, shift=UP * 0.15), run_time=0.6)
+            self.play(Indicate(count[1][0], color=CLAY, scale_factor=1.08), run_time=0.6)
 
 
 def short(label: str, text: str, fill: str = CARD, width: float = 2.6) -> VGroup:
@@ -353,7 +388,7 @@ def short(label: str, text: str, fill: str = CARD, width: float = 2.6) -> VGroup
 class Chain(Voiced):
     """How it works, part two: one decision, what it replaced, and the two facts that matter."""
 
-    SCRIPT = "how"
+    SCRIPT = "chain"
 
     def construct(self):
         f = facts()
@@ -400,36 +435,31 @@ class Chain(Voiced):
 
 
 # =====================================================================================================
-# The line to remember, what's coming, and the end card.
+# Terminal agents, and the end card.
 # =====================================================================================================
 
-class Judge(Voiced):
-    SCRIPT = "judge"
+class Terminals(Voiced):
+    """Terminal agents: the ones tested, the others `commons run` knows, and the one line to run."""
+
+    SCRIPT = "terminals"
 
     def construct(self):
-        a = serif(text("judge", "j1"), 44)
-        b = Text(text("judge", "j2"), font=SERIF, font_size=36, color=INK, t2c={"stopped being true": CLAY})
-        VGroup(a, b).arrange(DOWN, buff=0.6)
-        with self.line("j1"):
-            self.play(FadeIn(a, shift=UP * 0.1), run_time=0.6)
-        with self.line("j2", gap=0.2):
-            self.play(FadeIn(b, shift=UP * 0.1), run_time=0.7)
-
-
-class Future(Voiced):
-    SCRIPT = "future"
-
-    def construct(self):
-        title = serif("Coming soon", 52).move_to(UP * 2.0)
-        names = ("Google Docs", "Linear", "Jira", "Slack")
-        chips = VGroup(*[pill(n, INK, CARD, 26) for n in names]).arrange(RIGHT, buff=0.4).move_to(UP * 0.2)
-        host = VGroup(server(0.9), sans("A hosted Commons for teams", 26, INK)).arrange(RIGHT, buff=0.4).move_to(DOWN * 1.8)
-        with self.line("g1"):
-            self.play(FadeIn(title, shift=UP * 0.1), run_time=0.6)
-        with self.line("g2", gap=0.3):
-            for c in chips:
-                self.play(FadeIn(c, shift=UP * 0.15), run_time=0.35)
-            self.play(FadeIn(host, shift=UP * 0.15), run_time=0.5)
+        f = facts()
+        assert "gemini" in f["tests"]["agents"] and "qwen" in f["tests"]["agents"], f["tests"]["agents"]
+        head = sans("Terminal agents", 22, MUTED)
+        cmd_t = VGroup(mono("$", 40, MUTED), mono("npx @commons-memory/cli run claude", 40, INK)).arrange(RIGHT, buff=0.3)
+        chip = card(cmd_t.width + 0.9, cmd_t.height + 0.7)
+        chip[1].set_stroke(CLAY, 2.2)
+        cmd = VGroup(chip, cmd_t.move_to(chip[1]))
+        names = VGroup(sans("Claude Code · Codex · Kiro", 40, INK), pill("tested", INK, WASH["task"], 20)).arrange(RIGHT, buff=0.35)
+        more = sans("plus Gemini CLI, Qwen Code, and more", 26, MUTED)
+        VGroup(head, cmd, names, more).arrange(DOWN, buff=0.45)
+        names.shift(UP * 0.0)
+        with self.line("t1"):
+            self.play(FadeIn(head, shift=UP * 0.1), FadeIn(cmd, shift=UP * 0.1), run_time=0.7, rate_func=SMOOTH)
+        with self.line("t2", gap=0.35):
+            self.play(FadeIn(names, shift=UP * 0.1), run_time=0.6)
+            self.play(FadeIn(more, shift=UP * 0.1), run_time=0.5)
 
 
 class EndCard(Voiced):

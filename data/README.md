@@ -23,8 +23,8 @@ GitHub can't show the store, because it is a binary file. This picture is the gr
 | GitHub items | 9 |
 | Notion items | 4 |
 | Work items | 1 |
-| Events, sources, and other records | 113 |
-| All nodes | 152 |
+| Events, sources, and other records | 115 |
+| All nodes | 154 |
 
 | Relationships | Count |
 | --- | --- |

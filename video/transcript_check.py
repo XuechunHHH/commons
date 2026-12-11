@@ -16,7 +16,7 @@ from pathlib import Path
 HERE = Path(__file__).parent
 CUT = Path.home() / "Downloads" / "commons-video" / "commons-video.mp4"
 MODEL = "small.en"
-VOCABULARY = "Commons, Relate, Stripe invoices, GitHub issue #9, Notion, Kiro, Codex, Claude Code, check, the VAT number, CLI, MCP, a .rl file."
+VOCABULARY = "Commons, Relate, Stripe invoices, GitHub issue #9, Notion, Kiro, Codex, Claude Code, Ollama, check, the VAT number, CLI, MCP, a .rl file."
 # Spellings that are the same word: the caption's form, then what Whisper may write for it.
 SAME = {"129": {"one hundred twenty-nine", "one hundred and twenty-nine"},
         "#9": {"number nine", "number 9", "# 9"},
@@ -29,6 +29,8 @@ SAME = {"129": {"one hundred twenty-nine", "one hundred and twenty-nine"},
         "kiros": {"kero's", "keros", "kiroz", "keeros"},
         "ciphertext": {"cipher text", "cipher-text"},
         "agents": {"agent's", "agents'"},
+        "sample's": {"samples"},
+        "ollama": {"olama"},
         "records": {"record's"},
         # Whisper writes the name Chen as "Chin".
         "chen": {"chin"},
