@@ -69,8 +69,8 @@ node --input-type=module -e 'import { Database } from "@relate/relate"; const db
 
 ### Functionality and completeness
 
-1. Click "Start a project", name it, and record a decision.
-2. In its Settings, under Members and invites, make an invite link. Open it in a private window.
+1. On the sample's brief, click "Copy into a real project", then "Make my copy". The copy is a project you own, with the same story and "To check: 1". Every event in it is yours, and each item says who wrote it in the sample, such as "From the sample: Ana Ruiz's Claude".
+2. In the copy's Settings, under Members and invites, make an invite link. Open it in a private window to invite yourself.
 3. Keep the first window open on the project, because that window lets the teammate in.
 4. Change something on each side and watch it arrive.
 5. Check "Pause sync on this device", change both sides, and uncheck it. Both histories merge, and a conflict made while paused is flagged.

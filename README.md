@@ -206,7 +206,7 @@ All five run with nothing to clone. The first three run on the website, the last
 | Criterion | Points | Try this |
 | --- | ---: | --- |
 | Relate and connected context | 30 | [Open the sample](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite) and ask "Why did we switch to Stripe invoices?" |
-| Functionality and completeness | 25 | [Start a project](https://commons-memory.pages.dev/app/), invite yourself in a private window, and watch it sync |
+| Functionality and completeness | 25 | On the [sample](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite), click "Copy into a real project", then invite yourself from a private window and watch it sync |
 | Usefulness | 20 | Open the [sample](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite)'s Brief. "To check" flags a decision whose source changed. |
 | Documentation and reproducibility | 15 | Follow [Setup and run](#setup-and-run) with `npx @commons-memory/cli` |
 | Creativity | 10 | Run `npx @commons-memory/cli run claude` and `run codex` in two terminals. Both agents share one memory. |
@@ -215,7 +215,7 @@ All five run with nothing to clone. The first three run on the website, the last
 
 - **Beta.** Commons hasn't had an external security audit yet.
 - **One browser holds a project's recent history.** The web app keeps up to 100,000 events per project, in OPFS. A browser that refuses persistent storage may clear it and says so in the status bar, so export a copy.
-- **The sample doesn't sync.** It stays in the browser it was made in. Invites, sync, and offline merging work on a project you create.
+- **The sample stays in your browser.** Copy it into a real project to try invites and sync.
 - **The browser can't open a `.rl` file.** Relate's WebAssembly build keeps its own layout in OPFS. The browser moves projects as `.commons` files.
 - **Approvals trust the machine.** An agent that runs code as you can also approve its own proposals. Keep write tokens off machines where agents run unattended.
 - **Sync needs a relay.** The hosted relay holds only ciphertext and keeps idle projects for 30 days. Its abuse limits are in `apps/relay-worker/DEPLOY.md`.

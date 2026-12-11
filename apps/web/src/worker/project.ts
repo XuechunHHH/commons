@@ -13,6 +13,7 @@ import {
   type GraphStore,
   GraphStoreError,
   HybridClock,
+  isClockPlausible,
   MAX_EVENTS_PER_CALL,
   Projector,
   parseEvent,
@@ -128,6 +129,7 @@ export class ProjectStore {
   readonly #clock: HybridClock;
   readonly #me: Person;
   readonly #close: () => void;
+  readonly #now: () => number;
   /**
    * For a synced project: seals a local event and hands it to sync, which
    * applies it through the intake and sends it to the relay. Unset for a
@@ -146,6 +148,7 @@ export class ProjectStore {
     clock: HybridClock,
     me: Person,
     close: () => void,
+    now: () => number,
   ) {
     this.id = id;
     this.creator = creator;
@@ -154,6 +157,7 @@ export class ProjectStore {
     this.#clock = clock;
     this.#me = me;
     this.#close = close;
+    this.#now = now;
   }
 
   /** Closes the store and frees its memory. The ProjectStore can't be used after this. */
@@ -193,6 +197,7 @@ export class ProjectStore {
       clock,
       options.me,
       options.close ?? (() => undefined),
+      options.now ?? Date.now,
     );
   }
 
@@ -238,6 +243,23 @@ export class ProjectStore {
       hlc: this.#clock.tick(),
       body,
     });
+    return this.publish(event);
+  }
+
+  /**
+   * Stores an event this device's member wrote with its own clock, such as
+   * a copied story's (see sampleCopy), and returns its ID. A synced project
+   * seals it with this device's key, as every local write.
+   */
+  async publish(event: Event): Promise<string> {
+    if (event.author !== this.#me.id || event.project !== this.id) {
+      throw new WriteError("an event written here must be by this member, for this project");
+    }
+    if (!isClockPlausible(event.hlc, this.#now())) {
+      throw new WriteError("an event written here must not be dated in the future");
+    }
+    // Later writes sort after this one. A clock already past it is unchanged.
+    this.#clock.restore(event.hlc);
     if (this.publisher !== undefined) {
       await this.publisher(event);
       this.invalidate();

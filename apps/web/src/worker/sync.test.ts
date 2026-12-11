@@ -140,6 +140,30 @@ describe("sync between two people's browsers", () => {
     await expect(eve.service.handle("join", { link })).rejects.toThrow(/used|expired/);
   }, 60_000);
 
+  it("shares a copy of the sample: the teammate verifies every event and sees the one flag", async () => {
+    const ana = await device();
+    const { id: project } = await ana.service.handle("copySample", {});
+    await waitFor(
+      async () => (await ana.service.handle("header", { project })).sync?.state === "live",
+      "the copy to be live",
+    );
+    const { link } = await ana.service.handle("invite", { project, site: SITE });
+    const bo = await device();
+    await bo.service.handle("join", { link });
+    const events = (await ana.service.handle("header", { project })).eventCount;
+    // Bo's intake checks each envelope's signature against Ana's device, so
+    // every copied event arriving means every one is signed by it.
+    await waitFor(
+      async () => (await bo.service.handle("header", { project })).eventCount >= events + 1,
+      "the copied story to reach Bo",
+    );
+    const flags = (await bo.service.handle("check", { project })).flags;
+    expect(flags.map((flag) => flag.decision.choice)).toEqual([
+      "Use Stripe invoices, not our own PDFs",
+    ]);
+    expect(await decisions(bo.service, project)).toEqual(await decisions(ana.service, project));
+  }, 60_000);
+
   it("keeps writing while paused, and sends it all on resume", async () => {
     const ana = await device();
     const { id: project } = await ana.service.handle("createProject", {
