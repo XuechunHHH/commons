@@ -23,8 +23,8 @@ p { margin: 0; font-size: 28px; color: #5b5853; }
 .accent { color: #a3482a; }
 </style></head><body><main>
 <div class="brand">${logo}<span>Commons</span></div>
-<h1>The shared memory under every agent your team runs.</h1>
-<p>Built from their work, GitHub, and Notion. On <span class="accent">Relate</span>, in your browser.</p>
+<h1>Context your agents can trust.</h1>
+<p>Your agents remember. Commons checks it's still true. On <span class="accent">Relate</span>.</p>
 </main></body></html>`;
 const browser = await chromium.launch();
 const page = await browser.newPage({

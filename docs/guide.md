@@ -3,6 +3,7 @@
 The [README](../README.md) is the short version. This guide has every step and option.
 
 - [For judges, step by step](#for-judges-step-by-step)
+  - [Start here: To check](#start-here-to-check)
 - [Setup variants](#setup-variants)
 - [Terminal agents](#terminal-agents)
 - [`commons connect notion`](#commons-connect-notion)
@@ -15,6 +16,28 @@ The [README](../README.md) is the short version. This guide has every step and o
 ## For judges, step by step
 
 Everything below runs at https://commons-memory.pages.dev with nothing to install, except the commands. Each command runs from a clone with Node.js 22.12 or later, after `npm ci --registry=https://registry.npmjs.org/`.
+
+Start with the "To check" card. It shows what Commons is for.
+
+### Start here: To check
+
+The sample has one flag. The decision "Use Stripe invoices, not our own PDFs" is from Dec 9. It rests on GitHub issue #9. On Dec 10, finance edited the issue: the PDF must show the VAT number. So `check` flags the decision as Changed.
+
+<!-- check after #82 merges: the To check card and the flagged view -->
+
+1. Click "Try the sample" on the website. The Brief opens.
+2. The first card is "To check: 1". Its row reads Changed.
+3. Open the row. The why chain marks the weak hop.
+4. The card on the right shows what the decision used and what the source says now.
+5. Click "Make a new decision". The decide form opens with the change filled in.
+6. Record it. The row leaves "To check", and the count drops to 0.
+7. "Still holds" is the other way out. It asks for a one-line reason.
+
+Agents get the same flags over MCP. Call `check` with no argument for every current decision, or pass a decision or a task. From a clone, [Measure the why traversal](#measure-the-why-traversal) prints the sample's flag.
+
+`check` has four rules: Changed, Contradicted, No evidence, and Agent-only. Closing an issue is not a change. Commons checks provenance and consistency, not truth.
+
+### Every criterion
 
 | Criterion | Points | Where to look |
 | --- | ---: | --- |
