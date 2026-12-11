@@ -19,7 +19,7 @@ import {
   HERO_IMAGE_SIZE,
   PITCH,
   README_URL,
-  VIDEO_EMBED_URL,
+  VIDEO,
 } from "./config";
 import {
   AGENTS_ASK,
@@ -41,7 +41,7 @@ import {
   WORKS_WITH,
 } from "./Landing";
 import { isExternal, linkTarget, NEW_TAB } from "./links";
-import { landingPolicy, videoOrigin } from "./policy";
+import { landingPolicy } from "./policy";
 import { appAddress, isAppRoute } from "./redirect";
 import { MAX_SENTENCE_WORDS, sentences, words } from "./sentences";
 
@@ -84,13 +84,22 @@ describe("the landing page", () => {
     ]);
   });
 
-  it("shows no video section and no link to one while there is no video", () => {
+  it("plays the video from the site itself, with its poster and captions", () => {
     render(<Landing />);
-    expect(VIDEO_EMBED_URL).toBeNull();
-    expect(screen.queryByRole("link", { name: "Watch the video" })).toBeNull();
-    expect(screen.queryByRole("region", { name: "Commons in two minutes" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Watch the video" })?.getAttribute("href")).toBe(
+      "#video",
+    );
+    const section = screen.getByRole("region", { name: VIDEO.title });
+    const video = section.querySelector("video");
+    expect(video).not.toBeNull();
+    expect(video?.getAttribute("poster")).toBe(VIDEO.poster);
+    expect(video?.getAttribute("preload")).toBe("none");
+    expect(video?.querySelector("source")?.getAttribute("src")).toBe(VIDEO.src);
+    expect(video?.querySelector("track")?.getAttribute("src")).toBe(VIDEO.captions);
+    for (const path of [VIDEO.src, VIDEO.poster, VIDEO.captions]) {
+      expect(path.startsWith("/media/")).toBe(true);
+    }
     expect(document.querySelector("iframe")).toBeNull();
-    expect(document.body.textContent).not.toMatch(/coming soon/i);
   });
 
   it("says the problem, how it works, what it works with, and why it is private, in short blocks", () => {
@@ -295,22 +304,14 @@ describe("old app addresses", () => {
 });
 
 describe("the landing page's policy", () => {
-  it("frames nothing without a video, and only the video's origin with one", () => {
-    expect(landingPolicy(null)).toContain("frame-src 'none'");
-    const withVideo = landingPolicy("https://www.youtube-nocookie.com/embed/abc");
-    expect(withVideo).toContain("frame-src https://www.youtube-nocookie.com;");
-    for (const policy of [landingPolicy(null), withVideo]) {
-      expect(policy).toContain("script-src 'self';");
-      expect(policy).toContain("worker-src 'none'");
-      expect(policy).toContain("connect-src 'self';");
-      expect(policy).toContain("img-src 'self';");
-      expect(policy).not.toContain("wasm-unsafe-eval");
-    }
-  });
-
-  it("refuses a video that isn't https", () => {
-    expect(videoOrigin(null)).toBeNull();
-    expect(() => videoOrigin("http://example.com/embed")).toThrow("https");
-    expect(() => landingPolicy("http://example.com/embed")).toThrow("https");
+  it("plays media from the site only, and frames nothing", () => {
+    const policy = landingPolicy();
+    expect(policy).toContain("media-src 'self';");
+    expect(policy).toContain("frame-src 'none';");
+    expect(policy).toContain("script-src 'self';");
+    expect(policy).toContain("worker-src 'none'");
+    expect(policy).toContain("connect-src 'self';");
+    expect(policy).toContain("img-src 'self';");
+    expect(policy).not.toContain("wasm-unsafe-eval");
   });
 });

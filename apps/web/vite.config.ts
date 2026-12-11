@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { GITHUB_API_ORIGIN } from "@commons/core/sources/github";
 import react from "@vitejs/plugin-react";
 import { defaultClientConditions, defineConfig, type Plugin } from "vite";
-import { APP_FOLDER, VIDEO_EMBED_URL } from "./src/landing/config";
+import { APP_FOLDER } from "./src/landing/config";
 import { landingPolicy } from "./src/landing/policy";
 import { ASSISTANT_API_ORIGINS } from "./src/shared/assistant";
 import { DEFAULT_RELAY_URL } from "./src/shared/relay";
@@ -74,10 +74,9 @@ export const WORKER_CONTENT_SECURITY_POLICY = policy(
 
 /**
  * The landing page's policy (LLD-09, src/landing/policy.ts): tighter than
- * the app's, with `frame-src` for the video's origin only, or none while
- * there is no video.
+ * the app's, with the video from the site itself and no frames.
  */
-export const LANDING_CONTENT_SECURITY_POLICY = landingPolicy(VIDEO_EMBED_URL);
+export const LANDING_CONTENT_SECURITY_POLICY = landingPolicy();
 
 /** The landing page's policy as a header, which also keeps other sites from framing it. */
 export const LANDING_HEADER_POLICY = `${LANDING_CONTENT_SECURITY_POLICY}; frame-ancestors 'none'`;

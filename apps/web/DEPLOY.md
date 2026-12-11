@@ -100,7 +100,7 @@ done
 #   /app/: 1 policy
 #   /assets/worker-<hash>.js: 1 policy
 
-# The landing page frames only the video's origin ('none' until there is a video), and starts no worker.
+# The landing page frames nothing (the video is a file on the site), and starts no worker.
 curl -sI "$SITE/" | grep -i '^content-security-policy' | grep -o "frame-src [^;]*\|worker-src [^;]*"
 #   worker-src 'none'
 #   frame-src 'none'
@@ -138,7 +138,7 @@ Then open the site in a browser: the landing page loads, "Try the sample" opens 
 
 ## The video
 
-When the owner has recorded the video, set `VIDEO_EMBED_URL` in `apps/web/src/landing/config.ts` to its embed URL, such as `https://www.youtube-nocookie.com/embed/<id>`. Commit it, then build, deploy, and run the checks again: `/` should now show `frame-src https://www.youtube-nocookie.com`.
+The video is a file on the site: `apps/web/public/media/commons-demo.mp4`, with its poster and captions next to it, named in `VIDEO` in `apps/web/src/landing/config.ts`. To replace it, build a new cut with `video/` ([docs/guide.md](../../docs/guide.md#build-the-presentation-video)), re-encode it for the web (`ffmpeg -i commons-video.mp4 -c:v libx264 -preset slow -crf 26 -r 30 -c:a aac -b:a 128k -movflags +faststart commons-demo.mp4`), and keep it under the host's 25 MB file limit. The landing page allows media from the site only and frames nothing.
 
 ## Undo
 
