@@ -365,9 +365,7 @@ export function Landing() {
             ))}
           </ul>
           <p className={styles.note}>Built on Relate. It runs in your browser with WebAssembly.</p>
-          <p className={styles.note}>
-            Terminal agents start with npx @commons-memory/cli.
-          </p>
+          <p className={styles.note}>Terminal agents start with npx @commons-memory/cli.</p>
           <p className={styles.note}>{ROADMAP}</p>
         </section>
 
