@@ -2,8 +2,8 @@
 
 Each entry is (caption, speed) or (caption, speed, spoken). `spoken` is what the voice reads when
 the caption's spelling would be misread. Every sentence is short, at most about 12 words. The parts
-follow the cut: the story, Commons in one breath, an agent with no memory, the live demo, the
-evidence, how it works, what comes next, and the end card.
+follow the cut: the story, Commons in one breath, the live integrity demo, the evidence, how it
+works, a montage of what is built, the line to remember, what comes next, and the end card.
 
     uv run --no-project --with kokoro-onnx --with soundfile python video/narration.py
 
@@ -20,71 +20,76 @@ RELATE = "re-late"
 SLIDER_DAY = 8
 ORDINAL = {3: "third", 7: "seventh", 8: "eighth", 9: "ninth"}
 
-# Part 1, the story, drawn: a team, its agents, and a decision one agent never hears about.
+# Part 1, the story, drawn: a team, its agents, a decision, and a source that changed under it.
 STORY = {
     "s1": ("Imagine a small team building a product.", 1.0),
-    "s2": ("Each person works with an AI agent.", 1.0),
-    "s3": ("One uses Claude Code. One uses Codex. One uses Kiro.", 1.0,
-           "One uses Claude Code. One uses Codex. One uses Keero."),
-    "s4": ("One day, Ana and her agent talk for an hour.", 1.0),
-    "s5": ("They decide to use Stripe invoices, not their own PDFs.", 1.0),
-    "s6": ("Bob's agent never hears about it.", 1.0),
-    "s7": ("The next day, it starts building PDFs again.", 1.0),
-    "s8": ("Then a new teammate asks: why did we switch?", 1.0),
-    "s9": ("The answer is lost in a chat, an issue, and a Notion page.", 1.0),
+    "s2": ("Each person works with an AI agent: Claude Code, Codex, or Kiro.", 1.0,
+           "Each person works with an AI agent: Claude Code, Codex, or Keero."),
+    "s4": ("Ana's agent decides to use Stripe invoices, not their own PDFs.", 1.0),
+    "s5": ("It's based on finance's GitHub issue #9.", 1.0, "It's based on finance's GitHub issue, number nine."),
+    "s6": ("On December 10, finance changes #9: the PDF needs the VAT number.", 1.0,
+           "On December tenth, finance changes number nine: the PDF needs the VAT number."),
+    "s7": ("Bob's agent starts building on the old decision.", 1.0),
+    "s8": ("Agents remember. But is what they remember still true?", 1.0),
 }
 
 # Part 2, the product in one breath.
 PRODUCT = {
-    "r1": ("Commons fixes this.", 1.0),
-    "r2": ("It's one shared memory under every agent on the team.", 1.0),
-    "r3": ("It also reads your GitHub and Notion.", 1.0),
-    "r4": ("Keep your agents. Commons is the memory under them.", 1.0),
-}
-
-# A terminal: the proof of s6, an agent with no memory.
-BEFORE = {
-    "p2": ("An agent with no memory answered none of our three questions.", 1.05),
+    "r1": ("Commons checks your agents' shared memory.", 1.0),
+    "r2": ("Every fact has a source. Every decision has evidence.", 1.0),
+    "r3": ("Underneath is a graph database, Relate, in your browser or Node.js.", 1.05,
+           f"Underneath is a graph database, {RELATE}, in your browser or Node.js."),
 }
 
 # Part 3, the demo, recorded on the live site. Each shot also has a label on screen.
 DEMO = {
     "d0": ("Here is that same team, in Commons.", 1.0),
-    "o1": ("Ask why, and the answer comes with its sources.", 1.0),
-    "d1": ("The board holds everyone's work, with GitHub and Notion.", 1.05),
-    "d2": ("Issue #9 shows the decision it led to, and why.", 1.05,
-           "Issue number nine shows the decision it led to, and why."),
-    "u1": ("Commons proposes updates. A person approves each one.", 1.05),
-    "d3": (f"The time slider shows what the team knew on December {SLIDER_DAY}.", 1.05,
-           f"The time slider shows what the team knew on December {ORDINAL[SLIDER_DAY]}."),
-    "d4": ("Two teammates go offline, and each records a decision.", 1.05),
-    "d5": ("Back online, both browsers merge, and nothing is lost.", 1.05),
+    "d1": ("The Brief shows one thing to check: a decision whose source changed.", 1.05),
+    "d2": ("Open it: what the decision used, and what the source says now.", 1.05),
+    "d3": ("Before building, Bob's agent calls check. It's told #9 changed.", 1.0,
+           "Before building, Bob's agent calls check. It's told number nine changed."),
+    "d4": ("A person makes a new decision, and the count goes to zero.", 1.05),
+    "d5": ("And why is still one graph traversal.", 1.0),
 }
 
-# The evidence: the same questions with Commons, and the real graph.
+# The evidence: one scripted run without and with check, the query time, and the real graph.
 EVIDENCE = {
-    "e1": ("Asking Commons' memory instead, two of the three come back sourced.", 1.05),
-    "q3": ("Relate runs in the browser, and in Node.js from one .rl file.", 1.05,
-           f"{RELATE.capitalize()} runs in the browser, and in Node.js from one dot R L file."),
-    "e4": ("The why chain is one traversal, in under a millisecond.", 1.0),
+    "v1": ("One scripted run: the same task, without Commons, then with it.", 1.05),
+    "v2": ("Without it, the agent builds on the stale decision.", 1.05),
+    "v3": ("With check, it stops, and points to the change.", 1.0),
+    "v4": ("On Relate, the check query takes about a millisecond.", 1.0,
+           f"On {RELATE}, the check query takes about a millisecond."),
+    "v5": ("The real graph behind it, from one .rl file.", 1.0,
+           "The real graph behind it, from one dot R L file."),
 }
 
-# How it works, in one line.
+# How it works: how the memory is stored and queried.
 HOW = {
-    "f3": ("Commons turns \"why did we do this?\" into one graph traversal.", 0.95),
+    "f1": ("Every write becomes an event in a graph. Why and check both query it.", 1.0),
+}
+
+# Built end to end, a quick labeled montage.
+MONTAGE = {
+    "m1": ("Built end to end: workspace, CLI, MCP, and sources.", 1.05,
+           "Built end to end: workspace, C L I, M C P, and sources."),
+}
+
+# The line to remember.
+JUDGE = {
+    "j1": ("Every other tool helps agents remember.", 0.95),
+    "j2": ("Commons tells them when what they remember stopped being true.", 0.95),
 }
 
 FUTURE = {
-    "g1": ("Next: Google Docs, Obsidian, Linear, Jira, and Slack.", 1.05),
-    "g3": ("Later, a hosted platform for teams.", 1.05),
+    "g1": ("Next: more sources, and a hosted platform for teams.", 1.05),
 }
 
 END = {
-    "z1": ("Every agent, every tool, one memory your team owns.", 0.95),
+    "z1": ("Context your agents can trust.", 0.95),
 }
 
-SCRIPTS = {"story": STORY, "product": PRODUCT, "before": BEFORE, "demo": DEMO, "evidence": EVIDENCE,
-           "how": HOW, "future": FUTURE, "end": END}
+SCRIPTS = {"story": STORY, "product": PRODUCT, "demo": DEMO, "evidence": EVIDENCE, "how": HOW,
+           "montage": MONTAGE, "judge": JUDGE, "future": FUTURE, "end": END}
 VOICE = "am_michael"
 
 

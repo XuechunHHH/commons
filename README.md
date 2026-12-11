@@ -8,7 +8,7 @@ Your agents remember. Commons checks it's still true.
 
 ![tests](https://img.shields.io/badge/tests-1514%20passing-brightgreen) ![relate](https://img.shields.io/badge/Relate-1.5%20WebAssembly%20and%20single%20file-blue) ![license](https://img.shields.io/badge/license-Apache--2.0-lightgrey)
 
-**[Website](https://commons-memory.pages.dev)** · **[Try the sample in your browser, nothing to install](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite)** · **[Video](#demo-video)** · **[Full guide](docs/guide.md)**
+**[Website](https://commons-memory.pages.dev)** · **[Playground](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite)** · **[Video](#demo-video)** · **[Full guide](docs/guide.md)**
 
 | Commons is | Commons is not |
 | --- | --- |

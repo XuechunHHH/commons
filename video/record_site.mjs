@@ -255,6 +255,79 @@ const SHOTS = {
     await finish();
   },
 
+  // The integrity beat: the Brief's To check card, the flagged decision, and a person deciding again.
+  async integrity(browser) {
+    const { page, mark, finish } = await take(browser, "integrity", {
+      width: 1200,
+      height: 675,
+      scale: 1.6,
+    });
+    await page.goto(SAMPLE);
+    const toCheck = page.getByRole("heading", { name: /To check/ });
+    await toCheck.waitFor({ timeout: 120000 });
+    await page.waitForTimeout(800);
+    await scrollTo(page, toCheck, 30, 600);
+    mark("brief");
+    await page.waitForTimeout(2600);
+    const row = page
+      .locator("a")
+      .filter({ hasText: "Use Stripe invoices, not our own PDFs" })
+      .first();
+    await glideClick(page, row, 400);
+    await page.getByRole("heading", { name: "The source now" }).waitFor();
+    await page.waitForTimeout(500);
+    mark("flagged");
+    await scrollTo(page, page.getByRole("heading", { name: /which changed on/ }), 60, 900);
+    mark("used-now");
+    await page.waitForTimeout(3200);
+    await scrollTo(page, page.getByRole("heading", { name: "Why", exact: true }), 40, 900);
+    mark("why");
+    await page.waitForTimeout(3000);
+    await scrollTo(page, page.getByRole("heading", { name: /which changed on/ }), 60, 700);
+    await glideClick(page, page.getByRole("button", { name: "Make a new decision" }), 400);
+    const choice = page.getByRole("textbox", { name: "Decision" });
+    await choice.waitFor();
+    mark("decide");
+    await choice.pressSequentially("Use Stripe invoices, with the VAT number on each PDF", {
+      delay: 30,
+    });
+    const reason = page.getByRole("textbox", { name: "Reason" });
+    await glideClick(page, reason, 100);
+    await reason.pressSequentially(
+      "Finance changed #9 on Dec 10: the PDF must show the VAT number.",
+      { delay: 20 },
+    );
+    await glideClick(page, page.getByRole("button", { name: "Record decision" }), 300);
+    await page.waitForTimeout(1500);
+    mark("decided");
+    // Back on the Brief, the card's clean line replaces the flag.
+    await page.getByRole("link", { name: "Brief", exact: true }).first().click();
+    const clean = page.getByText(/decisions hold/).first();
+    await clean.waitFor({ timeout: 30000 });
+    await scrollTo(page, clean, 160, 600);
+    mark("clean");
+    await page.waitForTimeout(3000);
+    mark("end");
+    await finish();
+  },
+
+  // Settings, Sources: where GitHub and Notion connect.
+  async sources(browser) {
+    const { page, mark, finish } = await take(browser, "sources", {
+      width: 1200,
+      height: 675,
+      scale: 1.6,
+    });
+    await page.goto(`${SAMPLE}/settings`);
+    const heading = page.getByRole("heading", { name: "Sources", exact: true });
+    await heading.waitFor({ timeout: 120000 });
+    await scrollTo(page, heading, 30, 800);
+    mark("sources");
+    await page.waitForTimeout(3000);
+    mark("end");
+    await finish();
+  },
+
   // The time slider, from the last hour back to SLIDER_DAY.
   async time(browser) {
     const { page, mark, finish } = await take(browser, "time", {

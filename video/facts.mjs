@@ -15,8 +15,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
-import { eventId, GRAPH_LABELS as L, RELATIONSHIPS as R } from "@commons/core";
+import { eventId, GRAPH_LABELS as L, RELATIONSHIPS as R, relateNodeStore } from "@commons/core";
 import { sourceEntityId } from "@commons/core/sources";
+import { check } from "@commons/core/tools";
 import { Database } from "@relate/relate";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -157,6 +158,18 @@ async function main() {
       }
     }
 
+    // The check call the video shows: every current decision, on the same file. Its flags, and the
+    // whole call timed, its Cypher queries and the flags it builds, after warm-up runs.
+    const store = relateNodeStore(c);
+    const checked = await check(store);
+    for (let i = 0; i < WARMUP_RUNS; i++) await check(store);
+    const checkMs = [];
+    for (let i = 0; i < TIMED_RUNS; i++) {
+      const start = performance.now();
+      await check(store);
+      checkMs.push(performance.now() - start);
+    }
+
     const facts = {
       measuredAt: new Date().toISOString(),
       project,
@@ -207,6 +220,17 @@ async function main() {
         nodes: issue.length,
         id: issue.length === 1 ? String(issue[0].id) : null,
         derivedId,
+      },
+      check: {
+        decisions: checked.decisions,
+        flags: checked.flags.map((flag) => ({
+          kind: flag.kind,
+          reason: flag.reason,
+          choice: flag.decision.choice,
+          evidence: flag.evidence,
+        })),
+        runs: TIMED_RUNS,
+        medianMs: median(checkMs),
       },
       traversal: {
         runtime: "Relate 1.5.0, Node.js build",
