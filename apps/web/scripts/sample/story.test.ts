@@ -102,7 +102,7 @@ describe("the sample's proposed updates", () => {
 });
 
 describe("the sample's check (LLD-14)", () => {
-  it("flags exactly the Stripe decision, whose GitHub issue #9 changed on Dec 10", async () => {
+  it("flags exactly the Stripe decision, and shows the Dec 10 edit of GitHub issue #9", async () => {
     const store = relateNodeStore(Database.open(":memory:").connect());
     const projector = await Projector.open(store, {
       project: SAMPLE_PROJECT_ID,

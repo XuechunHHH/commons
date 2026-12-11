@@ -166,7 +166,7 @@ describe.each(BUILDS)("check on Relate's %s build", (_build, makeStore) => {
     expect(flag).toMatchObject({
       kind: "contradicted",
       decision: { id: d },
-      reason: "A fact recorded on Dec 4 contradicts a fact it rests on.",
+      reason: "A fact recorded on Dec 4 is marked as contradicting a fact it rests on.",
       evidence: { id: base, used: "Fact at minute 1", now: "Fact at minute 4" },
     });
     expect(earlier).not.toBe(later);
@@ -216,6 +216,37 @@ describe.each(BUILDS)("check on Relate's %s build", (_build, makeStore) => {
     expect((await check(store)).flags).toEqual([]);
     // As of before the reaffirmation, the flag stands.
     expect((await check(store, { at: at(4) })).flags).toHaveLength(1);
+  });
+
+  it("keeps a reaffirmation when another import sees the same version again", async () => {
+    const store = makeStore();
+    const { seen, decide, issue, write } = await project(store);
+    await seen(1, 1, "Old");
+    const d = await decide(2, [issue]);
+    await seen(10, 9, "New");
+    await write("DecisionReaffirmed", { decision: d, reason: "Still holds" }, 11);
+    expect((await check(store)).flags).toEqual([]);
+    // A second daemon imports the same version later, with another author.
+    await write("MemberAdded", { member: "bob", name: "Bob Okafor" }, 12);
+    const { event } = await makeEventWithId(
+      "SourceItemSeen",
+      {
+        system: "github",
+        externalId: ISSUE,
+        type: "issue",
+        url: "https://github.com/owner/repo/issues/9",
+        title: "Finance needs a PDF",
+        status: "open",
+        updatedAt: iso(9),
+        excerpt: "New",
+        via: "daemon",
+      },
+      { ms: at(20), author: "bob" },
+    );
+    expect((await (await openTestProjector(store)).apply(event)).outcomes[0]?.status).toBe(
+      "applied",
+    );
+    expect((await check(store)).flags).toEqual([]);
   });
 
   it("flags again when the cause comes after the reaffirmation", async () => {

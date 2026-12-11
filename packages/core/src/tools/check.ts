@@ -1,4 +1,4 @@
-// The `check` query (LLD-14): which current decisions no longer hold up, by
+// The `check` query (LLD-14): which current decisions have a problem in their recorded support, by
 // their provenance and the consistency of what they rest on. Commons does
 // not know whether a decision is true. It checks what the graph records:
 // what each decision rests on, whether that changed or was retracted after
@@ -6,7 +6,8 @@
 // the ones agents and people recorded.
 //
 // One Cypher query on the project's Relate store reads every current
-// decision in scope with the conditions of the four rules; a second reads
+// decision in scope with the conditions of the four rules (small lookups
+// resolve a decision or task argument and member names); a second reads
 // the versions of any changed item, for the text the decision used and the
 // text now. Times are compared in epoch milliseconds throughout: a
 // decision's `at` is its clock's milliseconds, and a source item's
@@ -41,7 +42,7 @@ export const CHECK_TAGS = {
 /** How many flags a brief lists in `to_check`. */
 export const BRIEF_CHECK_FLAGS = 3;
 
-/** One decision that no longer holds up, and why. */
+/** One decision whose recorded support has a problem, and why. */
 export type CheckFlag = {
   kind: CheckKind;
   decision: { id: string; choice: string; at: string; author: string; agent: string | null };
@@ -51,7 +52,7 @@ export type CheckFlag = {
     id: string;
     /** Such as "GitHub #9: Finance needs a PDF attached to each invoice". */
     label: string;
-    /** The text the decision relied on: the version at the decision's time. */
+    /** The text the decision relied on: the newest version updated by the decision's time. */
     used: string | null;
     /** The current text. */
     now: string | null;
@@ -69,7 +70,7 @@ export type CheckInput = {
   decision?: string | undefined;
   /** A task's ID: the current decisions of its work item, and those resting on facts learned while doing it. */
   task?: string | undefined;
-  /** Check as of this time, in epoch milliseconds: only what was recorded by then counts. */
+  /** Check as of this time, in epoch milliseconds: decisions, facts, versions, retractions, and reaffirmations recorded later do not count. Which decision replaced a named one is read as of now. */
   at?: number | undefined;
 };
 
@@ -82,14 +83,14 @@ export class CheckInputError extends Error {
 const FIRSTHAND_KINDS = SOURCE_KINDS.filter((kind) => kind !== "other");
 
 // What the query reads of a source item `i` that a decision `d` rests on,
-// directly or through a fact: whether it was retracted by `$at`, and when
-// each version with an `updatedAt` after the decision was imported.
+// directly or through a fact: whether it was retracted by `$at`, and each
+// version with an `updatedAt` after the decision, with when it was imported.
 const ITEM = (i: string) =>
   `{id: ${i}.id, system: ${i}.system, externalId: ${i}.externalId, title: ${i}.title, url: ${i}.url, ` +
   `retractions: COLLECT { MATCH (r:${L.retraction} {target: ${i}.id}) ` +
   `WHERE ${i}.retracted IS NOT NULL AND r.at <= $at RETURN r.at }, ` +
   `changes: COLLECT { MATCH (v:${L.sourceVersion} {item: ${i}.id}) ` +
-  `WHERE v.at <= $at AND v.updatedAtMs > d.at RETURN v.at }}`;
+  `WHERE v.at <= $at AND v.updatedAtMs > d.at RETURN {ms: v.updatedAtMs, at: v.at} }}`;
 
 // Every current decision in scope, with what the four rules need.
 const CHECK_QUERY =
@@ -100,7 +101,7 @@ const CHECK_QUERY =
   `OR EXISTS { MATCH (d)-[:${R.basedOn}]->(:${L.fact})-[:${R.learnedWhile}]->(:${L.task} {id: $task}) }) ` +
   `AND NOT EXISTS { MATCH (d)<-[:${R.supersedes}]-(n:${L.decision}) WHERE ${visibleNode("n")} AND n.at <= $at } ` +
   "RETURN d.id AS id, d.choice AS choice, d.at AS at, d.author AS author, d.agent AS agent, " +
-  `COUNT { MATCH (d)-[:${R.basedOn}]->() } AS evidence, ` +
+  `COUNT { MATCH (d)-[:${R.basedOn}]->(x) WHERE x.author IS NOT NULL AND x.at <= $at } AS evidence, ` +
   `COLLECT { MATCH (a:${L.reaffirmation})-[:${R.reaffirms}]->(d) WHERE a.at <= $at RETURN a.at } AS reaffirmed, ` +
   `[(d)-[:${R.basedOn}]->(i:${L.sourceItem}) | ${ITEM("i")}] AS items, ` +
   `[(d)-[:${R.basedOn}]->(f:${L.fact}) WHERE f.author IS NOT NULL AND f.at <= $at | ` +
@@ -115,7 +116,7 @@ const CHECK_QUERY =
 
 // The versions of changed items, with the text each version held.
 const VERSIONS_QUERY =
-  `MATCH (v:${L.sourceVersion}) WHERE v.item IN $items AND v.at <= $at ` +
+  `MATCH (v:${L.sourceVersion}) WHERE v.item IN $items AND v.at <= $at AND v.retracted IS NULL ` +
   `MATCH (e:${L.event} {id: v.id}) ` +
   "RETURN v.item AS item, v.id AS id, v.hlc AS hlc, v.updatedAtMs AS ms, e.json AS json";
 
@@ -212,12 +213,14 @@ export async function check(store: GraphStore, input: CheckInput = {}): Promise<
       ["agent-only", agentOnlyCauses(d)],
     ];
     for (const [kind, found] of causes) {
-      const newest = found.sort((a, b) => b.at - a.at)[0];
+      // Causes a reaffirmation cleared don't count, and each source counts once.
+      const open = found.filter((cause) => cause.at >= d.reaffirmed).sort((a, b) => b.at - a.at);
+      const newest = open[0];
       // A person's reaffirmation after every cause of this kind clears it.
-      if (newest === undefined || d.reaffirmed > newest.at) {
+      if (newest === undefined) {
         continue;
       }
-      const more = found.length - 1;
+      const more = new Set(open.map((cause) => cause.evidence?.id ?? "")).size - 1;
       ranked.push({
         at: newest.at,
         flag: {
@@ -409,7 +412,7 @@ function contradictedCauses(facts: Fact[]): Cause[] {
       ? []
       : fact.contradictedBy.map((other) => ({
           at: other.at,
-          reason: `A fact recorded on ${shortDate(other.at)} contradicts a fact it rests on.`,
+          reason: `A fact recorded on ${shortDate(other.at)} is marked as contradicting a fact it rests on.`,
           evidence: {
             id: fact.id,
             label: `Fact: ${fact.text ?? ""}`,
@@ -425,7 +428,7 @@ function contradictedCauses(facts: Fact[]): Cause[] {
 function noEvidenceCause(decidedAt: number): Cause {
   return {
     at: decidedAt,
-    reason: "It rests on no fact or imported item.",
+    reason: "It rests on no recorded fact or imported item.",
     evidence: null,
   };
 }
@@ -473,7 +476,13 @@ function shortDate(ms: number): string {
 
 function itemOf(value: GraphRow): Item {
   const retractions = numbers(value.retractions);
-  const changes = numbers(value.changes);
+  // A version imported twice (two daemons saw it) counts from its first import.
+  const firstSeen = new Map<number, number>();
+  for (const change of list(value.changes)) {
+    const ms = Number(change.ms);
+    firstSeen.set(ms, Math.min(firstSeen.get(ms) ?? Number(change.at), Number(change.at)));
+  }
+  const changes = [...firstSeen.values()];
   return {
     id: String(value.id),
     system: nullable(value.system) as SourceSystem | null,
