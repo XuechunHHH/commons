@@ -99,7 +99,7 @@ export const KNOWN_AGENTS: readonly KnownAgent[] = [
   {
     name: "opencode",
     command: { binary: "opencode", args: ["acp"] },
-    install: "Install OpenCode (https://opencode.ai/docs/).",
+    install: "Install OpenCode: npm install -g opencode-ai (https://opencode.ai/docs/).",
     login: "Run opencode auth login, then try again.",
   },
   {
@@ -118,13 +118,14 @@ export const KNOWN_AGENTS: readonly KnownAgent[] = [
   {
     name: "kimi",
     command: { binary: "kimi", args: ["acp"] },
-    install: "Install the Kimi CLI (https://moonshotai.github.io/kimi-code/).",
+    install:
+      "Install the Kimi CLI: uv tool install kimi-cli (https://moonshotai.github.io/kimi-code/).",
     login: "Run kimi once in a terminal and log in with /login, then try again.",
   },
   {
     name: "vibe",
     command: { binary: "vibe-acp", args: [] },
-    install: "Install Mistral Vibe (https://docs.mistral.ai/vibe/).",
+    install: "Install Mistral Vibe: uv tool install mistral-vibe (https://docs.mistral.ai/vibe/).",
     login: "Run vibe once in a terminal to set your Mistral API key, then try again.",
   },
   {
@@ -143,7 +144,8 @@ export const KNOWN_AGENTS: readonly KnownAgent[] = [
   {
     name: "openhands",
     command: { binary: "openhands", args: ["acp"] },
-    install: "Install the OpenHands CLI (https://docs.openhands.dev/).",
+    install:
+      "Install the OpenHands CLI: uv tool install openhands --python 3.12 (https://docs.openhands.dev/).",
     login: "Run openhands once in a terminal to set up your model provider, then try again.",
   },
 ];

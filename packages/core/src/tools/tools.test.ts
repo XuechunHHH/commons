@@ -58,6 +58,24 @@ describe("agent tool helpers", () => {
 });
 
 describe("describeEvent", () => {
+  it("names a replaced decision by its choice, cut short, or by a short ID", () => {
+    const old = "a".repeat(64);
+    const long = "b".repeat(64);
+    const unknown = "c".repeat(64);
+    const choices = new Map([
+      [old, "Render PDFs ourselves"],
+      [long, "Email every invoice as HTML with a plain text part and no PDF at all"],
+    ]);
+    const event = makeEvent("DecisionMade", {
+      choice: "Use Stripe invoices",
+      reason: "r",
+      supersedes: [old, long, unknown],
+    });
+    expect(describeEvent(event, new Map(), choices)).toBe(
+      `Recorded a decision: Use Stripe invoices (replaces "Render PDFs ourselves", "Email every invoice as HTML with a pl...", ${unknown.slice(0, 8)})`,
+    );
+  });
+
   it("describes renames, template choices, and membership events in words", () => {
     const names = new Map([["bob", "Bob"]]);
     const say = (event: Parameters<typeof describeEvent>[0]) =>

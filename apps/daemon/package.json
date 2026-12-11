@@ -1,6 +1,6 @@
 {
   "name": "@commons-memory/cli",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "The commons command: one shared, end-to-end encrypted project memory for your team's AI agents.",
   "type": "module",
   "license": "Apache-2.0",

@@ -133,8 +133,11 @@ export async function connectFolderCommand(
     throw error instanceof FolderReadError ? new NotReadyError(error.message) : error;
   }
   const count = read.files.length + read.tooLarge + read.tooMany;
+  // The folder is an item of its own, so the import's count is one more.
+  const imported =
+    read.files.length === count ? plural(count, "file") : `${read.files.length} of them`;
   out(
-    `The folder "${label}" has ${plural(count, "markdown file")}. Commons only reads it, and imports at most ${plural(read.files.length, "file")} into "${terminalSafe(settings.name)}".`,
+    `The folder "${label}" has ${plural(count, "markdown file")}. Commons only reads it, and imports ${imported} (plus the folder itself) into "${terminalSafe(settings.name)}".`,
   );
   // The first time, or under a new label: a person agrees that the text of
   // these files goes to every teammate.

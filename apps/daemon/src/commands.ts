@@ -129,6 +129,12 @@ export const EXIT_COMMAND = "/exit";
 /** Exit codes after a signal ends `commons run`: 128 plus the signal number. */
 const SIGNAL_EXIT_CODES = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 } as const;
 
+/** The exit code of `commons run --prompt` when the agent refuses the turn. */
+export const REFUSAL_EXIT_CODE = 3;
+
+/** The ACP stop reason of a turn the agent refused. */
+const REFUSAL_STOP_REASON = "refusal";
+
 /** What a first install of each known agent's adapter brings, shown before it downloads. */
 const ADAPTER_NOTES: Record<string, string> = {
   claude: "It includes Anthropic's Claude Agent SDK, which comes under Anthropic's own terms.",
@@ -590,6 +596,24 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
   questions.add(terminalAnswerer(lines, out, io.stdout));
   const live = new LiveAnswerer(() => lines.closed);
   lines.onClose(() => live.terminalClosed());
+  // A permission question nobody can answer, because input is not a
+  // terminal and has ended, gets one line on how to answer it.
+  let unansweredHinted = false;
+  questions.onSettled((question, choice) => {
+    if (
+      choice === undefined &&
+      !unansweredHinted &&
+      question.id.startsWith(PERMISSION_QUESTION_PREFIX) &&
+      lines.closed &&
+      !isTerminal(io.stdin)
+    ) {
+      unansweredHinted = true;
+      out(
+        // A new line: the terminal's "Choose a number:" prompt has none.
+        `\n  Nobody could answer ${options.agent}'s permission question: input is not a terminal. Run commons run in a terminal to answer, or allow the tool in ${options.agent}'s own settings.`,
+      );
+    }
+  });
   let session: AgentSession | undefined;
   let refresher: SourceRefresher | undefined;
   const server = await LiveServer.start({
@@ -847,11 +871,11 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
   if (running.modeWarning !== undefined) {
     out(`  ${running.modeWarning}`);
   }
-  const turn = async (text: string) => {
+  const turn = async (text: string): Promise<string> => {
     turnRunning = true;
     cancelling = false;
     try {
-      await running.prompt(text);
+      return await running.prompt(text);
     } finally {
       turnRunning = false;
     }
@@ -866,9 +890,13 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
   hostLost?.catch(() => undefined);
   const unlessHostLost = <T>(work: Promise<T>): Promise<T> =>
     hostLost === undefined ? work : Promise.race([work, hostLost]);
+  let code = 0;
   try {
     if (options.prompt !== undefined) {
-      await unlessHostLost(turn(options.prompt));
+      const reason = await unlessHostLost(turn(options.prompt));
+      if (reason === REFUSAL_STOP_REASON) {
+        code = REFUSAL_EXIT_CODE;
+      }
     } else {
       out(
         `Type a prompt and press Enter. Ctrl-C stops a turn. Type ${EXIT_COMMAND} or press Ctrl-D to end the session.`,
@@ -890,7 +918,7 @@ export async function runCommand(home: CommonsHome, options: RunOptions, io: Io)
     await cleanupAndReport();
     removeHandlers();
   }
-  return 0;
+  return code;
 }
 
 /** A thrown value's message, for anything that was thrown. */
@@ -1563,7 +1591,9 @@ export function statusLines(
     lines.push(`  Waiting to send: ${status.outbox} ${status.outbox === 1 ? "change" : "changes"}`);
     if (status.unshared > 0) {
       lines.push(
-        `  Not shared yet: ${plural(status.unshared, "agent write")} (commons share sends them)`,
+        // Private facts are not counted: they never leave this device, so
+        // commons share cannot send them, though a turn's "keep" kept them too.
+        `  Not shared yet: ${plural(status.unshared, "agent write")} (commons share sends them; private facts stay on this device and are not counted)`,
       );
     }
     lines.push(

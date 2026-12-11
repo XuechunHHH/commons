@@ -120,6 +120,11 @@ describe("commons connect folder", () => {
     const project = await localProject();
     const first = await cli(["connect", "folder", folder, "--yes"]);
     expect(first.code, first.stderr).toBe(0);
+    // The folder is an item too, so 2 files make 3 items.
+    expect(first.stdout).toContain(
+      `The folder "Team-notes" has 2 markdown files. Commons only reads it, and imports 2 files (plus the folder itself) into`,
+    );
+    expect(first.stdout).not.toContain("at most");
     expect(first.stdout).toContain(`Folder "Team-notes": 3 items new or changed, 0 unchanged.`);
     expect(first.stdout).toContain("folder:Team-notes/<path>");
     const again = await cli(["connect", "folder", folder]);

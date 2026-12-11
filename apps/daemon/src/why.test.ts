@@ -173,6 +173,10 @@ describe("why", () => {
     expect(found.other_matches.rows.map((row: { choice: string }) => row.choice).sort()).toEqual(
       [CHROMIUM, HTML].sort(),
     );
+    // Words match in any order, as recall's do; every word must be in the choice.
+    const reordered = await why({ decision: "PDFs Stripe" });
+    expect(reordered.decision.choice).toBe(STRIPE);
+    expect(reordered.other_matches).toBeUndefined();
   });
 
   it("shows what rests on an imported item", async () => {
@@ -189,6 +193,34 @@ describe("why", () => {
       "Render invoice PDFs with headless Chromium",
       "Use Stripe invoices instead of our own PDFs",
     ]);
+  });
+
+  it("gives a folder's file a JSON null url, not the text null", async () => {
+    const last = parseHlc((events.at(-1) as Event).hlc);
+    const seen = parseEvent({
+      v: 1,
+      kind: "SourceItemSeen",
+      project: sample.project.id,
+      author: sample.project.creator,
+      hlc: formatHlc({ ms: last.ms + 1000, counter: counter++, member: sample.project.creator }),
+      body: {
+        system: "folder",
+        externalId: "notes/adr/0003.md",
+        type: "doc",
+        title: "ADR 3: Use Relate",
+        status: "open",
+        updatedAt: new Date(last.ms).toISOString(),
+        excerpt: "Use Relate",
+        parent: "notes",
+        via: "daemon",
+      },
+    });
+    const [outcome] = (await project.projector.apply(seen)).outcomes;
+    expect(outcome?.status).toBe("applied");
+    const result = await call("why", { source: "folder:notes/adr/0003.md" });
+    expect(result.isError, result.text).toBe(false);
+    expect(result.text).toContain('"url":null');
+    expect(JSON.parse(result.text).item).toMatchObject({ title: "ADR 3: Use Relate", url: null });
   });
 
   it("says how to fix an unknown decision, an unknown item, and a bad call", async () => {

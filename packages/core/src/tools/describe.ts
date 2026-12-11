@@ -1,9 +1,35 @@
 // One sentence for an event, as an agent's brief and timeline show it, such
-// as "Recorded a decision: use Stripe invoices (replaces 2026-12-03)".
+// as 'Recorded a decision: use Stripe invoices (replaces "Render PDFs ourselves")'.
 
 import type { Event } from "../events.js";
 import { SOURCE_SYSTEM_NAMES, SOURCE_TYPE_NAMES } from "../sources/item.js";
-import { showDate, showTime } from "./time.js";
+import { showTime } from "./time.js";
+
+/** How many characters of a replaced decision's choice a sentence quotes. */
+export const REPLACED_CHOICE_LENGTH = 40;
+
+/** How many characters of a decision's ID stand for it when its choice is not known. */
+const SHORT_ID_LENGTH = 8;
+
+/**
+ * The sentence's ` (replaces ...)` part for the decisions `ids`: each one's
+ * choice, quoted and cut to REPLACED_CHOICE_LENGTH characters, or the start
+ * of its ID when `choices` does not hold it. Empty when `ids` is.
+ */
+export function replacesText(ids: readonly string[], choices: ReadonlyMap<string, string>): string {
+  if (ids.length === 0) {
+    return "";
+  }
+  const shown = ids.map((id) => {
+    const choice = choices.get(id);
+    if (choice === undefined) {
+      return id.slice(0, SHORT_ID_LENGTH);
+    }
+    const chars = [...choice.trim()];
+    return `"${chars.length > REPLACED_CHOICE_LENGTH ? `${chars.slice(0, REPLACED_CHOICE_LENGTH - 3).join("")}...` : chars.join("")}"`;
+  });
+  return ` (replaces ${shown.join(", ")})`;
+}
 
 /** A member's name, or their id when the project doesn't know it. */
 export function nameOf(names: ReadonlyMap<string, string>, key: unknown): string | null {
@@ -21,14 +47,14 @@ export function isRename(kind: string): boolean {
 }
 
 /**
- * One sentence for an event. `decisionDates` adds the date of a replaced
- * decision. With `text` false (the event is retracted, or a rename that does
+ * One sentence for an event. `decisionChoices` quotes the choice of a
+ * replaced decision, by its ID; one it leaves out shows as a short ID. With `text` false (the event is retracted, or a rename that does
  * not count) the sentence leaves out everything the event's author wrote.
  */
 export function describeEvent(
   event: Event,
   names: ReadonlyMap<string, string>,
-  decisionDates: ReadonlyMap<string, number>,
+  decisionChoices: ReadonlyMap<string, string>,
   text = true,
 ): string {
   if (!text) {
@@ -40,12 +66,7 @@ export function describeEvent(
     case "FactAdded":
       return `Recorded a fact: ${event.body.text}`;
     case "DecisionMade": {
-      const replaced = (event.body.supersedes ?? []).map((id) => {
-        const date = decisionDates.get(id);
-        return date === undefined ? id.slice(0, 8) : showDate(date);
-      });
-      const suffix = replaced.length === 0 ? "" : ` (replaces ${replaced.join(", ")})`;
-      return `Recorded a decision: ${event.body.choice}${suffix}`;
+      return `Recorded a decision: ${event.body.choice}${replacesText(event.body.supersedes ?? [], decisionChoices)}`;
     }
     case "WorkItemOpened":
       return `Opened work item: ${event.body.title}`;

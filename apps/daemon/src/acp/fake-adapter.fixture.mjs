@@ -6,6 +6,9 @@
 // - "wait": says "turn started", then waits for session/cancel
 //   and ends the turn as cancelled.
 // - "hang": never answers initialize, so the session never starts.
+// - "refuse": ends the turn with the stop reason "refusal".
+// - "ask": asks permission to run a command no rule covers, says the
+//   answer, and ends the turn.
 // FAKE_ADAPTER_STORY=1 makes the "decide" turn read like a real one.
 // FAKE_ADAPTER_PIDFILE, if set, gets this process's pid.
 // FAKE_ADAPTER_STUBBORN_CHILD=1 starts a child that ignores SIGTERM, and
@@ -78,6 +81,35 @@ agent({ name: "fake-adapter" })
         cancelTurn = resolve;
       });
       return { stopReason: "cancelled" };
+    }
+    if (mode === "refuse") {
+      await send({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "I can't help with that." },
+      });
+      return { stopReason: "refusal" };
+    }
+    if (mode === "ask") {
+      await send({
+        sessionUpdate: "tool_call",
+        toolCallId: "ls-1",
+        title: "Run ls",
+        kind: "execute",
+        status: "pending",
+      });
+      const asked = await client.request(methods.client.session.requestPermission, {
+        sessionId: params.sessionId,
+        toolCall: { toolCallId: "ls-1" },
+        options: [
+          { optionId: "allow", name: "Allow once", kind: "allow_once" },
+          { optionId: "reject", name: "Reject once", kind: "reject_once" },
+        ],
+      });
+      await send({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: `permission ${asked.outcome.outcome}` },
+      });
+      return { stopReason: "end_turn" };
     }
     if (story) {
       // A turn that reads like a real one, for the web app's screenshots.

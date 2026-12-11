@@ -27,8 +27,14 @@ export {
   type CheckResult,
   check,
 } from "./check.js";
-export { describeEvent, isRename, nameOf } from "./describe.js";
-export { type RecalledDecision, type RecalledFact, recallMatches } from "./recall.js";
+export { describeEvent, isRename, nameOf, replacesText } from "./describe.js";
+export {
+  choiceWords,
+  queryWords,
+  type RecalledDecision,
+  type RecalledFact,
+  recallMatches,
+} from "./recall.js";
 export { findSecret, SECRET_PLACEHOLDER, scrubSecrets } from "./secrets.js";
 export { parseTime, parseUntil, showDate, showTime, TimeArgumentError } from "./time.js";
 export {

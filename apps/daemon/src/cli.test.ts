@@ -9,6 +9,7 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { type AddressInfo, createServer, type Socket } from "node:net";
 import { delimiter, dirname, join, relative } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -361,6 +362,90 @@ describe("commons CLI", () => {
     await client.close();
   }, 30_000);
 
+  it("run --prompt exits 3 when the agent refuses the turn", async () => {
+    await connect();
+    const child = start(["run", "fake", ...FAKE, "--prompt", "Do something"], {
+      FAKE_ADAPTER_MODE: "refuse",
+    });
+    const done = collect(child);
+    child.stdin.end();
+    const refused = await done;
+    expect(refused.stdout).toContain("Turn ended: refusal");
+    expect(refused.code, refused.stderr).toBe(3);
+    const help = await cli(["run", "--help"]);
+    expect(help.stdout).toContain("it exits 3 when");
+    expect((await cli(["--help"])).stdout).toContain(
+      "commons run --prompt exits 3 when the agent refuses the turn.",
+    );
+  }, 30_000);
+
+  it("says how to answer a permission question when input is not a terminal", async () => {
+    await connect();
+    const child = start(["run", "fake", ...FAKE, "--prompt", "List the files"], {
+      FAKE_ADAPTER_MODE: "ask",
+    });
+    const done = collect(child);
+    child.stdin.end();
+    const run = await done;
+    expect(run.code, run.stderr).toBe(0);
+    expect(run.stdout).toContain("permission cancelled");
+    const hints = run.stdout
+      .split("\n")
+      .filter((line) => line.includes("Nobody could answer fake's permission question"));
+    expect(hints).toEqual([
+      "  Nobody could answer fake's permission question: input is not a terminal. Run commons run in a terminal to answer, or allow the tool in fake's own settings.",
+    ]);
+  }, 30_000);
+
+  it("mcp and connect folder exit 0 when the relay never answers", async () => {
+    // A relay that takes the TCP connection and never answers the WebSocket
+    // handshake, so sync is still connecting when the command ends.
+    const sockets = new Set<Socket>();
+    const silent = createServer((socket) => {
+      sockets.add(socket);
+      socket.on("error", () => undefined);
+    });
+    await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
+    const relay = `ws://127.0.0.1:${(silent.address() as AddressInfo).port}`;
+    const run = (args: string[], stdin = "") => {
+      const child = start(args, { COMMONS_RELAY: relay });
+      const done = collect(child);
+      child.stdin.end(stdin);
+      return done;
+    };
+    try {
+      const created = await run(["connect", "--new", "Billing", "--as", "Ana"]);
+      expect(created.code, created.stderr).toBe(0);
+      const initialize = `${JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-06-18",
+          capabilities: {},
+          clientInfo: { name: "x", version: "0" },
+        },
+      })}\n`;
+      const mcp = await run(["mcp"], initialize);
+      expect(mcp.stderr).not.toContain("WebSocket was closed");
+      expect(mcp.code, mcp.stderr).toBe(0);
+      const notes = join(home.root, "notes");
+      mkdirSync(notes);
+      writeFileSync(join(notes, "a.md"), "# A\n");
+      writeFileSync(join(notes, "b.md"), "# B\n");
+      for (const pass of ["first", "unchanged"]) {
+        const folder = await run(["connect", "folder", notes, "--yes"]);
+        expect(folder.stderr, pass).not.toContain("WebSocket was closed");
+        expect(folder.code, `${pass}: ${folder.stderr}`).toBe(0);
+      }
+    } finally {
+      for (const socket of sockets) {
+        socket.destroy();
+      }
+      await new Promise((resolve) => silent.close(resolve));
+    }
+  }, 60_000);
+
   it.skipIf(process.platform === "win32")(
     "commons agents lists every known agent and whether it is installed",
     async () => {
@@ -378,6 +463,10 @@ describe("commons CLI", () => {
       expect(line("qwen")).toContain("not installed: qwen is not on PATH. Install Qwen Code");
       expect(line("goose")).toContain("runs my-goose acp (from COMMONS_ACP_GOOSE)");
       expect(line("claude")).toContain("adapter installs on the first run");
+      // A missing agent's hint names the exact install command, where there is one.
+      expect(line("gemini")).toContain("npm install -g @google/gemini-cli");
+      expect(line("opencode")).toContain("npm install -g opencode-ai");
+      expect(line("vibe")).toContain("uv tool install mistral-vibe");
       expect(line("copilot")).toContain("Copilot");
     },
   );
