@@ -1,4 +1,4 @@
-// The assistant's tools: the same thirteen Commons tools as the daemon's MCP
+// The assistant's tools: the same fourteen Commons tools as the daemon's MCP
 // server, run in-process against the worker's project store. Their names,
 // descriptions, argument shapes, row limits, secret scanner, time arguments,
 // and event sentences come from `@commons/core/tools`, which the daemon's
@@ -24,6 +24,7 @@ import {
   type FACT_SCOPES,
   formatHlc,
   GRAPH_LABELS,
+  type GraphStore,
   type LiveClaim,
   liveClaim,
   MAX_LIST_LENGTH,
@@ -44,6 +45,9 @@ import {
   type UpdateProposalInput,
 } from "@commons/core/sources";
 import {
+  briefToCheck,
+  CheckInputError,
+  check,
   DEFAULT_ROW_LIMIT,
   describeEvent,
   findSecret,
@@ -131,6 +135,7 @@ export const READ_TOOLS: ReadonlySet<string> = new Set([
   "brief",
   "recall",
   "why",
+  "check",
   "work",
   "tasks",
   "timeline",
@@ -141,7 +146,7 @@ function jsonSchema(schema: z.ZodType): Record<string, unknown> {
   return rest;
 }
 
-/** Every tool the model is offered: the thirteen Commons tools and the plan tool. */
+/** Every tool the model is offered: the fourteen Commons tools and the plan tool. */
 export function toolSpecs(): ToolSpec[] {
   return [
     ...TOOL_NAMES.map((name) => ({
@@ -204,6 +209,10 @@ async function runCommonsTool(
         throw new ToolError(result.message);
       }
       return read(context, result.value);
+    }
+    case "check": {
+      const args = parse(SCHEMAS.check, input);
+      return read(context, await runCheck(context.store.store, args));
     }
     case "remember": {
       const args = parse(SCHEMAS.remember, input);
@@ -297,6 +306,18 @@ async function runCommonsTool(
  * A read's outcome. If it holds the text of any private fact, the turn is
  * marked, so every write teammates receive asks the visitor first.
  */
+// The check tool: a decision or task that names nothing is the model's to fix.
+async function runCheck(
+  store: GraphStore,
+  args: { decision?: string | undefined; task?: string | undefined },
+) {
+  try {
+    return await check(store, args);
+  } catch (error) {
+    throw error instanceof CheckInputError ? new ToolError(error.message) : error;
+  }
+}
+
 async function read(context: ToolContext, value: unknown): Promise<ToolOutcome> {
   if (!context.turn.readPrivate) {
     const text = JSON.stringify(value);
@@ -642,6 +663,8 @@ class BrowserMemory {
       changes: { rows: changes, truncated },
       ...(truncated ? { next: "More changes are waiting: call brief again." } : {}),
       disagreements,
+      // The current decisions that no longer hold up (LLD-14): the count and the top flags.
+      to_check: await briefToCheck(this.#store),
       // The open GitHub and Notion items in current milestones (LLD-10).
       open_items: limitRows(await briefSourceItems(this.#projector), limit),
     };

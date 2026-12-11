@@ -20,7 +20,7 @@ describe("the sample project", () => {
     const { service } = await startTestService();
     const header = await service.handle("header", { project: SAMPLE_ID });
     expect(header.name).toBe("Billing rewrite");
-    expect(header.eventCount).toBe(55);
+    expect(header.eventCount).toBe(56);
     expect(header.members.map((m) => m.name)).toEqual(["Ana Ruiz", "Bob Okafor", "Chen Wei"]);
   });
 
@@ -187,7 +187,7 @@ describe("an older edition of the sample", () => {
       status: "blocked",
       note: null,
     });
-    expect((await first.service.handle("header", { project: SAMPLE_ID })).eventCount).toBe(56);
+    expect((await first.service.handle("header", { project: SAMPLE_ID })).eventCount).toBe(57);
     first.service.stop();
     // A registry from before editions holds edition 1.
     const saved = (await first.registry.load()) as RegistryData;
@@ -200,7 +200,7 @@ describe("an older edition of the sample", () => {
       registry: first.registry,
     });
     const header = await again.service.handle("header", { project: SAMPLE_ID });
-    expect(header.eventCount).toBe(55);
+    expect(header.eventCount).toBe(56);
     expect((await again.registry.load())?.sampleEdition).toBe(SAMPLE_EDITION);
     // The current edition stays as it is.
     again.service.stop();
@@ -209,7 +209,7 @@ describe("an older edition of the sample", () => {
       stores: first.stores,
       registry: first.registry,
     });
-    expect((await third.service.handle("header", { project: SAMPLE_ID })).eventCount).toBe(55);
+    expect((await third.service.handle("header", { project: SAMPLE_ID })).eventCount).toBe(56);
   });
 
   it("stays deleted when the person deleted it", async () => {

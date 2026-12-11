@@ -141,6 +141,8 @@ export function changeLines(
       case "UpdateProposed":
       case "UpdateDecided":
       case "UpdateSent":
+      // A reaffirmed decision shows in the Brief's "To check" card (LLD-14).
+      case "DecisionReaffirmed":
         break;
       // Shared setup (LLD-13): a share names its version; a removal the version it removed.
       case "SkillShared":

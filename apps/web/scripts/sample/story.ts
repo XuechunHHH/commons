@@ -19,8 +19,10 @@
 // The Stripe decision cites GitHub issue #9. Five tasks link to imported
 // items, so each task and its item show as one card. When two of them are
 // done, Commons proposes the matching update (LLD-12): close GitHub issue
-// #15, and set a Notion row's Status to Done. Both wait for a person. The
-// repo, the database, and every item are made up.
+// #15, and set a Notion row's Status to Done. Both wait for a person. Issue
+// #9 closes on Dec 9, as the Stripe decision led to, which `check` does not
+// flag. On Dec 10 finance edits it, so `check` flags that one decision as
+// changed (LLD-14). The repo, the database, and every item are made up.
 
 import {
   EVENT_SCHEMA_VERSION,
@@ -480,8 +482,18 @@ const SOURCE_STEPS: Step[] = [
       "Finance's accounting system takes invoices only as PDF attachments. HTML email alone won't do.",
       { milestone: 1, labels: "finance", assignees: "ana" },
     ),
-    // Closed once the Dec 9 decision settles it.
-    [{ at: "2026-12-07T19:10:30Z" }, { at: "2026-12-09T16:50:30Z", ...done }],
+    // Closed once the Dec 9 decision settles it. On launch day finance edits
+    // it, which `check` flags on the Stripe decision (LLD-14).
+    [
+      { at: "2026-12-07T19:10:30Z" },
+      { at: "2026-12-09T16:50:30Z", ...done },
+      {
+        at: "2026-12-10T16:10:30Z",
+        ...done,
+        excerpt:
+          "Finance needs a PDF attached to each invoice, and the PDF must show the VAT number.",
+      },
+    ],
   ),
   ...item(
     "gh-vat-rates",

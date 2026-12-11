@@ -1,4 +1,4 @@
-// L1 tests of the assistant's thirteen Commons tools, run directly against a
+// L1 tests of the assistant's fourteen Commons tools, run directly against a
 // project store on Relate's WebAssembly build: the success path of each
 // tool, and the errors the daemon's MCP server gives for the same calls.
 
@@ -70,7 +70,7 @@ async function project(answer: boolean | "never" = "never") {
 }
 
 describe("the assistant's tools", () => {
-  it("offers the thirteen Commons tools in the daemon's order, and the plan tool", () => {
+  it("offers the fourteen Commons tools in the daemon's order, and the plan tool", () => {
     expect(toolSpecs().map((tool) => tool.name)).toEqual([...TOOL_NAMES, PLAN_TOOL]);
   });
 

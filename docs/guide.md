@@ -210,7 +210,7 @@ The assistant can't use other OpenAI-compatible servers. The site's security pol
 
 ## Measure the why traversal
 
-The README's time comes from this command, run from a clone after `npm ci`. It opens the committed 55-event store read-only through Relate's Node.js build. It prints the 6 rows of the 3 hops, then times 200 runs after 20 warm-up runs and prints the median.
+The README's time comes from this command, run from a clone after `npm ci`. It opens the committed 56-event store read-only through Relate's Node.js build. It prints the 7 rows of the 3 hops, then times 200 runs after 20 warm-up runs and prints the median.
 
 ```sh
 node --input-type=module -e '
@@ -230,6 +230,25 @@ console.log(`median of 200 runs: ${((t[99] + t[100]) / 2).toFixed(2)} ms`);
 ```
 
 On an Apple M4 Pro laptop, six runs on Node.js 22.22.2 and 24.14.1 gave medians from 0.09 to 0.13 ms.
+
+The README's `check` time comes from this command, after `npm ci` and `npx tsc -b`. It opens the same store read-only, prints the one flag (the Stripe decision, whose GitHub issue #9 finance edited on Dec 10), then times 200 whole `check` calls after 20 warm-up runs and prints the median.
+
+```sh
+node --input-type=module -e '
+import { Database } from "@relate/relate";
+import { relateNodeStore } from "@commons/core";
+import { check } from "@commons/core/tools";
+const store = relateNodeStore(Database.open("data/billing-rewrite.rl", { readOnly: true }).connect());
+console.log((await check(store)).flags.map((f) => `${f.kind}: ${f.decision.choice}. ${f.reason}`));
+for (let i = 0; i < 20; i++) await check(store);
+const t = [];
+for (let i = 0; i < 200; i++) { const s = performance.now(); await check(store); t.push(performance.now() - s); }
+t.sort((a, b) => a - b);
+console.log(`median of 200 runs: ${((t[99] + t[100]) / 2).toFixed(2)} ms`);
+'
+```
+
+On an Apple M4 Pro laptop under load (load average about 16), eight runs on Node.js 22.22.2 and 24.14.1 gave medians from 0.76 to 1.0 ms, 0.84 ms in the middle.
 
 ## Rebuild the README animations
 

@@ -7,6 +7,9 @@
 // - from an imported item, follow BASED_ON, SOURCE, and REFERS_TO back to
 //   the decisions, facts, and items that rest on it.
 //
+// A current step whose evidence changed or was contradicted carries
+// `flagged`, from the `check` query.
+//
 // Every node passes core's visibility predicate, so retracted decisions,
 // facts, and items never show.
 
@@ -17,11 +20,12 @@ import { GRAPH_LABELS, type Projector, RELATIONSHIPS, visibleNode } from "../pro
 import { formatSourceRef, parseSourceRef } from "../sources/ids.js";
 import type { GraphRow, GraphStore } from "../store.js";
 import { DEFAULT_ROW_LIMIT } from "./arguments.js";
+import { CHECK_TAGS, type CheckFlag, check } from "./check.js";
 import { nameOf } from "./describe.js";
+import { headOf, MAX_CHAIN_HOPS } from "./head.js";
 import { showDate } from "./time.js";
 
-/** The longest SUPERSEDES chain the traversal follows. */
-export const MAX_CHAIN_HOPS = 50;
+export { headOf, MAX_CHAIN_HOPS };
 
 const L = GRAPH_LABELS;
 const R = RELATIONSHIPS;
@@ -58,17 +62,6 @@ export type ChainHop = {
   facts: WhyFact[];
   items: WhyItem[];
 };
-
-/** The newest visible decision that transitively supersedes `anchor`, or `anchor` itself. */
-export async function headOf(store: GraphStore, anchor: string): Promise<string> {
-  const rows = await store.run(
-    `MATCH p = (head:${L.decision})-[:${R.supersedes}*1..${MAX_CHAIN_HOPS}]->(a:${L.decision} {id: $anchor}) ` +
-      `WHERE ${visibleNode("head")} ` +
-      "RETURN head.id AS id, length(p) AS hops, head.at AS at ORDER BY hops DESC, at DESC LIMIT 1",
-    { anchor },
-  );
-  return rows.length === 0 ? anchor : String(rows[0]?.id);
-}
 
 // The facts and items a decision `d` rests on, as pattern comprehensions.
 const BASED_ON_FACTS =
@@ -178,6 +171,10 @@ async function whyDecision(
     );
   const asked = ranked[0] as (typeof ranked)[number];
   const head = await headOf(store, asked.id);
+  // A current step whose evidence changed or was contradicted is marked (LLD-14).
+  const marks = (await check(store, { decision: head })).flags.filter(
+    (flag) => flag.kind === "changed" || flag.kind === "contradicted",
+  );
   const chain = (await chainFromHead(store, head)).map((step) => ({
     hop: step.hop,
     id: step.id,
@@ -191,6 +188,7 @@ async function whyDecision(
       facts: step.facts,
       items: step.items.map(({ id: _id, ...item }) => item),
     },
+    ...flaggedOf(marks, step.id, step.items),
   }));
   return {
     ok: true,
@@ -209,6 +207,20 @@ async function whyDecision(
         : {}),
     },
   };
+}
+
+// A step's check flags, naming the fact by ID or the item by reference.
+function flaggedOf(marks: CheckFlag[], step: string, items: WhyItem[]) {
+  const flagged = marks
+    .filter((flag) => flag.decision.id === step)
+    .map((flag) => ({
+      kind: flag.kind,
+      tag: CHECK_TAGS[flag.kind],
+      reason: flag.reason,
+      evidence:
+        items.find((item) => item.id === flag.evidence?.id)?.ref ?? flag.evidence?.id ?? null,
+    }));
+  return flagged.length === 0 ? {} : { flagged };
 }
 
 async function whySource(

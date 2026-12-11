@@ -30,7 +30,8 @@ import {
  * safe without that: older code stores an unknown kind and projects it after
  * an upgrade. A change older code must be able to store, not refuse, needs
  * version 2. The shared setup kinds (LLD-13: SkillShared, McpServerShared,
- * SetupRemoved) are such new kinds, so they stay version 1 too.
+ * SetupRemoved) are such new kinds, so they stay version 1 too, as does
+ * LLD-14's DecisionReaffirmed.
  */
 export const EVENT_SCHEMA_VERSION = 1;
 
@@ -103,6 +104,7 @@ export const EVENT_KINDS = [
   "SkillShared",
   "McpServerShared",
   "SetupRemoved",
+  "DecisionReaffirmed",
 ] as const;
 
 /**
@@ -541,6 +543,9 @@ const bodies = {
   // Removes a shared skill or MCP server: the version `target` names, and
   // every earlier version of its name.
   SetupRemoved: z.strictObject({ target: entityId }),
+  // A person says a decision still holds (LLD-14), so `check` stops flagging
+  // it for any cause older than this event. Only a person writes it.
+  DecisionReaffirmed: z.strictObject({ decision: entityId, reason: text }),
 } satisfies Record<(typeof EVENT_KINDS)[number], z.ZodType>;
 
 const projectId = z.string().regex(PROJECT_ID_PATTERN, "must be a project id");
@@ -607,6 +612,7 @@ export const eventSchema = z
     variant("SkillShared"),
     variant("McpServerShared"),
     variant("SetupRemoved"),
+    variant("DecisionReaffirmed"),
   ])
   .superRefine((event, context) => {
     clockMemberIsAuthor(event, context);
@@ -701,6 +707,14 @@ export const eventSchema = z
         code: "custom",
         path: ["agent"],
         message: "a person shares or removes setup, not an agent",
+      });
+    }
+    // A person reaffirms a decision: an agent cannot clear its own flags.
+    if (event.kind === "DecisionReaffirmed" && event.agent !== undefined) {
+      context.addIssue({
+        code: "custom",
+        path: ["agent"],
+        message: "a person reaffirms a decision, not an agent",
       });
     }
     const madeAt = parseHlc(event.hlc).ms;

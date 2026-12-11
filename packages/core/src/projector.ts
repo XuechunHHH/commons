@@ -64,6 +64,7 @@ export const GRAPH_LABELS = {
   skill: "Skill",
   mcpServer: "McpServer",
   setupRemoval: "SetupRemoval",
+  reaffirmation: "Reaffirmation",
 } as const;
 
 /** Relationship types the Projector writes. */
@@ -88,6 +89,7 @@ export const RELATIONSHIPS = {
   because: "BECAUSE",
   sharedBy: "SHARED_BY",
   replaces: "REPLACES",
+  reaffirms: "REAFFIRMS",
 } as const;
 
 /**
@@ -177,6 +179,7 @@ const INDEXES = [
   [L.mcpServer, "id"],
   [L.mcpServer, "name"],
   [L.setupRemoval, "id"],
+  [L.reaffirmation, "id"],
 ] as const;
 
 /**
@@ -191,9 +194,10 @@ const INDEXES = [
  * (LLD-10), with the facts and decisions that cite them; version 7 added
  * proposed updates to GitHub and Notion (LLD-12), which older code stored
  * without projecting; version 8 added shared skills and MCP servers
- * (LLD-13), which older code stored the same way.
+ * (LLD-13), which older code stored the same way; version 9 added
+ * reaffirmed decisions (LLD-14), stored the same way.
  */
-export const GRAPH_VERSION = 8;
+export const GRAPH_VERSION = 9;
 
 /**
  * Thrown by `Projector.open` when a newer version of Commons built the
@@ -1463,6 +1467,8 @@ async function project(run: GraphRun, event: Event, base: Base): Promise<void> {
       return mcpServerShared(run, event, base);
     case "SetupRemoved":
       return setupRemoved(run, event, base);
+    case "DecisionReaffirmed":
+      return decisionReaffirmed(run, event, base);
     default: {
       const unhandled: never = event;
       throw new Error(`no projection for event kind ${(unhandled as Event).kind}`);
@@ -2238,9 +2244,8 @@ async function citedSourceItems(
   return [...ids].sort(compareCodeUnits);
 }
 
-// Version `a` beats version `b`: the later `updatedAt`, then the later
-// clock, then the lower event ID.
-function sourceVersionWins(
+/** Version `a` of a source item beats version `b`: the later `updatedAt`, then the later clock, then the lower event ID. */
+export function sourceVersionWins(
   a: { ms: number; hlc: string; id: string },
   b: { ms: number; hlc: string; id: string },
 ): boolean {
@@ -2684,6 +2689,17 @@ async function mcpServerShared(run: GraphRun, event: EventOf<"McpServerShared">,
       replaces: body.replaces ?? null,
     },
     base,
+  );
+}
+
+// A person's word that a decision still holds (LLD-14). The decision may
+// arrive later, so its node may start as a stub, as SUPERSEDES does.
+async function decisionReaffirmed(run: GraphRun, event: EventOf<"DecisionReaffirmed">, base: Base) {
+  await run(
+    `MERGE (r:${L.reaffirmation} {id: $id}) ` +
+      "SET r.decision = $decision, r.reason = $reason, r.author = $author, r.at = $at, r.hlc = $hlc " +
+      `WITH r MERGE (d:${L.decision} {id: $decision}) MERGE (r)-[:${R.reaffirms}]->(d)`,
+    { ...base, decision: event.body.decision, reason: event.body.reason },
   );
 }
 
