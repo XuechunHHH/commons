@@ -193,7 +193,7 @@ The core product needs no key. The key stays in the browser and goes only to the
 | --- | --- | --- |
 | GitHub | Browser and daemon | Read, and approved updates |
 | Notion | Daemon only | Read, and approved updates |
-| Local folders | Daemon | Read-only |
+| Local markdown folders, such as an Obsidian vault | Daemon | Read-only |
 
 Agents propose updates to GitHub and Notion. A person approves each one in the web app.
 
@@ -217,8 +217,11 @@ All five run with nothing to clone. The first three run on the website, the last
 - **One browser holds a project's recent history.** The web app keeps up to 100,000 events per project, in OPFS. A browser that refuses persistent storage may clear it and says so in the status bar, so export a copy.
 - **The sample doesn't sync.** It stays in the browser it was made in. Invites, sync, and offline merging work on a project you create.
 - **The browser can't open a `.rl` file.** Relate's WebAssembly build keeps its own layout in OPFS. The browser moves projects as `.commons` files.
-- Updates are approved in the web app, not the terminal. An agent with full access to your account can still act as you. Run agents in a sandbox or as another user for strong isolation.
-- **Sync needs a relay.** The hosted relay holds only ciphertext and keeps idle projects for 30 days. Its abuse limits are in `apps/relay-worker/DEPLOY.md`.
+- **Updates are approved in the web app, not the terminal.** An agent with full access to your account can still act as you. Run agents in a sandbox or as another user for strong isolation.
+- **The relay is a mailbox, not storage.** Your devices hold the whole project. The relay holds only ciphertext.
+- **The hosted relay clears a project after 30 idle days.** The next device to connect fills it again. Open invite links stop working, so make new ones. A member who joins after the cleanup doesn't see the names of members who joined before it.
+- **Want other limits? Run your own relay.** Follow [apps/relay-worker/DEPLOY.md](apps/relay-worker/DEPLOY.md), which also lists the hosted relay's abuse limits, then pass `--relay` to `commons connect`.
+- **Sources today: GitHub, Notion, and local markdown folders, including an Obsidian vault.** Coming soon: Google Docs, Linear, Jira, Slack, Confluence, and Asana.
 
 ## What Commons uses
 

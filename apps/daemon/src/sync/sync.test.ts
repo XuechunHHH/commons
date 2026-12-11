@@ -926,6 +926,91 @@ describe("two daemons through a local relay", () => {
     expect(anaSync.membership.chain.latest.invites).toEqual([]);
     await anaHost.close();
   }, 60_000);
+
+  it("fills a relay again after it deletes an idle project, except invite-signed joins and open invites", async () => {
+    // A relay whose clock the test moves past the idle expiry. The hosted
+    // relay's expiry is 30 days; a shorter one runs the same deletion.
+    const idleExpiryMs = 10 * 60 * 1000;
+    let offset = 0;
+    await relay.close();
+    relay = await startRelay({ port: 0, limits: { idleExpiryMs }, now: () => Date.now() + offset });
+    const ana = await adminHost();
+    const bo = await joinedHost(ana.sync, "Bo");
+    const project = ana.host.memory.settings.id;
+    await ana.host.memory.decide(undefined, { choice: "Use Stripe invoices", reason: "fast" });
+    await bo.host.memory.decide(undefined, { choice: "Round per line", reason: "law" });
+    await until(
+      async () => (await choices(ana.host)).length === 2 && (await choices(bo.host)).length === 2,
+      "both writes on both devices",
+    );
+
+    // Bo goes offline, and Ana writes what only the relay and Ana's device hold.
+    bo.sync.client.pause();
+    await ana.host.memory.decide(undefined, { choice: "Ship in January", reason: "plan" });
+    await until(() => ana.sync.client.status.outbox === 0, "the relay to hold ana's write");
+    // An invite made before the wipe: its bundle lives only on the relay.
+    const { link: oldLink } = await ana.sync.invite(SITE);
+    const stored = (await relay.project(project))?.eventCount ?? 0;
+
+    // Ana goes offline too, and the relay deletes the idle project.
+    ana.sync.client.pause();
+    await until(async () => (await relay.project(project)) === undefined, "no connections");
+    offset = idleExpiryMs + 60_000;
+    expect(await relay.sweep()).toBe(1);
+    offset = 0;
+
+    // Ana reconnects first and puts back the manifest chain and every event
+    // but one: Bo's MemberAdded, which Bo's invite key signed. That invite is
+    // spent and gone from the latest manifest, so the relay refuses it.
+    await ana.sync.client.resume();
+    const refilled = async () => (await relay.project(project))?.eventCount ?? 0;
+    await until(async () => (await refilled()) === stored - 1, "the relay to fill again");
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(await refilled()).toBe(stored - 1);
+    expect((await relay.project(project))?.manifestVersion).toBe(ana.sync.membership.chain.version);
+
+    // Bo reconnects and gets the write made while it was offline.
+    await bo.sync.client.resume();
+    await until(
+      async () => (await choices(bo.host)).includes("Ship in January"),
+      "bo to catch up after the wipe",
+    );
+    await until(
+      async () =>
+        JSON.stringify(await ana.sync.client.bucketHashes()) ===
+        JSON.stringify(await bo.sync.client.bucketHashes()),
+      "ana and bo to hold the same events",
+    );
+
+    // A new invite works, and the invitee gets every decision. It does not
+    // get Bo's MemberAdded, so it does not know Bo's name.
+    const cy = await joinedHost(ana.sync, "Cy");
+    await until(async () => (await choices(cy.host)).length === 3, "cy to catch up");
+    expect(await choices(cy.host)).toEqual(await choices(ana.host));
+    const names = async (host: StoreHost) =>
+      (await host.project.store.run("MATCH (m:Member) RETURN m.name AS name", {}))
+        .map((row) => row.name)
+        .filter((name) => name !== null)
+        .sort();
+    expect(await names(ana.host)).toEqual(["Ana", "Bo", "Cy"]);
+    expect(await names(cy.host)).toEqual(["Ana", "Cy"]);
+
+    // The invite made before the wipe is lost with the relay's copy of its bundle.
+    const lateHome = await home();
+    const late = await new KeyFileIdentityStore(lateHome).loadOrCreate("Dee");
+    await expect(
+      joinProject({
+        home: lateHome,
+        identity: late,
+        link: oldLink,
+        relay: relay.url,
+        waitMs: 3_000,
+      }),
+    ).rejects.toThrow("has no open invite for this link");
+    for (const side of [cy, bo, ana]) {
+      await side.host.close();
+    }
+  }, 120_000);
 });
 
 // A new admin's project, held and live.
