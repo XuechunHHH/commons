@@ -195,7 +195,7 @@ The core product needs no key. The key stays in the browser and goes only to the
 | Notion | Daemon only | Read, and approved updates |
 | Local folders | Daemon | Read-only |
 
-Agents propose updates to GitHub and Notion. A person approves each one.
+Agents propose updates to GitHub and Notion. A person approves each one in the web app.
 
 The guide covers [what an update can change and the sources coming next](docs/guide.md#updates), and how the [GitHub](docs/guide.md#commons-connect-github), [Notion](docs/guide.md#commons-connect-notion), and [local folder](docs/guide.md#commons-connect-folder) connectors work.
 
@@ -217,7 +217,7 @@ All five run with nothing to clone. The first three run on the website, the last
 - **One browser holds a project's recent history.** The web app keeps up to 100,000 events per project, in OPFS. A browser that refuses persistent storage may clear it and says so in the status bar, so export a copy.
 - **The sample doesn't sync.** It stays in the browser it was made in. Invites, sync, and offline merging work on a project you create.
 - **The browser can't open a `.rl` file.** Relate's WebAssembly build keeps its own layout in OPFS. The browser moves projects as `.commons` files.
-- **Approvals trust the machine.** An agent that runs code as you can also approve its own proposals. Keep write tokens off machines where agents run unattended.
+- Updates are approved in the web app, not the terminal. An agent with full access to your account can still act as you. Run agents in a sandbox or as another user for strong isolation.
 - **Sync needs a relay.** The hosted relay holds only ciphertext and keeps idle projects for 30 days. Its abuse limits are in `apps/relay-worker/DEPLOY.md`.
 
 ## What Commons uses

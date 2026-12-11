@@ -171,7 +171,7 @@ Any other MCP agent can use a project through `commons mcp --project <id>` over 
   - `qwen` (Qwen Code 0.6.1 or later);
   - `opencode`, `goose`, `copilot` (GitHub Copilot CLI), `kimi`, `vibe` (Mistral Vibe), `junie`, `auggie`, and `openhands`.
 - Commons never installs these. When one is missing, `run` says how to install it and how to log in. `commons agents` lists them all and whether each is installed here.
-- An agent that runs code as you can also approve its own proposals. Keep write tokens off machines where agents run unattended.
+- Updates are approved in the web app, not the terminal. An agent with full access to your account can still act as you. Run agents in a sandbox or as another user for strong isolation.
 - `COMMONS_ACP_<AGENT>`, such as `COMMONS_ACP_KIRO`, replaces an agent's command, and `--adapter` does the same for one run.
 - Run `commons run` again in another terminal to put another agent on the same project, of the same vendor or another. The second one reaches the project through the first. It gets a name of its own (a second Kiro is `kiro-2`), so each session's writes, brief, and card stay apart.
 - `run` also prints `Live view: ws://127.0.0.1:<port>, pairing code <code>`. Paste that line into the Agent tab in the web app to watch the session there and answer it. The tab shows its plan, prompts, tool calls, memory actions, and questions.
@@ -332,17 +332,19 @@ commons setup approve linear   # shows the exact command, then asks you to type 
 - Skills are instructions your agents follow. Share only skills you trust.
 - `share skill` shows the skill and asks you to type yes. It removes anything that looks like a secret.
 - A shared server runs on a device only after its person approves it there. A changed config needs approval again.
+- `commons setup approve` stays in the terminal, because the approval is a file on this device and only this device runs the server. Its typed yes protects against accidents, not against an agent running as you. Run agents in a sandbox or as another user for strong isolation.
 - `commons run` passes approved servers to the agent and prints one line per server. `commons setup revoke <name>` removes the approval.
 - `--env` names a variable the server needs. Each device passes its own value. Commons refuses a command, argument, or URL that looks like a secret.
 - An agent can call `propose_skill`. The proposal stays on its device until a person runs `commons share skill <id>`.
 
 ## Updates
 
-Agents propose updates to GitHub and Notion. A person approves each one.
+Agents propose updates to GitHub and Notion. A person approves each one in the web app.
 
 A proposal can close or reopen an issue, set a Notion row's Status to an option it already has, and add one comment. It never closes or merges a pull request, and never changes a title or a body. When a task linked to an issue is done, Commons proposes closing the issue.
 
-- `commons updates` lists the open proposals with the exact change. `commons updates approve <id>` shows it again and asks you to type yes. `commons updates dismiss <id>` dismisses it.
+- The web app's Updates tab shows each open proposal with the exact change, and Approve and Dismiss. The terminal can't decide one: `commons updates` lists the open proposals, and `commons updates approve` and `dismiss` print the Updates tab's link and exit 2. Updates are approved in the web app, not the terminal. An agent with full access to your account can still act as you. Run agents in a sandbox or as another user for strong isolation.
+- A send trusts an approval only when a project member made it.
 - `commons run` and `commons connect` send approved updates while `GITHUB_WRITE_TOKEN` or `NOTION_WRITE_TOKEN` is set. `commons updates send --token-stdin` sends them once. `commons run` keeps both tokens out of the agent's environment.
 - A write token is separate from the read token. For GitHub, use a fine-grained token with Issues set to read and write. For Notion, make a second connection with Update content and Insert comments.
 - A send reads the item first. If the item's state changed since the proposal, the send changes nothing.

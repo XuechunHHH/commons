@@ -1,6 +1,7 @@
 // Proposed updates on this device (LLD-12): `commons updates` lists the open
-// proposals and lets a person approve or dismiss one, and the senders send
-// approved ones with a write token. Write tokens come from the environment
+// proposals, and the senders send approved ones with a write token. Nothing
+// here decides a proposal: a person approves or dismisses it in the web app,
+// and the UpdateDecided event reaches this device by sync. Write tokens come from the environment
 // (GITHUB_WRITE_TOKEN, NOTION_WRITE_TOKEN) or stdin, for one process; they
 // are never written, synced, or printed, and `commons run` takes both out of
 // the agent's environment.
@@ -18,7 +19,6 @@ import { mkdir, open, readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
   EVENT_ID_PATTERN,
-  type UpdateDecision,
   type UpdateOutcome,
   WEB_SOURCE_SYSTEMS,
   type WebSourceSystem,
@@ -72,7 +72,7 @@ const SEND_WINDOW_MS = 60_000;
 /** The write tokens one process holds, by system. Never written anywhere. */
 export type WriteTokens = { github?: string; notion?: string };
 
-/** Thrown when an update cannot be decided or sent as asked. The CLI prints it and exits 1. */
+/** Thrown when an update cannot be sent or recorded as asked. The CLI prints it and exits 1. */
 export class UpdateError extends Error {
   override readonly name = "UpdateError";
 }
@@ -133,14 +133,18 @@ export function updateApiOrigin(
   return url.origin;
 }
 
-/** Where proposals are read, decided, and recorded: this process's store, or its holder's. */
+/**
+ * Where proposals are read and sends recorded: this process's store, or its
+ * holder's. It has no way to decide a proposal: only the web app decides.
+ */
 export interface UpdateStore {
   rows(): Promise<UpdateProposalRow[]>;
-  decide(proposal: string, decision: UpdateDecision): Promise<void>;
+  /** The IDs of the members an accepted MemberAdded named: the only authors a sender trusts a decision from. */
+  members(): Promise<string[]>;
   recordSent(proposal: string, outcome: UpdateOutcome, detail?: string): Promise<void>;
 }
 
-/** The UpdateStore of a project this process holds. Writes go through this device's writer, never as an agent. */
+/** The UpdateStore of a project this process holds. Sends are recorded through this device's writer, never as an agent. */
 export function localUpdateStore(project: OpenProject): UpdateStore {
   const write = async (run: () => Promise<unknown>) => {
     try {
@@ -151,8 +155,12 @@ export function localUpdateStore(project: OpenProject): UpdateStore {
   };
   return {
     rows: () => updateProposalRows(project.projector),
-    decide: (proposal, decision) =>
-      write(() => project.writer.write("UpdateDecided", { proposal, decision })),
+    // Only members an accepted MemberAdded named: the graph also lists any
+    // event's author as a member, and that alone proves nothing.
+    members: async () =>
+      (await project.projector.members())
+        .filter((member) => member.name !== null)
+        .map((member) => member.id),
     recordSent: (proposal, outcome, detail) =>
       write(() =>
         project.writer.write("UpdateSent", {
@@ -162,31 +170,6 @@ export function localUpdateStore(project: OpenProject): UpdateStore {
         }),
       ),
   };
-}
-
-/**
- * Finds the proposal `wanted` names: its full ID, or a prefix of at least
- * 8 hex digits that only one proposal has.
- */
-export function findProposal(
-  rows: readonly UpdateProposalRow[],
-  wanted: string,
-): UpdateProposalRow {
-  const id = wanted.trim().toLowerCase();
-  if (!/^[0-9a-f]{8,64}$/.test(id)) {
-    throw new UpdateError(
-      "Name a proposal by its ID, or its first 8 characters, as commons updates lists them.",
-    );
-  }
-  const found = rows.filter((row) => row.proposal.id.startsWith(id));
-  if (found.length !== 1) {
-    throw new UpdateError(
-      found.length === 0
-        ? `No proposal has ID ${id}. Run commons updates to list the open ones.`
-        : `More than one proposal starts with ${id}. Give more of its ID.`,
-    );
-  }
-  return found[0] as UpdateProposalRow;
 }
 
 /** A proposal as `commons updates` prints it: the exact change, the reason, who proposed it. */
@@ -400,10 +383,24 @@ export type SendContext = {
   env?: NodeJS.ProcessEnv;
   fetch?: typeof fetch;
   signal?: AbortSignal;
-  /** Only this proposal, for a send right after an approval. */
-  only?: string;
   now?: () => number;
 };
+
+/**
+ * Whether a send may trust the proposal's approval: its winning decision is
+ * "approved" and a member of the project made it. The validator already
+ * refuses an agent's decision, and sync refuses an event a non-member signed;
+ * this checks again where the token is used.
+ */
+export function approvedByMember(row: UpdateProposalRow, members: ReadonlySet<string>): boolean {
+  const { proposal } = row;
+  return (
+    proposal.state === "approved" &&
+    proposal.decision === "approved" &&
+    proposal.decidedBy !== null &&
+    members.has(proposal.decidedBy)
+  );
+}
 
 /**
  * Sends every approved update this process has a write token for, at most
@@ -423,11 +420,9 @@ export async function sendApprovedUpdates(context: SendContext): Promise<SendRep
   const claims = new UpdateClaims(context.home, context.projectId, context.now);
   const limit = new SendLimit(context.home, context.now);
   await context.home.ensure();
+  const members = new Set(await context.store.members());
   const rows = (await context.store.rows()).filter(
-    (row) =>
-      row.proposal.state === "approved" &&
-      tokens[row.proposal.system] !== undefined &&
-      (context.only === undefined || row.proposal.id === context.only),
+    (row) => approvedByMember(row, members) && tokens[row.proposal.system] !== undefined,
   );
   const reports: SendReport[] = [];
   for (const row of rows) {
@@ -449,7 +444,7 @@ export async function sendApprovedUpdates(context: SendContext): Promise<SendRep
     }
     // Another process may have sent it since the list was read.
     const current = (await context.store.rows()).find((item) => item.proposal.id === proposal.id);
-    if (current?.proposal.state !== "approved") {
+    if (current === undefined || !approvedByMember(current, members)) {
       await claims.finish(proposal.id);
       continue;
     }
