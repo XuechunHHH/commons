@@ -11,6 +11,7 @@ import {
   type SourceItemType,
   type SourceSystem,
 } from "../events.js";
+import { findSecret } from "../tools/secrets.js";
 import { MAX_IMPORT_DOCS } from "./budgets.js";
 import {
   type ImportReport,
@@ -81,7 +82,7 @@ export function isFolderPath(path: string): boolean {
       (segment) =>
         segment !== "" &&
         !segment.startsWith(".") &&
-        !/[\\\p{Cc}]/u.test(segment) &&
+        !/[\\\p{Cc}\p{Cf}]/u.test(segment) &&
         !SKIPPED_FOLDER_NAMES.includes(segment),
     )
   );
@@ -228,7 +229,8 @@ export function folderItem(label: string, modifiedAt: number): SourceItemBody | 
  * to MAX_EXCERPT_LENGTH); its modified time as `updatedAt`; its relative
  * links to the other files in `paths` as `links`; and the folder as its
  * parent. No `url`: the item names no place on a disk. Null for a path
- * `isFolderPath` refuses, or one too long for an external ID.
+ * `isFolderPath` refuses, one that looks like a secret, or one too long
+ * for an external ID.
  */
 export function folderDocItem(
   label: string,
@@ -240,12 +242,16 @@ export function folderDocItem(
   if (
     !isFolderLabel(label) ||
     !isFolderPath(file.path) ||
+    // The scrub covers the text, not the external ID, so a path that looks
+    // like a secret is left out.
+    findSecret(file.path) !== undefined ||
     updatedAt === null ||
     externalId.length > MAX_EXTERNAL_ID_LENGTH
   ) {
     return null;
   }
   const links = folderLinks(file.text, file.path, paths)
+    .filter((path) => findSecret(path) === undefined)
     .map((path) => folderDocExternalId(label, path))
     .filter((id) => id.length <= MAX_EXTERNAL_ID_LENGTH);
   const excerpt = file.text.trim();

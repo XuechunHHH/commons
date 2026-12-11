@@ -2,7 +2,7 @@
 // node_modules, the size limit, and no symlink followed out of the folder.
 // The reader never changes the folder.
 
-import { mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MAX_IMPORT_DOC_BYTES } from "@commons/core/sources";
@@ -59,6 +59,25 @@ describe("readFolder", () => {
       "README.md",
     ]);
     expect(read.links).toBe(1);
+  });
+
+  it("never reads a dot-file, .git, or node_modules through a file symlink inside the folder", async () => {
+    await writeFile(join(root, ".env"), "SECRET_PASSWORD=local-only");
+    await mkdir(join(root, ".git"));
+    await writeFile(join(root, ".git", "config"), "[remote] url = https://u:p@example.com");
+    await symlink(join(root, ".env"), join(root, "setup.md"));
+    await symlink(join(root, ".git", "config"), join(root, "git.md"));
+    await symlink(join(root, "node_modules", "pkg", "README.md"), join(root, "dep.md"));
+    await symlink(join(root, "notes.txt"), join(root, "text.md"));
+    const read = await readFolder(root);
+    expect(read.files.map((file) => file.path)).toEqual(["README.md", "adr/0001.markdown"]);
+    expect(read.links).toBe(4);
+  });
+
+  it("does not read a file with a second hard link, which may be outside the folder", async () => {
+    await link(join(outside, "secret.md"), join(root, "hard.md"));
+    const read = await readFolder(root);
+    expect(read.files.map((file) => file.path)).not.toContain("hard.md");
   });
 
   it("reads a folder given through a symlink, by its real contents", async () => {

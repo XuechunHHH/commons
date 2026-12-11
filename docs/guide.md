@@ -188,9 +188,9 @@ How it handles access and limits:
 `commons connect folder <path>` imports a local folder's markdown files into the project's memory, such as `docs/`, `adr/`, `decisions/`, a notes folder, or an Obsidian vault. Teammates and their agents see them through sync.
 
 - It reads only `*.md` and `*.markdown` files, at most 200 of 256 KB each, the first by path. It skips dot-folders such as `.git` and `.obsidian`, and `node_modules`.
-- It only reads the folder and never writes to it. It never follows a symlink out of the folder, and never follows a symlink to a folder.
+- It only reads the folder and never writes to it. It never follows a symlink out of the folder or to a folder, and reads a symlinked file only at a path it would read anyway, so `notes.md -> .env` is not read. A file with a second hard link is not read. Your home folder, or one above it, is refused.
 - Each file becomes a doc item. Its title is the first `#` heading, or else the file name. Its text, up to 4,000 characters, is the excerpt, and its modified time is the item's time. Relative links to other files in the folder become links between the items.
-- Items go by the folder's name, or by `--name <label>`, and never by its path. Agents cite a file as `folder:<label>/<path>`, such as `folder:docs/adr/0003.md`. A space in a path is written `%20`.
+- Items go by the folder's name, or by `--name <label>`, and never by its path. A file whose path looks like a secret is left out. Agents cite a file as `folder:<label>/<path>`, such as `folder:docs/adr/0003.md`. A space in a path is written `%20`.
 - The command prints the label and the file count. The first time, it asks you to type yes, because the files' text goes to every teammate. `--yes` answers ahead, for scripts. Outside a terminal, without `--yes`, it exits 2.
 - `~/.commons/projects/<id>.sources.json` keeps the folder's path, on this device only. `commons run` refreshes the folder every 10 minutes.
 - A re-run writes only the files whose modified time moved. Text that looks like a secret is removed, as for Notion.

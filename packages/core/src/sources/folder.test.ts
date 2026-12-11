@@ -134,6 +134,10 @@ describe("the folder mapper", () => {
       expect(folderDocItem("docs", file(bad, "# x"), new Set())).toBeNull();
     }
     expect(isFolderPath("a/b c/x.markdown")).toBe(true);
+    // A bidi override could make a citation read as another file.
+    expect(isFolderPath("a/\u202Egpj.md")).toBe(false);
+    // A path that looks like a secret stays out, since the scrub covers only the text.
+    expect(folderDocItem("docs", file(`ghp_${"a".repeat(36)}.md`, "# x"), new Set())).toBeNull();
     for (const bad of ["", ".", "..", ".git", "a/b", "a b", "a\\b", "50%", "x".repeat(65)]) {
       expect(isFolderLabel(bad), bad).toBe(false);
     }

@@ -6,8 +6,9 @@
 // for a typed yes; `--yes` answers ahead, for scripts. The folder's path
 // stays in this device's sources file and is never synced or printed.
 
+import { realpath } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
-import { basename, resolve } from "node:path";
+import { basename, resolve, sep } from "node:path";
 import {
   type ImportSink,
   isFolderLabel,
@@ -66,9 +67,8 @@ function currentUser(): string | null {
   }
 }
 
-// The label: --name, else the folder's name. A home folder's name, or one
-// that is the user's name, would put the user's name in every item, so
-// those need --name.
+// The label: --name, else the folder's name. A name that is the user's
+// name would put it in every item, so that one needs --name.
 function folderLabel(path: string, name: string | undefined): string {
   if (name !== undefined) {
     if (!isFolderLabel(name)) {
@@ -79,7 +79,7 @@ function folderLabel(path: string, name: string | undefined): string {
     return name;
   }
   const label = labelFromName(basename(path));
-  if (label === null || path === homedir() || label === currentUser()) {
+  if (label === null || label.toLowerCase() === currentUser()?.toLowerCase()) {
     throw new UsageError(
       "Name this folder with --name <label>: its own name would put your user name or nothing in every item.",
     );
@@ -101,6 +101,15 @@ export async function connectFolderCommand(
     throw new UsageError("Name the folder: commons connect folder <path>.");
   }
   const target = resolve(options.path);
+  // The home folder, or a folder above it, would put the user's name and
+  // every file under it into the paths every teammate sees.
+  const real = await realpath(target).catch(() => target);
+  const homeFolder = await realpath(homedir()).catch(() => homedir());
+  if (real === homeFolder || homeFolder.startsWith(real.endsWith(sep) ? real : `${real}${sep}`)) {
+    throw new UsageError(
+      "Connect a folder inside your home folder, such as a project's docs, not your home folder or one above it.",
+    );
+  }
   const label = folderLabel(target, options.name);
   const identity = await requireIdentity(home);
   const settings = await resolveProject(home, options.project);

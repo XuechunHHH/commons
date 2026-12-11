@@ -134,13 +134,19 @@ describe("commons connect folder", () => {
     ]);
   });
 
-  it("takes --name as the label, and refuses a bad one or a label another folder has", async () => {
+  it("takes --name as the label, and refuses a bad one", async () => {
     await localProject();
     const named = await cli(["connect", "folder", folder, "--name", "notes", "--yes"]);
     expect(named.code, named.stderr).toBe(0);
     expect(named.stdout).toContain(`Folder "notes": 3 items new or changed`);
     const bad = await cli(["connect", "folder", folder, "--name", "../x", "--yes"]);
     expect(bad.code).toBe(2);
+  });
+
+  it("refuses a label another folder has, a missing folder, and --yes on another source", async () => {
+    await localProject();
+    const named = await cli(["connect", "folder", folder, "--name", "notes", "--yes"]);
+    expect(named.code, named.stderr).toBe(0);
     const other = join(base, "other");
     await mkdir(other);
     const clash = await cli(["connect", "folder", other, "--name", "notes", "--yes"]);
@@ -149,8 +155,19 @@ describe("commons connect folder", () => {
     const missing = await cli(["connect", "folder", join(base, "missing"), "--yes"]);
     expect(missing.code).toBe(1);
     expect(missing.stderr).not.toContain(base);
+  });
+
+  it("refuses the root folder, which holds the home folder", async () => {
+    await localProject();
+    const root = await cli(["connect", "folder", "/", "--name", "all", "--yes"]);
+    expect(root.code).toBe(2);
+    expect(root.stderr).toContain("not your home folder or one above it");
+  });
+
+  it("refuses --yes and --name on another source", async () => {
     const wrongFlag = await cli(["connect", "github", "a/b", "--yes"]);
     expect(wrongFlag.code).toBe(2);
+    expect(wrongFlag.stderr).toContain("--yes goes with commons connect folder.");
   });
 
   it("asks for a typed yes in a terminal, and imports nothing on another answer", async () => {

@@ -14,6 +14,7 @@ import { join, relative, sep } from "node:path";
 import {
   type FolderFile,
   isFolderDoc,
+  isFolderPath,
   isSkippedFolder,
   MAX_IMPORT_DOC_BYTES,
   MAX_IMPORT_DOCS,
@@ -77,6 +78,10 @@ export async function readFolder(folder: string): Promise<FolderRead> {
   const walk = async (dir: string, depth: number): Promise<void> => {
     let names: string[];
     try {
+      // A folder swapped for a symlink since its lstat is not walked.
+      if (!inside(root, await realpath(dir))) {
+        return;
+      }
       names = (await readdir(dir)).sort();
     } catch {
       return;
@@ -107,11 +112,17 @@ export async function readFolder(folder: string): Promise<FolderRead> {
         if (!isFolderDoc(name)) {
           continue;
         }
-        // Read only a link to a regular file inside the folder.
+        // Read only a link to a regular file inside the folder, at a path
+        // the walk would read itself: not hidden, not in a dot-folder or
+        // node_modules, and markdown. So `notes.md -> .env` is not read.
         try {
           const real = await realpath(full);
           const target = await lstat(real);
-          if (inside(root, real) && target.isFile()) {
+          if (
+            inside(root, real) &&
+            target.isFile() &&
+            isFolderPath(relative(root, real).split(sep).join("/"))
+          ) {
             found.push({ path: full, real, dev: target.dev, ino: target.ino });
           } else {
             links += 1;
@@ -141,7 +152,7 @@ export async function readFolder(folder: string): Promise<FolderRead> {
   const files: FolderFile[] = [];
   let tooLarge = 0;
   for (const file of unique.slice(0, MAX_IMPORT_DOCS)) {
-    const read = await readOne(file);
+    const read = await readOne(root, file);
     if (read === "too-large") {
       tooLarge += 1;
     } else if (read !== null) {
@@ -162,6 +173,7 @@ export async function readFolder(folder: string): Promise<FolderRead> {
 // only when it is the regular file the walk saw and no larger than
 // MAX_IMPORT_DOC_BYTES.
 async function readOne(
+  root: string,
   file: Found,
 ): Promise<{ text: string; modifiedAt: number } | "too-large" | null> {
   let handle: Awaited<ReturnType<typeof open>>;
@@ -172,7 +184,15 @@ async function readOne(
   }
   try {
     const info = await handle.stat();
-    if (!info.isFile() || info.dev !== file.dev || info.ino !== file.ino) {
+    // A hard link may name a file outside the folder, so a file with more
+    // than one name is not read. And the path must still resolve inside.
+    if (
+      !info.isFile() ||
+      info.dev !== file.dev ||
+      info.ino !== file.ino ||
+      info.nlink > 1 ||
+      !inside(root, await realpath(file.real))
+    ) {
       return null;
     }
     if (info.size > MAX_IMPORT_DOC_BYTES) {
