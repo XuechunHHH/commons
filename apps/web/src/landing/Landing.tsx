@@ -17,7 +17,7 @@ import {
   PITCH,
   README_URL,
   REPO_URL,
-  VIDEO_EMBED_URL,
+  VIDEO,
 } from "./config";
 import styles from "./landing.module.css";
 import { linkTarget } from "./links";
@@ -171,26 +171,25 @@ export const CRITERIA: {
   },
 ];
 
-function Video({ url }: { url: string }) {
+function Video() {
   return (
     <section id="video" className={styles.section} aria-labelledby="video-title">
       <h2 id="video-title" className={styles.heading}>
-        Commons in two minutes
+        {VIDEO.title}
       </h2>
       <div className={styles.frame}>
-        {/* The video host needs to know which site embeds it, so this one frame
-            sends the site's origin (never a path), where the rest of the site
-            sends no referrer. The sandbox keeps the frame from navigating
-            this page. */}
-        <iframe
+        {/* preload="none": the 13 MB file loads only when someone presses play. */}
+        <video
           className={styles.player}
-          src={url}
-          title="Commons in two minutes"
-          allow="encrypted-media; picture-in-picture; fullscreen"
-          sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"
-          referrerPolicy="strict-origin-when-cross-origin"
-          loading="lazy"
-        />
+          controls
+          playsInline
+          preload="none"
+          poster={VIDEO.poster}
+          aria-label={`${VIDEO.title}, ${VIDEO.length}`}
+        >
+          <source src={VIDEO.src} type="video/mp4" />
+          <track kind="captions" src={VIDEO.captions} srcLang="en" label="English" />
+        </video>
       </div>
     </section>
   );
@@ -228,11 +227,9 @@ export function Landing() {
             <a className={styles.quiet} href={START_URL} {...linkTarget(START_URL)}>
               Start a project
             </a>
-            {VIDEO_EMBED_URL === null ? null : (
-              <a className={styles.quiet} href="#video" {...linkTarget("#video")}>
-                Watch the video
-              </a>
-            )}
+            <a className={styles.quiet} href="#video" {...linkTarget("#video")}>
+              Watch the video
+            </a>
           </div>
         </section>
 
@@ -247,7 +244,7 @@ export function Landing() {
           <figcaption className={styles.caption}>The sample project, asked why.</figcaption>
         </figure>
 
-        {VIDEO_EMBED_URL === null ? null : <Video url={VIDEO_EMBED_URL} />}
+        <Video />
 
         <section className={styles.section} aria-labelledby="is-title">
           <h2 id="is-title" className={styles.heading}>

@@ -47,8 +47,9 @@ Every other tool helps agents remember. Commons tells them when what they rememb
 
 ## Demo video
 
-<!-- video: the lead adds the public link here -->
-The video (1 minute 55 seconds) is coming. Until then, [try the sample](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite).
+[![Commons in two minutes (1:59): a team's agents, a decision whose source changed, and how Commons flags it. Click to play on the website.](assets/video-poster.jpg)](https://commons-memory.pages.dev/#video)
+
+**[▶ Watch the 1:59 video](https://commons-memory.pages.dev/#video)** on the website: no login, captions on. It tells the team's story, then shows the graph grow from the sample's 56 events, how `check` flags the changed decision, and how to try it yourself.
 
 ## Try it in 60 seconds
 

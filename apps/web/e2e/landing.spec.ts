@@ -11,9 +11,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
-import { HEADLINE, HERO_IMAGE, PITCH, REPO_URL, VIDEO_EMBED_URL } from "../src/landing/config";
+import { HEADLINE, HERO_IMAGE, PITCH, REPO_URL, VIDEO } from "../src/landing/config";
 import { isExternal } from "../src/landing/links";
-import { videoOrigin } from "../src/landing/policy";
 import { MAX_SENTENCE_WORDS, splitSentences, words } from "../src/landing/sentences";
 import { APP_PATH, NEW_PROJECT_HASH } from "../src/shared/routes";
 import { LICENSES_PATH } from "../src/shared/site";
@@ -52,7 +51,8 @@ test("the landing page loads with no errors, and shows the pitch, the product im
   expect(policy).toContain("connect-src 'self';");
   expect(policy).toContain("script-src 'self';");
   expect(policy).toContain("worker-src 'none'");
-  expect(policy).toContain(`frame-src ${videoOrigin(VIDEO_EMBED_URL) ?? "'none'"};`);
+  expect(policy).toContain("frame-src 'none';");
+  expect(policy).toContain("media-src 'self';");
   expect(page.workers()).toHaveLength(0);
   // The meta description is the headline, then the pitch.
   await expect(page.locator('meta[name="description"]')).toHaveAttribute(
@@ -65,15 +65,17 @@ test("the landing page loads with no errors, and shows the pitch, the product im
   expect(await image.evaluate((node) => (node as HTMLImageElement).naturalWidth)).toBeGreaterThan(
     0,
   );
-  // With no video, there is no video section; with one, its frame.
-  if (VIDEO_EMBED_URL === null) {
-    await expect(page.locator("iframe")).toHaveCount(0);
-    await expect(page.getByText(/coming soon/i)).toHaveCount(0);
-  } else {
-    await expect(
-      page.getByRole("region", { name: "Commons in two minutes" }).locator("iframe"),
-    ).toHaveAttribute("src", VIDEO_EMBED_URL);
+  // The video plays from the site itself: its file, poster, and captions load.
+  await expect(page.locator("iframe")).toHaveCount(0);
+  const video = page.getByRole("region", { name: VIDEO.title }).locator("video");
+  await expect(video).toHaveAttribute("poster", VIDEO.poster);
+  for (const path of [VIDEO.src, VIDEO.poster, VIDEO.captions]) {
+    const response = await page.request.get(path);
+    expect(response.ok(), path).toBe(true);
   }
+  expect(
+    await video.evaluate((node) => (node as HTMLVideoElement).canPlayType("video/mp4")),
+  ).not.toBe("");
   await expect(page.getByRole("link", { name: "Source on GitHub" })).toHaveAttribute(
     "href",
     REPO_URL,

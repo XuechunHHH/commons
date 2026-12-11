@@ -1,6 +1,6 @@
 // The landing page's settings (LLD-09): where the app lives, the video, and
-// the links. The build reads VIDEO_EMBED_URL too, through policy.ts, to allow
-// exactly that video's origin in the landing page's Content Security Policy.
+// the links. The video is a file on this site, so the landing page's
+// Content Security Policy needs no other origin for it.
 
 import { APP_PATH } from "../shared/routes";
 
@@ -23,11 +23,18 @@ export const HERO_IMAGE_SIZE = { width: 640, height: 880 } as const;
 export const HERO_IMAGE_SCALE = 2;
 
 /**
- * The 1 to 2 minute video, as an embed URL a judge can watch without a
- * login, such as `https://www.youtube-nocookie.com/embed/<id>`. Null until
- * the owner records it: the page then shows no video section at all.
+ * The presentation video, served from this site like the rest of the page,
+ * so a judge can watch it with no login and no other site. The captions are
+ * burned into the picture; the track is there for screen readers and search,
+ * off by default so it does not cover them. Built by `video/` (docs/guide.md).
  */
-export const VIDEO_EMBED_URL: string | null = null;
+export const VIDEO = {
+  src: "/media/commons-demo.mp4",
+  poster: "/media/commons-demo-poster.jpg",
+  captions: "/media/commons-demo.vtt",
+  title: "Commons in two minutes",
+  length: "1:59",
+} as const;
 
 /** The source code. */
 export const REPO_URL = "https://github.com/XuechunHHH/commons";
