@@ -52,11 +52,13 @@ The video (1 minute 53 seconds) is coming. Until then, [try the sample](https://
 
 ## Try it in 60 seconds
 
-1. Open [the sample](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite). Nothing to install, no sign-up.
-2. Ask "Why did we switch to Stripe invoices?". The answer is the decision chain and its sources.
-3. Open the Brief. "To check" flags the Stripe decision, because its GitHub issue changed.
+**The sample:** a team of three is rebuilding the billing system of an invoicing app. Ana works with Claude Code, Bob with Codex, and Chen with Kiro. On Dec 9, Ana's agent decided to send invoices through Stripe, because finance needed PDF invoices. On Dec 10, finance added a rule to that GitHub request: every PDF must show the VAT number.
 
-From a terminal, with Node.js 22.12 or later:
+1. Open [the playground](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite). Nothing to install, no sign-up.
+2. Ask "Why did we switch to Stripe invoices?". You get the decision, what it replaced, and the sources behind it.
+3. Look at "To check" on the Brief. It flags the Stripe decision, because finance's request changed after it.
+
+To start your own project from a terminal, with Node.js 22.12 or later:
 
 ```sh
 npx @commons-memory/cli connect --new "Billing rewrite" --as Ana
