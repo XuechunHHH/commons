@@ -82,6 +82,44 @@ async function routeProvider(context: BrowserContext, provider: FakeProvider) {
   return seen;
 }
 
+test("Test connection lists the models with the saved key, which goes only to the provider", async ({
+  page,
+  context,
+}) => {
+  fake = await startFakeProvider([
+    { status: 401, json: { error: { message: `Invalid key: ${KEY}` } } },
+    { status: 200, json: { data: [{ id: PROVIDER_INFO.anthropic.defaultModel }] } },
+  ]);
+  const seen = await routeProvider(context, fake);
+  await open(page, `#/p/${SAMPLE}/settings`);
+  const form = page.getByRole("form", { name: "Assistant settings" });
+  await expect(form.getByRole("button", { name: "Test connection" })).toHaveCount(0);
+  await page.getByLabel("Anthropic API key").fill(KEY);
+  await form.getByRole("button", { name: "Save", exact: true }).click();
+  await form.getByRole("button", { name: "Test connection" }).click();
+  await expect(form.getByRole("status")).toHaveText(
+    "Anthropic rejected the key: Invalid key: [key]",
+  );
+  await form.getByRole("button", { name: "Test connection" }).click();
+  await expect(form.getByRole("status")).toHaveText(
+    `Connected. Your key works, and ${PROVIDER_INFO.anthropic.defaultModel} is available.`,
+  );
+  expect(await scan(page)).toEqual([]);
+  expect(fake.requests.map((request) => `${request.method} ${request.path}`)).toEqual([
+    "GET /v1/models",
+    "GET /v1/models",
+  ]);
+  for (const request of fake.requests) {
+    expect(request.headers["x-api-key"]).toBe(KEY);
+    expect(request.headers[ANTHROPIC_BROWSER_HEADER]).toBe("true");
+  }
+  const carrying = seen.filter((request) => JSON.stringify(request.headers).includes(KEY));
+  for (const request of carrying) {
+    expect(request.url).toBe(`${PROVIDER_INFO.anthropic.origin}/v1/models?limit=1000`);
+  }
+  await expect(page.getByText(KEY)).toHaveCount(0);
+});
+
 async function scan(page: Page) {
   const results = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
