@@ -28,6 +28,7 @@ import {
   NotionError,
   type NotionPage,
 } from "./notion.js";
+import { isSampleNotionId, SAMPLE_ITEM_REFUSAL } from "./sample.js";
 import { NOTION_STATUS_PROPERTY, notionProposalMarker, scrubUpdateComment } from "./updates.js";
 
 /** What one send did. `retry` records nothing: a later refresh sends it. */
@@ -209,11 +210,16 @@ export async function sendNotionUpdate(
   if (!NOTION_UUID.test(id)) {
     return { outcome: "failed", detail: "The proposal does not name a Notion page." };
   }
+  const apiOrigin = options.apiOrigin ?? NOTION_API_ORIGIN;
+  // The sample's Notion pages are made up: never on the real API.
+  if (apiOrigin === NOTION_API_ORIGIN && isSampleNotionId(id)) {
+    return { outcome: "failed", detail: SAMPLE_ITEM_REFUSAL };
+  }
   const client = new NotionClient(
     {
       token: options.token,
       fetch: options.fetch,
-      apiOrigin: options.apiOrigin ?? NOTION_API_ORIGIN,
+      apiOrigin,
       ...(options.signal === undefined ? {} : { signal: options.signal }),
       ...(options.now === undefined ? {} : { now: options.now }),
     },

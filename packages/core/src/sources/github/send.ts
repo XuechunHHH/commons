@@ -2,6 +2,7 @@
 // the browser worker. See `../send.ts` for what every sender does.
 
 import { freshUsage } from "../budgets.js";
+import { isSampleGitHubOwner, SAMPLE_ITEM_REFUSAL } from "../sample.js";
 import {
   MAX_MARKER_PAGES,
   planSend,
@@ -55,16 +56,23 @@ export async function sendGitHubUpdate(
   }
   const match = ISSUE_ID.exec(proposal.externalId);
   let repo: string;
+  let owner: string;
   try {
     const parsed = parseGitHubRepo(match?.[1] ?? "");
     repo = `${parsed.owner}/${parsed.name}`;
+    owner = parsed.owner;
   } catch {
     return { outcome: "failed", detail: "Commons sends updates only to GitHub issues and PRs." };
+  }
+  const origin = options.origin ?? GITHUB_API_ORIGIN;
+  // The sample's repo is made up and its owner unregistered: never on the real API.
+  if (origin === GITHUB_API_ORIGIN && isSampleGitHubOwner(owner)) {
+    return { outcome: "failed", detail: SAMPLE_ITEM_REFUSAL };
   }
   const path = `/repos/${repo}/issues/${match?.[2]}`;
   const now = options.now ?? Date.now;
   const client = new GitHubClient({
-    origin: options.origin ?? GITHUB_API_ORIGIN,
+    origin,
     token: options.token,
     fetch: options.fetch,
     usage: freshUsage(),
