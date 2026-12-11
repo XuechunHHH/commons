@@ -30,6 +30,7 @@ describe("parseQuery", () => {
     expect(() => parseQuery("a.cypher", "// Header.\nMATCH (n)\n// Note.\nRETURN n")).toThrow(
       /only in the header/,
     );
+    expect(() => parseQuery("a.cypher", "// Ends */ early.\nRETURN 1")).toThrow(/\*\//);
   });
 });
 

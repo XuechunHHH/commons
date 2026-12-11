@@ -3,7 +3,8 @@
 // Each file starts with `//` comment lines that say what the query answers
 // and its parameters. The query is the rest of the file, its lines trimmed
 // and joined with single spaces, so a query can span lines in its file and
-// still run as the one-line string the code passed before.
+// still run as the one-line string the code passed before. So a string
+// literal in a query must not span lines.
 
 /** The folder of the .cypher files, relative to the repo root. */
 export const QUERIES_DIR = "packages/core/src/queries";
@@ -51,6 +52,11 @@ export function parseQuery(file, text) {
   }
   if (body.length === 0) {
     throw new Error(`${file}: holds no query`);
+  }
+  if (comment.some((line) => line.includes("*/"))) {
+    throw new Error(
+      `${file}: keep "*/" out of the header, because it ends the generated doc comment`,
+    );
   }
   if (body.some((line) => line.startsWith(COMMENT))) {
     throw new Error(`${file}: put comments only in the header, before the query`);
