@@ -71,7 +71,7 @@ export const CHECKS_SCOPE = "Commons checks provenance and consistency, not trut
 export const STEPS = [
   {
     title: "Connect your agents",
-    text: "Agents write to one memory. GitHub and Notion are read in.",
+    text: "Agents write to one memory from any tool. Commons watches GitHub and Notion.",
   },
   {
     title: "Commons checks every decision",
@@ -100,7 +100,7 @@ export const LAYERS = [
   { layer: "Workspace", text: "The web app: Brief, Board, Updates, Decisions, and Time." },
   { layer: "CLI", text: "The commons command, with launchers for 13 ACP agents." },
   { layer: "MCP", text: "14 tools and shared skills for any MCP agent." },
-  { layer: "Sources", text: "GitHub and Notion in, approved updates back." },
+  { layer: "Sources", text: "Any tool your agents read. GitHub, Notion, and folders are watched." },
   { layer: "Sync", text: "End-to-end encrypted, with no account." },
 ];
 

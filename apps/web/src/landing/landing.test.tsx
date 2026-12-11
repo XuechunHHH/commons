@@ -132,7 +132,7 @@ describe("the landing page", () => {
     expect(privacy.textContent).toContain("The relay can't read your project.");
     expect(privacy.textContent).toContain(ASSISTANT_NOTE);
     // Commons reads GitHub and Notion; the copy never says they write.
-    expect(how.textContent).toContain("GitHub and Notion are read in.");
+    expect(how.textContent).toContain("Agents write to one memory from any tool.");
     expect(how.textContent).not.toMatch(/Notion write/);
   });
 
