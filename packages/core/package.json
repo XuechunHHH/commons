@@ -29,6 +29,12 @@
       "import": "./dist/sources/github/index.js",
       "default": "./dist/sources/github/index.js"
     },
+    "./queries": {
+      "@commons/source": "./src/queries/index.ts",
+      "types": "./dist/queries/index.d.ts",
+      "import": "./dist/queries/index.js",
+      "default": "./dist/queries/index.js"
+    },
     "./setup": {
       "@commons/source": "./src/setup/index.ts",
       "types": "./dist/setup/index.d.ts",

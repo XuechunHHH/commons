@@ -7,24 +7,30 @@
 // not a change. Contradictions are the ones agents and people recorded.
 //
 // One Cypher query on the project's Relate store reads every current
-// decision in scope with the conditions of the four rules (small lookups
-// resolve a decision or task argument and member names); a second reads
-// the versions of any item updated after a decision, to compare what it
-// said then and now. Times are compared in epoch milliseconds throughout: a
+// decision in scope with the conditions of the four rules
+// (queries/check-decisions.cypher; small lookups resolve a decision or task
+// argument and member names); a second reads the versions of any item
+// updated after a decision, to compare what it said then and now
+// (queries/check-versions.cypher). Times are compared in epoch milliseconds throughout: a
 // decision's `at` is its clock's milliseconds, and a source item's
 // `updatedAtMs` is its `updatedAt` parsed to milliseconds.
 
 import { compareCodeUnits } from "../canonical.js";
 import { SOURCE_KINDS, type SourceSystem } from "../events.js";
 import { EVENT_ID_PATTERN } from "../ids.js";
-import { GRAPH_LABELS, RELATIONSHIPS, sourceVersionWins, visibleNode } from "../projector.js";
+import { sourceVersionWins } from "../projector.js";
+import {
+  CHECK_DECISIONS,
+  CHECK_SCOPE_BY_ID,
+  CHECK_SCOPE_BY_WORDS,
+  CHECK_TASK_EXISTS,
+  CHECK_VERSIONS,
+  MEMBER_NAMES,
+} from "../queries/index.js";
 import { SOURCE_SYSTEM_NAMES, type SourceItemBody, sourceTextHash } from "../sources/item.js";
 import type { GraphRow, GraphStore } from "../store.js";
 import { nameOf } from "./describe.js";
 import { headOf } from "./head.js";
-
-const L = GRAPH_LABELS;
-const R = RELATIONSHIPS;
 
 /** What a flag says about a decision, in the order the Brief ranks equal flags. */
 export const CHECK_KINDS = ["changed", "contradicted", "no-evidence", "agent-only"] as const;
@@ -83,44 +89,6 @@ export class CheckInputError extends Error {
 // Sources a person or tool can go back to. "other" is someone's word.
 const FIRSTHAND_KINDS = SOURCE_KINDS.filter((kind) => kind !== "other");
 
-// What the query reads of a source item `i` that a decision `d` rests on,
-// directly or through a fact: whether it was retracted by `$at`, and each
-// version with an `updatedAt` after the decision, with when it was imported.
-const ITEM = (i: string) =>
-  `{id: ${i}.id, system: ${i}.system, externalId: ${i}.externalId, title: ${i}.title, url: ${i}.url, ` +
-  `retractions: COLLECT { MATCH (r:${L.retraction} {target: ${i}.id}) ` +
-  `WHERE ${i}.retracted IS NOT NULL AND r.at <= $at RETURN r.at }, ` +
-  `changes: COLLECT { MATCH (v:${L.sourceVersion} {item: ${i}.id}) ` +
-  `WHERE v.at <= $at AND v.updatedAtMs > d.at RETURN {ms: v.updatedAtMs, at: v.at} }}`;
-
-// Every current decision in scope, with what the four rules need.
-const CHECK_QUERY =
-  `MATCH (d:${L.decision}) WHERE ${visibleNode("d")} AND d.at <= $at ` +
-  "AND ($decision IS NULL OR d.id = $decision) " +
-  "AND ($task IS NULL " +
-  `OR EXISTS { MATCH (w:${L.workItem})-[:${R.has}]->(:${L.task} {id: $task}) MATCH (w)-[:${R.decided}]->(d) } ` +
-  `OR EXISTS { MATCH (d)-[:${R.basedOn}]->(:${L.fact})-[:${R.learnedWhile}]->(:${L.task} {id: $task}) }) ` +
-  `AND NOT EXISTS { MATCH (d)<-[:${R.supersedes}]-(n:${L.decision}) WHERE ${visibleNode("n")} AND n.at <= $at } ` +
-  "RETURN d.id AS id, d.choice AS choice, d.at AS at, d.author AS author, d.agent AS agent, " +
-  `COUNT { MATCH (d)-[:${R.basedOn}]->(x) WHERE x.author IS NOT NULL AND x.at <= $at } AS evidence, ` +
-  `COLLECT { MATCH (a:${L.reaffirmation})-[:${R.reaffirms}]->(d) WHERE a.at <= $at RETURN a.at } AS reaffirmed, ` +
-  `[(d)-[:${R.basedOn}]->(i:${L.sourceItem}) | ${ITEM("i")}] AS items, ` +
-  `[(d)-[:${R.basedOn}]->(f:${L.fact}) WHERE f.author IS NOT NULL AND f.at <= $at | ` +
-  "{id: f.id, text: f.text, agent: f.agent, " +
-  `retractions: COLLECT { MATCH (r:${L.retraction} {target: f.id}) WHERE f.retracted IS NOT NULL AND r.at <= $at RETURN r.at }, ` +
-  `firsthand: COUNT { MATCH (f)-[:${R.sourcedFrom}]->(s:${L.source}) WHERE s.kind IN $firsthand } + ` +
-  `COUNT { MATCH (f)-[:${R.cites}]->(:${L.sourceItem}) }, ` +
-  `items: [(f)-[:${R.cites}]->(c:${L.sourceItem}) | ${ITEM("c")}], ` +
-  `contradictedBy: [(f)-[:${R.contradicts}]-(o:${L.fact}) WHERE ${visibleNode("o")} AND o.at > d.at AND o.at <= $at | ` +
-  "{id: o.id, text: o.text, at: o.at}]}] AS facts " +
-  "ORDER BY d.at DESC, d.id";
-
-// The versions of changed items, with the text each version held.
-const VERSIONS_QUERY =
-  `MATCH (v:${L.sourceVersion}) WHERE v.item IN $items AND v.at <= $at AND v.retracted IS NULL ` +
-  `MATCH (e:${L.event} {id: v.id}) ` +
-  "RETURN v.item AS item, v.id AS id, v.hlc AS hlc, v.at AS at, v.updatedAtMs AS ms, e.json AS json";
-
 type Item = {
   id: string;
   system: SourceSystem | null;
@@ -177,7 +145,7 @@ export async function check(store: GraphStore, input: CheckInput = {}): Promise<
       `No task has id "${task}". Call tasks to find the task's id, or call check with no argument.`,
     );
   }
-  const rows = await store.run(CHECK_QUERY, {
+  const rows = await store.run(CHECK_DECISIONS, {
     at,
     decision,
     task,
@@ -276,14 +244,10 @@ async function scopeDecision(
     return null;
   }
   const byId = EVENT_ID_PATTERN.test(decision);
-  const rows = await store.run(
-    `MATCH (d:${L.decision}) WHERE ${visibleNode("d")} AND d.at <= $at AND ` +
-      (byId ? "d.id = $decision " : "toLower(d.choice) CONTAINS $decision ") +
-      `RETURN d.id AS id, d.at AS at, NOT EXISTS { MATCH (d)<-[:${R.supersedes}]-(n:${L.decision}) ` +
-      `WHERE ${visibleNode("n")} AND n.at <= $at } AS current ` +
-      "ORDER BY current DESC, at DESC, id LIMIT 1",
-    { decision: byId ? decision : decision.toLowerCase(), at },
-  );
+  const rows = await store.run(byId ? CHECK_SCOPE_BY_ID : CHECK_SCOPE_BY_WORDS, {
+    decision: byId ? decision : decision.toLowerCase(),
+    at,
+  });
   const found = rows[0];
   if (found === undefined) {
     throw new CheckInputError(
@@ -296,15 +260,12 @@ async function scopeDecision(
 }
 
 async function taskExists(store: GraphStore, task: string): Promise<boolean> {
-  const rows = await store.run(
-    `MATCH (t:${L.task} {id: $task}) WHERE ${visibleNode("t")} RETURN t.id AS id`,
-    { task },
-  );
+  const rows = await store.run(CHECK_TASK_EXISTS, { task });
   return rows.length > 0;
 }
 
 async function memberNames(store: GraphStore): Promise<Map<string, string>> {
-  const rows = await store.run(`MATCH (m:${L.member}) RETURN m.key AS key, m.name AS name`);
+  const rows = await store.run(MEMBER_NAMES);
   return new Map(rows.map((row) => [String(row.key), String(row.name ?? row.key)]));
 }
 
@@ -318,7 +279,7 @@ async function itemVersions(
   if (items.length === 0) {
     return byItem;
   }
-  for (const row of await store.run(VERSIONS_QUERY, { items, at })) {
+  for (const row of await store.run(CHECK_VERSIONS, { items, at })) {
     const body = (JSON.parse(String(row.json)) as { body: SourceItemBody }).body;
     const version = {
       id: String(row.id),

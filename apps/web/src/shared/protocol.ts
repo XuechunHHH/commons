@@ -703,6 +703,11 @@ export type Api = {
     params: { name: string; goal: string; template: string };
     result: { id: string };
   };
+  /**
+   * Copies the sample's story into a new project this device owns, so it
+   * can be shared and synced. Each event is written by this device's member.
+   */
+  copySample: { params: Record<string, never>; result: { id: string } };
   header: { params: { project: string }; result: ProjectHeader };
   brief: { params: { project: string; now: number }; result: Brief };
   /** Records that the person saw the brief, so the next visit shows what changed since. */
@@ -884,6 +889,7 @@ export const METHOD_KINDS = {
   overview: "read",
   templates: "read",
   createProject: "write",
+  copySample: "write",
   header: "read",
   brief: "read",
   visit: "write",
@@ -944,7 +950,7 @@ export const METHOD_KINDS = {
  * page asks the person to reload their other windows. Bump it on any change
  * to Api, Reply, or Notice that an older tab could misread.
  */
-export const PROTOCOL_VERSION = 14;
+export const PROTOCOL_VERSION = 15;
 
 /** The params of a method. */
 export type Params<M extends Method> = Api[M]["params"];

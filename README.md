@@ -6,7 +6,7 @@
 
 Your agents remember. Commons checks it's still true.
 
-![tests](https://img.shields.io/badge/tests-1514%20passing-brightgreen) ![relate](https://img.shields.io/badge/Relate-1.5%20WebAssembly%20and%20single%20file-blue) ![license](https://img.shields.io/badge/license-Apache--2.0-lightgrey)
+[![CI](https://github.com/XuechunHHH/commons/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/XuechunHHH/commons/actions/workflows/ci.yml) [![npm](https://img.shields.io/npm/v/@commons-memory/cli?label=npm%20%40commons-memory%2Fcli)](https://www.npmjs.com/package/@commons-memory/cli) [![release](https://img.shields.io/github/v/release/XuechunHHH/commons)](https://github.com/XuechunHHH/commons/releases) ![tests](https://img.shields.io/badge/tests-1526%20passing-brightgreen) ![relate](https://img.shields.io/badge/Relate-1.5%20WebAssembly%20and%20single%20file-blue) [![license](https://img.shields.io/badge/license-Apache--2.0-lightgrey)](LICENSE)
 
 **[Website](https://commons-memory.pages.dev)** · **[Playground](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite)** · **[Video](#demo-video)** · **[Full guide](docs/guide.md)**
 
@@ -20,9 +20,11 @@ Your agents remember. Commons checks it's still true.
 
 ## The problem
 
-A small team runs several AI agents per person, from different vendors. The agents remember what they learned.
+A small team runs several AI agents per person, from different vendors. Each agent remembers what it learned.
 
-Then a GitHub issue changes, and the memory doesn't. A teammate's agent builds on a decision whose reason is gone.
+Then a GitHub issue changes, or two Notion notes disagree, and the memory doesn't notice.
+
+A teammate's agent builds on a decision whose reason is gone.
 
 Every other tool helps agents remember. Commons tells them when what they remember stopped being true. It checks the project's shared memory before an agent acts.
 
@@ -30,12 +32,12 @@ Every other tool helps agents remember. Commons tells them when what they rememb
 
 `check` reads every current decision, one that nothing supersedes. It flags four things:
 
-| Tag | What it flags |
-| --- | --- |
-| Changed | A source it rests on was retracted, edited, or reopened after the decision. Closing an item is not a change. |
-| Contradicted | A fact recorded after the decision contradicts a fact it rests on. |
-| No evidence | The decision has no `BASED_ON` link. |
-| Agent-only | Every fact it rests on names only an agent as its source. |
+| Tag | What it flags | Query |
+| --- | --- | --- |
+| Changed | A source it rests on was retracted, edited, or reopened after the decision. Closing an item is not a change. | [`check-decisions.cypher`](packages/core/src/queries/check-decisions.cypher), [`check-versions.cypher`](packages/core/src/queries/check-versions.cypher) |
+| Contradicted | A fact recorded after the decision contradicts a fact it rests on. | [`check-decisions.cypher`](packages/core/src/queries/check-decisions.cypher) |
+| No evidence | The decision has no `BASED_ON` link. | [`check-decisions.cypher`](packages/core/src/queries/check-decisions.cypher) |
+| Agent-only | Every fact it rests on names only an agent as its source. | [`check-decisions.cypher`](packages/core/src/queries/check-decisions.cypher) |
 
 - Commons checks provenance and consistency, not truth.
 - Agents call `check` over MCP before they act.
@@ -50,11 +52,13 @@ The video (1 minute 55 seconds) is coming. Until then, [try the sample](https://
 
 ## Try it in 60 seconds
 
-1. Open [the sample](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite). Nothing to install, no sign-up.
-2. Ask "Why did we switch to Stripe invoices?". The answer is the decision chain and its sources.
-3. Open the Brief. "To check" flags the Stripe decision, because its GitHub issue changed.
+**The sample:** a team of three is rebuilding the billing system of an invoicing app. Ana works with Claude Code, Bob with Codex, and Chen with Kiro. On Dec 9, Ana's agent decided to send invoices through Stripe, because finance needed PDF invoices. On Dec 10, finance added a rule to that GitHub request: every PDF must show the VAT number.
 
-From a terminal, with Node.js 22.12 or later:
+1. Open [the playground](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite). Nothing to install, no sign-up.
+2. Ask "Why did we switch to Stripe invoices?". You get the decision, what it replaced, and the sources behind it.
+3. Look at "To check" on the Brief. It flags the Stripe decision, because finance's request changed after it.
+
+To start your own project from a terminal, with Node.js 22.12 or later:
 
 ```sh
 npx @commons-memory/cli connect --new "Billing rewrite" --as Ana
@@ -72,9 +76,11 @@ Commons uses Relate's single-file mode, one store per project. In Node.js that i
 | Single-file store | One `.rl` file per project, which the daemon owns | [`apps/daemon/src/open-project.ts`](apps/daemon/src/open-project.ts) |
 | WebAssembly build | The same graph runs in the browser, kept in OPFS | [`apps/web/src/worker/worker.ts`](apps/web/src/worker/worker.ts) |
 | Node.js build | The daemon, the CLI, and the committed sample store | [`packages/core/src/store.ts`](packages/core/src/store.ts) |
-| Cypher | Every read: `why`, `check`, `recall`, the board, and the time slider | [`packages/core/src/tools/`](packages/core/src/tools/) |
+| Cypher | The reads for `why`, `check`, `recall`, the board, and Ask | [`packages/core/src/queries/`](packages/core/src/queries/) |
 | Vector index, then a traversal | "Ask the project" in the web app: `db.index.vector.queryNodes` on all-MiniLM-L6-v2 embeddings, then a traversal of the links | [`apps/web/src/worker/ask.ts`](apps/web/src/worker/ask.ts) |
 | Transactions | Each signed event becomes graph writes in one transaction. The store runs one at a time, so agents writing at once lose no writes. | [`packages/core/src/projector.ts`](packages/core/src/projector.ts) |
+
+The queries: [`packages/core/src/queries/`](packages/core/src/queries/) (42 `.cypher` files).
 
 The graph has these links:
 
@@ -140,7 +146,7 @@ Measured on the committed sample store, `data/billing-rewrite.rl` ([shown as a g
 | The 3-hop "why" traversal on the 56-event sample, Relate 1.5.0 Node.js build | 0.10 ms, median of 200 runs |
 | `check` of the sample's 2 current decisions, which flags 1, Relate 1.5.0 Node.js build | 0.84 ms, median of 200 runs |
 | `SUPERSEDES` chain, 50 hops, with each decision's facts, on 100,000 events, Node.js | 0.83 ms (1.6 ms) |
-| Tests in `npm run check` | 1514 passing |
+| Tests in `npm run check` | 1526 passing |
 
 Sample times are medians of 200 runs after 20 warm-up runs, on an Apple M4 Pro laptop. The 100,000-event time is the median of 20 runs, first run in parentheses, from [RESULTS.md](packages/bench/RESULTS.md).
 
@@ -193,9 +199,9 @@ The core product needs no key. The key stays in the browser and goes only to the
 | --- | --- | --- |
 | GitHub | Browser and daemon | Read, and approved updates |
 | Notion | Daemon only | Read, and approved updates |
-| Local folders | Daemon | Read-only |
+| Local markdown folders, such as an Obsidian vault | Daemon | Read-only |
 
-Agents propose updates to GitHub and Notion. A person approves each one.
+Agents propose updates to GitHub and Notion. A person approves each one in the web app.
 
 The guide covers [what an update can change and the sources coming next](docs/guide.md#updates), and how the [GitHub](docs/guide.md#commons-connect-github), [Notion](docs/guide.md#commons-connect-notion), and [local folder](docs/guide.md#commons-connect-folder) connectors work.
 
@@ -206,7 +212,7 @@ All five run with nothing to clone. The first three run on the website, the last
 | Criterion | Points | Try this |
 | --- | ---: | --- |
 | Relate and connected context | 30 | [Open the sample](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite) and ask "Why did we switch to Stripe invoices?" |
-| Functionality and completeness | 25 | [Start a project](https://commons-memory.pages.dev/app/), invite yourself in a private window, and watch it sync |
+| Functionality and completeness | 25 | On the [sample](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite), click "Copy into a real project", then invite yourself from a private window and watch it sync |
 | Usefulness | 20 | Open the [sample](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite)'s Brief. "To check" flags a decision whose source changed. |
 | Documentation and reproducibility | 15 | Follow [Setup and run](#setup-and-run) with `npx @commons-memory/cli` |
 | Creativity | 10 | Run `npx @commons-memory/cli run claude` and `run codex` in two terminals. Both agents share one memory. |
@@ -215,10 +221,13 @@ All five run with nothing to clone. The first three run on the website, the last
 
 - **Beta.** Commons hasn't had an external security audit yet.
 - **One browser holds a project's recent history.** The web app keeps up to 100,000 events per project, in OPFS. A browser that refuses persistent storage may clear it and says so in the status bar, so export a copy.
-- **The sample doesn't sync.** It stays in the browser it was made in. Invites, sync, and offline merging work on a project you create.
+- **The sample stays in your browser.** Copy it into a real project to try invites and sync.
 - **The browser can't open a `.rl` file.** Relate's WebAssembly build keeps its own layout in OPFS. The browser moves projects as `.commons` files.
-- **Approvals trust the machine.** An agent that runs code as you can also approve its own proposals. Keep write tokens off machines where agents run unattended.
-- **Sync needs a relay.** The hosted relay holds only ciphertext and keeps idle projects for 30 days. Its abuse limits are in `apps/relay-worker/DEPLOY.md`.
+- **Updates are approved in the web app, not the terminal.** An agent with full access to your account can still act as you. Run agents in a sandbox or as another user for strong isolation.
+- **The relay is a mailbox, not storage.** Your devices hold the whole project. The relay holds only ciphertext.
+- **The hosted relay clears a project after 30 idle days.** The next device to connect fills it again. Open invite links stop working, so make new ones. A member who joins after the cleanup doesn't see the names of members who joined before it.
+- **Want other limits? Run your own relay.** Follow [apps/relay-worker/DEPLOY.md](apps/relay-worker/DEPLOY.md), which also lists the hosted relay's abuse limits, then pass `--relay` to `commons connect`.
+- **Sources today: GitHub, Notion, and local markdown folders, including an Obsidian vault.** Coming soon: Google Docs, Linear, Jira, Slack, Confluence, and Asana.
 
 ## What Commons uses
 

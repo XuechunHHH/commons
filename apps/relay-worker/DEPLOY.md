@@ -1,13 +1,21 @@
 # Deploying the hosted relay
 
-The project's own hosted relay waits for the maintainer's go-ahead. You can deploy your own copy to your own Cloudflare account with these steps.
+These steps deploy your own copy of the relay to your own Cloudflare account. Your projects then sync through it instead of the hosted relay, with the limits you set below. [Use your relay](#use-your-relay) says how to point Commons at it.
 
 Once deployed, the relay is reachable from the whole internet. It holds only ciphertext, accepts only envelopes signed by keys in a project's manifest, and lists no projects. Its abuse limits are below; read them before you deploy.
 
 ## What you need
 
 - A personal Cloudflare account on the Workers Free plan. No payment card is needed.
-- Node 22.12 or later on your `PATH` (`nvm use 22`), and a clean checkout of `main` at the commit you deploy.
+- A Mac. `deploy/wrangler.sh` reads the API token from the macOS Keychain.
+- Node 22.12 or later on 22 on your `PATH` (`nvm use 22`), and a clean clone of `main` at the commit you deploy:
+
+  ```sh
+  git clone https://github.com/XuechunHHH/commons.git
+  cd commons
+  ```
+
+- A `workers.dev` subdomain. A new account picks one once, in the Cloudflare dashboard under Workers & Pages. The relay's address uses it.
 - A Cloudflare API token, scoped as below. Prefer it to `wrangler login`, which grants Wrangler broad OAuth access to the whole account.
 
 ### The API token
@@ -63,6 +71,18 @@ curl -i https://commons-relay.<your-subdomain>.workers.dev/v1/projects    # 404:
 
 Wrangler is a deploy tool only, outside the workspace, and ships nothing into the Worker. Its pinned dependencies (`deploy/package-lock.json`) include sharp, whose prebuilt libvips is LGPL-3.0, and esbuild, workerd, and fsevents, whose install scripts never run because of `--ignore-scripts`.
 
+## Use your relay
+
+Pass your relay's `wss://` address when you create a project:
+
+```sh
+commons connect --new "Billing rewrite" --as Ana --relay wss://commons-relay.<your-subdomain>.workers.dev
+```
+
+Or set `COMMONS_RELAY` to it once in your shell. A project keeps the relay it was created with. `commons invite` prints the `--relay` your teammate adds to `commons connect - --as Bo`. The hosted web app connects only to the hosted relay or to a relay on your own computer, so a project on your relay syncs through the CLI.
+
+To change a limit, edit its value under `[vars]` in `wrangler.toml` and deploy again.
+
 ## Abuse limits
 
 All of these are `[vars]` in `wrangler.toml`, read by `src/config.ts`. A missing or malformed value falls back to the default, never to "unlimited".
@@ -77,6 +97,7 @@ All of these are `[vars]` in `wrangler.toml`, read by `src/config.ts`. A missing
 | `DAILY_CONNECTIONS` | 10,000 | Connections the whole relay accepts per UTC day. |
 | `DAILY_MESSAGES` | 600,000 | Messages the whole relay accepts per UTC day. |
 | `DAILY_ENVELOPES` | 15,000 | Envelopes the whole relay stores per UTC day. |
+| `IDLE_EXPIRY_MS` | 2,592,000,000 (30 days) | How long a project may go without a connection before the relay deletes it. The next device to connect fills it again, but open invites are lost. A longer time keeps more storage in use against `MAX_PROJECTS`. |
 
 The relay fails closed. Over a limit, it answers "relay busy" with `retryAfterMs`: the time until the IP window or the UTC day resets, or until the oldest connection without a `hello` stops counting. The app can show that, and the sync client waits that long before trying again. A Worker instance remembers a refusal and refuses repeats itself, so a client that keeps retrying costs no Durable Object requests. One `RelayRegistry` Durable Object keeps the counts. Project objects take messages and envelopes from small allowances (200 messages, 50 envelopes) granted by the registry, so the budget costs one registry request per allowance, not one per message.
 

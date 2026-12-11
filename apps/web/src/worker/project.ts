@@ -13,12 +13,19 @@ import {
   type GraphStore,
   GraphStoreError,
   HybridClock,
+  isClockPlausible,
   MAX_EVENTS_PER_CALL,
   Projector,
   parseEvent,
   parseHlc,
   type UnknownEvent,
 } from "@commons/core";
+import {
+  BOARD_CLAIMS,
+  BOARD_DECISION_AGENTS,
+  BOARD_HANDOFFS,
+  BOARD_LEARNED,
+} from "@commons/core/queries";
 import { readStoredEvents } from "@commons/core/snapshots";
 import type {
   ClaimView,
@@ -128,6 +135,7 @@ export class ProjectStore {
   readonly #clock: HybridClock;
   readonly #me: Person;
   readonly #close: () => void;
+  readonly #now: () => number;
   /**
    * For a synced project: seals a local event and hands it to sync, which
    * applies it through the intake and sends it to the relay. Unset for a
@@ -146,6 +154,7 @@ export class ProjectStore {
     clock: HybridClock,
     me: Person,
     close: () => void,
+    now: () => number,
   ) {
     this.id = id;
     this.creator = creator;
@@ -154,6 +163,7 @@ export class ProjectStore {
     this.#clock = clock;
     this.#me = me;
     this.#close = close;
+    this.#now = now;
   }
 
   /** Closes the store and frees its memory. The ProjectStore can't be used after this. */
@@ -193,6 +203,7 @@ export class ProjectStore {
       clock,
       options.me,
       options.close ?? (() => undefined),
+      options.now ?? Date.now,
     );
   }
 
@@ -238,6 +249,23 @@ export class ProjectStore {
       hlc: this.#clock.tick(),
       body,
     });
+    return this.publish(event);
+  }
+
+  /**
+   * Stores an event this device's member wrote with its own clock, such as
+   * a copied story's (see sampleCopy), and returns its ID. A synced project
+   * seals it with this device's key, as every local write.
+   */
+  async publish(event: Event): Promise<string> {
+    if (event.author !== this.#me.id || event.project !== this.id) {
+      throw new WriteError("an event written here must be by this member, for this project");
+    }
+    if (!isClockPlausible(event.hlc, this.#now())) {
+      throw new WriteError("an event written here must not be dated in the future");
+    }
+    // Later writes sort after this one. A clock already past it is unchanged.
+    this.#clock.restore(event.hlc);
     if (this.publisher !== undefined) {
       await this.publisher(event);
       this.invalidate();
@@ -332,10 +360,7 @@ export async function readGraph(
   }
 
   // DecisionView has no agent yet, so that one field is read from the graph.
-  const agentRows = await store.run(
-    "MATCH (d:Decision) WHERE d.author IS NOT NULL AND d.retracted IS NULL " +
-      "RETURN d.id AS id, d.agent AS agent",
-  );
+  const agentRows = await store.run(BOARD_DECISION_AGENTS);
   const decisionAgents = new Map<string, string | null>();
   for (const row of agentRows) {
     decisionAgents.set(text(row.id), maybeText(row.agent));
@@ -362,11 +387,7 @@ export async function readGraph(
     }
   }
 
-  const claimRows = await store.run(
-    "MATCH (t:Task)-[c:CLAIMED_BY]->(m:Member) WHERE c.retracted IS NULL " +
-      "RETURN c.id AS id, t.id AS task, m.key AS member, c.agent AS agent, c.at AS at, " +
-      "c.until AS until, c.released AS released",
-  );
+  const claimRows = await store.run(BOARD_CLAIMS);
   const claims: ClaimRow[] = claimRows.map((row) => ({
     id: text(row.id),
     task: text(row.task),
@@ -378,10 +399,7 @@ export async function readGraph(
     ended: row.released === true,
   }));
 
-  const learnedRows = await store.run(
-    "MATCH (f:Fact)-[:LEARNED_WHILE]->(t:Task) WHERE f.author IS NOT NULL AND f.retracted IS NULL " +
-      "RETURN t.id AS task, count(f) AS n",
-  );
+  const learnedRows = await store.run(BOARD_LEARNED);
   const learned = new Map(learnedRows.map((row) => [text(row.task), Number(row.n)]));
 
   const tasks = new Map<string, TaskCard>();
@@ -406,11 +424,7 @@ export async function readGraph(
     }
   }
 
-  const handoffRows = await store.run(
-    "MATCH (h:Handoff)-[:FOR]->(t:Task) WHERE h.retracted IS NULL AND h.author IS NOT NULL " +
-      "RETURN h.id AS id, t.id AS task, h.done AS done, h.remaining AS remaining, " +
-      "h.author AS author, h.agent AS agent, h.at AS at",
-  );
+  const handoffRows = await store.run(BOARD_HANDOFFS);
   const handoffs: HandoffView[] = handoffRows
     .filter((row) => tasks.has(text(row.task)))
     .map((row) => ({

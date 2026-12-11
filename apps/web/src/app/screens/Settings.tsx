@@ -89,7 +89,7 @@ function Invite({
     return (
       <p className={styles.muted}>
         {sample
-          ? "This is the sample project. It stays in this browser. Create a project to invite teammates."
+          ? "This is the sample project. It stays in this browser. Copy it into a real project from its Brief to invite teammates."
           : imported
             ? "This project came from a file, so it stays in this browser. Projects you create here sync and can be shared."
             : "This project was made before sync, so it stays in this browser. New projects sync and can be shared."}

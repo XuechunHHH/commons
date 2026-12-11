@@ -11,6 +11,7 @@ import { links, PROJECT_TABS, type ProjectTab } from "../router";
 import { Shell } from "../Shell";
 import { count, formatDay } from "../ui/format";
 import { Note, Skeleton } from "../ui/ui";
+import { CopiedNote, CopySample } from "./CopySample";
 
 const TAB_LABELS: Record<ProjectTab, string> = {
   brief: "Brief",
@@ -87,6 +88,7 @@ export function ProjectLayout({
                   <span>Last change {formatDay(header.data.lastChange)}</span>
                 ) : null}
               </p>
+              {header.data.sample ? <CopySample /> : <CopiedNote project={project} />}
             </div>
           ) : (
             // Every other tab keeps the screen for its work: the name on one line.

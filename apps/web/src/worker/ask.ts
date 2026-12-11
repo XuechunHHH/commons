@@ -1,16 +1,25 @@
 // "Ask the project": vector search over facts and decisions, then a graph
 // traversal that follows SUPERSEDES from the newest decision back to the
 // first, with the facts each one was BASED_ON and their sources. Both steps
-// run as Cypher in the project's own Relate store. Without the embedding
-// model, the search step matches keywords instead and says so.
+// run as Cypher in the project's own Relate store: the ask-*.cypher,
+// why-chain.cypher, and head-of.cypher queries in packages/core/src/queries/.
+// Without the embedding model, the search step matches keywords instead and
+// says so.
 
 import {
   GRAPH_LABELS,
   type GraphStore,
   type SourceItemType,
   type SourceSystem,
-  visibleNode,
 } from "@commons/core";
+import {
+  ASK_EMBEDDING_BACKLOG,
+  ASK_SOURCE_ITEM_HITS,
+  ASK_SOURCE_ITEMS,
+  ASK_VECTOR_DECISIONS,
+  ASK_VECTOR_FACTS,
+  ASK_VECTOR_SOURCE_ITEMS,
+} from "@commons/core/queries";
 import { SOURCE_SYSTEM_NAMES, SOURCE_TYPE_NAMES, sourceItemText } from "@commons/core/sources";
 import { headOf } from "@commons/core/tools";
 import type { AskResult, FactCard, SourceItemHit } from "../shared/protocol";
@@ -35,8 +44,15 @@ const INDEX_LABELS = {
   [SOURCE_ITEM_INDEX]: GRAPH_LABELS.sourceItem,
 } as const;
 
-/** How many nearest neighbours each search returns. */
+/** How many nearest neighbours each search returns: the 8 in each ask-vector-*.cypher query. */
 export const SEARCH_TOP_K = 8;
+
+// The vector search over each index, from packages/core/src/queries/.
+const VECTOR_SEARCHES = {
+  [FACT_INDEX]: ASK_VECTOR_FACTS,
+  [DECISION_INDEX]: ASK_VECTOR_DECISIONS,
+  [SOURCE_ITEM_INDEX]: ASK_VECTOR_SOURCE_ITEMS,
+} as const;
 
 /** How many imported items an answer shows. */
 export const MAX_ITEM_HITS = 4;
@@ -100,13 +116,7 @@ export async function embedMissing(store: GraphStore, embedder: Embedder): Promi
   if (!(await embedder.ready()).available) {
     return 0;
   }
-  const rows = await store.run(
-    `MATCH (n) WHERE (n:${GRAPH_LABELS.fact} OR n:${GRAPH_LABELS.decision} OR n:${GRAPH_LABELS.sourceItem}) ` +
-      "AND n.embedding IS NULL AND n.author IS NOT NULL " +
-      "AND n.retracted IS NULL AND n.embeddingFailed IS NULL " +
-      "RETURN n.id AS id, labels(n) AS labels, n.text AS text, n.choice AS choice, n.reason AS reason, " +
-      "n.title AS title, n.excerpt AS excerpt",
-  );
+  const rows = await store.run(ASK_EMBEDDING_BACKLOG);
   let count = 0;
   for (const row of rows) {
     const labels = row.labels as string[];
@@ -173,13 +183,12 @@ function keywordScore(query: string[], text: string): number {
 
 type Hit = { id: string; score: number };
 
-async function vectorSearch(store: GraphStore, index: string, vector: number[]): Promise<Hit[]> {
-  const rows = await store.run(
-    `CALL db.index.vector.queryNodes('${index}', ${SEARCH_TOP_K}, $q) YIELD node, score ` +
-      "WHERE node.author IS NOT NULL AND node.retracted IS NULL " +
-      "RETURN node.id AS id, score",
-    { q: vector },
-  );
+async function vectorSearch(
+  store: GraphStore,
+  index: keyof typeof VECTOR_SEARCHES,
+  vector: number[],
+): Promise<Hit[]> {
+  const rows = await store.run(VECTOR_SEARCHES[index], { q: vector });
   return rows.map((row) => ({ id: String(row.id), score: Number(row.score) }));
 }
 
@@ -197,10 +206,7 @@ async function searchSourceItems(
     );
   } else {
     const query = keywords(question);
-    const rows = await store.run(
-      `MATCH (n:${GRAPH_LABELS.sourceItem}) WHERE ${visibleNode("n")} ` +
-        "RETURN n.id AS id, n.title AS title, n.excerpt AS excerpt",
-    );
+    const rows = await store.run(ASK_SOURCE_ITEMS);
     hits = rows
       .map((row) => ({
         id: String(row.id),
@@ -219,12 +225,7 @@ async function searchSourceItems(
   if (hits.length === 0) {
     return [];
   }
-  const rows = await store.run(
-    `MATCH (n:${GRAPH_LABELS.sourceItem}) WHERE n.id IN $ids AND ${visibleNode("n")} ` +
-      "RETURN n.id AS id, n.system AS system, n.type AS type, n.title AS title, " +
-      "n.status AS status, n.url AS url",
-    { ids: hits.map((hit) => hit.id) },
-  );
+  const rows = await store.run(ASK_SOURCE_ITEM_HITS, { ids: hits.map((hit) => hit.id) });
   const byId = new Map(rows.map((row) => [String(row.id), row]));
   return hits.flatMap((hit) => {
     const row = byId.get(hit.id);

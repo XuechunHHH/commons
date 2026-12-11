@@ -1,14 +1,15 @@
-// `commons updates` (LLD-12): lists the open proposed updates, lets a person
-// approve or dismiss one, and sends approved ones once with a write token.
-// Approving asks the person at the terminal to type yes after reading the
-// exact change; outside a terminal it is refused, so an agent running
-// commands in a shell cannot approve what it proposed.
+// `commons updates` (LLD-12): lists the open proposed updates and sends
+// approved ones once with a write token. A person approves or dismisses a
+// proposal in the web app only (owner decision, Dec 10): an agent that runs
+// commands as the user could answer any terminal prompt, so `approve` and
+// `dismiss` only print the web app's link and exit 2.
 
 import { WEB_SOURCE_SYSTEMS, type WebSourceSystem } from "@commons/core";
 import { terminalSafe } from "./acp/render.js";
 import {
   checkedWriteTokens,
   type Io,
+  inviteSite,
   isTerminal,
   NotReadyError,
   readLine,
@@ -19,11 +20,10 @@ import { readHiddenLine } from "./connect-source.js";
 import type { CommonsHome } from "./home.js";
 import { StoreHost } from "./host.js";
 import { StoreBusyError } from "./open-project.js";
-import { resolveProject } from "./project.js";
+import { ProjectError, resolveProject } from "./project.js";
 import { remoteUpdateStore } from "./remote-updates.js";
 import { pollUntil } from "./sync/join.js";
 import {
-  findProposal,
   localUpdateStore,
   proposalText,
   type SendReport,
@@ -40,7 +40,8 @@ import {
 /** What `commons updates` was asked to do. */
 export type UpdatesOptions =
   | { action: "list"; project?: string }
-  | { action: "approve" | "dismiss"; id: string; project?: string }
+  /** Decides nothing: names the web app's Updates tab, where a person decides. */
+  | { action: "approve" | "dismiss"; project?: string }
   | { action: "send"; system?: WebSourceSystem; tokenStdin: boolean; project?: string };
 
 /** Whether `word` names a system updates are sent to: GitHub or Notion, not a folder. */
@@ -48,7 +49,15 @@ export function isUpdateSystem(word: string | undefined): word is WebSourceSyste
   return (WEB_SOURCE_SYSTEMS as readonly string[]).includes(word ?? "");
 }
 
-/** How long a decision waits to reach the relay, as `commons connect` waits. */
+/**
+ * The web app's Updates tab for a project, where a person approves or
+ * dismisses its proposals: on COMMONS_WEB_ORIGIN when set, else the hosted site.
+ */
+export function updatesPageUrl(projectId: string, env: NodeJS.ProcessEnv = process.env): string {
+  return `${inviteSite(undefined, env)}/app/#/p/${encodeURIComponent(projectId)}/updates`;
+}
+
+/** How long a send's outcome waits to reach the relay, as `commons connect` waits. */
 const SEND_WAIT_MS = 15_000;
 
 // The write tokens for a send: from stdin for one system, else the environment.
@@ -84,7 +93,10 @@ async function sendTokens(
   return tokens;
 }
 
-/** `commons updates`, `commons updates approve <id>`, `dismiss <id>`, and `send [system] [--token-stdin]`. */
+/**
+ * `commons updates`, and `send [system] [--token-stdin]`. `approve <id>` and
+ * `dismiss <id>` decide nothing: they name the web app's Updates tab and exit 2.
+ */
 export async function updatesCommand(
   home: CommonsHome,
   options: UpdatesOptions,
@@ -92,11 +104,19 @@ export async function updatesCommand(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<number> {
   const out = (text: string) => io.stdout.write(`${text}\n`);
-  // Before anything opens: a person approves at a terminal, or not at all.
-  if (options.action === "approve" && !isTerminal(io.stdin)) {
-    throw new UsageError(
-      "approve needs a person at a terminal: it shows the exact change and asks you to type yes. Run it yourself in a terminal.",
-    );
+  // Before anything opens: no terminal path decides a proposal.
+  if (options.action === "approve" || options.action === "dismiss") {
+    let page: string;
+    try {
+      page = updatesPageUrl((await resolveProject(home, options.project)).id, env);
+    } catch (error) {
+      if (!(error instanceof ProjectError)) {
+        throw error;
+      }
+      // No project to name: the web app's start page lists them.
+      page = `${inviteSite(undefined, env)}/app/`;
+    }
+    throw new UsageError(`Approve or dismiss in the web app: ${page}.`);
   }
   const tokens =
     options.action === "send"
@@ -154,43 +174,7 @@ export async function updatesCommand(
         for (const row of open) {
           out(proposalText(row, names));
         }
-        out(
-          "Approve one with commons updates approve <id>, or dismiss it with commons updates dismiss <id>.",
-        );
-        break;
-      }
-      case "approve":
-      case "dismiss": {
-        const row = findProposal(rows, options.id);
-        if (row.proposal.state !== "proposed") {
-          throw new UpdateError(
-            `That proposal is ${row.proposal.state} already, so nothing changed.`,
-          );
-        }
-        if (options.action === "approve") {
-          out(proposalText(row, names));
-          io.stderr.write("Send this exact update? Type yes to approve: ");
-          if ((await readLine(io.stdin, { blank: true })).toLowerCase() !== "yes") {
-            out("Nothing was approved.");
-            return 1;
-          }
-        }
-        await store.decide(
-          row.proposal.id,
-          options.action === "approve" ? "approved" : "dismissed",
-        );
-        wrote = true;
-        if (options.action === "dismiss") {
-          out("Dismissed. Nothing is sent.");
-          break;
-        }
-        if (tokens[row.proposal.system] === undefined) {
-          out(
-            `Approved. A Commons process with ${UPDATE_TOKEN_ENV[row.proposal.system]} set sends it: commons run, commons connect, or commons updates send.`,
-          );
-          break;
-        }
-        code = reportSends(await send(home, settings.id, store, tokens, env, row.proposal.id), out);
+        out(`Approve or dismiss in the web app: ${updatesPageUrl(settings.id, env)}.`);
         break;
       }
       case "send": {
@@ -234,16 +218,8 @@ async function send(
   store: UpdateStore,
   tokens: WriteTokens,
   env: NodeJS.ProcessEnv,
-  only?: string,
 ): Promise<SendReport[]> {
-  return sendApprovedUpdates({
-    home,
-    projectId,
-    store,
-    tokens,
-    env,
-    ...(only === undefined ? {} : { only }),
-  });
+  return sendApprovedUpdates({ home, projectId, store, tokens, env });
 }
 
 // Prints each send, and returns 1 when any did not send.

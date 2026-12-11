@@ -139,6 +139,7 @@ import {
   type RegistryStorage,
   withDefaultName,
 } from "./registry";
+import { SAMPLE_COPY_NAME_SUFFIX, sampleCopyEvents } from "./sampleCopy";
 import { type AssistantSkill, assistantSkills, canRemoveSetup, setupView } from "./setup";
 import {
   connectionOf,
@@ -312,6 +313,8 @@ export class CommonsService {
   // The proposed updates this worker is sending now, by project and proposal.
   readonly #sending = new Set<string>();
   readonly #sendLimiter = new SendLimiter();
+  // Whether a copy of the sample is being made now: one at a time.
+  #copying = false;
   // Loads the model and embeds what has no embedding yet. Ask answers by
   // keywords until it is done, and waits for it only when asked to, for at
   // most SEMANTIC_WAIT_MS.
@@ -497,6 +500,7 @@ export class CommonsService {
         .sort((a, b) => Number(b.id === DEFAULT_TEMPLATE) - Number(a.id === DEFAULT_TEMPLATE))
         .map(templateSummary),
     createProject: async ({ name, goal, template }) => this.#createProject(name, goal, template),
+    copySample: async () => this.#copySample(),
     header: async ({ project }) => this.#header(project),
     brief: async ({ project, now }) => this.#brief(project, now),
     visit: async ({ project, now }) => {
@@ -1551,6 +1555,58 @@ export class CommonsService {
       },
     );
     return { id };
+  }
+
+  /**
+   * Makes a new synced project, owned by this device, with the sample's
+   * story replayed in it (see sampleCopy). One copy is made at a time.
+   */
+  async #copySample(): Promise<{ id: string }> {
+    if (this.#copying) {
+      throw new ServiceError("conflict", "A copy of the sample is being made now.");
+    }
+    this.#copying = true;
+    try {
+      const sample = await this.#deps.loadSample();
+      const { id } = await this.#hub.create(storeNameOf);
+      await this.#adding(
+        {
+          id,
+          name: `${sample.project.name} ${SAMPLE_COPY_NAME_SUFFIX}`,
+          goal: sample.project.goal,
+          creator: this.#me.id,
+          sample: false,
+          synced: true,
+          createdAt: this.#deps.now(),
+          lastVisit: null,
+        },
+        async (store) => {
+          const events = await sampleCopyEvents({
+            events: sample.events,
+            project: id,
+            member: this.#me.id,
+            memberAdded: await this.#hub.ownMemberAdded(id, this.#registry.myName),
+            now: this.#deps.now(),
+          });
+          for (const event of events) {
+            try {
+              await store.publish(event);
+            } catch (error) {
+              throw writeFailure(error);
+            }
+          }
+          this.#changed(id);
+          try {
+            await embedMissing(store.store, this.#deps.embedder);
+          } catch {
+            // Search finds the copied items by keywords until the next embedding pass.
+          }
+        },
+      );
+      return { id };
+    } finally {
+      this.#copying = false;
+    }
   }
 
   /**
