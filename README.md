@@ -46,7 +46,7 @@ Every other tool helps agents remember. Commons tells them when what they rememb
 ## Demo video
 
 <!-- video: the lead adds the public link here -->
-The video (1 minute 53 seconds) is coming. Until then, [try the sample](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite).
+The video (1 minute 55 seconds) is coming. Until then, [try the sample](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite).
 
 ## Try it in 60 seconds
 
@@ -227,7 +227,7 @@ All five run with nothing to clone. The first three run on the website, the last
 - **AI models in the product:** all-MiniLM-L6-v2 embeds text for "ask the project", in the browser. The optional assistant calls the provider and model you pick, listed in [Setup and run](#setup-and-run).
 - **AI-assisted development:** the author built Commons with AI coding agents (Claude Code), and directed and reviewed their work. Every change had a written design first and a review by four reviewer agents. The author made every product, security, and licensing decision.
 
-The video is made from `video/`, mostly recorded from the live site and real terminal runs. [How to build it](docs/guide.md#build-the-presentation-video).
+The video is made from `video/`, mostly recorded from the live site, with a real agent run shown in the web app. [How to build it](docs/guide.md#build-the-presentation-video).
 
 ## Prior work
 

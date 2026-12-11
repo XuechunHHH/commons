@@ -39,6 +39,10 @@ PAPER, INK, HAIRLINE = (250, 249, 246), (29, 28, 26), (230, 226, 218)
 # in the source's own seconds), and its lines, each placed at a mark of the source (or after the
 # line before it, whichever is later). A segment ends when its pieces end or its last line ends,
 # whichever is later; the last frame holds until then.
+# The Agent tab's conversation, from "You asked" through the agent's message, in its 1920 by 1080
+# take: the cards under it (the turn summary and the built-in assistant) stay out of the shot.
+CONVERSATION = "crop=780:210:440:425"
+
 RECORDED = {
     # Ana opens Commons: the page appears, the To check card, then the flagged decision.
     "brief": {"src": "site/integrity", "pieces": [("brief", -2.2, "used-now", 3.6)],
@@ -46,7 +50,7 @@ RECORDED = {
                         ("demo", "d4", "used-now", 0.0)],
               "labels": [("brief", -2.2, "Ana's project, the next morning"), ("flagged", -0.2, "Her decision, and what changed under it")]},
     # Bob's agent, live in the Agent tab: a real `commons run`, calling check before it builds.
-    "agent": {"src": "site/agentlive", "pieces": [("paired", -1.1, "checked", 0.8)],
+    "agent": {"src": "site/agentlive", "vf": f"{CONVERSATION},scale=1640:-2,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=0xfaf9f6", "pieces": [("paired", -1.1, "checked", 0.8)],
               "lines": [("demo", "d5", "paired", -1.0), ("demo", "d6", "checked", -1.0)],
               "labels": [("paired", -1.1, "Bob's agent, live in Commons")]},
     "decide": {"src": "site/integrity", "pieces": [("decide", -0.5, "decide", 2.2), ("decided", -0.4, "clean", 1.6)],
@@ -65,7 +69,7 @@ MONTAGE = {
     "clips": [("site/integrity", "brief", -0.2, "brief", 1.2, "A workspace in your browser"),
               ("site/workswith", "workswith", 0.0, "workswith", 1.6, "Works with Claude Code, Codex, Kiro, and any MCP agent"),
               ("site/shared", "shared", 0.0, "shared", 1.3, "Shared setup for every agent"),
-              ("site/agentlive", "checked", -0.6, "checked", 0.8, "Your agent's session, live")],
+              ("site/agentlive", "checked", -0.6, "checked", 0.8, "Your agent's session, live", CONVERSATION)],
     "line": ("montage", "m1", 0.2),
 }
 # The order of the cut: recorded segments by name, Manim scenes by class name.
@@ -134,7 +138,8 @@ def recorded(name: str, spec: dict, tmp: Path) -> tuple[Path, list[tuple[str, st
     # A segment ends at most 0.6 s after its last line, so no shot runs on with no one speaking.
     length = min(cut, end + 0.6) if lines else cut
     length = max(length, end + 0.35)
-    filt = "".join(f"[0:v]trim={a:.3f}:{b:.3f},setpts=PTS-STARTPTS,fps=60,scale=1920:1080,setsar=1[p{i}];" for i, (a, b) in enumerate(pieces))
+    view = spec.get("vf", "scale=1920:1080")
+    filt = "".join(f"[0:v]trim={a:.3f}:{b:.3f},setpts=PTS-STARTPTS,fps=60,{view},setsar=1[p{i}];" for i, (a, b) in enumerate(pieces))
     filt += "".join(f"[p{i}]" for i in range(len(pieces))) + f"concat=n={len(pieces)}:v=1:a=0[c];"
     filt += f"[c]tpad=stop_mode=clone:stop_duration={max(0.0, length - cut) + 0.1:.3f},trim=0:{length:.3f},format=yuv420p[v]"
     out = tmp / f"{name}.mp4"
@@ -165,7 +170,7 @@ def split(tmp: Path) -> tuple[Path, list[tuple[str, str, float]], list[tuple[flo
     for side in ("left", "right"):
         src, ma, xa, mb, xb, label = SPLIT[side]
         # Each half is 960 wide: the chat is already; the Agent tab's centre column is cropped from 1920.
-        vf = "scale=960:1080" if side == "left" else "crop=1040:1080:440:0,scale=960:-2,pad=960:1080:0:(oh-ih)/2:color=0xfaf9f6"
+        vf = "scale=960:1080" if side == "left" else f"{CONVERSATION},scale=920:-2,pad=960:1080:20:(oh-ih)/2:color=0xfaf9f6"
         out = tmp / f"split-{side}.mp4"
         length = cut(src, ma, xa, mb, xb, out, vf)
         halves.append((out, length, label))
@@ -186,9 +191,10 @@ def split(tmp: Path) -> tuple[Path, list[tuple[str, str, float]], list[tuple[flo
 def montage(tmp: Path) -> tuple[Path, list[tuple[str, str, float]], list[tuple[float, str]]]:
     """The montage: each clip cut from its take, joined, with one line and a label per clip."""
     parts, labels, at = [], [], 0.0
-    for i, (src, ma, xa, mb, xb, label) in enumerate(MONTAGE["clips"]):
+    for i, (src, ma, xa, mb, xb, label, *crop) in enumerate(MONTAGE["clips"]):
         out = tmp / f"montage{i}.mp4"
-        length = cut(src, ma, xa, mb, xb, out)
+        view = f"{crop[0]},scale=1640:-2,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=0xfaf9f6" if crop else "scale=1920:1080"
+        length = cut(src, ma, xa, mb, xb, out, view)
         parts.append(out)
         labels.append((at, label))
         at += length
