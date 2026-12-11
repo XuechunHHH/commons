@@ -352,4 +352,21 @@ describe("the sample", () => {
     const after = await service.handle("brief", { project: SAMPLE_ID, now: NOW });
     expect(after.toCheck.flags).toEqual([]);
   });
+
+  it("Still holds writes DecisionReaffirmed, which clears the flag, and needs a reason", async () => {
+    const { service } = await startTestService();
+    const { flags } = await service.handle("check", { project: SAMPLE_ID });
+    const decision = flags[0]?.decision.id ?? "";
+    await expect(
+      service.handle("reaffirmDecision", { project: SAMPLE_ID, decision, reason: "  " }),
+    ).rejects.toThrow();
+    await service.handle("reaffirmDecision", {
+      project: SAMPLE_ID,
+      decision,
+      reason: "Stripe's PDF already shows the VAT number.",
+    });
+    expect((await service.handle("check", { project: SAMPLE_ID })).flags).toEqual([]);
+    const detail = await service.handle("decision", { project: SAMPLE_ID, id: decision });
+    expect(detail.flags).toEqual([]);
+  });
 });

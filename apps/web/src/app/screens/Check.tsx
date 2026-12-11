@@ -3,10 +3,10 @@
 // marked, next to what the decision used and the source now, and offers two
 // actions: make a new decision, or say it still holds.
 
+import { BRIEF_CHECK_FLAGS, CHECK_TAGS } from "@commons/core/tools";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import type {
   CheckFlagView,
-  CheckKind,
   CheckView,
   DecisionCard,
   DecisionDetail,
@@ -19,18 +19,6 @@ import { Button, Field, inputClass, isSafeLink, Note, Skeleton, Tag } from "../u
 import styles from "./check.module.css";
 import { RecordDecision } from "./Decisions";
 import screens from "./screens.module.css";
-
-// TEMP(LLD-14 core): core exports CHECK_TAGS and BRIEF_CHECK_FLAGS; import them once it lands.
-/** The tag word of each kind of flag. */
-export const CHECK_TAGS: Record<CheckKind, string> = {
-  changed: "Changed",
-  contradicted: "Contradicted",
-  "no-evidence": "No evidence",
-  "agent-only": "Agent-only",
-};
-
-/** The most rows the Brief's card shows. */
-export const TO_CHECK_ROWS = 3;
 
 /** The flags grouped by decision, in the order `check` returned them: the first flag leads. */
 export function flaggedDecisions(flags: CheckFlagView[]): CheckFlagView[][] {
@@ -75,7 +63,7 @@ export function ToCheckCard({
         To check <span className={styles.count}>{flagged.length}</span>
       </h2>
       <ul className={styles.rows}>
-        {flagged.slice(0, TO_CHECK_ROWS).map(([flag]) => {
+        {flagged.slice(0, BRIEF_CHECK_FLAGS).map(([flag]) => {
           const lead = flag as CheckFlagView;
           const at = lead.evidence?.changedAt ?? lead.decision.at;
           return (
@@ -96,8 +84,8 @@ export function ToCheckCard({
           );
         })}
       </ul>
-      {flagged.length > TO_CHECK_ROWS ? (
-        <p className={screens.muted}>{flagged.length - TO_CHECK_ROWS} more to check.</p>
+      {flagged.length > BRIEF_CHECK_FLAGS ? (
+        <p className={screens.muted}>{flagged.length - BRIEF_CHECK_FLAGS} more to check.</p>
       ) : null}
     </section>
   );

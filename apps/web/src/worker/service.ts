@@ -53,6 +53,7 @@ import {
   sendGitHubUpdate,
 } from "@commons/core/sources/github";
 import type { SocketFactory } from "@commons/core/sync";
+import { CheckInputError } from "@commons/core/tools";
 import {
   BUILT_IN_TEMPLATES,
   DECISIONS_SECTION,
@@ -536,7 +537,14 @@ export class CommonsService {
     check: async ({ project, decision }) => {
       const store = await this.#project(project);
       const graph = await store.graph(this.#deps.now());
-      return checkView(store, graph, decision === undefined ? {} : { decision });
+      try {
+        return await checkView(store.store, graph, decision === undefined ? {} : { decision });
+      } catch (error) {
+        if (error instanceof CheckInputError) {
+          throw new ServiceError("not-found", error.message);
+        }
+        throw error;
+      }
     },
     reaffirmDecision: async ({ project, decision, reason }) => {
       const store = await this.#project(project);
@@ -544,9 +552,12 @@ export class CommonsService {
       if (!graph.decisions.has(decision)) {
         throw new ServiceError("not-found", "That decision isn't in this project.");
       }
-      requireText(reason, "A reason", MAX_TEXT_LENGTH);
-      // TEMP(LLD-14 core): core adds DecisionReaffirmed { decision, reason }.
-      throw new ServiceError("unavailable", "Saying a decision still holds isn't available yet.");
+      // A person says it still holds; core refuses this event from an agent.
+      const id = await this.#write(store, "DecisionReaffirmed", {
+        decision,
+        reason: requireText(reason, "A reason", MAX_TEXT_LENGTH),
+      });
+      return { id };
     },
     remember: async ({ project, text, source, about, task, estimate }) => {
       const store = await this.#project(project);
@@ -1692,7 +1703,7 @@ export class CommonsService {
       project: header,
       since,
       firstVisit,
-      toCheck: await checkView(store, graph),
+      toCheck: await checkView(store.store, graph),
       changes,
       disagreements: this.#disagreements(graph, overlaps),
       liveClaims: graph.claims
@@ -1739,7 +1750,7 @@ export class CommonsService {
       replacedBy: cards(replacedBy).sort((a, b) => b.at - a.at),
       basedOn,
       chain: await chainFromHead(store.store, graph, id),
-      flags: card.current ? (await checkView(store, graph, { decision: id })).flags : [],
+      flags: card.current ? (await checkView(store.store, graph, { decision: id })).flags : [],
     };
   }
 
