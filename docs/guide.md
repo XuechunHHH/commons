@@ -252,6 +252,25 @@ Settings lists the models Ollama has. It shows which can call tools (the assista
 
 The assistant can't use other OpenAI-compatible servers. The site's security policy names each address the assistant may reach, so it can't allow an address you type in.
 
+### Test the assistant against a real provider
+
+The assistant's other tests use a fake provider. `apps/web/e2e/assistant-real.spec.ts` drives the production build in a clean Chromium with a real one. It saves the provider and key in Settings, asks "Why did we switch to Stripe invoices? Then run check." on the Agent tab, and expects a `why` call, a `check` card, and an answer that names Stripe and the changed GitHub issue. It is skipped unless `ASSISTANT_REAL_PROVIDER` and `ASSISTANT_REAL_KEY` are set. Never set them in CI. A run costs a few cents.
+
+On macOS, keep the key in the Keychain and run the spec with it:
+
+```sh
+security add-generic-password -U -a "$USER" -s commons-anthropic-test -w   # asks for the key
+sh scripts/assistant-real.sh anthropic
+```
+
+The script takes `anthropic`, `openai`, `deepseek`, or `ollama`, and reads the key from the item `commons-<provider>-test`. It puts the key only in the environment of the Playwright command and never prints it. Ollama needs no key, but it must be running with `OLLAMA_ORIGINS` set to the site's address.
+
+- `ASSISTANT_REAL_SITE=https://commons-memory.pages.dev` runs against the live site instead of a local build.
+- `ASSISTANT_REAL_MODEL` picks a model other than the default.
+- `ASSISTANT_REAL_FAKE=1` runs the same steps against a fake provider, to check the spec without a key.
+
+The spec turns off traces, screenshots, and videos, because they would record the key, and it checks that the key field is a password field. On failure it writes `assistant-real-report.json` under `apps/web/test-results/` with the error text the page showed and each failed request's URL, status, and the provider's error message, with the key masked.
+
 ## The graph
 
 Each project's memory is one Relate graph. Its nodes are decisions, facts, tasks, and sources. These links matter:
