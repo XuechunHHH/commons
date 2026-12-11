@@ -20,72 +20,68 @@ RELATE = "re-late"
 SLIDER_DAY = 8
 ORDINAL = {3: "third", 7: "seventh", 8: "eighth", 9: "ninth"}
 
-# Part 1, the story, drawn: a team, its agents, a decision, and a source that changed under it.
+# Part 1, the story, drawn, in plain words: who, what, and the change no agent passed on.
 STORY = {
-    "s1": ("Imagine a small team building a product.", 1.0),
-    "s2": ("Each person works with an AI agent: Claude Code, Codex, or Kiro.", 1.0,
-           "Each person works with an AI agent: Claude Code, Codex, or Keero."),
-    "s4": ("Ana's agent decides to use Stripe invoices, not their own PDFs.", 1.0),
-    "s5": ("It's based on finance's GitHub issue #9.", 1.0, "It's based on finance's GitHub issue, number nine."),
-    "s6": ("On December 10, finance changes #9: the PDF needs the VAT number.", 1.0,
-           "On December tenth, finance changes number nine: the PDF needs the VAT number."),
-    "s7": ("Bob's agent starts building on the old decision.", 1.0),
-    "s8": ("Agents remember. But is what they remember still true?", 1.0),
+    "s1": ("Meet a small team building an invoicing app.", 1.0),
+    "s2": ("Ana, Bob, and Chen each work with an AI agent.", 1.0),
+    "s3": ("Finance asked for invoices as PDFs. Ana's agent decided to use Stripe invoices.", 1.1),
+    "s4": ("Then finance added a rule: every PDF must show the VAT number.", 1.1),
+    "s5": ("Bob's agent never heard. It starts building the old way.", 1.1),
+    "s6": ("Agents remember. But is what they remember still true?", 1.0),
 }
 
-# Part 2, the product in one breath.
+# Part 2, the product, bridged from the story.
 PRODUCT = {
-    "r1": ("Commons checks your agents' shared memory.", 1.0),
-    "r2": ("Every fact has a source. Every decision has evidence.", 1.0),
-    "r3": ("Underneath is a graph database, Relate, in your browser or Node.js.", 1.05,
-           f"Underneath is a graph database, {RELATE}, in your browser or Node.js."),
+    "r1": ("That's the problem Commons fixes.", 1.0),
+    "r2": ("It's one shared memory for your team's agents, and it checks itself.", 1.1),
+    "r3": ("Every fact has a source. Every decision has evidence.", 1.1),
 }
 
-# Part 3, the demo, recorded on the live site. Each shot also has a label on screen.
+# Part 3, the demo, on the live site. Each shot gets a lead-in before it, and a label on screen.
 DEMO = {
-    "d0": ("Here is that same team, in Commons.", 1.0),
-    "d1": ("The Brief shows one thing to check: a decision whose source changed.", 1.05),
-    "d2": ("Open it: what the decision used, and what the source says now.", 1.05),
-    "d3": ("Before building, Bob's agent calls check. It's told #9 changed.", 1.0,
-           "Before building, Bob's agent calls check. It's told number nine changed."),
-    "d4": ("A person makes a new decision, and the count goes to zero.", 1.05),
-    "d5": ("And why is still one graph traversal.", 1.0),
+    "d1": ("So what does Ana see when she opens Commons the next morning?", 1.1),
+    "d2": ("Commons has already found the problem. One decision needs a check.", 1.1),
+    "d3": ("She opens it to see what changed.", 1.1),
+    "d4": ("Her decision used the old request. The source now asks for the VAT number.", 1.1),
+    "d5": ("Now Bob's agent is about to start work.", 1.1),
+    "d6": ("Before building, it checks with Commons. It's told the rule changed.", 1.1),
+    "d7": ("So Ana makes a new decision, and the warning clears.", 1.1),
 }
 
-# The evidence: one scripted run without and with check, the query time, and the real graph.
+# The before and after, side by side.
 EVIDENCE = {
-    "v1": ("One scripted run: the same task, without Commons, then with it.", 1.05),
-    "v2": ("Without it, the agent builds on the stale decision.", 1.05),
-    "v3": ("With check, it stops, and points to the change.", 1.0),
-    "v4": ("On Relate, the check query takes about a millisecond.", 1.0,
-           f"On {RELATE}, the check query takes about a millisecond."),
-    "v5": ("The real graph behind it, from one .rl file.", 1.0,
-           "The real graph behind it, from one dot R L file."),
+    "v1": ("Here's that moment side by side, in a scripted run.", 1.1),
+    "v2": ("Without Commons, Bob's agent builds the old PDF, with no warning.", 1.1),
+    "v3": ("With Commons, it stops, and Commons names the change.", 1.1),
 }
 
-# How it works: how the memory is stored and queried.
+# How it works, led in plainly before any graph word.
 HOW = {
-    "f1": ("Every write becomes an event in a graph. Why and check both query it.", 1.0),
+    "h1": ("How does Commons know?", 1.0),
+    "h2": ("Everything the team and the agents write goes into one graph.", 1.1),
+    "h3": ("Each decision links to what it replaced, and the facts behind it.", 1.1),
+    "h4": ("So asking why just follows those links: one query on Relate.", 1.0),
 }
 
-# Built end to end, a quick labeled montage.
+# What is ready: a complete product.
 MONTAGE = {
-    "m1": ("Built end to end: workspace, CLI, MCP, and sources.", 1.05,
-           "Built end to end: workspace, C L I, M C P, and sources."),
+    "m1": ("And it's not just a demo. It's a complete product, for any agent.", 1.1),
 }
 
 # The line to remember.
 JUDGE = {
-    "j1": ("Every other tool helps agents remember.", 0.95),
-    "j2": ("Commons tells them when what they remember stopped being true.", 0.95),
+    "j1": ("Every other tool helps agents remember.", 1.0),
+    "j2": ("Commons tells them when what they remember stopped being true.", 1.0),
 }
 
+# What's coming, as a bridge and a short list.
 FUTURE = {
-    "g1": ("Next: more sources, and a hosted platform for teams.", 1.05),
+    "g1": ("So what's coming? More places your team already works.", 1.1),
+    "g2": ("Google Docs, Linear, Jira, and Slack. Later, a hosted Commons.", 1.1),
 }
 
 END = {
-    "z1": ("Context your agents can trust.", 0.95),
+    "z1": ("Every agent, every tool, one memory your team can trust.", 1.0),
 }
 
 SCRIPTS = {"story": STORY, "product": PRODUCT, "demo": DEMO, "evidence": EVIDENCE, "how": HOW,
