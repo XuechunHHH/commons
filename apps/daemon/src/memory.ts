@@ -17,7 +17,6 @@ import {
   GRAPH_LABELS,
   type GraphStore,
   type LiveClaim,
-  MAX_LIST_LENGTH,
   type Projector,
   type ProvenDeviceKeys,
   parseHlc,
@@ -49,6 +48,7 @@ import {
   nameOf,
   parseTime,
   parseUntil,
+  queryWords,
   recallMatches,
   showDate,
   showTime,
@@ -401,7 +401,7 @@ export class ProjectMemory {
     const names = await this.memberNames();
     const hidden = await this.#hidden(events.map((item) => item.id));
     const renames = await this.#renames(events);
-    const dates = await this.#decisionDates();
+    const choices = await this.#decisionChoices();
     // A brief shows only the rename that set an item's current title.
     const changes = events
       .filter(
@@ -412,7 +412,7 @@ export class ProjectMemory {
           // One import can write hundreds of versions; open_items shows what is current.
           event.kind !== "SourceItemSeen",
       )
-      .map((item) => this.#summary(item, names, dates));
+      .map((item) => this.#summary(item, names, choices));
     const disagreements = await this.#projector.disagreements(this.#now());
     const last = events.at(-1)?.event.hlc;
     await this.#cursors.set(agent, {
@@ -648,10 +648,10 @@ export class ProjectMemory {
       )
       .slice(0, limit + 1);
     const names = await this.memberNames();
-    const dates = await this.#decisionDates();
+    const choices = await this.#decisionChoices();
     return limitRows(
       items.map((item) => ({
-        ...this.#summary(item, names, dates, shown(item)),
+        ...this.#summary(item, names, choices, shown(item)),
         retracted: hidden.has(item.id),
       })),
       limit,
@@ -660,7 +660,7 @@ export class ProjectMemory {
 
   /**
    * One sentence for an event, such as `Recorded a decision: use Stripe
-   * invoices`. It reads only the names and dates the sentence needs.
+   * invoices`. It reads only the names and choices the sentence needs.
    */
   async describe(written: WrittenEvent): Promise<string> {
     const { event } = written;
@@ -674,17 +674,17 @@ export class ProjectMemory {
         names.set(event.author, String(rows[0].name));
       }
     }
-    const dates = new Map<string, number>();
+    const choices = new Map<string, string>();
     if (event.kind === "DecisionMade" && (event.body.supersedes ?? []).length > 0) {
       const rows = await this.#store.run(
-        `MATCH (d:${L.decision}) WHERE d.id IN $ids AND d.at IS NOT NULL RETURN d.id AS id, d.at AS at`,
+        `MATCH (d:${L.decision}) WHERE d.id IN $ids AND ${visibleNode("d")} RETURN d.id AS id, d.choice AS choice`,
         { ids: event.body.supersedes ?? [] },
       );
       for (const row of rows) {
-        dates.set(String(row.id), Number(row.at));
+        choices.set(String(row.id), String(row.choice));
       }
     }
-    return describeEvent(event, names, dates);
+    return describeEvent(event, names, choices);
   }
 
   // ---- Helpers ----
@@ -829,17 +829,17 @@ export class ProjectMemory {
     return ids.length === 0 ? new Map<string, string>() : this.#projector.renames(ids);
   }
 
-  async #decisionDates(): Promise<Map<string, number>> {
+  async #decisionChoices(): Promise<Map<string, string>> {
     const rows = await this.#store.run(
-      `MATCH (d:${L.decision}) WHERE d.at IS NOT NULL RETURN d.id AS id, d.at AS at`,
+      `MATCH (d:${L.decision}) WHERE ${visibleNode("d")} RETURN d.id AS id, d.choice AS choice`,
     );
-    return new Map(rows.map((row) => [String(row.id), Number(row.at)]));
+    return new Map(rows.map((row) => [String(row.id), String(row.choice)]));
   }
 
   #summary(
     item: { id: string; event: Event },
     names: Map<string, string>,
-    decisionDates: Map<string, number>,
+    decisionChoices: Map<string, string>,
     text = true,
   ) {
     const { event } = item;
@@ -849,7 +849,7 @@ export class ProjectMemory {
       date: showTime(parseHlc(event.hlc).ms),
       by: nameOf(names, event.author),
       ...(event.agent === undefined ? {} : { agent: event.agent }),
-      what: describeEvent(event, names, decisionDates, text),
+      what: describeEvent(event, names, decisionChoices, text),
     };
   }
 }
@@ -875,14 +875,6 @@ function rejectSecrets(fields: Record<string, string>): void {
 
 function asToolError(error: unknown): unknown {
   return error instanceof TimeArgumentError ? new ToolError(error.message) : error;
-}
-
-function queryWords(query: string): string[] {
-  const words = query
-    .toLowerCase()
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter((word) => word.length >= 2);
-  return [...new Set(words)].slice(0, MAX_LIST_LENGTH);
 }
 
 // Every string inside a value, at any depth.

@@ -14,6 +14,7 @@ import {
   inviteCommand,
   mcpCommand,
   NotReadyError,
+  REFUSAL_EXIT_CODE,
   removeCommand,
   rotateCommand,
   runCommand,
@@ -122,7 +123,8 @@ export const COMMAND_USAGE = {
       runs its own CLI from PATH, which Commons never installs. Run it again in another
       terminal for another agent on the project: a second Kiro session is kiro-2.
       --adapter or COMMONS_ACP_<AGENT> replaces the command. It is split on spaces, so
-      put a path with spaces in a wrapper script.`,
+      put a path with spaces in a wrapper script. With --prompt, it exits ${REFUSAL_EXIT_CODE} when
+      the agent refuses the turn ("Turn ended: refusal").`,
   agents: `  commons agents
       Lists the agents commons run knows, and whether each is installed here.`,
   updates: `  commons updates [--project <id>]
@@ -159,6 +161,7 @@ Exit codes: 0 done, 1 not ready or failed (the message says why), 2 wrong comman
 commons connect notion and github exit 1 without a token they need, when the system
 refuses the token or the target, and when an import stopped before it read
 everything (it keeps what it read, and says why).
+commons run --prompt exits ${REFUSAL_EXIT_CODE} when the agent refuses the turn.
 commons connect folder exits 2 outside a terminal the first time unless --yes is
 given, and 1 when you don't type yes or it cannot read the folder.
 commons share skill and commons setup approve exit 2 outside a terminal, and 1 when

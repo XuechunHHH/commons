@@ -96,12 +96,12 @@ export const CHECK_SCOPE_BY_ID =
   "MATCH (d:Decision) WHERE (d.author IS NOT NULL AND d.retracted IS NULL) AND d.at <= $at AND d.id = $decision RETURN d.id AS id, d.at AS at, NOT EXISTS { MATCH (d)<-[:SUPERSEDES]-(n:Decision) WHERE (n.author IS NOT NULL AND n.retracted IS NULL) AND n.at <= $at } AS current ORDER BY current DESC, at DESC, id LIMIT 1";
 
 /**
- * The best decision whose choice holds the words $decision (lowercase) as of $at: current first,
- * then the newest. Parameters: $decision, $at.
+ * The best decision whose choice holds every one of $words (lowercase), in any order, as of $at:
+ * current first, then the newest. Parameters: $words, $at.
  * (check-scope-by-words.cypher)
  */
 export const CHECK_SCOPE_BY_WORDS =
-  "MATCH (d:Decision) WHERE (d.author IS NOT NULL AND d.retracted IS NULL) AND d.at <= $at AND toLower(d.choice) CONTAINS $decision RETURN d.id AS id, d.at AS at, NOT EXISTS { MATCH (d)<-[:SUPERSEDES]-(n:Decision) WHERE (n.author IS NOT NULL AND n.retracted IS NULL) AND n.at <= $at } AS current ORDER BY current DESC, at DESC, id LIMIT 1";
+  "MATCH (d:Decision) WHERE (d.author IS NOT NULL AND d.retracted IS NULL) AND d.at <= $at AND all(w IN $words WHERE toLower(d.choice) CONTAINS w) RETURN d.id AS id, d.at AS at, NOT EXISTS { MATCH (d)<-[:SUPERSEDES]-(n:Decision) WHERE (n.author IS NOT NULL AND n.retracted IS NULL) AND n.at <= $at } AS current ORDER BY current DESC, at DESC, id LIMIT 1";
 
 /**
  * Whether the visible task $task exists, before check scopes to its decisions. Parameters: $task.
@@ -303,12 +303,12 @@ export const WHY_DECISION_BY_ID =
   "MATCH (d:Decision) WHERE (d.author IS NOT NULL AND d.retracted IS NULL) AND d.id = $decision RETURN d.id AS id, d.choice AS choice, d.at AS at, size([(d)<-[:SUPERSEDES]-(n:Decision) WHERE (n.author IS NOT NULL AND n.retracted IS NULL) | n.id]) = 0 AS current";
 
 /**
- * The visible decisions whose choice holds the words $decision (lowercase), and whether each is
- * current. Parameters: $decision.
+ * The visible decisions whose choice holds every one of $words (lowercase), in any order, and
+ * whether each is current. Parameters: $words.
  * (why-decision-by-words.cypher)
  */
 export const WHY_DECISION_BY_WORDS =
-  "MATCH (d:Decision) WHERE (d.author IS NOT NULL AND d.retracted IS NULL) AND toLower(d.choice) CONTAINS $decision RETURN d.id AS id, d.choice AS choice, d.at AS at, size([(d)<-[:SUPERSEDES]-(n:Decision) WHERE (n.author IS NOT NULL AND n.retracted IS NULL) | n.id]) = 0 AS current";
+  "MATCH (d:Decision) WHERE (d.author IS NOT NULL AND d.retracted IS NULL) AND all(w IN $words WHERE toLower(d.choice) CONTAINS w) RETURN d.id AS id, d.choice AS choice, d.at AS at, size([(d)<-[:SUPERSEDES]-(n:Decision) WHERE (n.author IS NOT NULL AND n.retracted IS NULL) | n.id]) = 0 AS current";
 
 /**
  * What rests on the imported item $id: decisions BASED_ON it, facts that cite it (SOURCE), and items

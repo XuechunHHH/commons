@@ -6,6 +6,7 @@
 // candidates are ranked here, by how many words each holds.
 
 import { compareCodeUnits } from "../canonical.js";
+import { MAX_LIST_LENGTH } from "../crypto/validate.js";
 import { MEMBER_NAMES, RECALL_DECISIONS, RECALL_FACTS } from "../queries/index.js";
 import type { GraphRow, GraphStore } from "../store.js";
 import { nameOf } from "./describe.js";
@@ -33,6 +34,28 @@ export type RecalledDecision = {
   supersedes: string[];
   superseded_by: string[];
 };
+
+/**
+ * The words of a query, lowercase and without repeats: runs of letters and
+ * digits of two or more characters. `recall` matches any of them; `check` and
+ * `why` match a decision whose choice holds all of them, in any order.
+ */
+export function queryWords(query: string): string[] {
+  const words = query
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((word) => word.length >= 2);
+  return [...new Set(words)].slice(0, MAX_LIST_LENGTH);
+}
+
+/**
+ * The words a decision's choice must hold for `check` and `why`: the query's
+ * words, or the whole text, lowercase, when it has none (such as "C").
+ */
+export function choiceWords(text: string): string[] {
+  const words = queryWords(text);
+  return words.length > 0 ? words : [text.toLowerCase()];
+}
 
 /**
  * The facts and decisions that hold any of `words` (lowercase), recorded by

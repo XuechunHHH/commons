@@ -31,6 +31,7 @@ import { SOURCE_SYSTEM_NAMES, type SourceItemBody, sourceTextHash } from "../sou
 import type { GraphRow, GraphStore } from "../store.js";
 import { nameOf } from "./describe.js";
 import { headOf } from "./head.js";
+import { choiceWords } from "./recall.js";
 
 /** What a flag says about a decision, in the order the Brief ranks equal flags. */
 export const CHECK_KINDS = ["changed", "contradicted", "no-evidence", "agent-only"] as const;
@@ -244,16 +245,16 @@ async function scopeDecision(
     return null;
   }
   const byId = EVENT_ID_PATTERN.test(decision);
-  const rows = await store.run(byId ? CHECK_SCOPE_BY_ID : CHECK_SCOPE_BY_WORDS, {
-    decision: byId ? decision : decision.toLowerCase(),
-    at,
-  });
+  const rows = await store.run(
+    byId ? CHECK_SCOPE_BY_ID : CHECK_SCOPE_BY_WORDS,
+    byId ? { decision, at } : { words: choiceWords(decision), at },
+  );
   const found = rows[0];
   if (found === undefined) {
     throw new CheckInputError(
       byId
         ? `No decision has id "${decision}". Call recall with words from that decision to find its id.`
-        : `No decision's choice holds "${decision}". Call recall with other words to find the decision's id.`,
+        : `No decision's choice holds all the words in "${decision}". Call recall with other words to find the decision's id.`,
     );
   }
   return found.current === true ? String(found.id) : headOf(store, String(found.id));

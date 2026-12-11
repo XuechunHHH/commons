@@ -367,6 +367,23 @@ describe.each(BUILDS)("check on Relate's %s build", (_build, makeStore) => {
     await expect(check(store, { decision: "nothing like it" })).rejects.toThrow(CheckInputError);
     await expect(check(store, { task: "0".repeat(64) })).rejects.toThrow("No task has id");
   });
+
+  it("finds a decision by its words in any order, as recall does", async () => {
+    const store = makeStore();
+    const { write } = await project(store);
+    const postgres = await write(
+      "DecisionMade",
+      { choice: "Use Postgres for invoices", reason: "r" },
+      1,
+    );
+    await write("DecisionMade", { choice: "Use Postgres for search", reason: "r" }, 2);
+    const found = await check(store, { decision: "Postgres invoices" });
+    expect(found.decisions).toBe(1);
+    expect(found.flags.map((flag) => flag.decision.id)).toEqual([postgres]);
+    expect((await check(store, { decision: "invoices, postgres" })).decisions).toBe(1);
+    // Every word must be in the choice, not just one.
+    await expect(check(store, { decision: "Postgres billing" })).rejects.toThrow(CheckInputError);
+  });
 });
 
 describe("DecisionReaffirmed", () => {

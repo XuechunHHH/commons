@@ -192,7 +192,10 @@ describe("commons sync between two homes", () => {
     await decide(boAgent, "Round tax per line");
     // What agents write waits on the device until the person shares it.
     await until(
-      async () => (await cli(bo, ["status"])).stdout.includes("Not shared yet: 1 agent write"),
+      async () =>
+        (await cli(bo, ["status"])).stdout.includes(
+          "Not shared yet: 1 agent write (commons share sends them; private facts are not counted)",
+        ),
       "bo's agent write to wait unshared",
     );
     for (const home of [ana, bo]) {

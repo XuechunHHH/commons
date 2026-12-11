@@ -486,7 +486,10 @@ export class SyncClient {
       socket.onopen = null;
       socket.onmessage = null;
       socket.onclose = null;
-      socket.onerror = null;
+      // Closing a socket that is still connecting aborts its handshake, and
+      // `ws` reports that as an error event on a later tick. With no handler,
+      // `ws` throws it and ends the process, after the command's work is done.
+      socket.onerror = () => undefined;
       try {
         socket.close(CLOSE_CODES.normal, "closed by the device");
       } catch {

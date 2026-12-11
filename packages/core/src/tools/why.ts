@@ -32,6 +32,7 @@ import { DEFAULT_ROW_LIMIT } from "./arguments.js";
 import { CHECK_TAGS, type CheckFlag, check } from "./check.js";
 import { nameOf } from "./describe.js";
 import { headOf, MAX_CHAIN_HOPS } from "./head.js";
+import { choiceWords } from "./recall.js";
 import { showDate } from "./time.js";
 
 export { headOf, MAX_CHAIN_HOPS };
@@ -54,7 +55,8 @@ export type WhyItem = {
   ref: string;
   title: string;
   status: string;
-  url: string;
+  /** The item's page, or null for an item with none, such as a folder's file. */
+  url: string | null;
 };
 
 /** One step of a decision's chain: hop 0 is the newest decision. */
@@ -129,15 +131,16 @@ async function whyDecision(
   const byId = EVENT_ID_PATTERN.test(decision);
   // An ID matches only itself; words match any visible decision whose choice
   // holds them, exact matches first, then current ones, then the newest.
-  const matches = await store.run(byId ? WHY_DECISION_BY_ID : WHY_DECISION_BY_WORDS, {
-    decision: byId ? decision : decision.toLowerCase(),
-  });
+  const matches = await store.run(
+    byId ? WHY_DECISION_BY_ID : WHY_DECISION_BY_WORDS,
+    byId ? { decision } : { words: choiceWords(decision) },
+  );
   if (matches.length === 0) {
     return {
       ok: false,
       message: byId
         ? `No decision has id "${decision}". Call recall with words from that decision to find its id.`
-        : `No decision's choice holds "${decision}". Call recall with other words to find the decision's id.`,
+        : `No decision's choice holds all the words in "${decision}". Call recall with other words to find the decision's id.`,
     };
   }
   const wanted = decision.toLowerCase();
@@ -307,7 +310,8 @@ function itemOf(row: GraphRow): WhyItem {
     }),
     title: String(row.title),
     status: String(row.status),
-    url: String(row.url),
+    // A folder item has no url: String() would turn its null into "null".
+    url: row.url === null || row.url === undefined ? null : String(row.url),
   };
 }
 

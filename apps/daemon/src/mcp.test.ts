@@ -112,7 +112,9 @@ describe("tools", () => {
         supersedes: first.id,
       }),
     );
-    expect(second.recorded).toBe("Recorded a decision: Use Stripe invoices (replaces 2026-12-04)");
+    expect(second.recorded).toBe(
+      'Recorded a decision: Use Stripe invoices (replaces "Render PDFs ourselves")',
+    );
     const found = body(await call("recall", { query: "pdf" }));
     const byId = new Map(found.decisions.rows.map((row: { id: string }) => [row.id, row]));
     expect(byId.get(first.id)).toMatchObject({ current: false, superseded_by: [second.id] });
@@ -130,7 +132,7 @@ describe("tools", () => {
       }),
     );
     expect(merged.recorded).toBe(
-      "Recorded a decision: Use Stripe invoices (replaces 2026-12-04, 2026-12-04)",
+      'Recorded a decision: Use Stripe invoices (replaces "Render PDFs", "Email PDFs")',
     );
     const found = body(await call("recall", { query: "pdfs stripe" }));
     const byId = new Map(found.decisions.rows.map((row: { id: string }) => [row.id, row]));
@@ -424,7 +426,7 @@ describe("tools", () => {
     const byId = body(await call("timeline", { entity: first.id }));
     expect(byId.rows.map((row: { what: string }) => row.what)).toEqual([
       "Recorded a decision: Render PDFs",
-      "Recorded a decision: Use Stripe (replaces 2026-12-04)",
+      'Recorded a decision: Use Stripe (replaces "Render PDFs")',
     ]);
     const byName = body(await call("timeline", { entity: "stripe" }));
     expect(byName.rows).toHaveLength(1);

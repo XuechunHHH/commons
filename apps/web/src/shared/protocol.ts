@@ -57,7 +57,7 @@ export type DecisionCard = {
 };
 
 /** An imported GitHub or Notion item a decision rests on. */
-export type ItemRef = { id: string; ref: string; title: string; url: string };
+export type ItemRef = { id: string; ref: string; title: string; url: string | null };
 
 /** One decision in a "why" chain, with the facts and imported items it was based on. */
 export type ChainStep = DecisionCard & { basedOn: FactCard[]; items: ItemRef[] };

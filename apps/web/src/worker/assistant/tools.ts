@@ -26,7 +26,6 @@ import {
   GRAPH_LABELS,
   type GraphStore,
   type LiveClaim,
-  MAX_LIST_LENGTH,
   parseHlc,
   RELATIONSHIPS,
   type SOURCE_KINDS,
@@ -55,7 +54,9 @@ import {
   nameOf,
   parseTime,
   parseUntil,
+  queryWords,
   recallMatches,
+  replacesText,
   showDate,
   showTime,
   TimeArgumentError,
@@ -467,12 +468,8 @@ class BrowserMemory {
       ...(supersedes.length === 0 ? {} : { supersedes }),
       ...(basedOn.length === 0 ? {} : { basedOn }),
     });
-    const replaced = supersedes.map((old) => {
-      const at = known.get(old)?.at;
-      return at === undefined ? old.slice(0, 8) : showDate(at);
-    });
-    const suffix = replaced.length === 0 ? "" : ` (replaces ${replaced.join(", ")})`;
-    const recorded = `Recorded a decision: ${input.choice}${suffix}`;
+    const choices = new Map([...known].map(([id, d]) => [id, d.choice]));
+    const recorded = `Recorded a decision: ${input.choice}${replacesText(supersedes, choices)}`;
     return {
       id: decision,
       effect: {
@@ -637,7 +634,7 @@ class BrowserMemory {
     const names = await this.memberNames();
     const hidden = await this.#hidden(events.map((item) => item.id));
     const renames = await this.#renames(events);
-    const dates = await this.#decisionDates();
+    const choices = await this.#decisionChoices();
     // A brief shows only the rename that set an item's current title.
     const changes = events
       .filter(
@@ -648,7 +645,7 @@ class BrowserMemory {
           // One import can write hundreds of versions; open_items shows what is current.
           event.kind !== "SourceItemSeen",
       )
-      .map((item) => this.#summary(item, names, dates));
+      .map((item) => this.#summary(item, names, choices));
     const disagreements = await this.#projector.disagreements(this.#context.now());
     if (latest !== undefined) {
       this.#context.cursor.set(latest);
@@ -799,10 +796,10 @@ class BrowserMemory {
       )
       .slice(0, limit + 1);
     const names = await this.memberNames();
-    const dates = await this.#decisionDates();
+    const choices = await this.#decisionChoices();
     return limitRows(
       items.map((item) => ({
-        ...this.#summary(item, names, dates, shown(item)),
+        ...this.#summary(item, names, choices, shown(item)),
         retracted: hidden.has(item.id),
       })),
       limit,
@@ -879,17 +876,17 @@ class BrowserMemory {
     return ids.length === 0 ? new Map<string, string>() : this.#projector.renames(ids);
   }
 
-  async #decisionDates(): Promise<Map<string, number>> {
+  async #decisionChoices(): Promise<Map<string, string>> {
     const rows = await this.#store.run(
-      `MATCH (d:${L.decision}) WHERE d.at IS NOT NULL RETURN d.id AS id, d.at AS at`,
+      `MATCH (d:${L.decision}) WHERE ${visibleNode("d")} RETURN d.id AS id, d.choice AS choice`,
     );
-    return new Map(rows.map((row) => [String(row.id), Number(row.at)]));
+    return new Map(rows.map((row) => [String(row.id), String(row.choice)]));
   }
 
   #summary(
     item: { id: string; event: Event },
     names: Map<string, string>,
-    decisionDates: Map<string, number>,
+    decisionChoices: Map<string, string>,
     text = true,
   ) {
     const { event } = item;
@@ -899,7 +896,7 @@ class BrowserMemory {
       date: showTime(parseHlc(event.hlc).ms),
       by: nameOf(names, event.author),
       ...(event.agent === undefined ? {} : { agent: event.agent }),
-      what: describeEvent(event, names, decisionDates, text),
+      what: describeEvent(event, names, decisionChoices, text),
     };
   }
 }
@@ -929,14 +926,6 @@ function rejectSecrets(fields: Record<string, string>): void {
       );
     }
   }
-}
-
-function queryWords(query: string): string[] {
-  const words = query
-    .toLowerCase()
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter((word) => word.length >= 2);
-  return [...new Set(words)].slice(0, MAX_LIST_LENGTH);
 }
 
 function stringValues(value: unknown): string[] {
