@@ -274,7 +274,7 @@ export function createMcpServer(
         return {
           id: written.id,
           recorded: written.description,
-          needs: "a person's approval: commons updates approve",
+          needs: "a person's approval in the web app's Updates tab",
         };
       }),
   );

@@ -2,7 +2,7 @@
 // read and written over its control socket. The write token and the calls
 // to GitHub or Notion stay in this process.
 
-import type { UpdateDecision, UpdateOutcome } from "@commons/core";
+import type { UpdateOutcome } from "@commons/core";
 import type { UpdateProposalRow } from "@commons/core/sources";
 import { terminalSafe } from "./acp/render.js";
 import { NotReadyError } from "./commands.js";
@@ -38,8 +38,12 @@ export async function remoteUpdateStore(
   }
   return {
     rows: async () => (await call({ call: "rows" })) as UpdateProposalRow[],
-    decide: async (proposal: string, decision: UpdateDecision) => {
-      await call({ call: "decide", proposal, decision });
+    members: async () => {
+      const members = await call({ call: "members" });
+      if (!Array.isArray(members) || !members.every((id) => typeof id === "string")) {
+        throw new NotReadyError("The Commons process that holds this project sent no member list.");
+      }
+      return members as string[];
     },
     recordSent: async (proposal: string, outcome: UpdateOutcome, detail?: string) => {
       await call({ call: "sent", proposal, outcome, ...(detail === undefined ? {} : { detail }) });

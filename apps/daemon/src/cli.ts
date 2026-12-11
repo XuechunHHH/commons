@@ -110,7 +110,9 @@ export const COMMAND_USAGE = {
       on this device, and the skills agents here proposed. approve shows the server's
       exact command or URL and the environment variable names it gets, and asks you
       to type yes, so it needs a terminal. A changed config needs approval again.
-      commons run passes approved servers to the agent. revoke removes the approval.`,
+      commons run passes approved servers to the agent. revoke removes the approval.
+      The typed yes guards against accidents, not against an agent that runs commands
+      as you: run agents in a sandbox or as another user for that.`,
   sync: `  commons sync [--project <id>]
       Holds the project and keeps it synced until Ctrl-C. Agents' commons mcp pass through it.`,
   run: `  commons run <agent> [--project <id>] [--prompt <text>] [--cwd <dir>]
@@ -124,21 +126,23 @@ export const COMMAND_USAGE = {
   agents: `  commons agents
       Lists the agents commons run knows, and whether each is installed here.`,
   updates: `  commons updates [--project <id>]
-  commons updates approve <id> | dismiss <id> [--project <id>]
   commons updates send [github | notion] [--token-stdin] [--project <id>]
       Lists the open proposed updates to GitHub and Notion: the item and its link, the
       exact change (an issue's state, a Notion row's Status, one comment), the reason,
-      and who proposed it. Agents and Commons propose; a person approves each one.
-      approve shows the change and asks you to type yes, so it needs a terminal; any
-      member can approve or dismiss. An approved update is sent by a process with a
+      and who proposed it. Agents and Commons propose; a person approves or dismisses
+      each one in the web app's Updates tab, never in the terminal, so an agent running
+      commands as you cannot approve its own proposal. commons updates approve and
+      dismiss print that tab's link. An approved update is sent by a process with a
       write token: commons run refreshes every ${SOURCE_REFRESH_MINUTES} minutes, and commons connect, while
       ${UPDATE_TOKEN_ENV.github} or ${UPDATE_TOKEN_ENV.notion} is set, and send sends once, with the
-      token from --token-stdin or the environment. Write tokens are separate from read
-      tokens and never saved: a fine-grained GitHub token with Issues read and write
-      (and Pull requests read and write to comment on a PR), or a second Notion
-      connection with Update content and Insert comments. commons run keeps both out
-      of the agent's environment. A send reads the item first, and an item that
-      changed since the proposal is not changed.`,
+      token from --token-stdin or the environment. A send trusts only an approval a
+      project member made. Write tokens are separate from read tokens and never saved:
+      a fine-grained GitHub token with Issues read and write (and Pull requests read and
+      write to comment on a PR), or a second Notion connection with Update content and
+      Insert comments. commons run keeps both out of the agent's environment. A send
+      reads the item first, and an item that changed since the proposal is not changed.
+      An agent with full access to your account can still act as you. Run agents in a
+      sandbox or as another user for strong isolation.`,
   mcp: `  commons mcp [--project <id>] [--agent <name>]
       Serves the project's MCP tools over stdio, for any MCP agent. Agents started
       without --agent share one brief cursor.`,
@@ -159,9 +163,9 @@ commons connect folder exits 2 outside a terminal the first time unless --yes is
 given, and 1 when you don't type yes or it cannot read the folder.
 commons share skill and commons setup approve exit 2 outside a terminal, and 1 when
 you don't type yes.
-commons updates approve exits 2 outside a terminal, and 1 when you don't type yes or
-the ID names no open proposal. approve and send exit 1 when an update was not sent:
-it changed since (stale), the system refused it, or it waits for a retry.`;
+commons updates approve and dismiss exit 2 with the web app's link: updates are
+approved there. send exits 1 when an update was not sent: it changed since (stale),
+the system refused it, or it waits for a retry.`;
 
 /** The errors whose message is the whole story. Anything else is a bug and keeps its stack. */
 const EXPECTED_ERRORS = [
@@ -583,8 +587,9 @@ export async function main(args: readonly string[], io: Io, cliPath: string): Pr
         if (action === "list" && target === undefined) {
           return await updatesCommand(home, { action: "list", ...projectOption }, io);
         }
-        if ((action === "approve" || action === "dismiss") && target !== undefined) {
-          return await updatesCommand(home, { action, id: target, ...projectOption }, io);
+        if (action === "approve" || action === "dismiss") {
+          // Decides nothing: it prints the web app's link and exits 2.
+          return await updatesCommand(home, { action, ...projectOption }, io);
         }
         if (action === "send" && (target === undefined || isUpdateSystem(target))) {
           return await updatesCommand(
@@ -599,7 +604,7 @@ export async function main(args: readonly string[], io: Io, cliPath: string): Pr
           );
         }
         throw new UsageError(
-          `commons updates takes list, approve <id>, dismiss <id>, or send.\n${COMMAND_USAGE.updates}`,
+          `commons updates takes list or send. Approve or dismiss in the web app.\n${COMMAND_USAGE.updates}`,
         );
       }
       case "--version":
