@@ -2,38 +2,80 @@
 
 # Commons on Relate
 
-**The shared memory under every agent your team runs.**
+**Context your agents can trust.**
 
-Claude Code, Codex, and Kiro each start from zero. Commons gives them one memory. It learns from their work, GitHub, and Notion. Ask why, and one graph query answers.
+Your agents remember. Commons checks it's still true.
+
+Every other tool helps agents remember. Commons tells them when what they remember stopped being true.
 
 | Commons is | Commons is not |
 | --- | --- |
-| A memory layer. Any MCP agent reads and writes it. | An agent harness. Your agents run where they already run. |
-| A Relate graph in your browser. "Why" is one traversal. | A chat log or a vector dump. |
+| Context integrity: every fact has a source, every decision has evidence. | Another memory or retrieval layer. |
+| A Relate graph that says why, and whether it still holds. | A vector dump that returns similar text. |
 | Yours. No account. The relay sees only ciphertext. | A hosted service that reads your project. |
 
-![What Commons is. The header reads "Commons: the shared memory under every agent your team runs." Claude Code, Codex, and Kiro each start with an empty memory. Commons appears as one memory under all three, learned from a GitHub issue and a Notion page. A fact that Ana's Claude Code writes shows up in Bob's Codex and Chen's Kiro. Asked "Why did we switch to Stripe invoices?", it answers with the decision and its three sources, from one graph query on Relate in 0.1 ms. The end card reads: Commons, the shared memory under every agent your team runs, commons-memory.pages.dev](assets/intro.gif)
-
-![tests](https://img.shields.io/badge/tests-1472%20passing-brightgreen) ![relate](https://img.shields.io/badge/Relate-1.5%20WebAssembly%20and%20single%20file-blue) ![license](https://img.shields.io/badge/license-Apache--2.0-lightgrey)
+![tests](https://img.shields.io/badge/tests-1473%20passing-brightgreen) ![relate](https://img.shields.io/badge/Relate-1.5%20WebAssembly%20and%20single%20file-blue) ![license](https://img.shields.io/badge/license-Apache--2.0-lightgrey)
 
 **[Website](https://commons-memory.pages.dev)** · **[Try the sample in your browser, nothing to install](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite)** · **[Full guide](docs/guide.md)**
 
-## Use case
+## The core: a graph on Relate
 
-A small team runs several AI agents per person, from different vendors.
-Each agent's memory stays inside that agent.
-A teammate's agent learns again what yours learned this morning.
-A month later, nobody can say why the project changed direction.
-
-Commons gives the project one memory. Every agent and teammate reads and writes it. These relationships matter:
+Commons keeps a project's shared memory as a graph. Its nodes are decisions, facts, tasks, and sources. It runs on Relate, in the browser with WebAssembly and in Node.js from one `.rl` file. These links matter:
 
 - **`SUPERSEDES`.** A decision replaces an earlier one, with the reason. "Why did we switch?" is a chain you can follow.
 - **`BASED_ON`.** A decision rests on facts, or on a GitHub issue or Notion page.
 - **`SOURCED_FROM` and `SOURCE`.** Every fact names its source. That is a file, a URL, command output, or a source item.
+- **`CONTRADICTS`.** Two facts disagree. Contradictions that agents or people record stay open until a person resolves them.
 - **`LEARNED_WHILE`.** A fact was learned while working on a task.
 - **`CLAIMED_BY`.** A member claims a task, so other agents pick something else.
-- **`CONTRADICTS`.** Two facts disagree, and the team sees both.
 - **`IN` and `REFERS_TO`.** A Notion row is in its page. A pull request refers to its issue.
+
+## What Commons checks
+
+`check` reads every current decision, one that nothing supersedes. It flags four things:
+
+| Tag | What it flags |
+| --- | --- |
+| Changed | A source it rests on was retracted, edited, or reopened after the decision. Closing an item is not a change. |
+| Contradicted | A fact recorded after the decision contradicts a fact it rests on. |
+| No evidence | The decision has no `BASED_ON` link. |
+| Agent-only | Every fact it rests on names only an agent as its source. |
+
+Commons checks provenance and consistency, not truth.
+
+Agents call `check` over MCP before they act. A person clears a flag with a new decision, or reaffirms the decision with a reason. In the sample, `check` reads 2 current decisions in 0.84 ms and flags 1.
+
+<!-- check after #82 merges -->
+The Brief's "To check" card shows the same flags.
+
+![What Commons is. The top line reads "Context your agents can trust." Claude Code, Codex, and Kiro each start with an empty memory. Commons appears as one memory under all three, learned from a GitHub issue and a Notion page. A fact that Ana's Claude Code writes shows up in Bob's Codex and Chen's Kiro. Asked "Why did we switch to Stripe invoices?", it answers with the decision and its three sources, from one graph query on Relate in 0.1 ms. The end card reads: Commons, context your agents can trust, commons-memory.pages.dev](assets/intro.gif)
+
+## How memory is stored, retrieved, and queried
+
+- **Stored.** Every write is an event that its device signs. Commons projects the events into the Relate graph.
+- **Retrieved.** `recall` finds facts, decisions, and items with a Cypher text match. The web app adds vector search. A traversal then follows the links.
+- **Queried.** `why` returns a decision's chain and its sources. `check` says whether the chain still holds. Each is one graph query.
+
+## Built end to end
+
+| Layer | What it is |
+| --- | --- |
+| Graph core | Decisions, facts, tasks, and sources in one Relate graph, built from signed events. |
+| Validation | `check`: four rules over the graph, for agents and on the Brief. |
+| Workspace | The web app: the Brief with To check, Board, Updates, Decisions, Time, and Settings with shared setup. |
+| CLI | `commons`, which starts 13 ACP agents with the memory connected. On npm soon. |
+| MCP | 14 tools for any MCP agent, such as `recall`, `why`, and `check`, plus shared skills as prompts. |
+| Sources | GitHub and Notion, read in. Updates go back after a person approves them. |
+| Sync | End-to-end encrypted through a relay, with no account. |
+
+## Use case
+
+A small team runs several AI agents per person, from different vendors.
+The agents remember what they learned.
+Then a GitHub issue changes, and the memory doesn't.
+A teammate's agent builds on a decision whose reason is gone.
+
+Commons checks the project's shared memory before an agent acts.
 
 Results, measured on the committed sample store, [`data/billing-rewrite.rl`](data/billing-rewrite.rl):
 
@@ -45,7 +87,7 @@ Results, measured on the committed sample store, [`data/billing-rewrite.rl`](dat
 | The 3-hop "why" traversal on the 56-event sample, Relate 1.5.0 Node.js build | 0.10 ms, median of 200 runs |
 | `check` of the sample's 2 current decisions, which flags 1, Relate 1.5.0 Node.js build | 0.84 ms, median of 200 runs |
 | `SUPERSEDES` chain, 50 hops, with each decision's facts, on 100,000 events, Node.js | 0.83 ms (1.6 ms) |
-| Tests in `npm run check` | 1472 passing |
+| Tests in `npm run check` | 1473 passing |
 
 The sample times are the median of 200 runs after 20 warm-up runs, on an Apple M4 Pro laptop. [How to measure them](docs/guide.md#measure-the-why-traversal). The `check` time is the whole `check` call from `@commons/core/tools`: its Cypher queries and building the flags. The 100,000-event time is the median of 20 runs, with the first run in brackets, from [packages/bench/RESULTS.md](packages/bench/RESULTS.md).
 
@@ -59,7 +101,7 @@ The "why" query on the sample graph: the decision chain, and what each decision 
 - **Why this mode:**
   - In Node.js the store is one `.rl` file, which the sample commits to git.
   - The browser runs the same graph through Relate's WebAssembly build, kept in OPFS.
-  - No server holds a database. The relay stores only ciphertext. It sees project, member, device, and event IDs, device and invite keys, IP addresses, event sizes, and arrival times.
+  - No server holds a database. See [Tamper evidence](#tamper-evidence) for what the relay holds.
 - **What the graph models:**
 
 ```text
@@ -79,6 +121,13 @@ ORDER BY hop
 ```
 
 Agents ask why with one MCP call, `why`, which runs Cypher on Relate. It takes a decision's ID or words from its choice, and returns the chain hop by hop, with each hop's reason, facts, and their sources. Given an imported item such as `github:owner/repo#9`, it returns the decisions, facts, and items that rest on it. `check` is the call before acting: one Cypher query reads every current decision with what it rests on. It flags a decision when its evidence was retracted, or after the decision had its content edited or was reopened, when a later fact is recorded as contradicting a fact it rests on, when it rests on no evidence, or when it rests only on agents' word. Closing or finishing an item is not a change, because that is often what the decision led to: the content compared is a hash of the title, text, and fields, without state and status. It checks provenance and consistency in the memory, not whether a decision is true. In the sample, GitHub issue #9 closed on Dec 9 after the Stripe decision, which flags nothing. On Dec 10 finance edits it to say the PDF must show the VAT number, so `check` flags the Stripe decision as changed and shows the issue's text then and now. `recall` finds its facts, decisions, and items with a Cypher text match on Relate, and `as_of` is a condition in that query. The daemon has no embeddings, so `recall` doesn't use the vector index. Vector search runs in the web app.
+
+### Tamper evidence
+
+- Every write names the member and the agent that made it.
+- Every shared write travels in an envelope that its device signs.
+- An event's ID is the SHA-256 hash of its content.
+- The relay stores only ciphertext. It sees project, member, device, and event IDs, device and invite keys, IP addresses, event sizes, and arrival times.
 
 ## Setup and run
 
@@ -161,7 +210,7 @@ None of these work yet. This is how each would connect.
 | Asana | REST API, with a read-only token | Daemon |
 | Local markdown folders, such as `docs/` or ADRs | Files on disk | Daemon |
 
-Each source becomes the same kind of item in the graph, so agents, the board, and "why" work across all of them.
+Each source becomes the same kind of item in the graph, so agents, the board, `why`, and `check` work across all of them.
 
 Next: more sources, then Commons for teams.
 
@@ -173,7 +222,7 @@ The first three run on the website, with nothing to install. The last two need a
 | --- | ---: | --- |
 | Relate and connected context | 30 | [Open the sample](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite) and ask "Why did we switch to Stripe invoices?" |
 | Functionality and completeness | 25 | [Start a project](https://commons-memory.pages.dev/app/), invite yourself in a private window, and watch it sync |
-| Usefulness | 20 | Open the [sample](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite)'s Work and Decisions tabs |
+| Usefulness | 20 | Open the [sample](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite)'s Brief. "To check" flags a decision whose source changed. |
 | Documentation and reproducibility | 15 | Follow [Setup and run](#setup-and-run), then run `npm run check` |
 | Creativity | 10 | Pause sync, write on both sides, merge. Property-tested: random event sets, any order, same graph. |
 

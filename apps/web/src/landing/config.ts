@@ -7,12 +7,11 @@ import { APP_PATH } from "../shared/routes";
 /** The app's folder without its trailing slash, which the host redirects to APP_PATH. */
 export const APP_FOLDER = APP_PATH.slice(0, -1);
 
-/** The landing page's display headline (owner decision, December 2026). */
-export const HEADLINE = "The shared memory under every agent your team runs.";
+/** The landing page's display headline (owner decision, Dec 10 2026: context integrity, not memory). */
+export const HEADLINE = "Context your agents can trust.";
 
-/** The short lines under the headline. The meta description is HEADLINE, then PITCH. */
-export const PITCH =
-  "Claude Code, Codex, and Kiro each start from zero. Commons gives them one memory. It learns from their work, GitHub, and Notion. Ask why, and one graph query answers.";
+/** The line under the headline. The meta description is HEADLINE, then PITCH. */
+export const PITCH = "Your agents remember. Commons checks it's still true.";
 
 /** The product image under the hero: the sample's why chain, from `npm run hero-image`. */
 export const HERO_IMAGE = "/why-chain.png";

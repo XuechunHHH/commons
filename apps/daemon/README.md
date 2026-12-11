@@ -1,8 +1,8 @@
 # @commons-memory/cli
 
-**The shared memory under every agent your team runs.**
+**Context your agents can trust.**
 
-Claude Code, Codex, and Kiro each start from zero. Commons gives them one project memory. Every agent and teammate reads and writes it. It lives on each teammate's machine, and teammates sync it end-to-end encrypted, so the relay sees only ciphertext.
+Your agents remember. Commons checks it's still true. Claude Code, Codex, and Kiro share one project memory. Every agent and teammate reads and writes it. It lives on each teammate's machine, and teammates sync it end-to-end encrypted, so the relay sees only ciphertext.
 
 This package is the `commons` command. It connects terminal agents to a project.
 
