@@ -57,6 +57,15 @@ export async function recordDecision(
   await expect(page.getByRole("heading", { name: options.choice, level: 2 })).toBeVisible();
 }
 
+/** Opens the sample's flagged decision from the Brief's "To check" card (LLD-14). */
+export async function openFlagged(page: Page): Promise<void> {
+  await page
+    .getByRole("region", { name: "To check: 1" })
+    .getByRole("link", { name: /Use Stripe invoices, not our own PDFs/ })
+    .click();
+  await expect(page.getByRole("list", { name: "Why chain" })).toBeVisible();
+}
+
 /**
  * Opens a card's item panel on the board. A phone shows one column at a
  * time, so it picks the card's column first.

@@ -12,20 +12,38 @@ import { Chain, Fact } from "./Chain";
 import chainStyles from "./chain.module.css";
 import styles from "./screens.module.css";
 
-function RecordDecision({
+/** What the decide flow starts with, such as a flagged decision's "Make a new decision". */
+export type DecisionDraft = {
+  /** The decision it replaces. */
+  replaces: string;
+  /** The evidence it rests on, with a label for one the fact list doesn't hold, such as an imported item. */
+  basedOn: { id: string; label: string } | null;
+};
+
+/** The decide flow: a decision, its reason, what it replaces, and what it rests on. */
+export function RecordDecision({
   project,
   decisions,
   facts,
+  draft,
+  onDone,
+  onCancel,
 }: {
   project: string;
   decisions: DecisionCard[];
   facts: FactCard[];
+  draft?: DecisionDraft;
+  /** Runs after the decision is recorded. Without it, the page goes to the new decision. */
+  onDone?: (id: string) => void;
+  onCancel?: () => void;
 }) {
   const client = useClient();
   const [choice, setChoice] = useState("");
   const [reason, setReason] = useState("");
-  const [replaces, setReplaces] = useState("");
-  const [basedOn, setBasedOn] = useState("");
+  const [replaces, setReplaces] = useState(draft?.replaces ?? "");
+  const [basedOn, setBasedOn] = useState(draft?.basedOn?.id ?? "");
+  const extra =
+    draft?.basedOn && !facts.some((fact) => fact.id === draft.basedOn?.id) ? draft.basedOn : null;
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const current = decisions.filter((decision) => decision.current);
@@ -46,7 +64,11 @@ function RecordDecision({
       setReason("");
       setReplaces("");
       setBasedOn("");
-      navigate({ name: "decision", project, id });
+      if (onDone) {
+        onDone(id);
+      } else {
+        navigate({ name: "decision", project, id });
+      }
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally {
@@ -104,7 +126,7 @@ function RecordDecision({
           </select>
         )}
       </Field>
-      {facts.length > 0 ? (
+      {facts.length > 0 || extra !== null ? (
         <Field label="Based on" hint="A fact, with its source, that this decision rests on.">
           {(props) => (
             <select
@@ -114,6 +136,7 @@ function RecordDecision({
               onChange={(event) => setBasedOn(event.target.value)}
             >
               <option value="">No fact</option>
+              {extra === null ? null : <option value={extra.id}>{extra.label}</option>}
               {facts.map((fact) => (
                 <option key={fact.id} value={fact.id}>
                   {fact.text.length > 90 ? `${fact.text.slice(0, 89)}…` : fact.text}
@@ -124,7 +147,7 @@ function RecordDecision({
         </Field>
       ) : null}
       {error ? <Note tone="error">{error}</Note> : null}
-      <div>
+      <div className={styles.actions}>
         <Button
           variant="primary"
           type="submit"
@@ -132,6 +155,11 @@ function RecordDecision({
         >
           Record decision
         </Button>
+        {onCancel ? (
+          <Button variant="quiet" onClick={onCancel}>
+            Cancel
+          </Button>
+        ) : null}
       </div>
     </form>
   );
@@ -231,6 +259,12 @@ export function DecisionView({ project, decision }: { project: string; decision:
             {byline(decision.author, decision.agent)} · {formatDay(decision.at)}
           </p>
         </header>
+
+        {decision.flags[0] === undefined ? null : (
+          <Note title="To check">
+            {decision.flags[0].reason} <a href={links.check(project, decision.id)}>Check it</a>
+          </Note>
+        )}
 
         {decision.replacedBy.length > 0 ? (
           <Note title="This decision was replaced">
