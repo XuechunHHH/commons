@@ -1,11 +1,12 @@
 // The "why" traversal, shared by the daemon's MCP tool `why`, the web app's
 // assistant, and its decision screens. Each read is one Cypher query on the
-// project's Relate store:
+// project's Relate store, in packages/core/src/queries/:
 //
 // - from a decision, follow SUPERSEDES back to the first decision it
-//   replaced, with the facts and imported items each step was BASED_ON;
+//   replaced, with the facts and imported items each step was BASED_ON
+//   (why-chain.cypher);
 // - from an imported item, follow BASED_ON, SOURCE, and REFERS_TO back to
-//   the decisions, facts, and items that rest on it.
+//   the decisions, facts, and items that rest on it (why-source-impact.cypher).
 //
 // A current step whose evidence changed or was contradicted carries
 // `flagged`, from the `check` query.
@@ -16,7 +17,15 @@
 import { compareCodeUnits } from "../canonical.js";
 import type { SourceSystem } from "../events.js";
 import { EVENT_ID_PATTERN } from "../ids.js";
-import { GRAPH_LABELS, type Projector, RELATIONSHIPS, visibleNode } from "../projector.js";
+import { type Projector, RELATIONSHIPS } from "../projector.js";
+import {
+  MEMBER_NAMES,
+  WHY_CHAIN,
+  WHY_DECISION_BY_ID,
+  WHY_DECISION_BY_WORDS,
+  WHY_SOURCE_IMPACT,
+  WHY_SOURCE_ITEM,
+} from "../queries/index.js";
 import { formatSourceRef, parseSourceRef } from "../sources/ids.js";
 import type { GraphRow, GraphStore } from "../store.js";
 import { DEFAULT_ROW_LIMIT } from "./arguments.js";
@@ -27,7 +36,6 @@ import { showDate } from "./time.js";
 
 export { headOf, MAX_CHAIN_HOPS };
 
-const L = GRAPH_LABELS;
 const R = RELATIONSHIPS;
 
 /** A fact a step rests on, with where it came from. */
@@ -63,32 +71,13 @@ export type ChainHop = {
   items: WhyItem[];
 };
 
-// The facts and items a decision `d` rests on, as pattern comprehensions.
-const BASED_ON_FACTS =
-  `[(d)-[:${R.basedOn}]->(f:${L.fact}) WHERE ${visibleNode("f")} | ` +
-  `{id: f.id, text: f.text, scope: f.scope, ` +
-  `sources: [(f)-[:${R.sourcedFrom}]->(s:${L.source}) | {kind: s.kind, ref: s.ref}]}] AS facts`;
-const BASED_ON_ITEMS =
-  `[(d)-[:${R.basedOn}]->(i:${L.sourceItem}) WHERE ${visibleNode("i")} | ` +
-  "{id: i.id, system: i.system, externalId: i.externalId, title: i.title, status: i.status, url: i.url}] AS items";
-// Whether a decision `d` is current: no visible decision supersedes it.
-const IS_CURRENT = `size([(d)<-[:${R.supersedes}]-(n:${L.decision}) WHERE ${visibleNode("n")} | n.id]) = 0 AS current`;
-
 /**
  * The chain from the decision `head` back through every decision it
  * replaced, nearest first, with each step's facts and items. A retracted
  * step is left out; the chain still follows SUPERSEDES through it.
  */
 export async function chainFromHead(store: GraphStore, head: string): Promise<ChainHop[]> {
-  const rows = await store.run(
-    `MATCH p = (head:${L.decision} {id: $head})-[:${R.supersedes}*0..${MAX_CHAIN_HOPS}]->(d:${L.decision}) ` +
-      `WHERE ${visibleNode("d")} ` +
-      "WITH d, min(length(p)) AS hop " +
-      "RETURN hop, d.id AS id, d.choice AS choice, d.reason AS reason, d.author AS author, d.at AS at, " +
-      `${IS_CURRENT}, ${BASED_ON_FACTS}, ${BASED_ON_ITEMS} ` +
-      "ORDER BY hop, id",
-    { head },
-  );
+  const rows = await store.run(WHY_CHAIN, { head });
   return rows.map((row) => ({
     hop: Number(row.hop),
     id: String(row.id),
@@ -140,12 +129,9 @@ async function whyDecision(
   const byId = EVENT_ID_PATTERN.test(decision);
   // An ID matches only itself; words match any visible decision whose choice
   // holds them, exact matches first, then current ones, then the newest.
-  const matches = await store.run(
-    `MATCH (d:${L.decision}) WHERE ${visibleNode("d")} AND ` +
-      (byId ? "d.id = $decision " : "toLower(d.choice) CONTAINS $decision ") +
-      `RETURN d.id AS id, d.choice AS choice, d.at AS at, ${IS_CURRENT}`,
-    { decision: byId ? decision : decision.toLowerCase() },
-  );
+  const matches = await store.run(byId ? WHY_DECISION_BY_ID : WHY_DECISION_BY_WORDS, {
+    decision: byId ? decision : decision.toLowerCase(),
+  });
   if (matches.length === 0) {
     return {
       ok: false,
@@ -238,12 +224,7 @@ async function whySource(
     };
   }
   const id = await projector.sourceItemId(ref.system, ref.externalId);
-  const found = await store.run(
-    `MATCH (i:${L.sourceItem} {id: $id}) WHERE ${visibleNode("i")} ` +
-      "RETURN i.id AS id, i.system AS system, i.externalId AS externalId, i.title AS title, " +
-      "i.status AS status, i.url AS url, i.type AS type",
-    { id },
-  );
+  const found = await store.run(WHY_SOURCE_ITEM, { id });
   const item = found[0];
   if (item === undefined) {
     return {
@@ -253,17 +234,7 @@ async function whySource(
   }
   // What rests on the item: decisions based on it, facts that cite it, and
   // items that refer to it.
-  const rows = await store.run(
-    `MATCH (i:${L.sourceItem} {id: $id})<-[r:${R.basedOn}|${R.cites}|${R.refersTo}]-(d) ` +
-      `WHERE ${visibleNode("d")} ` +
-      "RETURN DISTINCT type(r) AS rel, d.id AS id, d.choice AS choice, d.reason AS reason, " +
-      "d.text AS text, d.scope AS scope, d.title AS title, d.system AS system, " +
-      "d.externalId AS externalId, d.status AS status, d.url AS url, d.author AS author, d.at AS at, " +
-      `[(d)<-[:${R.supersedes}]-(n:${L.decision}) WHERE ${visibleNode("n")} | n.id] AS supersededBy, ` +
-      `[(d)-[:${R.sourcedFrom}]->(s:${L.source}) | {kind: s.kind, ref: s.ref}] AS sources ` +
-      "ORDER BY at DESC, id",
-    { id },
-  );
+  const rows = await store.run(WHY_SOURCE_IMPACT, { id });
   const decisions = rows
     .filter((row) => row.rel === R.basedOn)
     .map((row) => {
@@ -304,7 +275,7 @@ async function whySource(
 }
 
 async function memberNames(store: GraphStore): Promise<Map<string, string>> {
-  const rows = await store.run(`MATCH (m:${L.member}) RETURN m.key AS key, m.name AS name`);
+  const rows = await store.run(MEMBER_NAMES);
   return new Map(rows.map((row) => [String(row.key), String(row.name ?? row.key)]));
 }
 

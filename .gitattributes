@@ -1,0 +1,2 @@
+*.cypher linguist-language=Cypher linguist-detectable
+packages/core/src/queries/index.ts linguist-generated

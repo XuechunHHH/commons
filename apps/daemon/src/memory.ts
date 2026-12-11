@@ -17,7 +17,6 @@ import {
   GRAPH_LABELS,
   type GraphStore,
   type LiveClaim,
-  liveClaim,
   MAX_LIST_LENGTH,
   type Projector,
   type ProvenDeviceKeys,
@@ -28,6 +27,7 @@ import {
   type TASK_STATUSES,
   visibleNode,
 } from "@commons/core";
+import { LIVE_CLAIMS_BY_TASK, MEMBER_NAMES } from "@commons/core/queries";
 import { proposedSkillFact, SetupError } from "@commons/core/setup";
 import {
   briefSourceItems,
@@ -379,7 +379,7 @@ export class ProjectMemory {
 
   /** Member names by member id. */
   async memberNames(): Promise<Map<string, string>> {
-    const rows = await this.#store.run(`MATCH (m:${L.member}) RETURN m.key AS key, m.name AS name`);
+    const rows = await this.#store.run(MEMBER_NAMES);
     return new Map(rows.map((row) => [String(row.key), String(row.name ?? row.key)]));
   }
 
@@ -732,12 +732,7 @@ export class ProjectMemory {
 
   // Live claims on every visible task, by task.
   async #liveClaimsByTask(): Promise<Map<string, LiveClaim[]>> {
-    const rows = await this.#store.run(
-      `MATCH (t:${L.task})-[c:${RELATIONSHIPS.claimedBy}]->(m:${L.member}) ` +
-        `WHERE ${visibleNode("t")} AND ${liveClaim("c")} ` +
-        "RETURN t.id AS task, c.id AS claim, m.key AS member, c.until AS until",
-      { now: this.#now() },
-    );
+    const rows = await this.#store.run(LIVE_CLAIMS_BY_TASK, { now: this.#now() });
     const byTask = new Map<string, LiveClaim[]>();
     for (const row of rows) {
       const task = String(row.task);

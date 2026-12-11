@@ -28,6 +28,25 @@ import {
   type UpdateIssueState,
   type WebSourceSystem,
 } from "./events.js";
+import {
+  CURRENT_DECISIONS,
+  DISAGREEMENT_CLAIMS,
+  DISAGREEMENT_CONTRADICTIONS,
+  DISAGREEMENT_SUPERSESSIONS,
+  VIEW_DECISIONS,
+  VIEW_FACTS,
+  VIEW_LIVE_CLAIMS,
+  VIEW_PROJECTED_SOURCE_ITEM,
+  VIEW_SHARED_MCP_SERVERS,
+  VIEW_SHARED_SKILLS,
+  VIEW_SOURCE_ITEM_BY_ID,
+  VIEW_SOURCE_ITEMS,
+  VIEW_SOURCE_ITEMS_MATCHING,
+  VIEW_TASKS,
+  VIEW_UPDATE_PROPOSAL_BY_ID,
+  VIEW_UPDATE_PROPOSALS,
+  VIEW_WORK_ITEMS,
+} from "./queries/index.js";
 import { parseSourceRef, sourceEntityId } from "./sources/ids.js";
 import { type ProjectedSourceItem, sourceContentHash } from "./sources/item.js";
 import { MAX_OPEN_UPDATE_PROPOSALS, updateChangeKey } from "./sources/proposal-rules.js";
@@ -778,25 +797,9 @@ export class Projector {
    */
   disagreements(now: number): Promise<Disagreements> {
     return this.#store.transaction(async (run) => {
-      const supersessions = await run(
-        `MATCH (old:${L.decision})<-[:${R.supersedes}]-(newer:${L.decision}) ` +
-          `WHERE ${visibleNode("old")} AND ${visibleNode("newer")} AND ${NOT_SUPERSEDED("newer")} ` +
-          "WITH old, collect(newer.id) AS by WHERE size(by) > 1 " +
-          "RETURN old.id AS decision, by",
-      );
-      const claims = await run(
-        `MATCH (t:${L.task})-[c:${R.claimedBy}]->(m:${L.member}) ` +
-          `WHERE ${visibleNode("t")} AND ${liveClaim("c")} ` +
-          "WITH t, collect({claim: c.id, member: m.key, until: c.until}) AS claims, " +
-          "count(DISTINCT m.key) AS members WHERE members > 1 " +
-          "RETURN t.id AS task, claims",
-        { now },
-      );
-      const contradictions = await run(
-        `MATCH (a:${L.fact})-[:${R.contradicts}]->(b:${L.fact}) ` +
-          `WHERE ${visibleNode("a")} AND ${visibleNode("b")} ` +
-          "RETURN a.id AS fact, b.id AS contradicts",
-      );
+      const supersessions = await run(DISAGREEMENT_SUPERSESSIONS);
+      const claims = await run(DISAGREEMENT_CLAIMS, { now });
+      const contradictions = await run(DISAGREEMENT_CONTRADICTIONS);
       return {
         supersessionConflicts: supersessions
           .map((row) => ({
@@ -831,9 +834,7 @@ export class Projector {
    * decision. Two decisions that supersede the same one are both current.
    */
   async currentDecisions(): Promise<string[]> {
-    const rows = await this.#store.run(
-      `MATCH (d:${L.decision}) WHERE ${visibleNode("d")} AND ${NOT_SUPERSEDED("d")} RETURN d.id AS id`,
-    );
+    const rows = await this.#store.run(CURRENT_DECISIONS);
     return rows.map((row) => String(row.id)).sort(compareCodeUnits);
   }
 
@@ -843,17 +844,7 @@ export class Projector {
    * entities (LEGACY_WORK_ITEM_ENTITY_PREFIX), which stay in `about`.
    */
   async facts(): Promise<FactView[]> {
-    const rows = await this.#store.run(
-      `MATCH (f:${L.fact}) WHERE ${visibleNode("f")} ` +
-        "RETURN f.id AS id, f.text AS text, f.author AS author, f.agent AS agent, f.at AS at, " +
-        "f.scope AS scope, f.estimate AS estimate, f.section AS section, f.hlc AS hlc, " +
-        `[(f)-[:${R.sourcedFrom}]->(s:${L.source}) | {kind: s.kind, ref: s.ref}] AS sources, ` +
-        `[(f)-[:${R.about}]->(e:${L.entity}) | e.name] AS about, ` +
-        `[(f)-[:${R.learnedWhile}]->(t:${L.task}) WHERE ${visibleNode("t")} | t.id] AS tasks, ` +
-        `[(f)-[:${R.contradicts}]->(o:${L.fact}) WHERE ${visibleNode("o")} | o.id] AS contradicts, ` +
-        `[(f)-[:${R.partOf}]->(w:${L.workItem}) WHERE ${visibleNode("w")} | w.id] AS workItems, ` +
-        `[(f)-[:${R.cites}]->(s:${L.sourceItem}) WHERE ${visibleNode("s")} | s.id] AS sourceItems`,
-    );
+    const rows = await this.#store.run(VIEW_FACTS);
     return rows
       .map((row) => {
         const about = strings(row.about).sort(compareCodeUnits);
@@ -888,17 +879,7 @@ export class Projector {
 
   /** Every visible decision, sorted by ID. `supersedes` lists only visible decisions. */
   async decisions(): Promise<DecisionView[]> {
-    const rows = await this.#store.run(
-      `MATCH (d:${L.decision}) WHERE ${visibleNode("d")} ` +
-        "RETURN d.id AS id, d.choice AS choice, d.reason AS reason, d.author AS author, d.at AS at, " +
-        "d.hlc AS hlc, " +
-        `[(d)-[:${R.supersedes}]->(old:${L.decision}) WHERE ${visibleNode("old")} | old.id] AS supersedes, ` +
-        `${NOT_SUPERSEDED("d")} AS current, ` +
-        `[(w:${L.workItem})-[:${R.decided}]->(d) WHERE ${visibleNode("w")} | w.id] AS workItems, ` +
-        `[(d)-[:${R.basedOn}]->(f:${L.fact}) WHERE ${visibleNode("f")} | f.id] AS basedOn, ` +
-        `[(d)-[:${R.basedOn}]->(i:${L.sourceItem}) WHERE ${visibleNode("i")} | i.id] AS basedOnSources, ` +
-        `[(d)-[:${R.sourcedFrom}]->(s:${L.source}) | {kind: s.kind, ref: s.ref}] AS sources`,
-    );
+    const rows = await this.#store.run(VIEW_DECISIONS);
     return rows
       .map((row) => ({
         id: String(row.id),
@@ -919,14 +900,7 @@ export class Projector {
 
   /** Every visible task, with the visible work item that holds it, sorted by ID. */
   async tasks(): Promise<TaskView[]> {
-    const rows = await this.#store.run(
-      `MATCH (t:${L.task}) WHERE ${visibleNode("t")} ` +
-        "RETURN t.id AS id, t.title AS title, t.status AS status, t.statusNote AS statusNote, " +
-        "t.author AS author, t.at AS at, t.hlc AS hlc, t.statusEvent AS statusEvent, " +
-        "coalesce(t.titleEvent, t.id) AS titleEvent, " +
-        `[(w:${L.workItem})-[:${R.has}]->(t) WHERE ${visibleNode("w")} | w.id] AS workItems, ` +
-        `[(t)-[:${R.sourcedFrom}]->(s:${L.source}) | {kind: s.kind, ref: s.ref}] AS sources`,
-    );
+    const rows = await this.#store.run(VIEW_TASKS);
     return rows
       .map((row) => ({
         id: String(row.id),
@@ -946,14 +920,7 @@ export class Projector {
 
   /** Every visible work item, sorted by ID. */
   async workItems(): Promise<WorkItemView[]> {
-    const rows = await this.#store.run(
-      `MATCH (w:${L.workItem}) WHERE ${visibleNode("w")} ` +
-        "RETURN w.id AS id, w.title AS title, w.goal AS goal, w.status AS status, " +
-        "w.opened AS opened, w.closed AS closed, coalesce(w.titleEvent, w.id) AS titleEvent, " +
-        "w.openedTitle AS openedTitle, w.author AS author, " +
-        `[(w)-[:${R.continuedIn}]->(next:${L.workItem}) WHERE ${visibleNode("next")} | next.id] AS continuedIn, ` +
-        `[(w)-[:${R.sourcedFrom}]->(s:${L.source}) | {kind: s.kind, ref: s.ref}] AS sources`,
-    );
+    const rows = await this.#store.run(VIEW_WORK_ITEMS);
     return rows
       .map((row) => ({
         id: String(row.id),
@@ -1001,12 +968,7 @@ export class Projector {
    * agent that made each, sorted by task and then claim.
    */
   async liveClaims(now: number): Promise<(LiveClaim & { task: string; agent: string | null })[]> {
-    const rows = await this.#store.run(
-      `MATCH (t:${L.task})-[c:${R.claimedBy}]->(m:${L.member}) ` +
-        `WHERE ${visibleNode("t")} AND ${liveClaim("c")} ` +
-        "RETURN t.id AS task, c.id AS claim, m.key AS member, c.until AS until, c.agent AS agent",
-      { now },
-    );
+    const rows = await this.#store.run(VIEW_LIVE_CLAIMS, { now });
     return rows
       .map((row) => ({
         task: String(row.task),
@@ -1020,7 +982,7 @@ export class Projector {
 
   /** Every visible source item, sorted by ID. */
   async sourceItems(): Promise<SourceItemView[]> {
-    const rows = await this.#sourceItemRows("", {});
+    const rows = await this.#sourceItemRows(VIEW_SOURCE_ITEMS, {});
     return rows.sort((a, b) => compareCodeUnits(a.id, b.id));
   }
 
@@ -1030,7 +992,7 @@ export class Projector {
    * panel or a citation check doesn't read every item.
    */
   async sourceItem(id: string): Promise<SourceItemView | null> {
-    return (await this.#sourceItemRows("{id: $id}", { id }))[0] ?? null;
+    return (await this.#sourceItemRows(VIEW_SOURCE_ITEM_BY_ID, { id }))[0] ?? null;
   }
 
   /**
@@ -1040,30 +1002,15 @@ export class Projector {
    * reads only the items it may return.
    */
   async sourceItemsMatching(words: readonly string[], at: number): Promise<SourceItemView[]> {
-    const rows = await this.#sourceItemRows(
-      "",
-      { words: [...words], at },
-      "AND n.at <= $at AND any(w IN $words WHERE toLower(n.title) CONTAINS w " +
-        "OR toLower(coalesce(n.excerpt, '')) CONTAINS w)",
-    );
+    const rows = await this.#sourceItemRows(VIEW_SOURCE_ITEMS_MATCHING, {
+      words: [...words],
+      at,
+    });
     return rows.sort((a, b) => compareCodeUnits(a.id, b.id));
   }
 
-  async #sourceItemRows(match: string, params: GraphParams, where = ""): Promise<SourceItemView[]> {
-    const rows = await this.#store.run(
-      `MATCH (n:${L.sourceItem} ${match}) WHERE ${visibleNode("n")} ${where} ` +
-        "RETURN n.id AS id, n.system AS system, n.externalId AS externalId, n.type AS type, " +
-        "n.url AS url, n.title AS title, n.status AS status, n.state AS state, " +
-        "n.updatedAt AS updatedAt, n.excerpt AS excerpt, n.fields AS fields, " +
-        "n.parentExternalId AS parentExternalId, n.author AS author, n.via AS via, n.at AS at, " +
-        "n.versionEvent AS versionEvent, " +
-        `[(n)-[:${R.in}]->(p:${L.sourceItem}) WHERE ${visibleNode("p")} | p.id] AS parents, ` +
-        `[(n)-[:${R.refersTo}]->(o:${L.sourceItem}) WHERE ${visibleNode("o")} | o.id] AS links, ` +
-        `[(o:${L.sourceItem})-[:${R.refersTo}]->(n) WHERE ${visibleNode("o")} | o.id] AS referredBy, ` +
-        `[(d:${L.decision})-[:${R.basedOn}]->(n) WHERE ${visibleNode("d")} | d.id] AS decisions, ` +
-        `[(f:${L.fact})-[:${R.cites}]->(n) WHERE ${visibleNode("f")} | f.id] AS facts`,
-      params,
-    );
+  async #sourceItemRows(query: string, params: GraphParams): Promise<SourceItemView[]> {
+    const rows = await this.#store.run(query, params);
     return rows.map((row) => ({
       id: String(row.id),
       system: String(row.system) as SourceSystem,
@@ -1096,12 +1043,12 @@ export class Projector {
    * item it names, is left out, and so are decisions and sends of it.
    */
   async updateProposals(): Promise<UpdateProposalView[]> {
-    return this.#proposalRows("", {});
+    return this.#proposalRows(VIEW_UPDATE_PROPOSALS, {});
   }
 
   /** One proposed update that counts, by its event ID, or null. */
   async updateProposal(id: string): Promise<UpdateProposalView | null> {
-    return (await this.#proposalRows("{id: $id}", { id }))[0] ?? null;
+    return (await this.#proposalRows(VIEW_UPDATE_PROPOSAL_BY_ID, { id }))[0] ?? null;
   }
 
   /**
@@ -1110,11 +1057,7 @@ export class Projector {
    * only the first MAX_SHARED_SKILLS names.
    */
   async sharedSkills(): Promise<SharedSkillView[]> {
-    const rows = await this.#store.run(
-      `MATCH (s:${L.skill}) WHERE s.current = true ` +
-        "RETURN s.id AS id, s.name AS name, s.description AS description, s.body AS body, " +
-        "s.author AS author, s.at AS at, s.hlc AS hlc, s.replaces AS replaces",
-    );
+    const rows = await this.#store.run(VIEW_SHARED_SKILLS);
     return rows
       .map((row) => ({
         id: String(row.id),
@@ -1134,12 +1077,7 @@ export class Projector {
    * by the same rules as `sharedSkills`, with MAX_SHARED_MCP_SERVERS names.
    */
   async sharedMcpServers(): Promise<SharedMcpServerView[]> {
-    const rows = await this.#store.run(
-      `MATCH (s:${L.mcpServer}) WHERE s.current = true ` +
-        "RETURN s.id AS id, s.name AS name, s.description AS description, " +
-        "s.transport AS transport, s.env AS env, s.author AS author, s.at AS at, s.hlc AS hlc, " +
-        "s.replaces AS replaces",
-    );
+    const rows = await this.#store.run(VIEW_SHARED_MCP_SERVERS);
     return rows
       .map((row) => ({
         id: String(row.id),
@@ -1155,18 +1093,8 @@ export class Projector {
       .sort((a, b) => compareCodeUnits(a.name, b.name));
   }
 
-  async #proposalRows(match: string, params: GraphParams): Promise<UpdateProposalView[]> {
-    const rows = await this.#store.run(
-      `MATCH (p:${L.updateProposal} ${match}) WHERE p.author IS NOT NULL AND p.refused IS NULL ` +
-        "RETURN p.id AS id, p.target AS target, p.system AS system, p.externalId AS externalId, " +
-        "p.baseUpdatedAt AS baseUpdatedAt, p.baseState AS baseState, p.change AS change, " +
-        "p.reason AS reason, " +
-        "p.author AS author, p.agent AS agent, p.at AS at, p.hlc AS hlc, p.state AS state, " +
-        "p.decision AS decision, p.decidedBy AS decidedBy, p.decidedAt AS decidedAt, " +
-        "p.detail AS detail, p.sentBy AS sentBy, p.sentAt AS sentAt, " +
-        `[(p)-[:${R.because}]->(n) WHERE ${visibleNode("n")} | n.id] AS because`,
-      params,
-    );
+  async #proposalRows(query: string, params: GraphParams): Promise<UpdateProposalView[]> {
+    const rows = await this.#store.run(query, params);
     return rows
       .map((row) => ({
         id: String(row.id),
@@ -1208,12 +1136,7 @@ export class Projector {
     externalId: string,
   ): Promise<ProjectedSourceItem | null> {
     const id = await this.sourceItemId(system, externalId);
-    const rows = await this.#store.run(
-      `MATCH (n:${L.sourceItem} {id: $id}) WHERE n.retracted = true OR n.versionEvent IS NOT NULL ` +
-        "RETURN n.retracted AS retracted, n.updatedAt AS updatedAt, n.contentHash AS contentHash, " +
-        "n.fields AS fields",
-      { id },
-    );
+    const rows = await this.#store.run(VIEW_PROJECTED_SOURCE_ITEM, { id });
     const row = rows[0];
     if (row === undefined) {
       return null;
@@ -1341,10 +1264,6 @@ export class Projector {
     };
   }
 }
-
-// True when no visible decision supersedes the decision `alias`.
-const NOT_SUPERSEDED = (alias: string) =>
-  `NOT EXISTS { MATCH (${alias})<-[:${R.supersedes}]-(newest:${L.decision}) WHERE ${visibleNode("newest")} }`;
 
 function isRetractionOrRelease(event: Event): boolean {
   return event.kind === "Retracted" || event.kind === "Released";
