@@ -506,6 +506,12 @@ export type OllamaModels = {
   models: { name: string; tools: boolean; cloud: boolean }[];
 };
 
+/**
+ * What Settings' "Test connection" found. `ok` is true when the provider
+ * answered with its model list; `text` is the one line Settings shows.
+ */
+export type ConnectionCheck = { ok: boolean; text: string };
+
 /** The kinds of item a GitHub import writes, with how many of each. */
 export type SourceItemCounts = {
   issue: number;
@@ -804,6 +810,8 @@ export type Api = {
   clearAssistant: { params: Record<string, never>; result: AssistantSettings };
   /** The models Ollama on this computer has, each with whether it can call tools. */
   ollamaModels: { params: Record<string, never>; result: OllamaModels };
+  /** Tests the saved provider and key with one free request that lists the models. */
+  checkAssistant: { params: Record<string, never>; result: ConnectionCheck };
   /**
    * Starts one assistant turn on a project. The page picks the session id, so
    * it can listen for the session's notices before the turn starts.
@@ -926,6 +934,7 @@ export const METHOD_KINDS = {
   saveAssistant: "write",
   clearAssistant: "write",
   ollamaModels: "read",
+  checkAssistant: "read",
   assistantStart: "write",
   assistantCancel: "write",
   assistantRespond: "write",

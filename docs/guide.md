@@ -252,6 +252,25 @@ Settings lists the models Ollama has. It shows which can call tools (the assista
 
 The assistant can't use other OpenAI-compatible servers. The site's security policy names each address the assistant may reach, so it can't allow an address you type in.
 
+### Test the assistant against a real provider
+
+The assistant's other tests use a fake provider. `apps/web/e2e/assistant-real.spec.ts` drives the production build in a clean Chromium with a real one. It saves the provider and key in Settings, asks "Why did we switch to Stripe invoices? Then run check." on the Agent tab, and expects a `why` call, a `check` card, and an answer that names Stripe and the changed GitHub issue. It is skipped unless `ASSISTANT_REAL_PROVIDER` and `ASSISTANT_REAL_KEY` are set. Never set them in CI. A run costs a few cents.
+
+On macOS, keep the key in the Keychain and run the spec with it:
+
+```sh
+security add-generic-password -U -a "$USER" -s commons-anthropic-test -w   # asks for the key
+sh scripts/assistant-real.sh anthropic
+```
+
+The script takes `anthropic`, `openai`, `deepseek`, or `ollama`, and reads the key from the item `commons-<provider>-test`. It puts the key only in the environment of the Playwright command and never prints it. Ollama needs no key, but it must be running with `OLLAMA_ORIGINS` set to the site's address.
+
+- `ASSISTANT_REAL_SITE=https://commons-memory.pages.dev` runs against the live site instead of a local build.
+- `ASSISTANT_REAL_MODEL` picks a model other than the default.
+- `ASSISTANT_REAL_FAKE=1` runs the same steps against a fake provider, to check the spec without a key.
+
+The spec turns off traces, screenshots, and videos, because they would record the key, and it checks that the key field is a password field. On failure it writes `assistant-real-report.json` under `apps/web/test-results/` with the error text the page showed and each failed request's URL, status, and the provider's error message, with the key masked.
+
 ## The graph
 
 Each project's memory is one Relate graph. Its nodes are decisions, facts, tasks, and sources. These links matter:
@@ -370,7 +389,7 @@ Next: more sources, then Commons for teams.
 
 ## Build the presentation video
 
-The presentation video is built from `video/`. [video/presentation.md](video/presentation.md) has the script and what each shot shows. Most of it is recorded, not drawn: `video/record_site.mjs` drives the live site with Playwright, and `video/termcast.mjs` records real terminal runs that `video/term_render.mjs` replays in a window. The animated parts read the committed sample. `video/facts.mjs` and `video/real_graph.mjs` read `data/billing-rewrite.rl` through Relate's Node.js build, and time `check` and the "why" traversal. The render stops if the narration disagrees with what they found.
+The presentation video is built from `video/`. [video/presentation.md](video/presentation.md) has the script and what each shot shows. Most of it is recorded, not drawn: `video/record_site.mjs` drives the live site with Playwright, including a real `commons run` of the scripted agent shown live in the Agent tab. The animated parts read the committed sample. `video/facts.mjs` and `video/real_graph.mjs` read `data/billing-rewrite.rl` through Relate's Node.js build, and time `check` and the "why" traversal. The render stops if the narration disagrees with what they found.
 
 The steps need Node.js 22.12 or later, [uv](https://docs.astral.sh/uv/), and ffmpeg, cairo, and pango (macOS: `brew install ffmpeg cairo pango pkgconf`). Run them from the repo root:
 
@@ -378,16 +397,16 @@ The steps need Node.js 22.12 or later, [uv](https://docs.astral.sh/uv/), and ffm
 npm ci --registry=https://registry.npmjs.org/ && npx tsc -b
 uv run --no-project --with fonttools --with brotli python video/fonts.py            # Newsreader as TTF, from the web app's copy
 uv run --no-project --with kokoro-onnx --with soundfile python video/narration.py   # the voice, local Kokoro TTS
-node video/record_site.mjs integrity board      # the site takes, in video/media/site
-node video/record_runs.mjs                       # the scripted agent without and with check, and commons agents, no tokens
-for n in scripted-a scripted-b agents; do TERM_HOLD_MS=2500 node video/term_render.mjs take-$n 1 $n; done
-node video/test_count.mjs                        # runs the tests and counts them, for the evidence beat
-uv run --with manim --with networkx manim -qh --media_dir video/media video/presentation.py Story Product RealGraph HowItWorks Judge Future EndCard
+node video/record_runs.mjs                       # the scripted agent's two runs, no tokens
+node video/chat_render.mjs                       # run A as the agent's own chat
+node video/record_site.mjs integrity agentlive workswith shared   # the site takes, with Bob's agent live in the Agent tab
+node video/test_count.mjs && node video/facts.mjs   # the counts and timings, measured before the render
+uv run --with manim --with networkx manim -qh --media_dir video/media video/presentation.py Story Product RealGraph Chain Judge Future EndCard
 uv run --no-project --with pillow python video/assemble.py              # the presentation video in ~/Downloads/commons-video/, and video/presentation.srt
 uv run --no-project --with faster-whisper python video/transcript_check.py   # the audio says what the captions say
 ```
 
-`presentation.py` runs `facts.mjs` and `real_graph.mjs` with the `node` on PATH, or with `$NODE`. The recordings, renders, voice clips, and generated JSON are not committed.
+`presentation.py` reads `facts.json` if it was measured within the hour, otherwise runs `facts.mjs`, and runs `real_graph.mjs`, with the `node` on PATH, or with `$NODE`. The recordings, renders, voice clips, and generated JSON are not committed.
 
 ## Measure the why traversal
 

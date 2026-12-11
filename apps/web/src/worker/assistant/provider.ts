@@ -178,21 +178,34 @@ export async function post(
     throw new ProviderError(null, "The provider couldn't be reached.", true);
   }
   if (!response.ok || response.body === null) {
-    let message = `The provider answered ${response.status}.`;
-    try {
-      const text =
-        response.body === null ? null : await readLimited(response.body, MAX_ERROR_BODY_BYTES);
-      // A longer body, or none, keeps the status line.
-      const parsed = (text === null ? {} : JSON.parse(text)) as { error?: { message?: unknown } };
-      if (typeof parsed.error?.message === "string" && parsed.error.message.trim() !== "") {
-        message = `The provider answered ${response.status}: ${parsed.error.message}`;
-      }
-    } catch {
-      // Not JSON, or the body broke: keep the status line.
-    }
+    const text = await providerErrorText(response);
+    // A provider that sent no message of its own keeps the status line.
+    const message =
+      text === null
+        ? `The provider answered ${response.status}.`
+        : `The provider answered ${response.status}: ${text}`;
     throw providerMessage(message, options.key, response.status);
   }
   return response.body;
+}
+
+/**
+ * The provider's own message in a failed response, or null when it sent
+ * none. Every provider here answers an error with `{ error: { message } }`,
+ * and at most MAX_ERROR_BODY_BYTES of the body is read. The message may hold
+ * the key: the caller masks it with `redact`.
+ */
+export async function providerErrorText(response: Response): Promise<string | null> {
+  try {
+    const text =
+      response.body === null ? null : await readLimited(response.body, MAX_ERROR_BODY_BYTES);
+    const parsed = (text === null ? {} : JSON.parse(text)) as { error?: { message?: unknown } };
+    const message = parsed.error?.message;
+    return typeof message === "string" && message.trim() !== "" ? message : null;
+  } catch {
+    // Not JSON, or the body broke.
+    return null;
+  }
 }
 
 /**

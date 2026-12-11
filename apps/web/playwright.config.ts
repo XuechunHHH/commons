@@ -26,24 +26,28 @@ export default defineConfig({
     trace: "retain-on-failure",
   },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
-  webServer: [
-    {
-      // apps/relay, the Node relay, in memory, on 127.0.0.1.
-      // It also builds apps/daemon, whose `commons run` the live view spec starts.
-      command: `npx tsc -b ../relay ../daemon && node ../relay/dist/cli.js --host 127.0.0.1 --port ${RELAY_PORT}`,
-      port: RELAY_PORT,
-      reuseExistingServer: false,
-      timeout: 120_000,
-    },
-    {
-      command: `npx vite build && npx vite preview --host 127.0.0.1 --port ${PREVIEW_PORT} --strictPort`,
-      url: `http://127.0.0.1:${PREVIEW_PORT}`,
-      env: {
-        VITE_COMMONS_RELAY_URL: `ws://127.0.0.1:${RELAY_PORT}`,
-        VITE_COMMONS_SITE_URL: `http://127.0.0.1:${PREVIEW_PORT}`,
-      },
-      reuseExistingServer: false,
-      timeout: 120_000,
-    },
-  ],
+  // ASSISTANT_REAL_SITE points the opt-in real-provider spec at a deployed
+  // site, which needs no local relay or build.
+  webServer: process.env.ASSISTANT_REAL_SITE
+    ? []
+    : [
+        {
+          // apps/relay, the Node relay, in memory, on 127.0.0.1.
+          // It also builds apps/daemon, whose `commons run` the live view spec starts.
+          command: `npx tsc -b ../relay ../daemon && node ../relay/dist/cli.js --host 127.0.0.1 --port ${RELAY_PORT}`,
+          port: RELAY_PORT,
+          reuseExistingServer: false,
+          timeout: 120_000,
+        },
+        {
+          command: `npx vite build && npx vite preview --host 127.0.0.1 --port ${PREVIEW_PORT} --strictPort`,
+          url: `http://127.0.0.1:${PREVIEW_PORT}`,
+          env: {
+            VITE_COMMONS_RELAY_URL: `ws://127.0.0.1:${RELAY_PORT}`,
+            VITE_COMMONS_SITE_URL: `http://127.0.0.1:${PREVIEW_PORT}`,
+          },
+          reuseExistingServer: false,
+          timeout: 120_000,
+        },
+      ],
 });

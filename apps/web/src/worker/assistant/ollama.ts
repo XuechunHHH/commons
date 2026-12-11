@@ -8,7 +8,7 @@
 // computer, so its answers are checked: each request has a time limit, each
 // body a size limit, and only model names the settings accept are kept.
 
-import { MODEL_ID_PATTERN } from "../../shared/assistant";
+import { MODEL_ID_PATTERN, PROVIDER_INFO } from "../../shared/assistant";
 import { ProviderError, readLimited } from "./provider";
 
 export const OLLAMA_TAGS_PATH = "/api/tags";
@@ -141,4 +141,9 @@ export function ollamaRefusal(error: ProviderError, model: string): string | nul
     return `${model} can't call tools, and the assistant needs them. Pick a model marked "tools" in Settings.`;
   }
   return null;
+}
+
+/** What the assistant says when Ollama can't be reached. */
+export function ollamaUnreachable(): string {
+  return `Couldn't reach Ollama at ${PROVIDER_INFO.ollama.origin}. Check that it is running and that it was started with OLLAMA_ORIGINS set to this site, as Settings shows.`;
 }

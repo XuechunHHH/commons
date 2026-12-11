@@ -68,6 +68,7 @@ import type {
   AssistantProvider,
   AssistantSettings,
   Brief,
+  ConnectionCheck,
   DecisionCard,
   DecisionDetail,
   DisagreementView,
@@ -783,6 +784,7 @@ export class CommonsService {
       return this.#assistant();
     },
     ollamaModels: async () => this.#sessions.ollamaModels(),
+    checkAssistant: async () => this.#checkAssistant(),
     assistantStart: async ({ project, session, prompt }) =>
       this.#assistantStart(project, session, prompt),
     assistantCancel: async ({ session }) => ({ cancelled: this.#sessions.cancel(session) }),
@@ -1255,6 +1257,24 @@ export class CommonsService {
       hasKey: key !== undefined,
       model: this.#registry.assistantModel ?? null,
     };
+  }
+
+  async #checkAssistant(): Promise<ConnectionCheck> {
+    const provider = this.#registry.assistantProvider;
+    if (provider === null) {
+      throw new ServiceError("unavailable", "Save a provider first, then test it.");
+    }
+    let key = "";
+    if (PROVIDER_INFO[provider].needsKey) {
+      const bytes = await this.#deps.secrets.get(ASSISTANT_KEY_SECRET);
+      if (bytes === undefined) {
+        throw new ServiceError("unavailable", "Save a key first, then test it.");
+      }
+      key = new TextDecoder().decode(bytes);
+      bytes.fill(0);
+    }
+    const model = modelOf(provider, this.#registry.assistantModel ?? null);
+    return this.#sessions.checkConnection(provider, key, model);
   }
 
   async #saveAssistant(
