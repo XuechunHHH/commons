@@ -7,7 +7,7 @@
 import { type EventBody, type EventKind, EventValidationError } from "@commons/core";
 import { argumentName } from "@commons/core/tools";
 import { type AssistantProvider, PROVIDER_INFO } from "../../shared/assistant";
-import type { OllamaModels } from "../../shared/protocol";
+import type { ConnectionCheck, OllamaModels } from "../../shared/protocol";
 import type {
   MemoryAction,
   PermissionOption,
@@ -24,7 +24,8 @@ import {
   OLLAMA_CHAT,
   OLLAMA_CHAT_PATH,
 } from "./chat";
-import { ollamaModels, ollamaRefusal } from "./ollama";
+import { checkConnection, unreachableText } from "./check";
+import { ollamaModels, ollamaRefusal, ollamaUnreachable } from "./ollama";
 import { OPENAI_RESPONSES_PATH, openaiConversation } from "./openai";
 import { type ConversationOptions, type ProviderConversation, ProviderError } from "./provider";
 import { ToolError, toolSpecs } from "./tools";
@@ -240,6 +241,16 @@ export class AssistantSessions {
     }
   }
 
+  /** Tests the saved provider, key, and model with one free request that lists the models. */
+  async checkConnection(
+    provider: AssistantProvider,
+    key: string,
+    model: string,
+  ): Promise<ConnectionCheck> {
+    const origin = this.#deps.origins?.[provider] ?? PROVIDER_INFO[provider].origin;
+    return checkConnection({ provider, key, model, origin, fetch: this.#deps.fetch });
+  }
+
   /** Stops a running turn. Returns false if it was not running. */
   cancel(session: string): boolean {
     const running = this.#running.get(session);
@@ -341,14 +352,7 @@ function describeFailure(error: unknown, provider: AssistantProvider, model: str
     return ollamaUnreachable();
   }
   if (error instanceof ProviderError) {
-    return error.network
-      ? `Couldn't reach ${label}. Check your connection and try again.`
-      : `${label}: ${error.message}`;
+    return error.network ? unreachableText(provider) : `${label}: ${error.message}`;
   }
   return "The assistant stopped because of an error in this browser.";
-}
-
-/** What the assistant says when Ollama can't be reached. */
-export function ollamaUnreachable(): string {
-  return `Couldn't reach Ollama at ${PROVIDER_INFO.ollama.origin}. Check that it is running and that it was started with OLLAMA_ORIGINS set to this site, as Settings shows.`;
 }
