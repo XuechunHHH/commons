@@ -23,7 +23,7 @@ from pathlib import Path
 
 HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE))
-from narration import SCRIPTS, SLIDER_DAY, text  # noqa: E402
+from narration import SCRIPTS, text  # noqa: E402
 
 MEDIA = HERE / "media"
 MANIM = MEDIA / "videos" / "presentation" / "1080p60"
@@ -40,31 +40,37 @@ PAPER, INK, HAIRLINE = (250, 249, 246), (29, 28, 26), (230, 226, 218)
 # line before it, whichever is later). A segment ends when its pieces end or its last line ends,
 # whichever is later; the last frame holds until then.
 RECORDED = {
-    # The three runs, each cut to its command and its answer.
-    "before": {"src": "term/before", "pieces": [(None, 0.4, None, 4.0), (None, 6.0, None, 7.19), (None, 9.5, None, 10.44)],
-               "lines": [("before", "p2", None, 0.9)],
-               "labels": [(None, 0.0, "An agent with no memory, asked our three questions")]},
-    "answer": {"src": "site/answer", "pieces": [("ready", 0.3, "answer", 2.2)],
-               "lines": [("demo", "d0", "ready", 0.4), ("demo", "o1", "asked", -0.4)],
-               "labels": [("ready", 0.3, "The same team's project, in Commons"), ("asked", -0.4, "The team's memory, asked why")]},
-    "board": {"src": "site/board", "pieces": [("cards", -0.5, "cards", 3.3), ("item", -0.3, "item", 4.0)],
-              "lines": [("demo", "d1", "cards", -0.4), ("demo", "d2", "item", -0.2)],
-              "labels": [("cards", -0.5, "The team's board: Commons, GitHub, and Notion"),
-                         ("item", -0.3, "Issue #9, and what the memory knows")]},
-    "updates": {"src": "site/updates", "pieces": [("updates", -0.3, "approved", 1.0)],
-                "lines": [("demo", "u1", "updates", 0.0)],
-                "labels": [("updates", -0.3, "A proposed update, waiting for a person")]},
-    "time": {"src": "site/time", "pieces": [("time", 0.3, "dec3", 1.2)],
-             "lines": [("demo", "d3", "dec3", -3.0)],
-             "labels": [("time", 0.3, "The project as the team knew it, back in time")]},
-    "merge": {"src": "site/merge", "pieces": [("paused", -0.3, "paused", 1.0), ("offline-writes", -2.4, "offline-writes", 0.2),
-                                              ("resumed", -0.2, "merged", 0.8)],
-              "lines": [("demo", "d4", "paused", -0.2), ("demo", "d5", "resumed", -0.1)],
-              "labels": [("paused", -0.3, "Ana's browser and Bob's, offline"), ("resumed", -0.2, "Both back online")]},
+    "brief": {"src": "site/integrity", "pieces": [("brief", -0.3, "brief", 2.6), ("flagged", -0.2, "used-now", 3.4)],
+              "lines": [("demo", "d0", "brief", -0.1), ("demo", "d1", None, 0.0), ("demo", "d2", "flagged", 0.0)],
+              "labels": [("brief", -0.3, "The Brief: one thing to check"),
+                         ("flagged", -0.2, "Ana's decision, and the change under it")]},
+    "agentcheck": {"src": "term/take-scripted-b", "pieces": [(None, 0.4, None, None)],
+                   "lines": [("demo", "d3", None, 0.5)],
+                   "labels": [(None, 0.0, "Bob's agent asks before it builds")]},
+    "decide": {"src": "site/integrity", "pieces": [("decide", -0.5, "decide", 2.6), ("decided", -0.4, "clean", 2.2)],
+               "lines": [("demo", "d4", "decide", -0.3)],
+               "labels": [("decide", -0.5, "A person decides again")]},
+    "why": {"src": "site/integrity", "pieces": [("why", -0.3, "why", 2.6)],
+            "lines": [("demo", "d5", "why", -0.1)],
+            "labels": [("why", -0.3, "Why, as one graph traversal")]},
+    "runa": {"src": "term/take-scripted-a", "pieces": [(None, 0.4, None, None)],
+             "lines": [("evidence", "v1", None, 0.2), ("evidence", "v2", None, 0.0)],
+             "labels": [(None, 0.0, "A scripted agent, the same steps twice · run A, without Commons")]},
+    "runb": {"src": "term/take-scripted-b", "pieces": [(None, 0.4, None, None)],
+             "lines": [("evidence", "v3", None, 2.0)],
+             "labels": [(None, 0.0, "A scripted agent, the same steps twice · run B, with check")]},
+}
+# The end-to-end montage: one short cut of each part, from takes already recorded, with one line.
+MONTAGE = {
+    "clips": [("site/integrity", "brief", -0.2, "brief", 1.3, "Built end to end · the workspace"),
+              ("term/take-agents", None, 1.5, None, 3.0, "Built end to end · the CLI"),
+              ("term/take-scripted-b", None, 3.0, None, 4.5, "Built end to end · MCP"),
+              ("site/board", "cards", -0.3, "cards", 1.3, "Built end to end · GitHub and Notion")],
+    "line": ("montage", "m1", 0.2),
 }
 # The order of the cut: recorded segments by name, Manim scenes by class name.
-ORDER = ("Story", "Product", "before", "answer", "board", "updates", "time", "merge",
-         "Scorecard", "RealGraph", "HowItWorks", "Future", "EndCard")
+ORDER = ("Story", "Product", "brief", "agentcheck", "decide", "why", "runa", "runb", "RealGraph", "HowItWorks",
+         "montage", "Judge", "Future", "EndCard")
 
 
 def duration(path: Path) -> float:
@@ -135,6 +141,30 @@ def recorded(name: str, spec: dict, tmp: Path) -> tuple[Path, list[tuple[str, st
     return out, lines, labels
 
 
+def montage(tmp: Path) -> tuple[Path, list[tuple[str, str, float]], list[tuple[float, str]]]:
+    """The montage: each clip cut from its take, joined, with one line and a label per clip."""
+    parts, labels, at = [], [], 0.0
+    for i, (src, ma, xa, mb, xb, label) in enumerate(MONTAGE["clips"]):
+        marks = json.loads((MEDIA / f"{src}.json").read_text()) if src.startswith("site/") else {}
+        a = (marks[ma] if ma else 0.0) + xa
+        b = (marks[mb] if mb else 0.0) + xb
+        out = tmp / f"montage{i}.mp4"
+        run(["-i", str(MEDIA / f"{src}.webm"), "-vf", f"trim={a:.3f}:{b:.3f},setpts=PTS-STARTPTS,fps=60,scale=1920:1080,setsar=1,format=yuv420p",
+             "-an", "-c:v", "libx264", "-crf", "16", "-preset", "fast", str(out)])
+        parts.append(out)
+        labels.append((at, label))
+        at += b - a
+    joined = tmp / "montage.mp4"
+    lst = tmp / "montage.txt"
+    lst.write_text("".join(f"file '{p}'\n" for p in parts))
+    run(["-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", str(joined)])
+    script, key, start = MONTAGE["line"]
+    length = duration(joined)
+    if start + clip_length(script, key) + 0.3 > length:
+        sys.exit(f"the montage is {length:.1f} s, too short for its line")
+    return joined, [(script, key, start)], labels
+
+
 def manim(scene: str) -> tuple[Path, list[tuple[str, str, float]], list[tuple[float, str]]]:
     cues = json.loads((HERE / "srt" / f"{scene}.json").read_text())
     return MANIM / f"{scene}.mp4", [(c["script"], c["key"], c["start"]) for c in cues], []
@@ -179,15 +209,16 @@ def ts(x: float) -> str:
 
 def main() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    # The time-slider line names the day the take reached.
-    label = json.loads((MEDIA / "site" / "time.json").read_text()).get("label", "")
-    if f"Dec {SLIDER_DAY}," not in label or not re.search(rf"December {SLIDER_DAY}\b", text("demo", "d3")):
-        sys.exit(f"the time take shows {label!r}, but the narration says December {SLIDER_DAY}: record the time shot again")
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)
         parts, offset, voice, labels = [], 0.0, [], []
         for name in ORDER:
-            path, lines, marks = recorded(name, RECORDED[name], tmp) if name in RECORDED else manim(name)
+            if name == "montage":
+                path, lines, marks = montage(tmp)
+            elif name in RECORDED:
+                path, lines, marks = recorded(name, RECORDED[name], tmp)
+            else:
+                path, lines, marks = manim(name)
             parts.append(path)
             length = duration(path)
             print(f"  {name}: {length:.2f} s")

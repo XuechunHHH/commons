@@ -57,15 +57,15 @@ EVIDENCE = {
     "v1": ("One scripted run: the same task, without Commons, then with it.", 1.05),
     "v2": ("Without it, the agent builds on the stale decision.", 1.05),
     "v3": ("With check, it stops, and points to the change.", 1.0),
-    "v4": ("On Relate, the check query takes under a millisecond.", 1.0,
-           f"On {RELATE}, the check query takes under a millisecond."),
+    "v4": ("On Relate, the check query takes about a millisecond.", 1.0,
+           f"On {RELATE}, the check query takes about a millisecond."),
     "v5": ("The real graph behind it, from one .rl file.", 1.0,
            "The real graph behind it, from one dot R L file."),
 }
 
 # How it works: how the memory is stored and queried.
 HOW = {
-    "f1": ("Every write becomes an event in a graph. Why and check query it.", 1.0),
+    "f1": ("Every write becomes an event in a graph. Why and check both query it.", 1.0),
 }
 
 # Built end to end, a quick labeled montage.

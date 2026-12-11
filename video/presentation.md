@@ -1,6 +1,6 @@
-# Presentation video: context integrity (script, recording pending)
+# Presentation video: context integrity (1:54), as built
 
-This is the script for the next cut. It follows the owner's position for Commons: context integrity, not memory. The hero line is "Context your agents can trust.", and the sub-line is "Your agents remember. Commons checks it's still true." The app shots wait for the deploy of LLD-14 (`check`, the Brief's "To check" card, and the flagged-decision view). The as-built table and its times replace this plan after recording. Build steps: README, "The video".
+This is the script for the next cut. It follows the owner's position for Commons: context integrity, not memory. The hero line is "Context your agents can trust.", and the sub-line is "Your agents remember. Commons checks it's still true." The app shots are recorded on https://commons-memory.pages.dev from main 869849d. Build steps: README, "The video".
 
 The middle follows four layers:
 
@@ -9,7 +9,7 @@ The middle follows four layers:
 - **The innovation** is how the memory is stored and queried: events become a graph, and `why` and `check` are graph queries on it.
 - **It is complete end to end:** the workspace, the CLI, MCP, integrity, and sources.
 
-The look stays as it is: paper, ink, white cards, one clay accent, and a labeled wash per source. Every app shot has a small label that says what it shows. The total is at most 1:55. The narration is in `video/narration.py`, voiced at about 97 s of speech, and no sentence is longer than 12 words.
+The look stays as it is: paper, ink, white cards, one clay accent, and a labeled wash per source. Every app shot has a small label that says what it shows. The total is at most 1:55. The narration is in `video/narration.py`, voiced at about 98 s of speech, and no sentence is longer than 12 words.
 
 ## 1. The story (drawn, about 28 s)
 
@@ -68,19 +68,56 @@ The look stays as it is: paper, ink, white cards, one clay accent, and a labeled
 | "Next: more sources, and a hosted platform for teams." | The next sources, and a hosted platform, later. |
 | "Context your agents can trust." | The end card: Commons, the hero line, `commons-memory.pages.dev`, and the repo. |
 
+## The cut, as built
+
+| Time | Voice |
+|---|---|
+| 0:00 | "Imagine a small team building a product." |
+| 0:02 | "Each person works with an AI agent: Claude Code, Codex, or Kiro." |
+| 0:08 | "Ana's agent decides to use Stripe invoices, not their own PDFs." |
+| 0:13 | "It's based on finance's GitHub issue #9." |
+| 0:16 | "On December 10, finance changes #9: the PDF needs the VAT number." |
+| 0:23 | "Bob's agent starts building on the old decision." |
+| 0:26 | "Agents remember. But is what they remember still true?" |
+| 0:30 | "Commons checks your agents' shared memory." |
+| 0:32 | "Every fact has a source. Every decision has evidence." |
+| 0:36 | "Underneath is a graph database, Relate, in your browser or Node.js." |
+| 0:42 | "Here is that same team, in Commons." |
+| 0:44 | "The Brief shows one thing to check: a decision whose source changed." |
+| 0:48 | "Open it: what the decision used, and what the source says now." |
+| 0:53 | "Before building, Bob's agent calls check. It's told #9 changed." |
+| 0:58 | "A person makes a new decision, and the count goes to zero." |
+| 1:05 | "And why is still one graph traversal." |
+| 1:07 | "One scripted run: the same task, without Commons, then with it." |
+| 1:12 | "Without it, the agent builds on the stale decision." |
+| 1:17 | "With check, it stops, and points to the change." |
+| 1:20 | "On Relate, the check query takes about a millisecond." |
+| 1:24 | "The real graph behind it, from one .rl file." |
+| 1:28 | "Every write becomes an event in a graph. Why and check both query it." |
+| 1:33 | "Built end to end: workspace, CLI, MCP, and sources." |
+| 1:39 | "Every other tool helps agents remember." |
+| 1:42 | "Commons tells them when what they remember stopped being true." |
+| 1:46 | "Next: more sources, and a hosted platform for teams." |
+| 1:50 | "Context your agents can trust." |
+
+What run B printed, word for word from the real `check` tool: "Commons says: Rests on GitHub #9, which changed on Dec 10. I'm not building on it. A person should decide again first." The flag, the time (0.71 ms on this render, the median of 200 runs over the sample's 2 current decisions), the graph (154 nodes and 109 relationships), and the counts (1,514 tests and 13 agents) are read on each render.
+
 ## What changed from the last cut
 
 - The retrieval score ("0 of 3, then 2 of 3") is gone. It argued for memory, not integrity, and it is replaced by one scripted run of `check`.
 - The story is now about a source that changed under a decision.
 
-## The numbers to read from the repo after the deploy
+## Checks
 
-- The new sample's counts and dates: the Dec 9 Stripe decision, and #9's Dec 10 edit.
-- `check`'s flags on the sample, which must be exactly one, Changed, before the person's new decision.
-- The `check` query time, measured on each render.
-- The test count and the agent count, from `video/test_count.mjs`.
+The render stops if the narration disagrees with the data. It checks:
 
-The render will stop if the narration disagrees with any of them.
+- the three people and their agents;
+- Ana's Dec 9 decision;
+- exactly one `check` flag, Changed, with the reason "Rests on GitHub #9, which changed on Dec 10.";
+- the VAT number in #9's new text;
+- "about a millisecond", which must be 0.5 to 1.5 ms.
+
+The run recorder refuses run B unless the tool really returned a flag.
 
 ## Production
 
