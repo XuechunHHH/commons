@@ -17,7 +17,7 @@ import {
   ollamaOriginsSetting,
   PROVIDER_INFO,
 } from "../../shared/assistant";
-import type { OllamaModels as Found } from "../../shared/protocol";
+import type { ConnectionCheck, OllamaModels as Found } from "../../shared/protocol";
 import { type Loadable, useApi, useClient } from "../api";
 import { Button, Field, inputClass, Note, Skeleton } from "../ui/ui";
 import { AssistantSetup } from "./AssistantPanel";
@@ -33,6 +33,8 @@ export function AssistantSettings() {
   // What the last save or removal did: a status line, or an error on the key field.
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
+  // What the last "Test connection" found, shown under the buttons until the settings change.
+  const [checked, setChecked] = useState<ConnectionCheck | null>(null);
   // Ollama is asked what it has only while it is the provider on screen.
   const shown = picked ?? (settings.state === "ready" ? settings.data.provider : null);
   const ollama = useApi("ollamaModels", shown === "ollama" ? {} : null);
@@ -71,11 +73,26 @@ export function AssistantSettings() {
     !needsKey && saved.hasKey && saved.provider !== null && PROVIDER_INFO[saved.provider].needsKey
       ? PROVIDER_INFO[saved.provider].label
       : null;
+  // Test connection tries the saved settings, so it is offered only for the provider on screen.
+  const canCheck = assistantOn(saved) && saved.provider === provider;
+  const check = async () => {
+    setBusy(true);
+    setChecked(null);
+    setMessage(null);
+    try {
+      setChecked(await client.call("checkAssistant", {}));
+    } catch (error) {
+      setChecked({ ok: false, text: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setBusy(false);
+    }
+  };
   const failed = (error: unknown) =>
     setMessage({ text: error instanceof Error ? error.message : String(error), error: true });
   const save = async (event: FormEvent) => {
     event.preventDefault();
     setBusy(true);
+    setChecked(null);
     try {
       const next = await client.call("saveAssistant", {
         provider,
@@ -150,6 +167,7 @@ export function AssistantSettings() {
                 onChange={(event) => {
                   setPicked(event.target.value as AssistantProvider);
                   setModel(null);
+                  setChecked(null);
                 }}
               >
                 {ASSISTANT_PROVIDERS.map((name) => (
@@ -227,9 +245,14 @@ export function AssistantSettings() {
         <Button type="submit" className={styles.fieldAction} disabled={!canSave || busy}>
           Save
         </Button>
+        {canCheck ? (
+          <Button className={styles.fieldAction} disabled={busy} onClick={check}>
+            Test connection
+          </Button>
+        ) : null}
       </div>
       <p className={styles.status} role="status">
-        {message?.error === false ? message.text : null}
+        {message?.error === false ? message.text : (checked?.text ?? null)}
       </p>
     </form>
   );

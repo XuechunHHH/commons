@@ -377,3 +377,45 @@ describe("The assistant's settings errors", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("with no spaces");
   });
 });
+
+describe("Test connection in the assistant's settings", () => {
+  it("is offered only for the saved provider, and shows one result line", async () => {
+    const answers: (Response | Error)[] = [
+      Response.json({ error: { message: "Incorrect API key provided." } }, { status: 401 }),
+      new TypeError("Failed to fetch"),
+      Response.json({ data: [{ id: "claude-sonnet-5-5" }] }),
+    ];
+    const { service } = await startTestService({
+      assistant: {
+        fetch: async () => {
+          const answer = answers.shift();
+          if (answer === undefined || answer instanceof Error) {
+            throw answer ?? new TypeError("Failed to fetch");
+          }
+          return answer;
+        },
+      },
+    });
+    renderWith(serviceClient(service), <AssistantSettings />);
+    await screen.findByText("No provider set");
+    expect(screen.queryByRole("button", { name: "Test connection" })).toBeNull();
+    await userEvent.type(screen.getByLabelText("Anthropic API key"), "sk-ant-component-test-key");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    const test = await screen.findByRole("button", { name: "Test connection" });
+    const status = () => screen.getByRole("status").textContent;
+    await userEvent.click(test);
+    await waitFor(() =>
+      expect(status()).toBe("Anthropic rejected the key: Incorrect API key provided."),
+    );
+    await userEvent.click(test);
+    await waitFor(() => expect(status()).toContain("Your browser couldn't reach Anthropic."));
+    await userEvent.click(test);
+    await waitFor(() =>
+      expect(status()).toBe("Connected. Your key works, and claude-sonnet-5-5 is available."),
+    );
+    // Another provider on screen isn't saved yet, so there is nothing to test.
+    await userEvent.selectOptions(screen.getByLabelText("Provider"), "openai");
+    expect(screen.queryByRole("button", { name: "Test connection" })).toBeNull();
+    expect(status()).toBe("");
+  });
+});

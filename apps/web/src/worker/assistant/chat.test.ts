@@ -21,10 +21,15 @@ import {
   OLLAMA_CHAT,
   OLLAMA_CHAT_PATH,
 } from "./chat";
-import { MAX_OLLAMA_RESPONSE_BYTES, OLLAMA_TAGS_PATH, ollamaModels } from "./ollama";
+import {
+  MAX_OLLAMA_RESPONSE_BYTES,
+  OLLAMA_TAGS_PATH,
+  ollamaModels,
+  ollamaUnreachable,
+} from "./ollama";
 import { ENDED_EARLY, type ToolCallRequest } from "./provider";
 import { closeProviders, setupAssistant as setup, untilStopped } from "./service/test-support";
-import { ASSISTANT_AGENT, ollamaUnreachable } from "./sessions";
+import { ASSISTANT_AGENT } from "./sessions";
 import { chat, FAKE_KEY as KEY, ollamaShow, TEST_SESSION as SESSION } from "./test-support";
 
 afterEach(closeProviders);

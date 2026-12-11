@@ -26,6 +26,18 @@ import {
 /** The Messages API path, under the provider's origin. */
 export const ANTHROPIC_MESSAGES_PATH = "/v1/messages";
 
+/** Anthropic's model list (https://platform.claude.com/docs/en/api/models/list). */
+export const ANTHROPIC_MODELS_PATH = "/v1/models";
+
+/** The headers of every request to Anthropic: the key, the API version, and leave to call it from a browser. */
+export function anthropicHeaders(key: string): Record<string, string> {
+  return {
+    "x-api-key": key,
+    "anthropic-version": ANTHROPIC_VERSION,
+    [ANTHROPIC_BROWSER_HEADER]: "true",
+  };
+}
+
 /**
  * Models that reject adaptive thinking: Claude 3 and earlier, and the Claude
  * 4 models before 4.6, which take only a fixed thinking budget. Every other
@@ -74,11 +86,7 @@ export function anthropicConversation(options: ConversationOptions): ProviderCon
     async step(onEvent, signal) {
       const body = await post(
         options,
-        {
-          "x-api-key": options.key,
-          "anthropic-version": ANTHROPIC_VERSION,
-          [ANTHROPIC_BROWSER_HEADER]: "true",
-        },
+        anthropicHeaders(options.key),
         {
           model: options.model,
           max_tokens: MAX_OUTPUT_TOKENS,
