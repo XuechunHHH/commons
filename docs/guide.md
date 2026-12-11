@@ -150,6 +150,9 @@ Any other MCP agent can use a project through `commons mcp --project <id>` over 
 
 - `connect` creates this device's keys. It then creates a project (`--new`) or joins one by invite link. Joining waits for an admin's device to let the new device in. So an admin needs a Commons process running for the project, such as `commons sync`.
 - Projects sync end-to-end encrypted through a relay. It is the one `--relay` names at `connect`, else `COMMONS_RELAY`, else the hosted one at `wss://commons-relay.commons-memory.workers.dev`. A project keeps the relay it was created or joined with. The relay holds only ciphertext.
+- The relay is a mailbox, not storage. Your devices hold the whole project.
+- The hosted relay clears a project after 30 idle days. The next device to connect fills it again: it sends the manifests and every event the relay lacks. Two things don't come back. Open invite links stop working, so make new ones. A member's join record, which their invite key signed, stays on the devices that have it, so a member who joins after the cleanup doesn't see the names of members who joined before it.
+- Want other limits? Run your own relay: follow [apps/relay-worker/DEPLOY.md](../apps/relay-worker/DEPLOY.md), then pass `--relay` to `commons connect`.
 - Sync runs while a Commons process holds the project: `commons run`, an agent's `commons mcp`, or `commons sync`, which only syncs.
 - A private fact never leaves the device. What an agent writes stays on the device until you share it, with "Share all" at the end of a `commons run` turn or with `commons share`.
 - `invite` prints a link that works once, for 7 days. The expiry prints in UTC. The link opens the web app at `https://commons-memory.pages.dev/app/` unless `--site` or `COMMONS_WEB_ORIGIN` names another site. Only an admin's device can invite.
@@ -349,12 +352,11 @@ A proposal can close or reopen an issue, set a Notion row's Status to an option 
 
 ### Sources coming next
 
-None of these work yet. This is how each would connect.
+None of these work yet. This is how each would connect. An Obsidian vault already works as a local folder, through [`commons connect folder`](#commons-connect-folder).
 
 | Source | How it would connect | Runs where |
 | --- | --- | --- |
 | Google Docs and Drive | Google's API, with a read-only OAuth scope | Browser and daemon |
-| Obsidian | Reads the vault's markdown files from disk | Daemon |
 | Linear | GraphQL API, with a read-only key | Browser and daemon |
 | Jira and Confluence | REST API, with a read-only token | Daemon |
 | Slack | The channels you pick, with a read-only bot token | Daemon |
