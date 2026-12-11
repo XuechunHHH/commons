@@ -34,6 +34,5 @@ tools -> relate : Projector.apply
 mcp --> agent : the new decision's ID
 legend bottom left
   A write becomes one event. A read is a Cypher query on the project's store.
-  check and to_check land with LLD-14.
 endlegend
 @enduml

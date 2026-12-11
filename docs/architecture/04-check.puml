@@ -1,7 +1,6 @@
 @startuml
 !include style.iuml
 title Validation: check(store, input) over each current decision
-' The whole diagram lands with LLD-14 (PR #81): check and Reaffirmation.
 
 start
 :One Cypher query on Relate reads every **current** decision in scope:
@@ -36,7 +35,6 @@ newest cause first;
 stop
 
 legend bottom left
-  Lands with LLD-14.
   Commons checks provenance and consistency, not truth.
 endlegend
 @enduml

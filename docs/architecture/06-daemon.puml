@@ -10,7 +10,7 @@ rectangle "$t('ACP adapter', 'started over stdio,', 'given mcpServers')" <<agent
 rectangle "commons, on one machine" <<boundary>> {
   rectangle "$t('Commands', 'connect · run · mcp · sync · status', 'share · setup · updates · invite · rotate · remove · agents')" as cmds
   rectangle "$t('ACP launcher', 'commons run <agent>', 'plan, tool calls, permission rules')" as acp
-  rectangle "$t('MCP server', 'stdio · 13 tools · prompts', 'resources (check lands with LLD-14)')" as mcp
+  rectangle "$t('MCP server', 'stdio · 14 tools, check among them', 'prompts and resources')" as mcp
   rectangle "$t('Store host', 'first process opens the .rl file;', 'others use the control socket')" as host
   rectangle "$t('Control socket', '<U+007E>/.commons/run, mode 0600,', 'plus a token file')" as sock
   rectangle "$t('Live view', 'WebSocket on 127.0.0.1,', 'random port, pairing code')" as live

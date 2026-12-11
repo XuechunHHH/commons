@@ -7,8 +7,7 @@ skinparam ranksep 54
 rectangle "Sources" <<boundary>> as sources {
   rectangle "$t('GitHub', 'issues, PRs, milestones, docs')" <<github>> as gh
   rectangle "$t('Notion', 'pages and database rows')" <<notion>> as notion
-  ' Lands with the folder PR: the `folder` source system is not merged yet.
-  rectangle "$t('Local folders', 'lands with the folder PR')" <<pending>> as folder
+  rectangle "$t('Local folders', 'markdown files on disk')" <<shared>> as folder
 }
 
 rectangle "Agents" <<boundary>> as agents {
@@ -31,17 +30,14 @@ ag $key cli : MCP tools\nACP session
 gh --> cli : read
 gh --> web
 notion --> cli
-folder ..> cli
+folder --> cli
 cli $key core
 web --> core
 core $key relate : project\nsigned events
 core $key relay : signed, encrypted\nenvelopes
 relay $key mates : envelopes
 
-' `check` lands with LLD-14 (PR #81).
 legend bottom left
   <color:#a3482a>━━▶</color> the key path, and the graph core in clay
-  dashed: lands with an open PR
-  check lands with LLD-14
 endlegend
 @enduml

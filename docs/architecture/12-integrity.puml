@@ -2,7 +2,6 @@
 !include style.iuml
 skinparam maxMessageSize 320
 title The integrity workflow, end to end
-' check, the Changed flag, and Reaffirmation land with LLD-14 (PR #81).
 
 participant "Ana's agent" as aa <<agent>>
 participant "Commons" as c <<key>>
@@ -33,7 +32,4 @@ else it still holds
   c -> g : DecisionReaffirmed:\nReaffirmation REAFFIRMS the decision
 end
 c --> bob : To check: 0. The old decision stays in the history.
-legend bottom left
-  check, the Changed flag, and Reaffirmation land with LLD-14.
-endlegend
 @enduml

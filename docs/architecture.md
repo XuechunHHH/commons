@@ -1,6 +1,6 @@
 # Architecture
 
-These diagrams show how Commons fits together: first the whole system, then each layer, then the main workflows. Each name in them is a name in the code. A dashed box, or a "lands with" note, marks a part that an open pull request adds.
+These diagrams show how Commons fits together: first the whole system, then each layer, then the main workflows. Each name in them is a name in the code.
 
 The PlantUML sources are in [`docs/architecture/`](architecture/), next to the SVG files. To render them again, run `sh scripts/diagrams.sh`. It runs a pinned PlantUML jar on your own machine.
 
@@ -8,13 +8,13 @@ The PlantUML sources are in [`docs/architecture/`](architecture/), next to the S
 
 ![Agents and sources feed the commons CLI and the web workspace on one machine. Both use core, which writes signed events into the Relate graph and sends encrypted envelopes through the relay to teammates' devices.](architecture/01-overview.svg)
 
-Agents reach Commons through MCP, and `commons run` also starts them over ACP. The CLI and the web workspace share one core, and core writes every change into a Relate graph on the person's own machine. The relay only forwards ciphertext between teammates. Local folders (lands with the folder PR) and `check` (lands with LLD-14) are marked as not merged yet.
+Agents reach Commons through MCP, and `commons run` also starts them over ACP. The CLI and the web workspace share one core, and core writes every change into a Relate graph on the person's own machine. The relay only forwards ciphertext between teammates.
 
 ## 2. The graph core
 
 ![The graph model. Decision SUPERSEDES Decision and is BASED_ON Fact or SourceItem. Fact cites a SourceItem through SOURCE and a Source through SOURCED_FROM, and can CONTRADICT another Fact. WorkItem HAS Task, Task is CLAIMED_BY a Member, and UpdateProposal is FOR a SourceItem. Skill and McpServer are SHARED_BY a Member. Reaffirmation REAFFIRMS a Decision.](architecture/02-graph.svg)
 
-These are the node labels and relationship types in `GRAPH_LABELS` and `RELATIONSHIPS` ([`packages/core/src/projector.ts`](../packages/core/src/projector.ts)), with each one's main properties. A claim is a `CLAIMED_BY` link with an end time, not a node. `Reaffirmation` and `REAFFIRMS` land with LLD-14.
+These are the node labels and relationship types in `GRAPH_LABELS` and `RELATIONSHIPS` ([`packages/core/src/projector.ts`](../packages/core/src/projector.ts)), with each one's main properties. A claim is a `CLAIMED_BY` link with an end time, not a node.
 
 ## 3. Events
 
@@ -22,7 +22,7 @@ These are the node labels and relationship types in `GRAPH_LABELS` and `RELATION
 
 This is the real "Use Stripe invoices" decision from the sample project. Its ID is the SHA-256 of its canonical JSON, without `sig`. On the way out, the event travels in an envelope that the device signs, and its key travels in a separate key record.
 
-## 4. Validation: `check` (lands with LLD-14)
+## 4. Validation: `check`
 
 ![check reads every current decision and applies four rules: Changed, Contradicted, No evidence, and Agent-only. A person's reaffirmation after a flag's cause drops the flag.](architecture/04-check.svg)
 
@@ -44,13 +44,13 @@ Relate lets one process open a `.rl` file, so the first Commons process hosts th
 
 ![An agent initializes, lists the tools, then calls brief, check, why, and decide.](architecture/07-mcp-session.svg)
 
-Each read is a Cypher query on the project's store, and each write is one event. `check` and the brief's `to_check` land with LLD-14.
+Each read is a Cypher query on the project's store, and each write is one event. `brief` also returns `to_check`: the count of flagged decisions and the top 3 flags.
 
 ## 8. Sources import
 
 ![One import run: fetch, count against budgets, map, scrub secrets, skip retracted or unchanged items with needsWrite, write SourceItemSeen, and save the cursor.](architecture/08-sources.svg)
 
-Every connector uses the same `SourceImport`. A re-import of unchanged items writes no events, and the cursor stays in local settings, never in events. GitHub runs in the browser and the daemon. Notion runs in the daemon only, and local folders land with the folder PR.
+Every connector uses the same `SourceImport`. A re-import of unchanged items writes no events, and the cursor stays in local settings, never in events. GitHub runs in the browser and the daemon. Notion and local folders run in the daemon only.
 
 ## 9. Sync
 
@@ -72,7 +72,7 @@ Commons never writes to GitHub or Notion on its own. A person approves every pro
 
 A shared skill reaches every agent as an MCP prompt and resource. A shared MCP server runs only after that device's person approves its exact version. Secrets never sync. Only the names of the environment variables do.
 
-## 12. The integrity workflow (lands with LLD-14)
+## 12. The integrity workflow
 
 ![Ana's agent decides based on GitHub #9. Finance edits #9. Bob's agent calls check and gets a Changed flag. Bob makes a new decision that supersedes the old one, or marks it as still holding.](architecture/12-integrity.svg)
 

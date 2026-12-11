@@ -7,7 +7,8 @@ start
 (the newest updatedAt seen, in local settings, never in events);
 repeat
   :Fetch the next page from the API
-  (GitHub REST and GraphQL, or Notion);
+  (GitHub REST and GraphQL, Notion,
+or a local folder's markdown files);
   :request() counts it against the budgets,
   and waits on Retry-After or a 429;
   :Map each answer to a SourceItemSeen body:
@@ -32,9 +33,8 @@ repeat while (More items, and no budget reached?) is (yes)
 :Report items kept, events written, and secrets removed;
 stop
 
-' Local folders land with the folder PR, as source system `folder`.
 legend bottom left
   GitHub runs in the browser worker and the daemon. Notion runs in the daemon only.
-  Local folders land with the folder PR.
+  Local folders run in the daemon only, as source system folder.
 endlegend
 @enduml

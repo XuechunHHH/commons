@@ -4,12 +4,10 @@ title The graph core: the labels and relationships the Projector writes
 skinparam nodesep 28
 skinparam ranksep 58
 
-class Reaffirmation <<pending>> {
+class Reaffirmation <<key>> {
   id
   reason
   at
-  ..
-  <i>lands with LLD-14</i>
 }
 class Decision <<key>> {
   id
@@ -48,7 +46,7 @@ class Handoff <<task>> {
 }
 class SourceItem <<github>> {
   id
-  system : github | notion
+  system : github | notion | folder
   externalId
   type · title · url
   status · state
@@ -82,8 +80,7 @@ together {
 Fact -[hidden]down- Decision
 Decision -[hidden]down- SourceItem
 
-' REAFFIRMS lands with LLD-14 (PR #81).
-Reaffirmation ..> Decision : REAFFIRMS
+Reaffirmation --> Decision : REAFFIRMS
 Decision --> Decision : SUPERSEDES
 Decision --> Fact : BASED_ON
 Decision --> SourceItem : BASED_ON
