@@ -94,6 +94,13 @@ export {
   notionRowItem,
 } from "./notion.js";
 export {
+  isSampleGitHubOwner,
+  isSampleNotionId,
+  SAMPLE_GITHUB_OWNER,
+  SAMPLE_ITEM_REFUSAL,
+  SAMPLE_NOTION_IDS,
+} from "./sample.js";
+export {
   checkNotionWriteToken,
   MAX_MARKER_PAGES,
   type PlannedSend,

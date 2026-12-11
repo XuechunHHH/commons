@@ -33,7 +33,12 @@ import {
   parseEvent,
   type SourceSystem,
 } from "@commons/core";
-import { type SourceItemBody, sourceEntityId } from "@commons/core/sources";
+import {
+  SAMPLE_GITHUB_OWNER,
+  SAMPLE_NOTION_IDS,
+  type SourceItemBody,
+  sourceEntityId,
+} from "@commons/core/sources";
 
 /** The sample project's id. */
 export const SAMPLE_PROJECT_ID = "sample-billing-rewrite";
@@ -94,7 +99,7 @@ function step(
 }
 
 // The made-up GitHub repo the team imported.
-const REPO = "commons-sample/billing";
+const REPO = `${SAMPLE_GITHUB_OWNER}/billing`;
 
 // Each step's time is UTC. The team works in Pacific time, so 17:00Z is 9 AM.
 const STEPS: Step[] = [
@@ -372,9 +377,8 @@ const STEPS: Step[] = [
 
 // The GitHub repo's pages, and the Notion task database the team imported.
 const GITHUB = `https://github.com/${REPO}`;
-const NOTION_DATABASE = "6f1c2a9e-4b7d-4e2a-9c3f-1d8e5b0a7c21";
-const NOTION_DATABASE_URL =
-  "https://www.notion.so/Billing-launch-tasks-6f1c2a9e4b7d4e2a9c3f1d8e5b0a7c21";
+const NOTION_DATABASE = SAMPLE_NOTION_IDS.database;
+const NOTION_DATABASE_URL = `https://www.notion.so/Billing-launch-tasks-${NOTION_DATABASE.replaceAll("-", "")}`;
 
 // Each imported item, by the name steps refer to it by: its system and ID.
 const SOURCE_ITEMS = new Map<string, { system: SourceSystem; externalId: string }>();
@@ -537,7 +541,7 @@ const SOURCE_STEPS: Step[] = [
   ...item(
     "notion-fields",
     row(
-      "a3d4e5f6-0718-4293-8a4b-5c6d7e8f9012",
+      SAMPLE_NOTION_IDS.fieldList,
       "Collect finance's invoice field list",
       "Finance listed the fields their accounting system reads from each invoice.",
       { assignees: "Ana Ruiz" },
@@ -550,7 +554,7 @@ const SOURCE_STEPS: Step[] = [
   ...item(
     "notion-sign-off",
     row(
-      "e7182930-4b5c-46d7-8e8f-901234567890",
+      SAMPLE_NOTION_IDS.signOff,
       "Sign off the launch invoice run",
       "Finance reviews the first invoice run before invoices go to customers.",
       { assignees: "Ana Ruiz", due: "2026-12-10" },
@@ -598,7 +602,7 @@ const SOURCE_STEPS: Step[] = [
   ...item(
     "notion-tell-finance",
     row(
-      "b4e5f607-1829-43a4-9b5c-6d7e8f901234",
+      SAMPLE_NOTION_IDS.tellFinance,
       "Tell finance about Stripe invoice PDFs",
       "Show finance a Stripe test invoice and confirm the attached PDF works for them.",
       { assignees: "Ana Ruiz" },
@@ -638,7 +642,7 @@ const SOURCE_STEPS: Step[] = [
     {
       title: "Tell finance about Stripe invoice PDFs",
       workItem: r("w-invoices"),
-      source: { kind: "other", ref: "notion:b4e5f607-1829-43a4-9b5c-6d7e8f901234" },
+      source: { kind: "other", ref: `notion:${SAMPLE_NOTION_IDS.tellFinance}` },
     },
     { name: "t-tell-finance" },
   ),
@@ -698,7 +702,7 @@ const SOURCE_STEPS: Step[] = [
   step("2026-12-10T17:30:30Z", "ana", "UpdateProposed", {
     target: r("notion-tell-finance"),
     system: "notion",
-    externalId: "b4e5f607-1829-43a4-9b5c-6d7e8f901234",
+    externalId: SAMPLE_NOTION_IDS.tellFinance,
     baseUpdatedAt: "2026-12-09T16:56:30Z",
     baseState: "In progress",
     change: [
@@ -731,7 +735,7 @@ const SOURCE_STEPS: Step[] = [
     "FactAdded",
     {
       text: "Finance signs off the first invoice run on Dec 10, before invoices go to customers.",
-      sources: [{ kind: "other", ref: "notion:e7182930-4b5c-46d7-8e8f-901234567890" }],
+      sources: [{ kind: "other", ref: `notion:${SAMPLE_NOTION_IDS.signOff}` }],
       about: ["Finance", "Invoices"],
       scope: "project",
     },
