@@ -6,7 +6,7 @@
 
 Your agents remember. Commons checks it's still true.
 
-![tests](https://img.shields.io/badge/tests-1514%20passing-brightgreen) ![relate](https://img.shields.io/badge/Relate-1.5%20WebAssembly%20and%20single%20file-blue) ![license](https://img.shields.io/badge/license-Apache--2.0-lightgrey)
+[![CI](https://github.com/XuechunHHH/commons/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/XuechunHHH/commons/actions/workflows/ci.yml) [![npm](https://img.shields.io/npm/v/@commons-memory/cli?label=npm%20%40commons-memory%2Fcli)](https://www.npmjs.com/package/@commons-memory/cli) [![release](https://img.shields.io/github/v/release/XuechunHHH/commons)](https://github.com/XuechunHHH/commons/releases) ![tests](https://img.shields.io/badge/tests-1526%20passing-brightgreen) ![relate](https://img.shields.io/badge/Relate-1.5%20WebAssembly%20and%20single%20file-blue) [![license](https://img.shields.io/badge/license-Apache--2.0-lightgrey)](LICENSE)
 
 **[Website](https://commons-memory.pages.dev)** · **[Playground](https://commons-memory.pages.dev/app/#/p/sample-billing-rewrite)** · **[Video](#demo-video)** · **[Full guide](docs/guide.md)**
 
@@ -140,7 +140,7 @@ Measured on the committed sample store, `data/billing-rewrite.rl` ([shown as a g
 | The 3-hop "why" traversal on the 56-event sample, Relate 1.5.0 Node.js build | 0.10 ms, median of 200 runs |
 | `check` of the sample's 2 current decisions, which flags 1, Relate 1.5.0 Node.js build | 0.84 ms, median of 200 runs |
 | `SUPERSEDES` chain, 50 hops, with each decision's facts, on 100,000 events, Node.js | 0.83 ms (1.6 ms) |
-| Tests in `npm run check` | 1514 passing |
+| Tests in `npm run check` | 1526 passing |
 
 Sample times are medians of 200 runs after 20 warm-up runs, on an Apple M4 Pro laptop. The 100,000-event time is the median of 20 runs, first run in parentheses, from [RESULTS.md](packages/bench/RESULTS.md).
 
