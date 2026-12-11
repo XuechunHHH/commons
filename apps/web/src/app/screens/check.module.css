@@ -1,0 +1,254 @@
+/* Context integrity (LLD-14): the Brief's "To check" card and the flagged-decision view. */
+
+.card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s-4);
+  padding: var(--s-5);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+}
+
+.cardTitle {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-2);
+  font-size: var(--t-lg);
+}
+
+.count {
+  font-family: var(--font-text);
+  font-size: var(--t-sm);
+  font-weight: 550;
+  color: var(--ink-3);
+}
+
+.holds {
+  color: var(--ink-3);
+  font-size: var(--t-sm);
+}
+
+.rows {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 6px minmax(0, 1fr) auto;
+  gap: var(--s-3);
+  align-items: baseline;
+  padding: var(--s-3) 0;
+  border-top: 1px solid var(--line);
+}
+
+.row:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  align-self: start;
+  /* Centered on the first line of the sentence. */
+  margin-top: calc(var(--leading) * 0.5em - 3px);
+}
+
+.rowBody {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.rowLink {
+  color: var(--ink);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.rowLink:hover {
+  text-decoration: underline;
+}
+
+.rowMeta {
+  color: var(--ink-3);
+  font-size: var(--t-sm);
+}
+
+.rowTag {
+  white-space: nowrap;
+}
+
+/* The flagged-decision view. */
+.view {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s-7);
+}
+
+.split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 400px);
+  grid-template-areas: "chain card";
+  gap: var(--s-7);
+  align-items: start;
+}
+
+.split > .card {
+  grid-area: card;
+  position: sticky;
+  top: var(--s-5);
+}
+
+.chain {
+  grid-area: chain;
+  display: grid;
+  gap: var(--s-4);
+  min-width: 0;
+}
+
+.chainTitle {
+  font-size: var(--t-lg);
+}
+
+.why {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hop {
+  display: grid;
+  gap: var(--s-1);
+  margin-left: var(--s-5);
+  padding: var(--s-2) 0 var(--s-2) var(--s-4);
+  border-left: 2px solid transparent;
+}
+
+.hopDecision {
+  margin-left: 0;
+  margin-top: var(--s-4);
+}
+
+.hopDecision:first-child {
+  margin-top: 0;
+}
+
+.hopTitle {
+  color: var(--ink);
+}
+
+.hopDecision .hopTitle {
+  font-family: var(--font-display);
+  font-size: var(--t-lg);
+  line-height: var(--leading-tight);
+}
+
+.hop:not(.hopDecision) .hopTitle {
+  font-size: var(--t-sm);
+}
+
+.hopTitle a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.hopTitle a:hover {
+  text-decoration: underline;
+}
+
+.hopMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+  color: var(--ink-3);
+  font-size: var(--t-sm);
+}
+
+/* Only the weak hop is marked: a clay rule on its left, and its tag. */
+.weak {
+  border-left-color: var(--accent);
+}
+
+.cardHead {
+  display: flex;
+}
+
+.reason {
+  font-family: var(--font-text);
+  font-size: var(--t-md);
+  font-weight: 550;
+  line-height: var(--leading);
+}
+
+.compare {
+  display: grid;
+  gap: var(--s-4);
+  padding-top: var(--s-4);
+  border-top: 1px solid var(--line);
+}
+
+.label {
+  font-size: var(--t-sm);
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.side {
+  display: grid;
+  gap: var(--s-2);
+}
+
+.sideTitle {
+  font-family: var(--font-text);
+  font-size: var(--t-sm);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+/* The decide flow inside the card: flush, set off by a rule, like "Still holds". */
+.embedded {
+  padding-top: var(--s-4);
+  border-top: 1px solid var(--line);
+}
+
+.embedded form {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+
+.text {
+  margin: 0;
+  padding-left: var(--s-3);
+  border-left: 2px solid var(--line-strong);
+  color: var(--ink-2);
+  font-size: var(--t-sm);
+}
+
+.now {
+  color: var(--ink);
+  border-left-color: var(--ink-3);
+}
+
+@media (max-width: 860px) {
+  .split {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "card"
+      "chain";
+    gap: var(--s-6);
+  }
+  .split > .card {
+    position: static;
+  }
+}

@@ -475,3 +475,11 @@ a.card:hover {
   font-size: var(--t-xs);
   line-height: 1.5;
 }
+
+/* A row of buttons under a form or a card. */
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-3);
+}

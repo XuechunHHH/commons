@@ -5,7 +5,7 @@
 
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
-import { open, openCard, SAMPLE, shareServer, shareSkill } from "./support";
+import { open, openCard, openFlagged, SAMPLE, shareServer, shareSkill } from "./support";
 
 /** The rule sets the scan runs: WCAG 2.0 to 2.2 A and AA, and axe's best practices. */
 const AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"];
@@ -23,6 +23,36 @@ const SCANS: Scan[] = [
     prepare: async (page) => {
       await page.getByRole("button", { name: "Why did we switch to Stripe invoices?" }).click();
       await expect(page.getByRole("list", { name: "Decision chain" })).toBeVisible();
+    },
+  },
+  {
+    name: "brief, one decision to check",
+    hash: `#/p/${SAMPLE}`,
+    prepare: async (page) => {
+      await expect(page.getByRole("region", { name: "To check: 1" })).toBeVisible();
+    },
+  },
+  {
+    name: "a flagged decision",
+    hash: `#/p/${SAMPLE}`,
+    prepare: openFlagged,
+  },
+  {
+    name: "a flagged decision, the decide flow open",
+    hash: `#/p/${SAMPLE}`,
+    prepare: async (page) => {
+      await openFlagged(page);
+      await page.getByRole("button", { name: "Make a new decision" }).click();
+      await expect(page.getByLabel("Replaces")).toBeVisible();
+    },
+  },
+  {
+    name: "a flagged decision, Still holds open",
+    hash: `#/p/${SAMPLE}`,
+    prepare: async (page) => {
+      await openFlagged(page);
+      await page.getByRole("button", { name: "Still holds" }).click();
+      await expect(page.getByLabel("Why it still holds")).toBeVisible();
     },
   },
   { name: "work", hash: `#/p/${SAMPLE}/work` },
