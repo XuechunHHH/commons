@@ -136,7 +136,6 @@ export const READ_TOOLS: ReadonlySet<string> = new Set([
   "check",
   "recall",
   "why",
-  "check",
   "work",
   "tasks",
   "timeline",

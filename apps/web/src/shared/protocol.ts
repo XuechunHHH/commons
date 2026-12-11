@@ -10,6 +10,7 @@ import type {
   UpdateProposalState,
 } from "@commons/core";
 import type { BoardColumn, Origin } from "@commons/core/sources";
+import type { CheckKind } from "@commons/core/tools";
 import type { AssistantProvider } from "./assistant";
 import type { SessionUpdate } from "./session";
 
@@ -66,7 +67,7 @@ export type ChainStep = DecisionCard & { basedOn: FactCard[]; items: ItemRef[] }
  * changed or was contradicted after it, that has no evidence, or that rests
  * only on what agents said.
  */
-export type CheckKind = "changed" | "contradicted" | "no-evidence" | "agent-only";
+export type { CheckKind };
 
 /** One flag of core's `check`, with the decision as the screens show it. */
 export type CheckFlagView = {
