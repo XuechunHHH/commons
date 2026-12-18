@@ -10,7 +10,7 @@
     "bench:browser": "tsc -b && node dist/node/browser-cli.js"
   },
   "devDependencies": {
-    "playwright": "1.65.2"
+    "playwright": "1.66.0"
   },
   "dependencies": {
     "@huggingface/tokenizers": "0.2.0",
